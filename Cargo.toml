@@ -1,0 +1,16 @@
+[workspace]
+members = ["crates/rakit-app", "crates/rakit-core", "crates/rakit-terminal"]
+resolver = "3"
+exclude = ["vendor/alacritty_terminal"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+alacritty_terminal = { path = "vendor/alacritty_terminal" }

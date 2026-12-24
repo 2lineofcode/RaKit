@@ -1,0 +1,123 @@
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+pub struct DataDir(PathBuf);
+
+impl DataDir {
+    pub fn from_env() -> io::Result<Self> {
+        let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
+        Self::new(
+            Path::new(&home),
+            std::env::var_os("RAKIT_DATA_DIR").as_deref().map(Path::new),
+        )
+    }
+
+    pub fn new(home: &Path, override_root: Option<&Path>) -> io::Result<Self> {
+        if !home.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let documents = home.join("Documents");
+        let legacy = documents.join("RaKit");
+        let Some(root) = override_root else {
+            return Ok(Self(legacy));
+        };
+        let physical_documents = resolve(&documents, std::slice::from_ref(&legacy))?;
+        let forbidden = [legacy, physical_documents.join("RaKit")];
+        resolve(root, &forbidden).map(Self)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.0
+    }
+}
+
+// Inspect each link before following it so a denied directory is never opened.
+fn resolve(path: &Path, forbidden: &[PathBuf]) -> io::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Data path must be absolute.",
+        ));
+    }
+    let parts = |p: &Path| -> VecDeque<OsString> {
+        p.components()
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let mut pending = parts(path);
+    let mut resolved = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(part) = pending.pop_front() {
+        match Path::new(&part).components().next() {
+            Some(Component::RootDir) => resolved = PathBuf::from("/"),
+            Some(Component::ParentDir) => {
+                resolved.pop();
+            }
+            Some(Component::Normal(_)) => {
+                resolved.push(part);
+                if forbidden.iter().any(|root| {
+                    resolved.starts_with(root)
+                        || resolved.to_string_lossy().to_lowercase()
+                            == root.to_string_lossy().to_lowercase()
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "RaKit data is reserved.",
+                    ));
+                }
+                match std::fs::read_link(&resolved) {
+                    Ok(target) => {
+                        links += 1;
+                        if links > 40 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "Too many data directory links.",
+                            ));
+                        }
+                        resolved.pop();
+                        let mut target_parts = parts(&target);
+                        target_parts.append(&mut pending);
+                        pending = target_parts;
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn rejects_legacy_root_and_symlink_before_the_target_exists() {
+        let home = tempfile::tempdir().unwrap();
+        let protected = home.path().join("Documents/RaKit");
+        assert_eq!(DataDir::new(home.path(), None).unwrap().root(), protected);
+        let alias = home.path().join("alias");
+        symlink(&protected, &alias).unwrap();
+        for path in [
+            protected.clone(),
+            protected.join("child"),
+            alias.join("child"),
+            home.path().join("documents/rakit/child"),
+        ] {
+            assert_eq!(
+                DataDir::new(home.path(), Some(&path)).err().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        assert!(DataDir::new(home.path(), Some(&home.path().join("allowed"))).is_ok());
+    }
+}

@@ -1,0 +1,84 @@
+# Keputusan
+
+Tambahkan keputusan baru di bawah. Keputusan yang berubah ditandai "diganti oleh", bukan dihapus.
+
+## D1. GPUI, bukan CPUI
+
+**24 Desember 2026. Berlaku, menunggu bukti Fase 0.**
+
+Memakai GPUI 0.3 dari Zed dan [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.1.
+
+- Selisih memori kecil terhadap masalahnya. Pada spike, GPUI memakai 38 MB lebih banyak saat diam dan 18 MB saat aktif. RaKit memakai 466 MB.
+- GPUI memakai CPU lebih sedikit saat empat split mencetak output, yaitu 27% dibanding 41% satu core. Scroll dan ketik setara.
+- Notes dan Database butuh editor kode, tabel virtual, dan Markdown. GPUI Kit sudah punya; di CPUI harus dibuat sendiri.
+- Quake dan background blur butuh panel non-activating dan blur jendela. GPUI punya, CPUI belum.
+- CPUI baru berumur sekitar empat minggu dan sebagian besar dikerjakan satu orang.
+- Tampilan seperti [Winc](design.md) tidak bergantung pada CPUI. Editor, Markdown, dan diff Winc berada di kode GPL-nya sendiri, jadi tidak ikut didapat dengan memilih CPUI.
+
+Yang dikorbankan: footprint dasar dan binary lebih besar, Rust 1.100, dan API yang masih sering berubah sebelum 1.0.
+
+**Dibuka lagi bila** salah satu ini terjadi: IME gagal di Terminal dan tidak bisa ditambal; latensi input melewati ambang [benchmark](benchmark.md) karena GPUI; atau footprint di luar grid melebihi 150 MB pada S1. CPUI menjadi pembanding pertama.
+
+## D2. Satu framework, tanpa lapisan abstraksi UI
+
+CPUI 0.4.3 dan GPUI 0.3.0 tidak bisa berada di satu `Cargo.lock`, dan lapisan abstraksi untuk keduanya hanya menambah kode. Yang dijaga adalah batasnya: crate selain `rakit-app` tidak boleh bergantung pada GPUI. Bila framework diganti, yang ditulis ulang hanya UI.
+
+## D3. Grid tetap `alacritty_terminal`, scrollback harus dipadatkan
+
+RaKit sudah memakai `alacritty_terminal` 0.26 beserta tesnya, jadi perilaku terminal ikut terbawa. Masalahnya memori: setiap sel 24 byte dan setiap baris disimpan selebar kolom, walaupun isinya kosong. Sembilan grid 120 kolom dengan 20.000 baris, yaitu default RaKit, memakan **572 MB** sebelum UI digambar.
+
+Tanpa perubahan di sini, target footprint S1 tidak mungkin tercapai dengan framework apa pun. Urutan yang diuji di Fase 0:
+
+1. Grid alacritty menyimpan riwayat pendek, baris lama pindah ke penyimpanan padat (teks UTF-8 + rentang gaya).
+2. `libghostty-vt`, bila opsi pertama merusak reflow, seleksi, atau pencarian.
+
+Mengecilkan default scrollback bukan solusi, karena itu mengurangi fitur.
+
+## D4. Renderer Terminal memakai primitif GPUI
+
+Baris digambar lewat `canvas` dan `shape_line`. Renderer Metal lama tidak dibawa. Renderer Metal sendiri hanya dipertimbangkan bila profil gerbang benchmark menunjukkan jalur GPUI sebagai penyebab kegagalan.
+
+## D5. Data dev terpisah dari build apa pun
+
+**Diganti oleh D11.**
+
+Root, bundle ID, dan Keychain sendiri, dengan penjaga yang menolak folder RaKit. Rinciannya di [data](data.md).
+
+## D6. Terminal inti, lalu gerbang benchmark
+
+**Diganti oleh D13.**
+
+Fase 2 dan seterusnya tidak dimulai sebelum [benchmark](benchmark.md) lulus. Fase 1 dibatasi pada hal yang diperlukan agar perbandingannya adil.
+
+## D7. Bahasa UI
+
+Teks milik aplikasi berbahasa Inggris secara default dengan terjemahan Indonesia, sama seperti RaKit. Pustaka terjemahan dipilih saat Settings dikerjakan.
+
+## D8. Rupa mengikuti Winc, perilaku mengikuti RaKit
+
+**24 Desember 2026, atas permintaan pemilik proyek.** Winc menjadi acuan UI/UX. Batas penerapannya, termasuk lisensi GPL dan hal yang tetap milik RaKit, ada di [desain](design.md).
+
+## D9. Status bar Terminal dan ambang benchmark disetujui
+
+**24 Desember 2026, disetujui pemilik proyek.**
+
+Status bar tipis mengikuti [desain](design.md). Isinya path, branch, dan pengalih fitur saat tersedia. Ambang di [benchmark](benchmark.md#syarat-lulus) dikunci sebelum pengukuran resmi.
+
+## D10. Satu worker PTY untuk prototipe satu pane
+
+Worker Fase 0 membaca PTY nonblocking dan langsung memproses satu potongan ke grid. Tekanan balik memakai buffer PTY milik sistem. Antrean input berbatas dan sinyal perubahan ke UI menyimpan paling banyak satu notifikasi. Evaluasi kebutuhan pemisahan pembaca dan parser dari hasil profil beban panjang.
+
+
+## D11. Profil normal memakai direktori data RaKit
+
+**24 Desember 2026, atas arahan pemilik proyek.** Lokasi standar adalah `~/Documents/RaKit` agar data RaKit bisa dipakai kembali. Tes dan benchmark memakai profil terisolasi. Setiap fitur membuktikan kompatibilitas baca dan tulis sebelum mengaktifkan penulisan ke profil normal. Bundle ID dan Keychain RaKit Native tetap memakai namespace sendiri.
+
+
+## D12. Baris dingin Alacritty disimpan padat di dalam grid
+
+Prototipe mengikuti D3 dengan menyimpan 64 baris riwayat terbaru sebagai sel biasa. Baris yang lebih lama menyimpan karakter UTF-8, indeks gaya, dan atribut tambahan. Pembacaan mengembangkan baris sesuai kebutuhan. Penyimpanan terintegrasi dengan ring buffer Alacritty agar clear scrollback, alternate screen, reflow, seleksi, dan pencarian tetap lewat implementasi yang sama. Baris dengan kombinasi gaya yang lebih besar dalam format padat akan tetap memakai sel biasa.
+
+
+## D13. Porting fitur didahulukan
+
+**24 Desember 2026, atas arahan pemilik proyek.** Lanjutkan porting mengikuti urutan inventaris. Tes fitur, uji IME manual, dan pengukuran resmi dijalankan setelah porting. Hasil benchmark tetap menjadi syarat rilis. Ambang D9 tetap berlaku.

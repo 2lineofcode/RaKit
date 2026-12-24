@@ -1,0 +1,13 @@
+[package]
+name = "rakit-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component"] }
+
+rakit-core = { path = "../rakit-core" }
+rakit-terminal = { path = "../rakit-terminal" }

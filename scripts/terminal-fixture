@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  ascii) count=120000 ;;
+  ansi|unicode) count=100000 ;;
+  *) printf 'Pemakaian: %s ascii|ansi|unicode\n' "$0" >&2; exit 2 ;;
+esac
+
+LC_ALL=C awk -v count="$count" -v kind="$1" 'BEGIN {
+  for (line = 1; line <= count; line++) {
+    if (kind == "ansi") printf "\033[38;2;90;180;230m%06d\033[0m  terminal fixture\n", line
+    else if (kind == "unicode") printf "%06d  語界  café  →  terminal fixture\n", line
+    else printf "%06d  terminal fixture\n", line
+  }
+  print "RAKIT_FIXTURE_END " kind
+}'

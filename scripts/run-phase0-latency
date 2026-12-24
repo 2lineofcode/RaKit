@@ -1,0 +1,57 @@
+#!/bin/zsh
+set -euo pipefail
+
+if (( $# != 2 )) || [[ ! -d "$1/Contents/MacOS" || ! -d "$2/Contents/MacOS" ]]; then
+    print -u2 -- "Pemakaian: $0 BUNDEL_RAKIT_LAMA BUNDEL_RAKIT_NATIVE"
+    exit 2
+fi
+workspace=${0:A:h:h}
+baseline=${1:A}
+native=${2:A}
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/rakit-latency.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+swiftc -O "$workspace/scripts/latency.swift" -o "$scratch/latency"
+
+typeset -i attempt=0
+for variant in A B B A A B; do
+    (( attempt += 1 ))
+    profile="$scratch/$attempt"
+    mkdir -p "$profile/Documents/RaKit"
+    cat > "$profile/Documents/RaKit/settings.json" <<'JSON'
+{
+  "general": {"theme":"dark","closeToTray":false,"windowOpacity":100,"windowBlurRadius":0},
+  "terminal": {"inputType":"shell","fontFamily":"Menlo","fontSize":13,"lineHeight":1.17,
+    "cursorBlink":false,"scrollback":20000,"backgroundOpacity":0,"quake":{"enabled":false}},
+  "ping": {"resumeOnStartup":false},
+  "systray": {"showIcon":false},
+  "ai": {"enabled":false}
+}
+JSON
+    cat > "$profile/.zshrc" <<'ZSH'
+unset HISTFILE
+PROMPT='benchmark %# '
+function bench() { "$RAKIT_LATENCY_FIXTURE"; }
+printf '%d\n' "$PPID" > "$HOME/terminal-ready"
+ZSH
+    bundle=$baseline
+    [[ $variant == B ]] && bundle=$native
+    open -n -a "$bundle" --env "HOME=$profile" --env "ZDOTDIR=$profile" \
+        --env "RAKIT_DATA_DIR=$profile/native" --env "RAKIT_LATENCY_FIXTURE=$workspace/scripts/latency-fixture"
+    for _ in {1..150}; do
+        [[ -s "$profile/terminal-ready" ]] && break
+        sleep .1
+    done
+    [[ -s "$profile/terminal-ready" ]] || { print -u2 -- "Sesi $variant belum siap"; exit 1; }
+    read -r pid < "$profile/terminal-ready"
+    sleep 1
+    print -n -- "$variant run=$attempt "
+    "$scratch/latency" "$pid" 100 --quit
+    for _ in {1..80}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        print -u2 -- "Proses uji $pid belum berhenti"
+        exit 1
+    fi
+done

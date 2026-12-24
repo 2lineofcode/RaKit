@@ -1,0 +1,96 @@
+# Inventaris fitur dan paritas
+
+Daftar ini adalah definisi "seluruh fitur RaKit". Sebuah baris selesai bila alurnya berjalan dari entry point normal aplikasi, tes lamanya sudah ikut dipindahkan, dan perbedaan perilakunya tercatat. Detail kontrak tetap berada di panduan RaKit lama; kolom Acuan menunjuk ke `docs/features/` di sana.
+
+Status: ⬜ belum · 🟨 sebagian · ✅ setara
+
+## Fase 0
+
+Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. Uji awal mencakup input zsh, vim, less, htop, peluncuran Claude Code, cleanup, dead key, aksen, reflow, seleksi, dan pencarian. Pengujian CJK serta benchmark resmi masuk tahap validasi.
+
+## Fase 1: Terminal inti
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| PTY lokal zsh login/interaktif, `ZDOTDIR` pengguna, cwd, cleanup proses turunan | terminal/README | 🟨 |
+| Grid: ANSI, truecolor, Unicode lebar dan gabungan, alternate screen, scrollback 100–20.000 | terminal/README | 🟨 |
+| Balasan DSR/DA/OSC, bracketed paste, mode keyboard aplikasi, mouse tracking | terminal/README | 🟨 |
+| Input langsung ke TUI, IME, Option as Meta | terminal/input-warp-parity | 🟨 |
+| Composer: multiline, soft wrap, Undo/Redo, submit terserialisasi, draft per pane | terminal/input-warp-parity | 🟨 |
+| Command block: cwd, durasi, exit, salin, lipat, sticky header | terminal/README | 🟨 |
+| Seleksi, salin, tempel, Smart Select, tautan | terminal/README | 🟨 |
+| Tab dan split: maks. 4 pane per tab, 16 total, fokus arah, maximize, konfirmasi tutup | terminal/workspace-warp-parity | 🟨 |
+| Simpan dan pulihkan layout | terminal/README | ⬜ |
+| Shortcut default dan `keybindings.json` | settings | 🟨 |
+| Tema gelap/terang, font, ukuran, kursor | settings | ⬜ |
+
+## Fase 2: Terminal lengkap
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| Mode input Shell (PS1) | terminal/README | ⬜ |
+| History SQLite, prefix ↑/↓, Ctrl+R, autosuggestion | terminal/input-warp-parity | ⬜ |
+| Completion: Fig statis, path, Git, Makefile, variabel, alias | terminal/input-warp-parity | ⬜ |
+| Find, filter blok, bookmark, Command Timeline | terminal/workspace-warp-parity | 🟨 |
+| Reorder tab, drag pane antar-tab, tab vertikal, pin, warna | terminal/README | ⬜ |
+| Explorer, preview, edit, Global Search | terminal/README | 🟨 |
+| Git: Changes, History, Branches, Stashes, Pull Requests, aksi commit | terminal/git | ⬜ |
+| Saved Commands dan template | terminal/README | ⬜ |
+| Command Palette dan Recent | terminal/README | ⬜ |
+| Quake: hotkey global, animasi, fullscreen, multi-monitor | terminal/README | ⬜ |
+| Notifikasi command panjang dan Codex, lampiran gambar agent | terminal/README | ⬜ |
+| Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | settings | ⬜ |
+| Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | settings | ⬜ |
+
+## Fase 3: SSH
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| Vault host, Keychain, askpass, urutan host | ssh/README | ⬜ |
+| Terminal SSH, integrasi Bash/Zsh, SSH manual, reconnect | ssh/README | ⬜ |
+| History, completion, Explorer, Git, dan lampiran gambar lewat SSH | ssh/README, terminal/README | ⬜ |
+| Port forwarding loopback | ssh/README | ⬜ |
+| SFTP dua panel, antrean, remote ke remote | ssh/sftp | ⬜ |
+
+## Fase 4: Network Tools, System Monitor, menu bar
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| Ping dan riwayat insiden | network-tools/ping-history | ⬜ |
+| Traceroute, Port Scan, IP Scanner, Local Ports | network-tools/ | ⬜ |
+| System Monitor: metrik, pohon proses, aksi proses | system-monitor | ⬜ |
+| Menu bar: popup, latency, network speed | settings | ⬜ |
+
+## Fase 5: Notes
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| Explorer folder, CRUD, trash, impor, search | notes | ⬜ |
+| Editor Source, autosave, konflik disk | notes | ⬜ |
+| Live Preview termasuk edit tabel di tempat | notes | ⬜ |
+| Reading view: GFM, HTML terfilter, sorotan kode, KaTeX, Mermaid | notes | ⬜ |
+
+## Fase 6: Database
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| Vault koneksi, impor URL, katalog, struktur, diagram | database | ⬜ |
+| Editor SQL: highlight, completion, format, snippet, file query | database | ⬜ |
+| Grid data: virtual, edit, tambah, hapus, ekspor | database | ⬜ |
+| SQLite, PostgreSQL, MySQL/MariaDB | database | ⬜ |
+| Turunan SQL: CockroachDB, TiDB, YugabyteDB, TimescaleDB, Redshift | database | ⬜ |
+| MSSQL, Oracle, Db2, Firebird, ClickHouse, BigQuery | database | ⬜ |
+| MongoDB, Redis/Valkey, Cassandra/ScyllaDB, Elasticsearch/OpenSearch, Neo4j, InfluxDB, Qdrant, Chroma | database | ⬜ |
+
+## Fase 7: AI dan cutover
+
+| Fitur | Acuan | Status |
+| --- | --- | --- |
+| Provider OpenAI-compatible dan Codex CLI | settings | ⬜ |
+| Tanya AI, Jelaskan error, saran command | terminal/README | ⬜ |
+| AI Catatan dan AI SQL | notes, database | ⬜ |
+| Impor data, bundle, penandatanganan, pengganti RaKit | [data](data.md) | ⬜ |
+
+## Di luar scope
+
+Fitur yang sudah dihapus dari RaKit tidak dihidupkan lagi: HTTP Check, Network Info, Quick Diagnose, Network Monitor, Speedtest, DNS Lookup, footer metrik, sidebar aplikasi. Rencana mode browser, konektor database yang belum ada, dan "AI Agent" di TODO lama juga bukan bagian dari paritas.

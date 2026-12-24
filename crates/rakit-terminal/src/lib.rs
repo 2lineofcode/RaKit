@@ -1,0 +1,804 @@
+mod child;
+pub mod explorer;
+mod shell;
+pub use shell::ShellContext;
+
+use alacritty_terminal::{
+    event::{Event, EventListener},
+    grid::{Dimensions, Scroll},
+    index::{Boundary, Column, Direction, Line, Point, Side},
+    selection::{Selection, SelectionType},
+    term::{
+        Config, Term, TermMode,
+        cell::Flags,
+        search::{Match, RegexSearch},
+    },
+    vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb},
+};
+use async_channel::{Receiver, Sender};
+use polling::{Events, PollMode, Poller};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use std::{
+    io::{self, Read, Write},
+    os::fd::BorrowedFd,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+const CHUNK: usize = 8192;
+const FG: u32 = 0xdce2ea;
+const BG: u32 = 0x171b23;
+const ANSI: [u32; 16] = [
+    0x151921, 0xeb7886, 0x9bc38d, 0xe7c384, 0x87abe8, 0xc99dde, 0x81c9ce, 0xd9dfe7, 0x666f80,
+    0xff9aa3, 0xb6dfa8, 0xffda9c, 0xa4c6ff, 0xe6b8f9, 0x9ee5e9, 0xf7f9fc,
+];
+
+pub const BACKGROUND: u32 = BG;
+pub const FOREGROUND: u32 = FG;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Size {
+    fn pty(self) -> Result<PtySize, String> {
+        if !(2..=500).contains(&self.cols) || !(2..=300).contains(&self.rows) {
+            return Err("Terminal size is out of bounds (2–500 columns, 2–300 rows).".into());
+        }
+        Ok(PtySize {
+            cols: self.cols,
+            rows: self.rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+    }
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.screen_lines()
+    }
+    fn screen_lines(&self) -> usize {
+        usize::from(self.rows)
+    }
+    fn columns(&self) -> usize {
+        usize::from(self.cols)
+    }
+}
+
+struct Replies(Arc<Mutex<Vec<u8>>>);
+
+impl EventListener for Replies {
+    fn send_event(&self, event: Event) {
+        let text = match event {
+            Event::PtyWrite(text) => text,
+            Event::ColorRequest(index, format) => {
+                let color = match index {
+                    256 => FG,
+                    257 => BG,
+                    258 => FG,
+                    _ => indexed_color(index as u8),
+                };
+                format(Rgb {
+                    r: (color >> 16) as u8,
+                    g: (color >> 8) as u8,
+                    b: color as u8,
+                })
+            }
+            _ => return,
+        };
+        self.0.lock().unwrap().extend_from_slice(text.as_bytes());
+    }
+}
+
+struct Shared {
+    grid: Mutex<Term<Replies>>,
+    size: Mutex<Option<Size>>,
+    poller: Poller,
+    replies: Arc<Mutex<Vec<u8>>>,
+    status: Mutex<Option<&'static str>>,
+    shell_context: Mutex<ShellContext>,
+    search: Mutex<Option<(String, Match)>>,
+}
+
+#[derive(Clone)]
+pub struct Terminal {
+    shared: Arc<Shared>,
+    input: Sender<Vec<u8>>,
+}
+
+pub struct Worker {
+    thread: Option<thread::JoinHandle<()>>,
+    terminal: Terminal,
+}
+
+impl Worker {
+    pub fn stop(&self) {
+        self.terminal.stop();
+    }
+
+    pub fn join(mut self) {
+        self.terminal.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.terminal.stop();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Caret {
+    Block,
+    Underline,
+    Beam,
+}
+
+pub struct GlyphRun {
+    pub row: usize,
+    pub col: usize,
+    pub width: usize,
+    pub text: String,
+    pub fg: u32,
+    pub bg: u32,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+pub struct Frame {
+    pub runs: Vec<GlyphRun>,
+    pub cursor: Option<(usize, usize, Caret)>,
+}
+
+impl Terminal {
+    pub fn start(
+        size: Size,
+        cwd: Option<PathBuf>,
+        prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        let (input, commands) = async_channel::bounded(64);
+        let (changed, changes) = async_channel::bounded(1);
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::new(Shared {
+            grid: Mutex::new(Term::new(
+                Config {
+                    scrolling_history: 20_000,
+                    ..Config::default()
+                },
+                &size,
+                Replies(replies.clone()),
+            )),
+            size: Mutex::new(None),
+            poller: Poller::new()?,
+            replies,
+            status: Mutex::new(None),
+            shell_context: Mutex::new(ShellContext::default()),
+            search: Mutex::new(None),
+        });
+        let terminal = Self {
+            shared: shared.clone(),
+            input,
+        };
+        let thread = thread::Builder::new()
+            .name("rakit-pty".into())
+            .spawn(move || {
+                let result = if commands.is_closed() {
+                    Ok(())
+                } else if prepare().is_err() {
+                    Err("The development data path is invalid.")
+                } else {
+                    run_shell(&shared, size, cwd.as_deref(), &commands, &changed)
+                };
+                *shared.status.lock().unwrap() = Some(result.err().unwrap_or("Shell exited."));
+                commands.close();
+                let _ = changed.try_send(());
+            })?;
+        Ok((
+            terminal.clone(),
+            changes,
+            Worker {
+                thread: Some(thread),
+                terminal,
+            },
+        ))
+    }
+
+    pub fn stop(&self) {
+        self.input.close();
+        let _ = self.shared.poller.notify();
+    }
+
+    pub fn shell_context(&self) -> ShellContext {
+        self.shared.shell_context.lock().unwrap().clone()
+    }
+
+    pub fn status(&self) -> Option<&'static str> {
+        *self.shared.status.lock().unwrap()
+    }
+
+    pub fn send(&self, text: &[u8]) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        if text.len() > 64 * 1024 || self.input.try_send(text.to_vec()).is_err() {
+            return false;
+        }
+        self.scroll(Scroll::Bottom);
+        let _ = self.shared.poller.notify();
+        true
+    }
+
+    pub fn submit(&self, draft: &str) -> Result<(), &'static str> {
+        let draft = draft.trim_end_matches('\r');
+        if draft.is_empty() {
+            return Ok(());
+        }
+        if draft.len() >= 64 * 1024
+            || draft
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err("The command contains unsupported characters or exceeds the size limit.");
+        }
+        let bracketed = {
+            let term = self.shared.grid.lock().unwrap();
+            if term.mode().contains(TermMode::ALT_SCREEN) {
+                return Err("Use terminal input while a full-screen program is running.");
+            }
+            term.mode().contains(TermMode::BRACKETED_PASTE)
+        };
+        let bytes = if draft.contains(['\n', '\t']) || draft.len() > 1023 {
+            if !bracketed {
+                return Err("The shell must support bracketed paste for this command.");
+            }
+            format!("\x1b[200~{draft}\x1b[201~\r")
+        } else {
+            format!("{draft}\r")
+        };
+        if bytes.len() > 64 * 1024 {
+            return Err("The command exceeds the size limit.");
+        }
+        {
+            let mut context = self.shared.shell_context.lock().unwrap();
+            if context.cwd.is_none() || context.busy {
+                return Err("Wait for the shell prompt before submitting.");
+            }
+            context.busy = true;
+        }
+        if self.send(bytes.as_bytes()) {
+            Ok(())
+        } else {
+            self.shared.shell_context.lock().unwrap().busy = false;
+            Err("Unable to submit the command.")
+        }
+    }
+
+    pub fn resize(&self, size: Size) {
+        if size.pty().is_ok() {
+            *self.shared.size.lock().unwrap() = Some(size);
+            let _ = self.shared.poller.notify();
+        }
+    }
+
+    pub fn is_scrolled(&self) -> bool {
+        self.shared.grid.lock().unwrap().grid().display_offset() != 0
+    }
+
+    pub fn scroll_lines(&self, lines: i32) {
+        self.scroll(Scroll::Delta(lines));
+    }
+
+    fn scroll(&self, scroll: Scroll) {
+        self.shared.grid.lock().unwrap().scroll_display(scroll);
+    }
+
+    pub fn application_cursor(&self) -> bool {
+        self.shared
+            .grid
+            .lock()
+            .unwrap()
+            .mode()
+            .contains(TermMode::APP_CURSOR)
+    }
+
+    pub fn paste(&self, text: &str) -> bool {
+        if text.len() > 64 * 1024 {
+            return false;
+        }
+        let bracketed = self
+            .shared
+            .grid
+            .lock()
+            .unwrap()
+            .mode()
+            .contains(TermMode::BRACKETED_PASTE);
+        if bracketed {
+            let clean = text.replace(['\x1b', '\u{009b}'], "");
+            self.send(format!("\x1b[200~{clean}\x1b[201~").as_bytes())
+        } else {
+            self.send(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes())
+        }
+    }
+
+    pub fn select(&self, row: usize, col: usize, right: bool, extend: bool) {
+        let mut term = self.shared.grid.lock().unwrap();
+        let row = row.min(term.screen_lines() - 1) as i32;
+        let col = col.min(term.columns() - 1);
+        let point = Point::new(Line(row - term.grid().display_offset() as i32), Column(col));
+        let side = if right { Side::Right } else { Side::Left };
+        if extend {
+            if let Some(selection) = &mut term.selection {
+                selection.update(point, side);
+            }
+        } else {
+            term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+        }
+    }
+
+    pub fn clear_search(&self) {
+        self.shared.search.lock().unwrap().take();
+    }
+
+    pub fn find(&self, needle: &str, backwards: bool) -> bool {
+        if needle.is_empty() || needle.len() > 256 || needle.chars().any(char::is_control) {
+            self.clear_search();
+            return false;
+        }
+        let mut pattern = String::new();
+        for character in needle.chars() {
+            if "\\.[]{}()*+?$^|".contains(character) {
+                pattern.push('\\');
+            }
+            pattern.push(character);
+        }
+        let Ok(mut regex) = RegexSearch::new(&pattern) else {
+            return false;
+        };
+        let mut term = self.shared.grid.lock().unwrap();
+        let mut search = self.shared.search.lock().unwrap();
+        let direction = if backwards {
+            Direction::Left
+        } else {
+            Direction::Right
+        };
+        let top = term.topmost_line();
+        let bottom = term.bottommost_line();
+        let previous = search.as_ref().filter(|(query, _)| query == needle);
+        let origin = match previous {
+            Some((_, range)) if backwards => range.start().sub(&*term, Boundary::None, 1),
+            Some((_, range)) => range.end().add(&*term, Boundary::None, 1),
+            None if backwards => Point::new(bottom, term.last_column()),
+            None => Point::new(top, Column(0)),
+        };
+        let found = term.search_next(&mut regex, origin, direction, direction.opposite(), None);
+        term.grid_mut().release_cached_rows(top.0, bottom.0 + 1);
+        if let Some(range) = &found {
+            let delta = -range.start().line.0 - term.grid().display_offset() as i32;
+            term.scroll_display(Scroll::Delta(delta));
+        }
+        let matched = found.is_some();
+        *search = found.map(|range| (needle.to_owned(), range));
+        matched
+    }
+
+    pub fn copy(&self) -> Option<String> {
+        let mut term = self.shared.grid.lock().unwrap();
+        let range = term.renderable_content().selection;
+        let text = term.selection_to_string();
+        if let Some(range) = range {
+            term.grid_mut()
+                .release_cached_rows(range.start.line.0, range.end.line.0 + 1);
+        }
+        text
+    }
+
+    pub fn frame(&self) -> Frame {
+        let mut term = self.shared.grid.lock().unwrap();
+        let visible = term.renderable_content();
+        let highlight = self.shared.search.lock().unwrap();
+        let highlight = highlight.as_ref().map(|(_, range)| range);
+        let offset = visible.display_offset as i32;
+        let point = visible.cursor.point;
+        let caret = match visible.cursor.shape {
+            CursorShape::Hidden => None,
+            CursorShape::Beam => Some(Caret::Beam),
+            CursorShape::Underline => Some(Caret::Underline),
+            _ => Some(Caret::Block),
+        };
+        let row = point.line.0 + offset;
+        let cursor = caret
+            .filter(|_| (0..term.screen_lines() as i32).contains(&row))
+            .map(|caret| (row as usize, point.column.0, caret));
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        for cell in visible.display_iter {
+            let row = (cell.point.line.0 + offset) as usize;
+            let col = cell.point.column.0;
+            let flags = cell.flags;
+            if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let mut fg = color(cell.fg, visible.colors);
+            let mut bg = color(cell.bg, visible.colors);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if visible
+                .selection
+                .is_some_and(|range| range.contains(cell.point))
+            {
+                bg = 0x334d70;
+            } else if highlight.is_some_and(|range| range.contains(&cell.point)) {
+                bg = 0x72562e;
+            }
+            let width = if flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
+            let c = if flags.contains(Flags::HIDDEN) {
+                ' '
+            } else {
+                cell.c
+            };
+            if c == ' ' && bg == BG {
+                continue;
+            }
+            let bold = flags.contains(Flags::BOLD);
+            let italic = flags.contains(Flags::ITALIC);
+            let combined = if c == ' ' { None } else { cell.zerowidth() };
+            // Wide and combining glyphs use their own shaping run to preserve the next cell's column.
+            if width == 1
+                && combined.is_none()
+                && let Some(last) = runs.last_mut()
+                && last.text.is_ascii()
+                && c.is_ascii()
+                && last.row == row
+                && last.col + last.width == col
+                && last.fg == fg
+                && last.bg == bg
+                && last.bold == bold
+                && last.italic == italic
+            {
+                last.text.push(c);
+                last.width += 1;
+            } else {
+                let mut text = c.to_string();
+                if let Some(chars) = combined {
+                    text.extend(chars);
+                }
+                runs.push(GlyphRun {
+                    row,
+                    col,
+                    width,
+                    text,
+                    fg,
+                    bg,
+                    bold,
+                    italic,
+                });
+            }
+        }
+        let until = term.screen_lines() as i32 - offset;
+        term.grid_mut().release_cached_rows(-offset, until);
+        Frame { runs, cursor }
+    }
+}
+
+fn indexed_color(index: u8) -> u32 {
+    match index {
+        0..=15 => ANSI[index as usize],
+        16..=231 => {
+            let item = index as u32 - 16;
+            let shade = |n| if n == 0 { 0 } else { 55 + n * 40 };
+            (shade(item / 36) << 16) | (shade(item / 6 % 6) << 8) | shade(item % 6)
+        }
+        _ => (8 + 10 * (index as u32 - 232)) * 0x010101,
+    }
+}
+
+fn color(color: Color, overrides: &alacritty_terminal::term::color::Colors) -> u32 {
+    let rgb = match color {
+        Color::Spec(rgb) => Some(rgb),
+        Color::Indexed(index) => overrides[index as usize],
+        Color::Named(name) => overrides[name],
+    };
+    if let Some(rgb) = rgb {
+        return u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b);
+    }
+    match color {
+        Color::Indexed(index) => indexed_color(index),
+        Color::Named(NamedColor::Background) => BG,
+        Color::Named(name) if (name as usize) < ANSI.len() => ANSI[name as usize],
+        _ => FG,
+    }
+}
+
+fn run_shell(
+    shared: &Shared,
+    size: Size,
+    cwd: Option<&Path>,
+    commands: &Receiver<Vec<u8>>,
+    changed: &Sender<()>,
+) -> Result<(), &'static str> {
+    let failed = "The terminal session failed.";
+    let pair = native_pty_system()
+        .openpty(size.pty().map_err(|_| failed)?)
+        .map_err(|_| failed)?;
+    let mut read = pair.master.try_clone_reader().map_err(|_| failed)?;
+    let mut write = pair.master.take_writer().map_err(|_| failed)?;
+    let fd = pair.master.as_raw_fd().ok_or(failed)?;
+    // The cloned PTY descriptors share the open-file status flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(failed);
+    }
+
+    let home = std::env::var_os("HOME").ok_or(failed)?;
+    let cwd = cwd.unwrap_or_else(|| Path::new(&home));
+    if !cwd.is_absolute()
+        || !cwd.is_dir()
+        || !cwd
+            .to_str()
+            .is_some_and(|path| path.len() <= 4096 && !path.chars().any(char::is_control))
+    {
+        return Err("The shell working directory is invalid.");
+    }
+    let mut shell = CommandBuilder::new("/bin/zsh");
+    shell.args(["-l", "-i"]);
+    shell.cwd(cwd);
+    shell.env("TERM", "xterm-256color");
+    shell.env("COLORTERM", "truecolor");
+    shell.env("TERM_PROGRAM", "RaKit");
+    shell.env("SHELL", "/bin/zsh");
+    shell.env_remove("HISTFILE");
+    #[cfg(test)]
+    let test_dotdir = tempfile::tempdir().map_err(|_| failed)?;
+    #[cfg(test)]
+    let user_dotdir = Some(test_dotdir.path().as_os_str().to_owned());
+    #[cfg(not(test))]
+    let user_dotdir = std::env::var_os("ZDOTDIR");
+    let mut integration = shell::Integration::install(&mut shell, user_dotdir.as_deref())
+        .map_err(|_| "Failed to prepare zsh integration.")?;
+    let mut process = pair
+        .slave
+        .spawn_command(shell)
+        .map_err(|_| "Failed to start zsh.")?;
+    let Some(pid) = process.process_id() else {
+        let _ = process.kill();
+        let _ = process.wait();
+        return Err(failed);
+    };
+    let mut child = child::ChildGuard::new(process, pid);
+    drop(pair.slave);
+
+    let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+    // The master remains alive until after the registration is removed.
+    unsafe {
+        shared
+            .poller
+            .add_with_mode(&fd, polling::Event::readable(1), PollMode::Level)
+    }
+    .map_err(|_| failed)?;
+    let result = (|| {
+        let mut parser: Processor = Processor::new();
+        let mut bytes = [0; CHUNK];
+        let mut input = Vec::new();
+        let mut input_offset = 0;
+        let mut replies = Vec::new();
+        let mut reply_offset = 0;
+        let mut events = Events::new();
+        let mut exit_observed = false;
+        while !commands.is_closed() {
+            if let Some(size) = shared.size.lock().unwrap().take() {
+                pair.master
+                    .resize(size.pty().map_err(|_| failed)?)
+                    .map_err(|_| failed)?;
+                shared.grid.lock().unwrap().resize(size);
+                shared.search.lock().unwrap().take();
+                let _ = changed.try_send(());
+            }
+            if input_offset == input.len() {
+                write_pending(&mut write, &replies, &mut reply_offset).map_err(|_| failed)?;
+                if reply_offset == replies.len() {
+                    input = commands.try_recv().unwrap_or_default();
+                    input_offset = 0;
+                }
+            }
+            write_pending(&mut write, &input, &mut input_offset).map_err(|_| failed)?;
+            let idle_poll = Duration::from_millis(100);
+            let sync_wait = parser
+                .sync_timeout()
+                .sync_timeout()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if reply_offset == replies.len() {
+                replies.clear();
+                reply_offset = 0;
+                if sync_wait == Some(Duration::ZERO) {
+                    parser.stop_sync(&mut *shared.grid.lock().unwrap());
+                    replies = std::mem::take(&mut *shared.replies.lock().unwrap());
+                    let _ = changed.try_send(());
+                    continue;
+                }
+                match read.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let mut grid = shared.grid.lock().unwrap();
+                        integration.decoder.feed(
+                            &bytes[..count],
+                            |output| {
+                                if !output.is_empty() {
+                                    shared.search.lock().unwrap().take();
+                                    parser.advance(&mut *grid, output);
+                                }
+                            },
+                            &mut shared.shell_context.lock().unwrap(),
+                        );
+                        replies = std::mem::take(&mut *shared.replies.lock().unwrap());
+                        drop(grid);
+                        if parser.sync_bytes_count() < count {
+                            let _ = changed.try_send(());
+                        }
+                        continue;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) if err.raw_os_error() == Some(libc::EIO) => break,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(_) => return Err(failed),
+                }
+            }
+            if exit_observed {
+                break;
+            }
+            if child.exited().map_err(|_| failed)? {
+                exit_observed = true;
+                continue;
+            }
+            let writable = input_offset < input.len() || reply_offset < replies.len();
+            if !writable && !commands.is_empty() {
+                continue;
+            }
+            shared
+                .poller
+                .modify_with_mode(
+                    fd,
+                    polling::Event::new(1, replies.is_empty(), writable),
+                    PollMode::Level,
+                )
+                .map_err(|_| failed)?;
+            events.clear();
+            let timeout = sync_wait
+                .filter(|_| replies.is_empty())
+                .map_or(idle_poll, |wait| wait.min(idle_poll));
+            shared
+                .poller
+                .wait(&mut events, Some(timeout))
+                .map_err(|_| failed)?;
+        }
+        let mut grid = shared.grid.lock().unwrap();
+        parser.advance(&mut *grid, &integration.decoder.finish());
+        if parser.sync_bytes_count() != 0 {
+            parser.stop_sync(&mut *grid);
+        }
+        Ok(())
+    })();
+    let _ = shared.poller.delete(fd);
+    let cleanup = child
+        .finish()
+        .map_err(|_| "Unable to clean up the terminal session.");
+    result.and(cleanup)
+}
+
+fn write_pending(write: &mut impl Write, bytes: &[u8], offset: &mut usize) -> io::Result<()> {
+    while *offset < bytes.len() {
+        match write.write(&bytes[*offset..]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => *offset += count,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn shell_round_trip_resize_and_descendant_cleanup() {
+        let (terminal, _, worker) =
+            Terminal::start(Size { cols: 80, rows: 24 }, None, || Ok(())).unwrap();
+        terminal.resize(Size { cols: 91, rows: 28 });
+        assert!(terminal.send(b"stty -echo; stty size | tr ' ' ':'; sleep 300 & printf '\\116\\101\\124\\111\\126\\105:%s\\n' $!\r"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            let mut rows = vec![String::new(); 28];
+            for run in terminal.frame().runs {
+                rows[run.row].push_str(&run.text);
+            }
+            if let Some(pid) = rows.iter().find_map(|row| {
+                row.strip_prefix("NATIVE:")?
+                    .trim()
+                    .parse::<libc::pid_t>()
+                    .ok()
+            }) {
+                assert!(rows.iter().any(|row| row == "28:91"));
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "PTY fixture did not finish");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(pid > 1);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        worker.join();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "PTY descendant survived shutdown"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cold_history_preserves_cells_search_and_reflow() {
+    use alacritty_terminal::{event::VoidListener, index::Direction, term::search::RegexSearch};
+    let mut term = Term::new(Config::default(), &Size { cols: 24, rows: 6 }, VoidListener);
+    let mut parser: Processor = Processor::new();
+    let original = "awal-café-語界-pemisah-終端-akhir";
+    parser.advance(
+        &mut term,
+        format!("\x1b[38;2;20;90;240m{original}\x1b[0m\r\n").as_bytes(),
+    );
+    for _ in 0..96 {
+        parser.advance(&mut term, b"tail\r\n");
+    }
+    // The upstream regex iterates base cells, omitting combining extras.
+    let base = original.replace('\u{0301}', "");
+    let mut search = RegexSearch::new(&base).unwrap();
+    let find = |term: &Term<VoidListener>, search: &mut RegexSearch| {
+        term.search_next(
+            search,
+            Point::new(term.topmost_line(), Column(0)),
+            Direction::Right,
+            Side::Left,
+            None,
+        )
+        .unwrap()
+    };
+    let before = find(&term, &mut search);
+    assert!(before.start().line.0 < -64);
+    assert_eq!(
+        term.grid()[Point::new(before.start().line, Column(8))].zerowidth(),
+        Some(&['\u{0301}'][..])
+    );
+    term.resize(Size { cols: 47, rows: 6 });
+    let after = find(&term, &mut search);
+    let mut selection = Selection::new(SelectionType::Simple, *after.start(), Side::Left);
+    selection.update(*after.end(), Side::Right);
+    term.selection = Some(selection);
+    assert_eq!(term.selection_to_string().as_deref(), Some(original));
+    assert_eq!(
+        term.grid()[*after.start()].fg,
+        Color::Spec(Rgb {
+            r: 20,
+            g: 90,
+            b: 240
+        })
+    );
+    term.resize(Size { cols: 18, rows: 6 });
+    assert!(find(&term, &mut search).start().line.0 < -64);
+}
