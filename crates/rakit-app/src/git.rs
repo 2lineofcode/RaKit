@@ -7,7 +7,11 @@ mod history_view;
 mod view;
 
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::{
+    IndexPath,
+    input::{InputEvent, InputState, TextareaState},
+    select::{SearchableVec, SelectEvent, SelectState},
+};
 use rakit_terminal::git::{self, branches::Branch, history, pulls};
 use std::{
     collections::HashSet,
@@ -21,6 +25,20 @@ use std::{
 actions!(git_tools, [CommitChanges]);
 
 pub const COMMIT_KEY_CONTEXT: &str = "GitCommitMessage";
+const SEARCH_FIELDS: [(history::SearchField, &str); 4] = [
+    (history::SearchField::Message, "Message"),
+    (history::SearchField::Author, "Author"),
+    (history::SearchField::Hash, "Hash"),
+    (history::SearchField::Path, "Path"),
+];
+const PULL_STATES: [(&str, &str); 4] = [
+    ("open", "Open"),
+    ("closed", "Closed"),
+    ("merged", "Merged"),
+    ("all", "All"),
+];
+type ChoiceState = SelectState<SearchableVec<SharedString>>;
+type ChoiceEvent = SelectEvent<SearchableVec<SharedString>>;
 
 pub enum Event {
     Close,
@@ -120,6 +138,9 @@ pub struct GitPanel {
     _message: Subscription,
     search: Entity<InputState>,
     _search: Subscription,
+    search_field: Entity<ChoiceState>,
+    pull_filter: Entity<ChoiceState>,
+    _filters: [Subscription; 2],
     /// The diff on show, side by side; none for a plain file.
     rows: Arc<Option<Vec<diff_rows::Row>>>,
     focus: FocusHandle,
@@ -192,10 +213,54 @@ impl GitPanel {
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Git history…"));
         let events = cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { .. } => this.search_now(cx),
+            InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            } => this.search_now(cx),
             InputEvent::Change => this.search_later(cx),
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
             _ => {}
         });
+        let search_field = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(SEARCH_FIELDS.map(|(_, label)| label.into()).to_vec()),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let pull_filter = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(PULL_STATES.map(|(_, label)| label.into()).to_vec()),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let filters = [
+            cx.subscribe_in(
+                &search_field,
+                window,
+                |panel, _, event: &ChoiceEvent, window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event
+                        && let Some(&(field, _)) = SEARCH_FIELDS
+                            .iter()
+                            .find(|(_, label)| *label == value.as_str())
+                    {
+                        panel.set_field(field, window, cx);
+                    }
+                },
+            ),
+            cx.subscribe(&pull_filter, |panel, _, event: &ChoiceEvent, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(&(state, _)) = PULL_STATES
+                        .iter()
+                        .find(|(_, label)| *label == value.as_str())
+                {
+                    panel.set_pull_state(state, cx);
+                }
+            }),
+        ];
         let answer = cx.new(|cx| InputState::new(window, cx));
         let answered = cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -219,6 +284,9 @@ impl GitPanel {
             _message: message_events,
             search,
             _search: events,
+            search_field,
+            pull_filter,
+            _filters: filters,
             rows: Arc::default(),
             focus: {
                 let focus = cx.focus_handle();
@@ -277,7 +345,7 @@ impl GitPanel {
             Tab::Stashes => "Search stashes…",
             Tab::Branches => "Search branches…",
             Tab::Pulls => "Search pull requests…",
-            _ => "Search Git history…",
+            _ => self.history_placeholder(),
         };
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
@@ -454,8 +522,25 @@ impl GitPanel {
         }));
     }
 
-    fn set_field(&mut self, field: history::SearchField, cx: &mut Context<Self>) {
+    fn history_placeholder(&self) -> &'static str {
+        if matches!(self.field, history::SearchField::Path) {
+            "Repository-relative file or folder"
+        } else {
+            "Search Git history…"
+        }
+    }
+
+    fn set_field(
+        &mut self,
+        field: history::SearchField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.field = field;
+        let placeholder = self.history_placeholder();
+        self.search.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
         self.search_now(cx);
     }
 

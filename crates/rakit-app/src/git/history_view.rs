@@ -46,6 +46,25 @@ fn pill(text: String, theme: Theme) -> Div {
         .child(text)
 }
 
+fn ref_badge(text: &str, kind: &str, theme: Theme) -> Div {
+    let (background, foreground) = match kind {
+        "tag" => (0xffd34d, 0x302500),
+        "remote" => (theme.secondary, theme.surface),
+        _ => (theme.accent, theme.accent_contrast),
+    };
+    div()
+        .min_w_0()
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
+        .text_size(px(10.))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .truncate()
+        .child(text.to_owned())
+}
+
 /// One row of the graph: passing lanes, the commit's dot and its parents.
 fn lanes(row: graph::Row, width: f32, theme: Theme) -> impl IntoElement {
     canvas(
@@ -121,10 +140,16 @@ impl GitPanel {
         let mut month = String::new();
         for (index, commit) in page.commits.iter().enumerate() {
             let heading = date::heading(commit.timestamp);
-            if heading != month {
+            let starts_month = heading != month;
+            if starts_month {
                 month = heading.clone();
                 rows.push(
                     label(heading, theme)
+                        .h(px(24.))
+                        .py(px(4.))
+                        .text_size(px(10.))
+                        .text_color(rgb(theme.muted))
+                        .font_weight(FontWeight::MEDIUM)
                         .when(graphed, |label| label.pl(px(lanes_width + 8.)))
                         .into_any_element(),
                 );
@@ -188,9 +213,14 @@ impl GitPanel {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .h_full()
                             .flex()
                             .flex_col()
+                            .justify_center()
                             .gap(px(2.))
+                            .when(!starts_month, |entry| {
+                                entry.border_t_1().border_color(rgb(theme.line))
+                            })
                             .child(
                                 div()
                                     .truncate()
@@ -207,21 +237,30 @@ impl GitPanel {
                                     .text_size(px(11.))
                                     .text_color(rgb(theme.secondary))
                                     .child(div().min_w_0().truncate().child(author))
-                                    .children(
-                                        base.map(|(branch, _)| pill(branch.to_owned(), theme)),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .overflow_hidden()
+                                            .children(base.map(|(branch, _)| {
+                                                ref_badge(branch, "branch", theme)
+                                            }))
+                                            .children(commit.refs.iter().take(2).map(|reference| {
+                                                ref_badge(&reference.name, &reference.kind, theme)
+                                            }))
+                                            .when(commit.refs.len() > 2, |refs| {
+                                                refs.child(
+                                                    div().flex_none().child(format!(
+                                                        "+{}",
+                                                        commit.refs.len() - 2
+                                                    )),
+                                                )
+                                            }),
                                     )
-                                    .children(
-                                        picked
-                                            .refs
-                                            .iter()
-                                            .take(2)
-                                            .map(|name| pill(name.clone(), theme)),
-                                    )
-                                    .children((picked.refs.len() > 2).then(|| {
-                                        div().child(format!("+{}", picked.refs.len() - 2))
-                                    }))
-                                    .child(div().flex_1())
-                                    .child(date::short(commit.timestamp)),
+                                    .child(div().flex_none().child(date::short(commit.timestamp))),
                             ),
                     )
                     .on_click(
@@ -287,6 +326,7 @@ impl GitPanel {
                     .gap(px(7.))
                     .px(px(12.))
                     .py(px(5.))
+                    .min_h(px(32.))
                     .cursor_pointer()
                     .map(|row| {
                         if selected {
@@ -295,20 +335,17 @@ impl GitPanel {
                             row.hover(move |row| row.bg(rgb(theme.control)))
                         }
                     })
-                    .child(icon(
-                        if branch.current {
-                            "check"
-                        } else {
-                            "git-branch"
-                        },
-                        14.,
-                        if branch.current {
-                            theme.success
-                        } else {
-                            theme.secondary
-                        },
-                    ))
-                    .child(div().min_w_0().truncate().child(branch.name.clone()))
+                    .child(icon("git-branch", 14., theme.secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(branch.name.clone()),
+                    )
+                    .when(branch.current, |row| {
+                        row.child(ref_badge("HEAD", "head", theme).flex_none())
+                    })
                     .on_click(
                         cx.listener(move |panel, _, _, cx| panel.open_branch(open.clone(), cx)),
                     )
@@ -333,7 +370,7 @@ impl GitPanel {
             return Vec::new();
         };
         let query = self.typed(cx).to_lowercase();
-        let mut rows: Vec<AnyElement> = pulls
+        pulls
             .iter()
             .filter(|pull| {
                 format!("#{} {}", pull.number, pull.title)
@@ -393,11 +430,7 @@ impl GitPanel {
                     .on_click(cx.listener(move |panel, _, _, cx| panel.open_pull(number, cx)))
                     .into_any_element()
             })
-            .collect();
-        if rows.is_empty() {
-            rows.push(empty("No matching pull requests.", theme));
-        }
-        rows
+            .collect()
     }
 
     /// The chosen file's diff in one column.

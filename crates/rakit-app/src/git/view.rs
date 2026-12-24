@@ -9,9 +9,13 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Escape, Input, Textarea};
+use gpui_kit::component::{
+    Sizable,
+    input::{Escape, Input, Textarea},
+    select::Select,
+};
 use rakit_core::theme::Theme;
-use rakit_terminal::git::{self, Change, DiscardFile, history};
+use rakit_terminal::git::{self, Change, DiscardFile};
 use std::ops::Range;
 
 pub(super) const LINE: Pixels = px(18.);
@@ -614,24 +618,6 @@ impl GitPanel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{pane_width, px};
-
-    #[test]
-    fn branch_columns_leave_room_for_details() {
-        let dialog = px(600.);
-        let catalog = pane_width(Some(px(900.)), dialog, px(365.));
-        let remaining = dialog - catalog - px(5.);
-        let history = pane_width(Some(px(900.)), remaining, px(200.));
-
-        assert!(catalog >= px(160.));
-        assert!(history >= px(160.));
-        assert!(remaining - history - px(5.) >= px(200.));
-        assert_eq!(pane_width(None, px(1_000.), px(200.)), px(280.));
-    }
-}
-
 pub(super) fn number(line: Option<u32>, theme: Theme) -> Div {
     div()
         .flex_none()
@@ -717,19 +703,24 @@ impl Render for GitPanel {
             Tab::Branches => self.branch_rows(theme, cx),
             Tab::Pulls => self.pull_rows(theme, cx),
         };
-        let status = self.error.clone().or_else(|| {
-            if self.target.is_none() {
-                Some("Waiting for the shell directory.".into())
-            } else if self.busy {
-                Some("Updating Git changes…".into())
-            } else if self.loading && rows.is_empty() {
-                Some("Loading…".into())
-            } else if self.data.is_some() && rows.is_empty() {
-                Some("No reported changes".into())
-            } else {
-                None
-            }
-        });
+        let empty_pulls = self.tab == Tab::Pulls && rows.is_empty();
+        let status = (!empty_pulls)
+            .then(|| {
+                self.error.clone().or_else(|| {
+                    if self.target.is_none() {
+                        Some("Waiting for the shell directory.".into())
+                    } else if self.busy {
+                        Some("Updating Git changes…".into())
+                    } else if self.loading && rows.is_empty() {
+                        Some("Loading…".into())
+                    } else if self.data.is_some() && rows.is_empty() {
+                        Some("No reported changes".into())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .flatten();
         let cwd = self
             .target
             .as_ref()
@@ -777,10 +768,15 @@ impl Render for GitPanel {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.success))
-                    .child(icon("git-branch", 12., theme.success))
+                    .gap(px(5.))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .bg(rgb(theme.accent))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.accent_contrast))
+                    .child(icon("git-branch", 13., theme.accent_contrast))
                     .child(div().min_w_0().truncate().child(self.branch.clone())),
             )
             .child(
@@ -789,13 +785,21 @@ impl Render for GitPanel {
             );
         let tab_bar = div()
             .flex_none()
+            .relative()
             .flex()
             .gap(px(4.))
             .px(px(12.))
             .pt(px(4.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
             .bg(rgb(theme.frame))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(rgb(theme.line)),
+            )
             .children(
                 Tab::ALL
                     .into_iter()
@@ -806,13 +810,14 @@ impl Render for GitPanel {
                             .id(("git-tab", index))
                             .px(px(10.))
                             .py(px(6.))
+                            .flex_none()
                             .rounded_t(px(7.))
                             .border_1()
-                            .border_b_0()
                             .cursor_pointer()
                             .map(|item| {
                                 if chosen {
                                     item.border_color(rgb(theme.line))
+                                        .border_b_0()
                                         .bg(rgb(theme.surface))
                                         .text_color(rgb(theme.accent))
                                 } else {
@@ -833,99 +838,121 @@ impl Render for GitPanel {
             small_button(id, glyph, label, theme)
                 .when(on, |button| button.bg(rgb(theme.accent_soft)))
         };
+        let changes = self.tab == Tab::Changes;
+        let search_label = match self.tab {
+            Tab::Stashes => "Search stashes",
+            Tab::Branches => "Search branches",
+            Tab::Pulls => "Search pull requests",
+            _ => "Search Git history",
+        };
+        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
+        let filter = match self.tab {
+            Tab::History => Some((&self.search_field, "History search field", 92.)),
+            Tab::Pulls => Some((&self.pull_filter, "Pull request status", 85.)),
+            _ => None,
+        };
         let toolbar = div()
             .flex_none()
-            .min_h(px(34.))
+            .min_h(px(if changes { 34. } else { 38. }))
             .flex()
             .items_center()
-            .gap(px(2.))
-            .pl(px(12.))
-            .pr(px(8.))
+            .gap(px(if changes { 2. } else { 8. }))
+            .px(px(12.))
+            .when(!changes, |bar| bar.py(px(6.)))
             .border_b_1()
             .border_color(rgb(theme.line))
-            .when(self.tab == Tab::Changes, |toolbar| {
-                toolbar
-                    .child(
-                        toggle("view-tree", "list-tree", "View as tree", tree).on_click(
+            .when(changes, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .gap(px(2.))
+                        .mr(px(6.))
+                        .child(
+                            toggle("view-tree", "list-tree", "View as tree", tree).on_click(
+                                cx.listener(|panel, _, _, cx| {
+                                    panel.tree = true;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(toggle("view-list", "list", "View as list", !tree).on_click(
                             cx.listener(|panel, _, _, cx| {
-                                panel.tree = true;
+                                panel.tree = false;
                                 cx.notify();
                             }),
-                        ),
-                    )
-                    .child(toggle("view-list", "list", "View as list", !tree).on_click(
-                        cx.listener(|panel, _, _, cx| {
-                            panel.tree = false;
-                            cx.notify();
-                        }),
-                    ))
+                        )),
+                )
             })
-            .when(self.tab != Tab::Changes, |toolbar| {
-                let choice = |id: (&'static str, usize), label: &'static str, on: bool| {
+            .when_some(filter, |bar, (state, label, width)| {
+                bar.child(
+                    div().flex_none().w(px(width)).h(px(26.)).child(
+                        Select::new(state)
+                            .accessibility_label(label)
+                            .with_size(px(26.))
+                            .h(px(26.))
+                            .rounded(px(4.))
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.text))
+                            .bg(rgb(theme.control))
+                            .border_color(rgb(theme.control_border))
+                            .disabled(self.busy),
+                    ),
+                )
+            })
+            .when(!changes, |bar| {
+                bar.child(
                     div()
-                        .id(id)
-                        .px(px(7.))
-                        .py(px(3.))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
                         .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .when(on, |item| {
-                            item.bg(rgb(theme.accent_soft))
-                                .text_color(rgb(theme.accent))
-                        })
-                        .child(label)
-                };
-                let fields = [
-                    (history::SearchField::Message, "Message"),
-                    (history::SearchField::Author, "Author"),
-                    (history::SearchField::Hash, "Hash"),
-                    (history::SearchField::Path, "Path"),
-                ];
-                toolbar
-                    .when(self.tab == Tab::History, |toolbar| {
-                        toolbar.children(fields.into_iter().enumerate().map(
-                            |(index, (field, label))| {
-                                let on = self.field.name() == field.name();
-                                choice(("field", index), label, on).on_click(
-                                    cx.listener(move |panel, _, _, cx| panel.set_field(field, cx)),
-                                )
-                            },
-                        ))
-                    })
-                    .when(self.tab == Tab::Pulls, |toolbar| {
-                        let states = [
-                            ("open", "Open"),
-                            ("closed", "Closed"),
-                            ("merged", "Merged"),
-                            ("all", "All"),
-                        ];
-                        toolbar.children(states.into_iter().enumerate().map(
-                            |(index, (state, label))| {
-                                choice(("state", index), label, self.pull_state == state).on_click(
-                                    cx.listener(move |panel, _, _, cx| {
-                                        panel.set_pull_state(state, cx)
-                                    }),
-                                )
-                            },
-                        ))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .ml(px(6.))
-                            .child(Input::new(&self.search).aria_label("Search")),
-                    )
+                        .border_1()
+                        .border_color(rgb(if search_focused {
+                            theme.accent
+                        } else {
+                            theme.control_border
+                        }))
+                        .bg(rgb(theme.control))
+                        .child(
+                            Input::new(&self.search)
+                                .appearance(false)
+                                .with_size(px(24.))
+                                .text_size(px(12.))
+                                .aria_label(search_label),
+                        ),
+                )
             })
+            .when(
+                matches!(self.tab, Tab::History | Tab::Stashes) && !self.typed(cx).is_empty(),
+                |bar| {
+                    bar.child(
+                        small_button("git-clear-search", "x", "Clear history search", theme)
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.search.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.focus(window, cx);
+                                });
+                                panel.search_now(cx);
+                            })),
+                    )
+                },
+            )
             .child(
                 small_button("git-refresh", "refresh", "Refresh", theme)
-                    .when(self.tab != Tab::Changes, |button| button.ml(px(4.)))
+                    .when(self.busy || self.loading, |button| button.opacity(0.5))
                     .on_click(cx.listener(|panel, _, _, cx| {
                         if !panel.busy && !panel.loading {
                             panel.refresh(cx);
                         }
                     })),
             );
+        let (toolbar, branch_toolbar) = if branches {
+            (None, Some(toolbar))
+        } else {
+            (Some(toolbar), None)
+        };
         let status = status.map(|status| {
             div()
                 .flex_none()
@@ -946,6 +973,7 @@ impl Render for GitPanel {
             .flex_col()
             .overflow_hidden()
             .bg(alpha(theme.secondary, 0x08))
+            .children(branch_toolbar)
             .child(
                 div()
                     .id(("git-rows", self.tab.index()))
@@ -963,20 +991,23 @@ impl Render for GitPanel {
                     .when(self.tab == Tab::Changes, |list| {
                         list.child(self.commit_box(theme, cx))
                     })
-                    .when(
-                        self.tab == Tab::History && self.typed(cx).is_empty(),
-                        |list| {
-                            list.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.secondary))
-                                    .child("All branches, remotes and tags"),
-                            )
-                        },
-                    )
+                    .when(matches!(self.tab, Tab::History | Tab::Stashes), |list| {
+                        list.child(
+                            div()
+                                .flex_none()
+                                .px(px(12.))
+                                .py(px(6.))
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.secondary))
+                                .border_b_1()
+                                .border_color(rgb(theme.line))
+                                .child(if self.tab == Tab::Stashes {
+                                    "Stashes"
+                                } else {
+                                    "All branches, remotes and tags"
+                                }),
+                        )
+                    })
                     .children(rows),
             );
         let divider = |branch: bool, edge: Pixels, cx: &mut Context<Self>| {
@@ -1007,7 +1038,7 @@ impl Render for GitPanel {
                 )
         };
         // Branches keep their own column beside the chosen branch's commits.
-        let commits = branches.then(|| {
+        let commits = (branches && self.tip.is_some()).then(|| {
             let rows = self
                 .tip_history
                 .as_ref()
@@ -1068,8 +1099,55 @@ impl Render for GitPanel {
                     },
                 )))
         });
-        let branch_divider =
-            branches.then(|| divider(true, left + sidebar_width + px(5.) + branch_width, cx));
+        let branch_divider = (branches && self.tip.is_some())
+            .then(|| divider(true, left + sidebar_width + px(5.) + branch_width, cx));
+        let content = if empty_pulls {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .p(px(32.))
+                .text_center()
+                .child(icon("git-pull-request", 34., theme.muted))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if self.loading {
+                            "Loading pull requests…"
+                        } else if self.data.is_some() {
+                            "No matching pull requests."
+                        } else {
+                            "Pull requests unavailable."
+                        }),
+                )
+                .children((!self.loading).then(|| {
+                    div()
+                        .max_w(px(400.))
+                        .text_color(rgb(theme.secondary))
+                        .child(self.error.clone().unwrap_or_else(|| {
+                            if self.typed(cx).is_empty() {
+                                "There are no pull requests for this status.".to_owned()
+                            } else {
+                                "Try a different search.".to_owned()
+                            }
+                        }))
+                }))
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(sidebar)
+                .child(divider(false, left + sidebar_width, cx))
+                .children(commits)
+                .children(branch_divider)
+                .child(right)
+        };
         let dialog = div()
             .w(width)
             .h(viewport.height * 0.8)
@@ -1088,19 +1166,9 @@ impl Render for GitPanel {
             .on_mouse_down_out(cx.listener(|panel, _, _, cx| panel.escape(cx)))
             .child(header)
             .child(tab_bar)
-            .child(toolbar)
+            .children(toolbar)
             .children(status)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(sidebar)
-                    .child(divider(false, left + sidebar_width, cx))
-                    .children(commits)
-                    .children(branch_divider)
-                    .child(right),
-            )
+            .child(content)
             .children(prompt);
         div()
             .absolute()
@@ -1160,5 +1228,23 @@ impl Render for GitPanel {
             }))
             .child(dialog)
             .children(self.context_menu(theme, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pane_width, px};
+
+    #[test]
+    fn branch_columns_leave_room_for_details() {
+        let dialog = px(600.);
+        let catalog = pane_width(Some(px(900.)), dialog, px(365.));
+        let remaining = dialog - catalog - px(5.);
+        let history = pane_width(Some(px(900.)), remaining, px(200.));
+
+        assert!(catalog >= px(160.));
+        assert!(history >= px(160.));
+        assert!(remaining - history - px(5.) >= px(200.));
+        assert_eq!(pane_width(None, px(1_000.), px(200.)), px(280.));
     }
 }
