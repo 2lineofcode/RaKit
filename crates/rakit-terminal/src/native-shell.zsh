@@ -6,7 +6,43 @@ function _rakit_native_prompt() {
   [[ $directory != *[[:cntrl:]]* && ${#directory} -le 4096 ]] || directory=''
   [[ $home_dir != *[[:cntrl:]]* && ${#home_dir} -le 4096 ]] || home_dir=''
   [[ $cd_path != *[[:cntrl:]]* && ${#cd_path} -le 4096 ]] || cd_path=''
+  _rakit_native_catalog
   builtin printf '\033]777;rakit;RAKIT_NATIVE_TOKEN;ready;%s\036%s\036%s\036%d\007' "$directory" "$home_dir" "$cd_path" "$command_status"
+}
+
+# Names for completion, sent again only when they change.
+function _rakit_native_catalog() {
+  local LC_ALL=C item paths_text='' commands_text='' environment_text='' aliases_text=''
+  local -i count=0
+  for item in "${path[@]}"; do
+    [[ $item == *[[:cntrl:]]* ]] || (( ${#paths_text} + ${#item} >= 4096 )) && continue
+    paths_text+="${item:-.}"$'\x1f'
+  done
+  for item in "${(@k)aliases}" "${(@k)functions}" "${(@k)builtins}"; do
+    [[ $item == _rakit* || $item == *[[:cntrl:]]* ]] && continue
+    (( count >= 4096 || ${#commands_text} + ${#item} >= 65536 )) && break
+    commands_text+="$item"$'\x1f'
+    (( count += 1 ))
+  done
+  count=0
+  for item in "${(@k)parameters[(R)*export*]}"; do
+    [[ $item == _rakit* || $item != [A-Za-z_]* || $item == *[^A-Za-z0-9_]* ]] && continue
+    (( count >= 256 || ${#environment_text} + ${#item} >= 8192 )) && continue
+    environment_text+="$item"$'\x1f'
+    (( count += 1 ))
+  done
+  count=0
+  local alias_value
+  for item in "${(@k)aliases}"; do
+    alias_value=${aliases[$item]}
+    if [[ $item == *[[:cntrl:]]* || $alias_value == *[[:cntrl:]]* ]] || (( count >= 256 || ${#aliases_text} + ${#item} + ${#alias_value} > 16384 )); then continue; fi
+    aliases_text+="${item}"$'\x1f'"${alias_value}"$'\x1f'
+    (( count += 1 ))
+  done
+  local catalog="$paths_text"$'\x1e'"$commands_text"$'\x1e'"$environment_text"$'\x1e'"$aliases_text"
+  [[ $catalog == ${_rakit_native_sent-} ]] && return
+  typeset -g _rakit_native_sent=$catalog
+  builtin printf '\033]777;rakit;RAKIT_NATIVE_TOKEN;catalog;%s\007' "$catalog"
 }
 
 function _rakit_native_command() {

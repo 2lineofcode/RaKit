@@ -28,19 +28,38 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 
 | Fitur | Acuan | Status |
 | --- | --- | --- |
-| Mode input Shell (PS1) | terminal/README | ⬜ |
-| History SQLite, prefix ↑/↓, Ctrl+R, autosuggestion | terminal/input-warp-parity | ⬜ |
-| Completion: Fig statis, path, Git, Makefile, variabel, alias | terminal/input-warp-parity | ⬜ |
+| Mode input Shell (PS1) | terminal/README | 🟨 |
+| History SQLite, prefix ↑/↓, Ctrl+R, autosuggestion | terminal/input-warp-parity | 🟨 |
+| Completion: Fig statis, path, Git, Makefile, variabel, alias | terminal/input-warp-parity | 🟨 |
 | Find, filter blok, bookmark, Command Timeline | terminal/workspace-warp-parity | 🟨 |
-| Reorder tab, drag pane antar-tab, tab vertikal, pin, warna | terminal/README | ⬜ |
+| Reorder tab, drag pane antar-tab, tab vertikal, pin, warna | terminal/README | 🟨 |
 | Explorer, preview, edit, Global Search | terminal/README | 🟨 |
-| Git: Changes, History, Branches, Stashes, Pull Requests, aksi commit | terminal/git | ⬜ |
-| Saved Commands dan template | terminal/README | ⬜ |
-| Command Palette dan Recent | terminal/README | ⬜ |
-| Quake: hotkey global, animasi, fullscreen, multi-monitor | terminal/README | ⬜ |
-| Notifikasi command panjang dan Codex, lampiran gambar agent | terminal/README | ⬜ |
-| Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | settings | ⬜ |
-| Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | settings | ⬜ |
+| Git: Changes, History, Branches, Stashes, Pull Requests, aksi commit | terminal/git | 🟨 |
+| Saved Commands dan template | terminal/README | 🟨 |
+| Command Palette dan Recent | terminal/README | 🟨 |
+| Quake: hotkey global, animasi, fullscreen, multi-monitor | terminal/README | 🟨 |
+| Notifikasi command panjang dan Codex, lampiran gambar agent | terminal/README | 🟨 |
+| Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | settings | 🟨 |
+| Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | settings | 🟨 |
+
+### Belum dipindahkan di Fase 1 dan 2
+
+Status 🟨 berarti kode sudah ada dan lolos kompilasi, tetapi UI belum diverifikasi dan tes lama belum dipindahkan.
+
+- Bahasa Indonesia: seluruh UI native masih berbahasa Inggris. Dikerjakan untuk seluruh aplikasi sekaligus.
+- Quake: window yang sama dipindah dan diubah ukurannya, belum menutupi fullscreen Space aplikasi lain; animasi hanya Off dan Slide.
+- Terminal Background: motif digambar diam, belum beranimasi.
+- History hanya mencatat command dari composer saat selesai, tanpa impor `HISTFILE`; panel history belum punya tombol simpan command, detail entri, dan ubah lebar.
+- Block: filter output masih baris terpisah di atas composer (bukan di header), dan menu block belum punya "Save command" dan "Copy selection".
+- Find: di command yang sedang berjalan hanya bisa melompat antar hasil, tanpa hitungan.
+- Settings: baris RaKit yang belum berfungsi di native tidak ditampilkan (UI font size, bahasa, menu bar, autosuggestion, Tab behavior, completion saat mengetik, Smart Select, pair brackets, font Notes); belum ada Restore defaults.
+- Git: lebar daftar file tetap, belum ada multi-pilih dan menu konteks file, tab History/Branches/Stashes/PR belum memakai layout lama sepenuhnya (tanpa commit graph).
+- Command Palette: form saved command belum punya default dan required per argumen.
+- Completion: lexer lebih sederhana dari RaKit (tanpa heredoc), tanpa host SSH.
+- Git: belum ada squash, fixup, rebase, bandingkan banyak commit.
+- Explorer: tanpa sorotan kode dan ukuran file.
+- Tab: belum ada tukar pane lewat keyboard.
+- Command Palette: tanpa pencarian pengaturan.
 
 ## Fase 3: SSH
 

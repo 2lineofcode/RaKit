@@ -20,7 +20,8 @@ Native macOS rewrite of RaKit in Rust and GPUI. Reply in Bahasa Indonesia, keep 
 ## Porting code
 
 - Follow [reuse](docs/reuse.md). Copy a module only when it has a caller, preserve the relevant legacy test cases for the validation pass, and keep refactors scoped to the port.
-- Do not copy code, assets, theme names, or color values from Winc (GPL-3.0) or Warp. Observe only what their UI and manuals show.
+- Do not copy code, assets, theme names, or color values from Winc (GPL-3.0). Observe only what its UI and manuals show.
+- Warp source at `/Users/adit/Workspaces/@opensource/warp` may be read and adapted (D15). It is a read-only reference. Mark every file containing adapted code with its source path and license (MIT for `warpui`/`warpui_core`, AGPL-3.0 for the rest), and keep the copyright notice. Do not take Warp's name, logos, or brand assets.
 
 ## Verifying
 

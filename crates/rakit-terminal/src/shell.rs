@@ -1,17 +1,26 @@
+use crate::completion::ShellCatalog;
 use portable_pty::CommandBuilder;
-use std::{ffi::OsStr, fs, io, path::Path};
+use std::{ffi::OsStr, fs, io, path::Path, sync::Arc};
 use tempfile::TempDir;
 
 const OSC: &str = "\x1b]777;rakit;";
 const MAX_PATH: usize = 4096;
 const MAX_FRAME: usize = 3 * MAX_PATH + 64;
+const MAX_CATALOG: usize = 128 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellContext {
     pub cwd: Option<String>,
     pub busy: bool,
     pub prompt_revision: u64,
+    /// The shell reported that a command started; `busy` is already set on submit.
+    pub executing: bool,
     pub exit_status: Option<u8>,
+    /// Names known to the shell, for completion.
+    pub catalog: Arc<ShellCatalog>,
+    /// Counts of Codex approval requests and finished turns.
+    pub codex_approvals: u64,
+    pub codex_turns: u64,
 }
 
 /// Terminal output, split at the shell's command boundaries.
@@ -57,10 +66,20 @@ impl Integration {
             }
             fs::write(directory.path().join(name), script)?;
         }
-        fs::write(
-            directory.path().join("integration.zsh"),
-            include_str!("native-shell.zsh").replace("RAKIT_NATIVE_TOKEN", &token),
-        )?;
+        let mut script = include_str!("native-shell.zsh").replace("RAKIT_NATIVE_TOKEN", &token);
+        let notify_token = uuid::Uuid::new_v4().simple().to_string();
+        script.push('\n');
+        script.push_str(
+            &include_str!("codex/notify-env.sh").replace("RAKIT_NOTIFY_MARKER", &notify_token),
+        );
+        if let Some(launch) = crate::codex::pane_launch() {
+            let relay = directory.path().join("codex-notify.sh");
+            fs::write(&relay, launch.relay.as_bytes())?;
+            if let Some(relay) = relay.to_str() {
+                script.push_str(&launch.wrapper(relay));
+            }
+        }
+        fs::write(directory.path().join("integration.zsh"), script)?;
         command.env("RAKIT_USER_ZDOTDIR", user_dotdir.unwrap_or(OsStr::new("")));
         command.env(
             "RAKIT_USER_ZDOTDIR_SET",
@@ -69,13 +88,15 @@ impl Integration {
         command.env("ZDOTDIR", directory.path());
         Ok(Self {
             _directory: directory,
-            decoder: Decoder::new(&token),
+            decoder: Decoder::new(&token).with_codex(&notify_token),
         })
     }
 }
 
 pub(crate) struct Decoder {
     prefix: Vec<u8>,
+    /// The frame written by the Codex relay; it has its own token.
+    codex: Vec<u8>,
     pending: Vec<u8>,
 }
 
@@ -83,8 +104,14 @@ impl Decoder {
     fn new(token: &str) -> Self {
         Self {
             prefix: format!("{OSC}{token};").into_bytes(),
+            codex: Vec::new(),
             pending: Vec::new(),
         }
+    }
+
+    fn with_codex(mut self, token: &str) -> Self {
+        self.codex = format!("\x1b]777;rakit-notify;codex;{token};").into_bytes();
+        self
     }
 
     pub(crate) fn feed(
@@ -95,24 +122,67 @@ impl Decoder {
     ) {
         self.pending.extend_from_slice(bytes);
         let mut pending = self.pending.as_slice();
-        while let Some(start) = pending
-            .windows(self.prefix.len())
-            .position(|part| part == self.prefix)
-        {
+        loop {
+            let find = |prefix: &[u8]| {
+                (!prefix.is_empty())
+                    .then(|| {
+                        pending
+                            .windows(prefix.len())
+                            .position(|part| part == prefix)
+                    })
+                    .flatten()
+            };
+            let shell = find(&self.prefix);
+            if let Some(start) = find(&self.codex).filter(|&at| shell.is_none_or(|s| at < s)) {
+                let payload = &pending[start + self.codex.len()..];
+                let known: [(&[u8], bool); 2] =
+                    [(b"approval\x07", true), (b"turn-complete\x07", false)];
+                if let Some((frame, approval)) =
+                    known.iter().find(|(frame, _)| payload.starts_with(frame))
+                {
+                    emit(Chunk::Output(&pending[..start]));
+                    if *approval {
+                        context.codex_approvals += 1;
+                    } else {
+                        context.codex_turns += 1;
+                    }
+                    pending = &payload[frame.len()..];
+                    continue;
+                }
+                if known.iter().any(|(frame, _)| frame.starts_with(payload)) {
+                    emit(Chunk::Output(&pending[..start]));
+                    let retain = pending.len() - start;
+                    self.pending.drain(..self.pending.len() - retain);
+                    return;
+                }
+                // Not a frame after all: pass the prefix through.
+                let end = start + self.codex.len();
+                emit(Chunk::Output(&pending[..end]));
+                pending = &pending[end..];
+                continue;
+            }
+            let Some(start) = shell else {
+                break;
+            };
             emit(Chunk::Output(&pending[..start]));
             pending = &pending[start..];
             let payload = &pending[self.prefix.len()..];
+            let limit = if payload.starts_with(b"catalog;") {
+                MAX_CATALOG
+            } else {
+                MAX_FRAME
+            };
             if let Some(end) = payload.iter().position(|&byte| byte == 7) {
                 let frame = &payload[..end];
-                if end > MAX_FRAME || !decode(frame, context) {
+                if end > limit || !decode(frame, context) {
                     emit(Chunk::Output(&pending[..self.prefix.len() + end + 1]));
                 } else if frame == b"busy" {
                     emit(Chunk::Busy);
-                } else {
+                } else if !frame.starts_with(b"catalog;") {
                     emit(Chunk::Ready);
                 }
                 pending = &payload[end + 1..];
-            } else if payload.len() > MAX_FRAME {
+            } else if payload.len() > limit {
                 emit(Chunk::Output(&pending[..self.prefix.len()]));
                 pending = payload;
             } else {
@@ -121,9 +191,14 @@ impl Decoder {
                 return;
             }
         }
-        let tail = (1..self.prefix.len().min(pending.len() + 1))
-            .rev()
-            .find(|&len| pending.ends_with(&self.prefix[..len]))
+        let tail = [&self.prefix, &self.codex]
+            .iter()
+            .filter_map(|prefix| {
+                (1..prefix.len().min(pending.len() + 1))
+                    .rev()
+                    .find(|&len| pending.ends_with(&prefix[..len]))
+            })
+            .max()
             .unwrap_or(0);
         emit(Chunk::Output(&pending[..pending.len() - tail]));
         self.pending.drain(..self.pending.len() - tail);
@@ -137,7 +212,11 @@ impl Decoder {
 fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
     if frame == b"busy" {
         context.busy = true;
+        context.executing = true;
         return true;
+    }
+    if let Some(catalog) = frame.strip_prefix(b"catalog;") {
+        return decode_catalog(catalog, context);
     }
     let Some((cwd, rest)) = std::str::from_utf8(frame)
         .ok()
@@ -162,10 +241,54 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
     if !valid_path(cwd) || !valid_path(home) || !valid_text(cdpath) {
         return false;
     }
+    let catalog = &context.catalog;
+    if catalog.cwd != cwd || catalog.home != home || catalog.cdpath != cdpath {
+        let catalog = Arc::make_mut(&mut context.catalog);
+        catalog.cwd = cwd.to_owned();
+        catalog.home = home.to_owned();
+        catalog.cdpath = cdpath.to_owned();
+    }
     context.cwd = (!cwd.is_empty()).then(|| cwd.to_owned());
     context.busy = false;
+    context.executing = false;
     context.exit_status = exit_status;
     context.prompt_revision = context.prompt_revision.saturating_add(1);
+    true
+}
+
+fn decode_catalog(frame: &[u8], context: &mut ShellContext) -> bool {
+    let Ok(text) = std::str::from_utf8(frame) else {
+        return false;
+    };
+    let mut parts = text.split('\x1e');
+    let mut list = || -> Vec<String> {
+        parts
+            .next()
+            .unwrap_or_default()
+            .split_terminator('\x1f')
+            .filter(|item| !item.chars().any(char::is_control))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (paths, commands, environment_names, aliases) = (list(), list(), list(), list());
+    let catalog = Arc::make_mut(&mut context.catalog);
+    catalog.private_functions = commands
+        .iter()
+        .filter(|name| name.starts_with('_'))
+        .cloned()
+        .collect();
+    catalog.commands = commands
+        .into_iter()
+        .filter(|name| !name.starts_with('_'))
+        .collect();
+    catalog.paths = paths;
+    catalog.environment_names = environment_names;
+    catalog.aliases = aliases
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .collect();
     true
 }
 
@@ -209,5 +332,37 @@ mod tests {
                 [b"before", bad.as_slice(), b"after", partial.as_slice()].concat()
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn codex_frames_are_counted_across_every_split() {
+    let input = b"a\x1b]777;rakit-notify;codex;n;approval\x07b\x1b]777;rakit;test;busy\x07c\x1b]777;rakit-notify;codex;n;turn-complete\x07d\x1b]777;rakit-notify;codex;n;nope\x07";
+    for split in 0..=input.len() {
+        let mut decoder = Decoder::new("test").with_codex("n");
+        let mut context = ShellContext::default();
+        let mut output = Vec::new();
+        for part in [&input[..split], &input[split..]] {
+            decoder.feed(
+                part,
+                |chunk| {
+                    if let Chunk::Output(bytes) = chunk {
+                        output.extend_from_slice(bytes)
+                    }
+                },
+                &mut context,
+            );
+        }
+        output.extend(decoder.finish());
+        assert_eq!(
+            (context.codex_approvals, context.codex_turns),
+            (1, 1),
+            "{split}"
+        );
+        assert_eq!(
+            output, b"abcd\x1b]777;rakit-notify;codex;n;nope\x07",
+            "{split}"
+        );
     }
 }

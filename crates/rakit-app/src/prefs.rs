@@ -1,6 +1,8 @@
 //! Preferences loaded once at startup and shared by every view.
 
-use gpui::{App, Global, Pixels, Window, WindowAppearance, px};
+use gpui::{
+    App, Global, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, px, rgba,
+};
 use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
 use rakit_core::{
     settings::{Cursor, Settings},
@@ -33,7 +35,13 @@ impl Prefs {
         px((f32::from(self.settings.font_size) * 1.35 * self.settings.line_height).round())
     }
 
+    /// A background color with the window opacity applied.
+    pub fn background(&self, color: u32) -> Rgba {
+        rgba((color << 8) | (self.settings.window_opacity * 255 / 100) as u32)
+    }
+
     pub fn configure(&self, terminal: &Terminal) {
+        terminal.set_shell_mode(self.settings.shell_input);
         let colors = &self.theme.terminal;
         terminal.configure(
             Colors {
@@ -66,6 +74,14 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     );
     let theme = theme::resolve(&Prefs::get(cx).settings, system_dark);
     cx.global_mut::<Prefs>().theme = theme;
+    let settings = &Prefs::get(cx).settings;
+    window.set_background_appearance(if settings.window_opacity >= 100 {
+        WindowBackgroundAppearance::Opaque
+    } else if settings.window_blur {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Transparent
+    });
     let mode = if theme.dark {
         ThemeMode::Dark
     } else {

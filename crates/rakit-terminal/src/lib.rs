@@ -1,6 +1,10 @@
 mod blocks;
 mod child;
+pub mod codex;
+pub mod completion;
 pub mod explorer;
+pub mod git;
+mod process_wait;
 mod shell;
 pub use blocks::{Block, OutputLine, Span};
 pub use shell::ShellContext;
@@ -20,6 +24,7 @@ use alacritty_terminal::{
 use async_channel::{Receiver, Sender};
 use polling::{Events, PollMode, Poller};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io::{self, Read, Write},
     os::fd::BorrowedFd,
@@ -113,6 +118,7 @@ impl EventListener for Replies {
 }
 
 struct Shared {
+    shell_mode: AtomicBool,
     grid: Mutex<Term<Replies>>,
     size: Mutex<Option<Size>>,
     poller: Poller,
@@ -156,6 +162,15 @@ impl Drop for Worker {
     }
 }
 
+/// A pointer event; buttons are 0 left, 1 middle, 2 right.
+#[derive(Clone, Copy)]
+pub enum Mouse {
+    Press(u8),
+    Release(u8),
+    Drag(u8),
+    Wheel { up: bool },
+}
+
 #[derive(Clone, Copy)]
 pub enum Caret {
     Block,
@@ -190,6 +205,7 @@ impl Terminal {
         let replies = Arc::new(Mutex::new(Vec::new()));
         let colors = Arc::new(Mutex::new(Colors::default()));
         let shared = Arc::new(Shared {
+            shell_mode: AtomicBool::new(false),
             grid: Mutex::new(Term::new(
                 Config {
                     scrolling_history: 20_000,
@@ -387,6 +403,68 @@ impl Terminal {
         self.shared.grid.lock().unwrap().scroll_display(scroll);
     }
 
+    /// Report a pointer event to a program that asked for it. Returns false when the
+    /// event belongs to RaKit (no tracking, or Shift held to select locally).
+    pub fn mouse(&self, row: usize, col: usize, event: Mouse, alt: bool, control: bool) -> bool {
+        let mode = *self.shared.grid.lock().unwrap().mode();
+        if !mode.intersects(TermMode::MOUSE_MODE) {
+            return false;
+        }
+        let (code, released) = match event {
+            Mouse::Press(button) => (button, false),
+            Mouse::Release(button) => (button, true),
+            Mouse::Drag(button)
+                if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) =>
+            {
+                (button + 32, false)
+            }
+            Mouse::Drag(_) => return true,
+            Mouse::Wheel { up } => (if up { 64 } else { 65 }, false),
+        };
+        let code = code + if alt { 8 } else { 0 } + if control { 16 } else { 0 };
+        let report = if mode.contains(TermMode::SGR_MOUSE) {
+            let end = if released { 'm' } else { 'M' };
+            format!("\x1b[<{code};{};{}{end}", col + 1, row + 1).into_bytes()
+        } else if col < 223 && row < 223 {
+            let code = if released { 3 } else { code };
+            vec![0x1b, b'[', b'M', 32 + code, 33 + col as u8, 33 + row as u8]
+        } else {
+            return true;
+        };
+        // A full queue drops the report rather than delaying later input.
+        if self.input.try_send(report).is_ok() {
+            let _ = self.shared.poller.notify();
+        }
+        true
+    }
+
+    /// Scroll by wheel: to the program when it tracks the mouse or owns the
+    /// alternate screen, otherwise through the scrollback.
+    pub fn wheel(&self, row: usize, col: usize, lines: i32, local: bool) {
+        let mode = *self.shared.grid.lock().unwrap().mode();
+        let count = lines.unsigned_abs().min(10);
+        if !local && mode.intersects(TermMode::MOUSE_MODE) {
+            for _ in 0..count {
+                self.mouse(row, col, Mouse::Wheel { up: lines > 0 }, false, false);
+            }
+        } else if !local && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let arrow: &[u8] = match (mode.contains(TermMode::APP_CURSOR), lines > 0) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1bOB",
+                (false, true) => b"\x1b[A",
+                (false, false) => b"\x1b[B",
+            };
+            self.send(&arrow.repeat(count as usize));
+        } else {
+            self.scroll_lines(lines);
+        }
+    }
+
+    /// In Shell input mode the prompt and command output stay in the live grid.
+    pub fn set_shell_mode(&self, enabled: bool) {
+        self.shared.shell_mode.store(enabled, Ordering::Release);
+    }
+
     pub fn application_cursor(&self) -> bool {
         self.shared
             .grid
@@ -394,6 +472,15 @@ impl Terminal {
             .unwrap()
             .mode()
             .contains(TermMode::APP_CURSOR)
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        self.shared
+            .grid
+            .lock()
+            .unwrap()
+            .mode()
+            .contains(TermMode::BRACKETED_PASTE)
     }
 
     pub fn paste(&self, text: &str) -> bool {
@@ -489,14 +576,15 @@ impl Terminal {
         self.shared.search.lock().unwrap().take();
     }
 
-    pub fn find(&self, needle: &str, backwards: bool) -> bool {
+    pub fn find(&self, needle: &str, backwards: bool, regex: bool, sensitive: bool) -> bool {
         if needle.is_empty() || needle.len() > 256 || needle.chars().any(char::is_control) {
             self.clear_search();
             return false;
         }
-        let mut pattern = String::new();
+        // The inline flag overrides alacritty's smart case.
+        let mut pattern = String::from(if sensitive { "(?-i)" } else { "(?i)" });
         for character in needle.chars() {
-            if "\\.[]{}()*+?$^|".contains(character) {
+            if !regex && "\\.[]{}()*+?$^|".contains(character) {
                 pattern.push('\\');
             }
             pattern.push(character);
@@ -513,7 +601,7 @@ impl Terminal {
         };
         let top = term.topmost_line();
         let bottom = term.bottommost_line();
-        let previous = search.as_ref().filter(|(query, _)| query == needle);
+        let previous = search.as_ref().filter(|(query, _)| *query == pattern);
         let origin = match previous {
             Some((_, range)) if backwards => range.start().sub(&*term, Boundary::None, 1),
             Some((_, range)) => range.end().add(&*term, Boundary::None, 1),
@@ -527,7 +615,7 @@ impl Terminal {
             term.scroll_display(Scroll::Delta(delta));
         }
         let matched = found.is_some();
-        *search = found.map(|range| (needle.to_owned(), range));
+        *search = found.map(|range| (pattern, range));
         matched
     }
 
@@ -540,6 +628,26 @@ impl Terminal {
                 .release_cached_rows(range.start.line.0, range.end.line.0 + 1);
         }
         text
+    }
+
+    /// Screen rows in use from the top, for a running command drawn above the composer.
+    pub fn content_rows(&self) -> usize {
+        let term = self.shared.grid.lock().unwrap();
+        let rows = term.screen_lines();
+        if term.grid().display_offset() > 0 {
+            return rows;
+        }
+        let used = |line: usize| {
+            (0..term.columns()).any(|column| {
+                let cell = &term.grid()[Line(line as i32)][Column(column)];
+                cell.c != ' '
+                    || cell.bg != Color::Named(NamedColor::Background)
+                    || cell.flags.contains(Flags::INVERSE)
+            })
+        };
+        let cursor = term.grid().cursor.point.line.0.max(0) as usize;
+        let last = (cursor + 1..rows).rev().find(|&line| used(line));
+        (last.unwrap_or(cursor) + 1).min(rows)
     }
 
     pub fn frame(&self) -> Frame {
@@ -801,6 +909,8 @@ fn run_shell(
                                     shared.search.lock().unwrap().take();
                                     parser.advance(&mut *grid, output);
                                 }
+                                shell::Chunk::Busy | shell::Chunk::Ready
+                                    if shared.shell_mode.load(Ordering::Acquire) => {}
                                 shell::Chunk::Busy => {
                                     running = Some(Instant::now());
                                     boundaries.push(false);
@@ -923,6 +1033,8 @@ mod tests {
     fn shell_round_trip_resize_and_descendant_cleanup() {
         let (terminal, _, worker) =
             Terminal::start(Size { cols: 80, rows: 24 }, None, || Ok(())).unwrap();
+        // Keep output on the grid instead of moving it into a command block.
+        terminal.set_shell_mode(true);
         terminal.resize(Size { cols: 91, rows: 28 });
         assert!(terminal.send(b"stty -echo; stty size | tr ' ' ':'; sleep 300 & printf '\\116\\101\\124\\111\\126\\105:%s\\n' $!\r"));
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -1,0 +1,42 @@
+# Add notify before the first TOML table. If set already, keep your notifier and chain this relay.
+notify = ["sh", "-c", '''
+case "${1-}" in
+  '{"type":"agent-turn-complete",'*) ;;
+  *) exit 0 ;;
+esac
+marker=${RAKIT_CODEX_NOTIFY_TOKEN-}
+tty_path=${RAKIT_CODEX_NOTIFY_TTY-}
+[ "${#marker}" -eq 32 ] || exit 0
+case "$marker" in *[!0-9a-f]*) exit 0 ;; esac
+case "$tty_path" in
+  /dev/ttys*) tty_number=${tty_path#/dev/ttys} ;;
+  /dev/pts/*) tty_number=${tty_path#/dev/pts/} ;;
+  *) exit 0 ;;
+esac
+case "$tty_number" in ''|*[!0-9]*) exit 0 ;; esac
+[ -c "$tty_path" ] && [ -O "$tty_path" ] && [ ! -L "$tty_path" ] || exit 0
+{ printf '\033]777;rakit-notify;codex;%s;turn-complete\007' "$marker" > "$tty_path"; } 2>/dev/null
+exit 0
+''', "rakit-codex-notify"]
+
+# Append this hook group at the end of the file.
+[[hooks.PermissionRequest]]
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = '''
+command cat >/dev/null
+marker=${RAKIT_CODEX_NOTIFY_TOKEN-}
+tty_path=${RAKIT_CODEX_NOTIFY_TTY-}
+[ "${#marker}" -eq 32 ] || exit 0
+case "$marker" in *[!0-9a-f]*) exit 0 ;; esac
+case "$tty_path" in
+  /dev/ttys*) tty_number=${tty_path#/dev/ttys} ;;
+  /dev/pts/*) tty_number=${tty_path#/dev/pts/} ;;
+  *) exit 0 ;;
+esac
+case "$tty_number" in ''|*[!0-9]*) exit 0 ;; esac
+[ -c "$tty_path" ] && [ -O "$tty_path" ] && [ ! -L "$tty_path" ] || exit 0
+{ printf '\033]777;rakit-notify;codex;%s;approval\007' "$marker" > "$tty_path"; } 2>/dev/null
+exit 0
+'''
+timeout = 2

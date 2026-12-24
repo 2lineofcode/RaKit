@@ -1,0 +1,8 @@
+Icons other than lang-*, panel-left*, and tab-corner-* are Codicons
+(c) Microsoft Corporation, licensed under CC BY 4.0:
+https://github.com/microsoft/vscode-codicons
+https://creativecommons.org/licenses/by/4.0/
+Extracted unmodified from react-icons 5.7.0, as used by the original RaKit.
+
+lang-* icons are Simple Icons (CC0 1.0): https://simpleicons.org
+Their trademarks belong to their owners.

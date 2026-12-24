@@ -1,7 +1,12 @@
+mod palette;
+mod tabs;
+
 use crate::{
     explorer::Explorer,
-    pane::Pane,
+    git::GitPanel,
+    pane::{BlockCommand, Pane},
     prefs::{self, Prefs},
+    settings::{self, SettingsPanel},
     store::LayoutStore,
 };
 use gpui::{prelude::*, *};
@@ -11,8 +16,9 @@ use rakit_terminal::{Size, Terminal, Worker};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 const MAX_PANES: usize = 16;
@@ -40,17 +46,90 @@ actions!(
         FocusDown,
         FocusComposer,
         ToggleExplorer,
+        ToggleGit,
         FindTerminal,
         Maximize,
         FontIncrease,
         FontDecrease,
         ClearTerminal,
+        OpenPalette,
+        OpenSavedCommands,
+        OpenFiles,
+        ShowFiles,
+        GlobalSearch,
+        HiddenFiles,
+        TogglePreview,
+        OpenSettings,
+        StickyAll,
+        SaveCommand,
     ]
 );
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = terminal_workspace, no_json)]
 pub struct SelectTab(pub usize);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal_workspace, no_json)]
+pub struct Blocks(pub BlockCommand);
+
+/// Tell the user about a long command that finished while RaKit was in the background.
+fn notify_finished(record: &rakit_core::history::Record, cx: &App) {
+    let settings = &Prefs::get(cx).settings;
+    if !settings.notify_long_commands
+        || record.duration_ms < settings.long_command_seconds as f64 * 1000.
+    {
+        return;
+    }
+    // The command text is left out: it may hold secrets.
+    let (title, sound) = if record.exit_code == 0 {
+        ("Command completed", "Tink")
+    } else {
+        ("Command failed", "Ping")
+    };
+    notify(title, sound, cx);
+}
+
+fn notify(title: &'static str, sound: &'static str, cx: &App) {
+    cx.background_spawn(async move {
+        let script = format!(
+            "display notification \"RaKit Terminal\" with title \"{title}\" sound name \"{sound}\""
+        );
+        // Both strings are constants, so nothing user controlled reaches the script.
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .status();
+    })
+    .detach();
+}
+
+/// Announce what Codex asked for since the last look, at most once a second each.
+fn notify_codex(seen: &mut CodexSeen, pane: &Pane, window: &Window, cx: &App) {
+    let shell = pane.shell_context();
+    let counts = [shell.codex_approvals, shell.codex_turns];
+    let kinds = [
+        ("Codex approval needed", "Ping"),
+        ("Codex turn completed", "Tink"),
+    ];
+    for (index, (title, sound)) in kinds.into_iter().enumerate() {
+        if counts[index] == seen.counts[index] {
+            continue;
+        }
+        seen.counts[index] = counts[index];
+        let recent = seen.at[index].is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        if recent || window.is_window_active() || !Prefs::get(cx).settings.notify_codex {
+            continue;
+        }
+        seen.at[index] = Some(Instant::now());
+        notify(title, sound, cx);
+    }
+}
+
+#[derive(Default)]
+struct CodexSeen {
+    counts: [u64; 2],
+    at: [Option<Instant>; 2],
+}
 
 /// Key bindings for the ported actions, from the RaKit catalog plus user overrides.
 pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding> {
@@ -72,6 +151,17 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 };
             }
             match action.as_str() {
+                "workspace:palette" => bind!(OpenPalette),
+                "workspace:palette-saved" => bind!(OpenSavedCommands),
+                "workspace:palette-files" => bind!(OpenFiles),
+                "terminal:previous-block" => bind!(Blocks(BlockCommand::Previous)),
+                "terminal:block-start" => bind!(Blocks(BlockCommand::Start)),
+                "terminal:block-end" => bind!(Blocks(BlockCommand::End)),
+                "terminal:bookmark-up" => bind!(Blocks(BlockCommand::BookmarkUp)),
+                "terminal:bookmark-down" => bind!(Blocks(BlockCommand::BookmarkDown)),
+                "terminal:filter" => bind!(Blocks(BlockCommand::Filter)),
+                "terminal:timeline" => bind!(Blocks(BlockCommand::Timeline)),
+                "terminal:sticky-pane" => bind!(Blocks(BlockCommand::Sticky)),
                 "terminal:new-tab" => bind!(NewTab),
                 "workspace:close" => bind!(ClosePane),
                 "terminal:close-tab" => bind!(CloseTab),
@@ -86,8 +176,16 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "terminal:pane-up" => bind!(FocusUp),
                 "terminal:pane-down" => bind!(FocusDown),
                 "terminal:maximize" => bind!(Maximize),
-                "terminal:focus" => bind!(FocusComposer),
+                "terminal:focus" | "terminal:focus-pane" => bind!(FocusComposer),
+                "terminal:save" => bind!(SaveCommand),
                 "terminal:explorer" => bind!(ToggleExplorer),
+                "terminal:files" => bind!(ShowFiles),
+                "workspace:settings" => bind!(OpenSettings),
+                "terminal:sticky-all" => bind!(StickyAll),
+                "terminal:search" => bind!(GlobalSearch),
+                "terminal:hidden-files" => bind!(HiddenFiles),
+                "terminal:preview" => bind!(TogglePreview),
+                "terminal:git" => bind!(ToggleGit),
                 "terminal:find" => bind!(FindTerminal),
                 "terminal:clear" => bind!(ClearTerminal),
                 "terminal:font-increase" => bind!(FontIncrease),
@@ -144,10 +242,11 @@ impl Layout {
         ids
     }
 
-    fn insert(
+    fn place(
         &mut self,
         target: EntityId,
         id: EntityId,
+        before: bool,
         axis: Axis,
         node: u32,
         state: &Entity<ResizableState>,
@@ -159,15 +258,15 @@ impl Layout {
                     node,
                     0.5,
                     state.clone(),
-                    Box::new(Self::Pane(target)),
-                    Box::new(Self::Pane(id)),
+                    Box::new(Self::Pane(if before { id } else { target })),
+                    Box::new(Self::Pane(if before { target } else { id })),
                 );
                 true
             }
             Self::Pane(_) => false,
             Self::Split(.., first, second) => {
-                first.insert(target, id, axis, node, state)
-                    || second.insert(target, id, axis, node, state)
+                first.place(target, id, before, axis, node, state)
+                    || second.place(target, id, before, axis, node, state)
             }
         }
     }
@@ -290,8 +389,17 @@ pub struct Workspace {
     error: Option<&'static str>,
     explorer: Entity<Explorer>,
     explorer_visible: bool,
+    _explorer: Subscription,
+    /// Present only while visible; dropping it cancels Git work.
+    git: Option<Entity<GitPanel>>,
     next_id: u32,
     saved: String,
+    /// Tab context menu: tab id and where it was opened.
+    app_menu: bool,
+    menu: Option<(u32, Point<Pixels>)>,
+    rename: Option<tabs::Rename>,
+    palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
+    settings: Option<(Entity<SettingsPanel>, Subscription)>,
     _appearance: Subscription,
 }
 
@@ -311,6 +419,26 @@ impl Workspace {
             }
             cx.refresh_windows();
         });
+        let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let inserted = cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
+            let path = match event {
+                crate::explorer::Event::Insert(path) => path,
+                crate::explorer::Event::Close => return this.toggle_explorer(window, cx),
+                crate::explorer::Event::Timeline => {
+                    if let Some(tab) = this.tabs.get(this.active_tab) {
+                        this.views[&tab.active].pane.update(cx, |pane, cx| {
+                            pane.block_command(BlockCommand::Timeline, window, cx)
+                        });
+                    }
+                    return;
+                }
+            };
+            if let Some(tab) = this.tabs.get(this.active_tab) {
+                this.views[&tab.active]
+                    .pane
+                    .update(cx, |pane, cx| pane.insert_command(path, window, cx));
+            }
+        });
         let mut workspace = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -318,10 +446,17 @@ impl Workspace {
             sessions,
             closing: false,
             error: None,
-            explorer: cx.new(|cx| Explorer::new(window, cx)),
+            explorer,
+            _explorer: inserted,
             explorer_visible: false,
+            git: None,
             next_id: 1,
             saved: String::new(),
+            menu: None,
+            app_menu: false,
+            rename: None,
+            palette: None,
+            settings: None,
             _appearance: appearance,
         };
         if let Some(restored) = restored {
@@ -494,7 +629,23 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let cwd = cx.observe_in(&pane, window, move |workspace, _, window, cx| {
+        let mut codex = CodexSeen::default();
+        let cwd = cx.observe_in(&pane, window, move |workspace, pane, window, cx| {
+            notify_codex(&mut codex, pane.read(cx), window, cx);
+            let forgotten = pane.update(cx, |pane, _| pane.take_forgotten());
+            if let Some(store) = &workspace.sessions.borrow().store {
+                forgotten
+                    .into_iter()
+                    .for_each(|command| store.forget(command));
+            }
+            if let Some(record) = pane.update(cx, |pane, _| pane.take_record()) {
+                if !window.is_window_active() {
+                    notify_finished(&record, cx);
+                }
+                if let Some(store) = &workspace.sessions.borrow().store {
+                    store.record(record);
+                }
+            }
             if workspace
                 .tabs
                 .get(workspace.active_tab)
@@ -506,7 +657,11 @@ impl Workspace {
         let output = pane.update(cx, |_, cx| {
             cx.spawn(async move |pane, cx| {
                 while changes.recv().await.is_ok() {
-                    if pane.update(cx, |_, cx| cx.notify()).is_err() {
+                    let updated = pane.update(cx, |pane, cx| {
+                        pane.finish_command(cx);
+                        cx.notify();
+                    });
+                    if updated.is_err() {
                         break;
                     }
                 }
@@ -539,7 +694,45 @@ impl Workspace {
             .map(PathBuf::from)
     }
 
+    fn toggle_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git = match self.git {
+            Some(_) => None,
+            None => {
+                let panel = cx.new(|cx| GitPanel::new(window, cx));
+                cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+                    crate::git::Event::Close => {
+                        this.git = None;
+                        if let Some(tab) = this.tabs.get(this.active_tab) {
+                            this.focus(tab.active, window, cx);
+                        }
+                        cx.notify();
+                    }
+                })
+                .detach();
+                Some(panel)
+            }
+        };
+        self.sync_git(cx);
+        cx.notify();
+    }
+
+    fn sync_git(&self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.git else {
+            return;
+        };
+        let target = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.views.get(&tab.active))
+            .and_then(|view| {
+                let shell = view.pane.read(cx).shell_context();
+                Some((shell.cwd?, shell.prompt_revision))
+            });
+        panel.update(cx, |panel, cx| panel.set_target(target, cx));
+    }
+
     fn sync_explorer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_git(cx);
         if self.explorer_visible {
             let path = self
                 .current_cwd(cx)
@@ -555,9 +748,51 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_maximize(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.maximized = !tab.maximized;
+            cx.notify();
+        }
+    }
+
+    fn show_explorer(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.explorer_visible {
+            self.toggle_explorer(window, cx);
+        }
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.show_search(searching, window, cx)
+        });
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.new(|cx| SettingsPanel::new(window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+            settings::Event::Changed => this.apply_settings(window, cx),
+            settings::Event::Close => {
+                this.settings = None;
+                if let Some(tab) = this.tabs.get(this.active_tab) {
+                    this.focus(tab.active, window, cx);
+                }
+            }
+        });
+        self.settings = Some((panel, events));
+        cx.notify();
+    }
+
+    fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        prefs::apply_appearance(window, cx);
+        if let Some(error) = crate::quake::apply(cx) {
+            eprintln!("{error}");
+        }
+        for view in self.views.values() {
+            view.pane.read(cx).configure(cx);
+        }
+        cx.refresh_windows();
+    }
+
     fn focus(&self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.views.get(&id) {
-            view.pane.read(cx).focus.clone().focus(window, cx);
+            view.pane.read(cx).input_focus(cx).focus(window, cx);
         }
         self.sync_explorer(window, cx);
         cx.notify();
@@ -608,7 +843,7 @@ impl Workspace {
             let node = self.id();
             let tab = &mut self.tabs[self.active_tab];
             let state = cx.new(|_| ResizableState::default());
-            tab.layout.insert(tab.active, id, axis, node, &state);
+            tab.layout.place(tab.active, id, false, axis, node, &state);
             tab.active = id;
             tab.maximized = false;
             self.focus(id, window, cx);
@@ -765,17 +1000,13 @@ impl Workspace {
         }
     }
 
-    fn render_layout(&self, layout: &Layout) -> AnyElement {
+    fn render_layout(&self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
         match layout {
-            Layout::Pane(id) => div()
-                .id(("pane", *id))
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(self.views[id].pane.clone())
-                .into_any_element(),
+            Layout::Pane(id) => self.pane_frame(*id, cx),
             Layout::Split(axis, _, ratio, state, first, second) => {
                 // Initial sizes are proportional; the group scales them to its container.
+                let first = self.render_layout(first, cx);
+                let second = self.render_layout(second, cx);
                 let panel = |share: f32, child| {
                     resizable_panel()
                         .size(px(share * 1000.))
@@ -795,8 +1026,8 @@ impl Workspace {
                     .child(
                         group
                             .with_state(state)
-                            .child(panel(*ratio, self.render_layout(first)))
-                            .child(panel(1. - *ratio, self.render_layout(second))),
+                            .child(panel(*ratio, first))
+                            .child(panel(1. - *ratio, second)),
                     )
                     .into_any_element()
             }
@@ -808,52 +1039,74 @@ impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.persist(cx);
         let theme = Prefs::get(cx).theme;
-        let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let cwd = self.views[&tab.active].pane.read(cx).shell_context().cwd;
-            let title = tab.name.clone().unwrap_or_else(|| {
-                cwd.and_then(|cwd| {
-                    Path::new(&cwd)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| "Terminal".into())
-            });
-            div()
-                .id(("tab", index))
-                .cursor_pointer()
-                .rounded(px(6.))
-                .px(px(12.))
-                .py(px(4.))
-                .text_size(px(13.))
-                .text_color(rgb(theme.text))
-                .hover(move |tab| tab.bg(rgb(theme.raised)))
-                .when(index == self.active_tab, |tab| {
-                    tab.bg(rgb(theme.accent_soft))
-                })
-                .on_click(cx.listener(move |workspace, _, window, cx| {
-                    workspace.select_tab(index, window, cx)
-                }))
-                .child(title)
-        });
+        let vertical = Prefs::get(cx).settings.vertical_tabs;
+        let strip = self.tab_strip(vertical, cx);
+        let (top, side) = if vertical {
+            (Vec::new(), Some(strip))
+        } else {
+            (strip, None)
+        };
+        let menu = self.tab_menu(cx);
         let layout = self.tabs.get(self.active_tab).map(|tab| {
-            if tab.maximized {
-                self.render_layout(&Layout::Pane(tab.active))
+            let layout = if tab.maximized {
+                Layout::Pane(tab.active)
             } else {
-                self.render_layout(&tab.layout)
-            }
+                tab.layout.clone()
+            };
+            self.render_layout(&layout, cx)
         });
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
-            .bg(rgb(theme.frame))
+            .bg(Prefs::get(cx).background(theme.frame))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleExplorer, window, cx| {
                     this.toggle_explorer(window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SaveCommand, window, cx| {
+                let command = this
+                    .tabs
+                    .get(this.active_tab)
+                    .and_then(|tab| this.views[&tab.active].pane.read(cx).search_selection(cx));
+                let Some(command) = command else {
+                    // The file preview saves on the same keys.
+                    cx.propagate();
+                    return;
+                };
+                this.open_palette(">", window, cx);
+                if let Some((palette, _)) = &this.palette {
+                    palette.update(cx, |palette, cx| palette.save_command(command, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|_, _: &StickyAll, _, cx| {
+                let settings = &mut cx.global_mut::<Prefs>().settings;
+                settings.sticky_headers = !settings.sticky_headers;
+                cx.refresh_windows();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowFiles, window, cx| {
+                    this.show_explorer(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GlobalSearch, window, cx| {
+                this.show_explorer(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HiddenFiles, _, cx| {
+                this.explorer
+                    .update(cx, |explorer, cx| explorer.toggle_hidden(cx))
+            }))
+            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
+                this.explorer
+                    .update(cx, |explorer, cx| explorer.close_preview(cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ClosePane, window, cx| {
                     this.request_close(false, window, cx)
@@ -902,6 +1155,13 @@ impl Render for Workspace {
                         .update(cx, |pane, cx| pane.clear(cx));
                 }
             }))
+            .on_action(cx.listener(|this, action: &Blocks, window, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab) {
+                    this.views[&tab.active]
+                        .pane
+                        .update(cx, |pane, cx| pane.block_command(action.0, window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &FindTerminal, window, cx| {
                 if let Some(tab) = this.tabs.get(this.active_tab) {
                     this.views[&tab.active]
@@ -918,61 +1178,43 @@ impl Render for Workspace {
                         .focus(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Maximize, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
-                    tab.maximized = !tab.maximized;
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .px(px(6.))
-                    .h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .children(tabs)
-                    .child(
-                        div()
-                            .id("new-terminal")
-                            .cursor_pointer()
-                            .rounded(px(6.))
-                            .px(px(9.))
-                            .text_size(px(17.))
-                            .text_color(rgb(theme.text))
-                            .hover(move |item| item.bg(rgb(theme.raised)))
-                            .on_click(
-                                cx.listener(|workspace, _, window, cx| {
-                                    workspace.new_tab(window, cx)
-                                }),
-                            )
-                            .child("+"),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-explorer")
-                            .cursor_pointer()
-                            .rounded(px(6.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .text_sm()
-                            .text_color(rgb(theme.text))
-                            .hover(move |item| item.bg(rgb(theme.raised)))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx)),
-                            )
-                            .child("Explorer"),
-                    ),
+            .on_action(cx.listener(|this, _: &Maximize, _, cx| this.toggle_maximize(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette("", window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &OpenFiles, window, cx| this.open_palette("@", window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenSavedCommands, window, cx| {
+                this.open_palette(">", window, cx)
+            }))
+            .child(self.title_bar(top, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .children(side.map(|strip| {
+                        div()
+                            .bg(rgb(theme.panel))
+                            .border_r_1()
+                            .border_color(rgb(theme.line))
+                            .w(px(180.))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .p(px(6.))
+                            .children(strip)
+                    }))
                     .children(self.explorer_visible.then(|| self.explorer.clone()))
                     .children(layout),
             )
+            .children(menu)
+            .children(self.app_menu(cx))
+            .children(self.git.clone())
+            .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
+            .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
             .children(self.error.map(|error| {
                 div()
                     .px_2()

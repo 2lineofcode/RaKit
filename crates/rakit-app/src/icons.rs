@@ -1,0 +1,153 @@
+//! The icons the original RaKit draws (see `assets/icons/LICENSE-CODICONS`).
+
+use gpui::{prelude::*, *};
+use gpui_kit::component::tooltip::Tooltip;
+use rakit_core::theme::Theme;
+use std::borrow::Cow;
+
+macro_rules! assets {
+    ($($name:literal,)*) => {
+        fn bundled(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $($name => Some(include_bytes!(concat!("../assets/icons/", $name, ".svg"))),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+assets![
+    "arrow-right",
+    "arrow-up",
+    "bell",
+    "case-sensitive",
+    "check",
+    "chevron-down",
+    "chevron-right",
+    "code",
+    "chevron-up",
+    "color-mode",
+    "copy",
+    "corner-up-left",
+    "cursor",
+    "database",
+    "dock",
+    "ellipsis",
+    "eye",
+    "eye-off",
+    "file",
+    "file-binary",
+    "file-code",
+    "file-config",
+    "file-diff",
+    "file-image",
+    "file-pdf",
+    "file-text",
+    "file-zip",
+    "files",
+    "flag",
+    "folder",
+    "folder-open",
+    "git-branch",
+    "hierarchy",
+    "lang-c",
+    "lang-cpp",
+    "lang-css",
+    "lang-dart",
+    "lang-docker",
+    "lang-git",
+    "lang-go",
+    "lang-html",
+    "lang-java",
+    "lang-javascript",
+    "lang-json",
+    "lang-markdown",
+    "lang-php",
+    "lang-python",
+    "lang-react",
+    "lang-ruby",
+    "lang-rust",
+    "lang-shell",
+    "lang-swift",
+    "lang-toml",
+    "lang-typescript",
+    "lang-yaml",
+    "list",
+    "list-tree",
+    "list-filter",
+    "minus",
+    "panel-left",
+    "panel-left-open",
+    "pencil",
+    "pin",
+    "plus",
+    "regex",
+    "refresh",
+    "rotate-ccw-clock",
+    "search",
+    "server",
+    "settings",
+    "square-pen",
+    "star",
+    "star-fill",
+    "tab-corner-left",
+    "tab-corner-right",
+    "terminal",
+    "text-cursor-input",
+    "trash",
+    "window",
+    "x",
+];
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(bundled(path).map(Cow::Borrowed))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
+    svg()
+        .path(name)
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}
+
+/// A square button showing one icon, named by its tooltip.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: &'static str,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(move |item| item.bg(rgb(theme.raised)))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .child(icon(name, 16., theme.secondary))
+}
+
+/// `~/…` for paths under the home folder.
+pub fn short_path(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if path == home => "~".into(),
+        Ok(home) => path
+            .strip_prefix(&home)
+            .filter(|rest| rest.starts_with('/'))
+            .map_or_else(|| path.to_owned(), |rest| format!("~{rest}")),
+        Err(_) => path.to_owned(),
+    }
+}

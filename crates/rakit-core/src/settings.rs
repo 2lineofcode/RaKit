@@ -4,7 +4,7 @@
 use crate::DataDir;
 use serde_json::Value;
 
-const FONTS: [&str; 7] = [
+pub const FONTS: [&str; 7] = [
     "Menlo",
     "Monaco",
     "SF Mono",
@@ -38,6 +38,26 @@ pub struct Settings {
     pub option_as_meta: bool,
     pub word_chars: String,
     pub sticky_headers: bool,
+    pub vertical_tabs: bool,
+    /// Type straight into the shell's own prompt instead of the composer.
+    pub shell_input: bool,
+    pub notify_long_commands: bool,
+    pub window_opacity: u64,
+    pub window_blur: bool,
+    pub ligatures: bool,
+    pub notify_codex: bool,
+    pub thin_strokes: String,
+    pub background: String,
+    pub background_opacity: u64,
+    pub background_image: Option<String>,
+    pub cursor_blink: bool,
+    /// Unset means the profile's default.
+    pub quake_enabled: Option<bool>,
+    pub quake_shortcut: String,
+    pub quake_width: u64,
+    pub quake_height: u64,
+    pub quake_animate: bool,
+    pub long_command_seconds: u64,
 }
 
 impl Default for Settings {
@@ -58,6 +78,24 @@ impl Default for Settings {
             option_as_meta: false,
             word_chars: "-.~/\\".into(),
             sticky_headers: true,
+            vertical_tabs: false,
+            shell_input: false,
+            notify_long_commands: true,
+            window_opacity: 100,
+            window_blur: false,
+            ligatures: true,
+            notify_codex: true,
+            thin_strokes: "off".into(),
+            background: "tunnel".into(),
+            background_opacity: 9,
+            background_image: None,
+            cursor_blink: true,
+            quake_enabled: None,
+            quake_shortcut: "Super+Shift+X".into(),
+            quake_width: 60,
+            quake_height: 60,
+            quake_animate: true,
+            long_command_seconds: 10,
         }
     }
 }
@@ -130,6 +168,106 @@ impl Settings {
         {
             settings.sticky_headers = sticky;
         }
+        settings.vertical_tabs = string("/terminal/tabLayout") == Some("vertical");
+        if let Some(opacity @ 70..=100) = number("/general/windowOpacity") {
+            settings.window_opacity = opacity;
+        }
+        settings.window_blur = number("/general/windowBlurRadius").is_some_and(|radius| radius > 0);
+        if let Some(ligatures) = value
+            .pointer("/terminal/fontLigatures")
+            .and_then(Value::as_bool)
+        {
+            settings.ligatures = ligatures;
+        }
+        if let Some(blink) = value
+            .pointer("/terminal/cursorBlink")
+            .and_then(Value::as_bool)
+        {
+            settings.cursor_blink = blink;
+        }
+        let string = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
+        if let Some(name) = string("/terminal/backgroundAnimation").filter(|name| name.len() <= 40)
+        {
+            settings.background = name.into();
+        }
+        if let Some(opacity @ 0..=100) = number("/terminal/backgroundOpacity") {
+            settings.background_opacity = opacity;
+        }
+        settings.background_image = string("/terminal/backgroundImageId").map(str::to_owned);
+        if let Some(codex) = value
+            .pointer("/terminal/notifications/codex")
+            .and_then(Value::as_bool)
+        {
+            settings.notify_codex = codex;
+        }
+        if let Some(mode @ ("off" | "highDpi" | "always")) = string("/terminal/thinStrokes") {
+            settings.thin_strokes = mode.into();
+        }
+        settings.quake_enabled = value
+            .pointer("/terminal/quake/enabled")
+            .and_then(Value::as_bool);
+        if let Some(shortcut) = value
+            .pointer("/terminal/quake/shortcut")
+            .and_then(Value::as_str)
+            .filter(|value| value.len() <= 32)
+        {
+            settings.quake_shortcut = shortcut.into();
+        }
+        if let Some(width @ 25..=100) = number("/terminal/quake/widthPercent") {
+            settings.quake_width = width;
+        }
+        if let Some(height @ 25..=100) = number("/terminal/quake/heightPercent") {
+            settings.quake_height = height;
+        }
+        settings.quake_animate = value
+            .pointer("/terminal/quake/animation")
+            .and_then(Value::as_str)
+            != Some("off");
+        settings.shell_input = string("/terminal/inputType") == Some("shell");
+        if let Some(enabled) = value
+            .pointer("/terminal/notifications/longCommands")
+            .and_then(Value::as_bool)
+        {
+            settings.notify_long_commands = enabled;
+        }
+        if let Some(seconds @ 1..=86_400) = number("/terminal/notifications/longCommandSeconds") {
+            settings.long_command_seconds = seconds;
+        }
         settings
     }
+}
+
+/// Change one value of `settings.json`, keeping every other key, then return the
+/// parsed result. Only for profiles the caller is allowed to write.
+pub fn update(data: &DataDir, pointer: &str, value: Value) -> Result<Settings, &'static str> {
+    const FAILED: &str = "Unable to save settings.";
+    let path = data.root().join("settings.json");
+    let mut root: Value = match data.read_small("settings.json", 8192) {
+        Some(text) => {
+            serde_json::from_str(&text).map_err(|_| "settings.json is not valid JSON.")?
+        }
+        None if path.exists() => return Err("settings.json could not be read."),
+        None => Value::Object(Default::default()),
+    };
+    let mut target = &mut root;
+    for key in pointer.split('/').skip(1) {
+        if !target.is_object() {
+            *target = Value::Object(Default::default());
+        }
+        target = target
+            .as_object_mut()
+            .ok_or(FAILED)?
+            .entry(key)
+            .or_insert(Value::Null);
+    }
+    *target = value;
+    let text = serde_json::to_string_pretty(&root).map_err(|_| FAILED)?;
+    if text.len() > 8192 {
+        return Err(FAILED);
+    }
+    std::fs::create_dir_all(data.root()).map_err(|_| FAILED)?;
+    let temporary = data.root().join(".settings.json.tmp");
+    std::fs::write(&temporary, &text).map_err(|_| FAILED)?;
+    std::fs::rename(&temporary, path).map_err(|_| FAILED)?;
+    Ok(Settings::parse(&text))
 }

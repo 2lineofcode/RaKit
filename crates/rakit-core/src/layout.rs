@@ -126,7 +126,7 @@ impl Workspace {
 }
 
 /// Open an existing database without the ability to change it.
-fn open_read(data: &DataDir) -> Result<Option<Connection>, &'static str> {
+pub(crate) fn open_read(data: &DataDir) -> Result<Option<Connection>, &'static str> {
     const UNAVAILABLE: &str = "The terminal layout database is unavailable.";
     let path = data.root().join("rakit.sqlite3");
     if !path.exists() {
@@ -150,7 +150,7 @@ fn open_read(data: &DataDir) -> Result<Option<Connection>, &'static str> {
 
 /// Open the RaKit database, creating the baseline only when it does not exist yet.
 /// Any other schema is left untouched.
-fn open(data: &DataDir) -> Result<Connection, &'static str> {
+pub(crate) fn open(data: &DataDir) -> Result<Connection, &'static str> {
     const UNAVAILABLE: &str = "The terminal layout database is unavailable.";
     std::fs::create_dir_all(data.root()).map_err(|_| UNAVAILABLE)?;
     let mut connection =

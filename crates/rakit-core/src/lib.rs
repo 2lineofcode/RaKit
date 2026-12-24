@@ -1,5 +1,7 @@
+pub mod history;
 pub mod keybindings;
 pub mod layout;
+pub mod saved;
 pub mod settings;
 pub mod theme;
 

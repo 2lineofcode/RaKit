@@ -1,13 +1,30 @@
+mod attach;
+mod block_tools;
 mod blocks;
+mod completion;
+mod find;
+mod highlight;
+mod history;
+mod picker;
 
-use crate::prefs::Prefs;
+use crate::{
+    icons::{icon, short_path},
+    prefs::Prefs,
+};
+pub use block_tools::BlockCommand;
 use blocks::BlockList;
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use rakit_terminal::{Caret, Size, Terminal};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use rakit_core::history::Record;
+use rakit_core::theme::Theme;
+use rakit_terminal::{Caret, Mouse, Size, Terminal};
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
-const PAD: Pixels = px(8.);
+const PAD: Pixels = px(14.);
+/// Space under a running command's output.
+const LIVE_BOTTOM: Pixels = px(8.);
 pub struct Pane {
     pub focus: FocusHandle,
     terminal: Terminal,
@@ -16,6 +33,12 @@ pub struct Pane {
     line: Pixels,
     origin: Point<Pixels>,
     cursor: Option<(usize, usize, Caret)>,
+    /// Branch and change counts of the shell's folder, shown above the composer.
+    git_summary: Option<rakit_terminal::git::Summary>,
+    _git: Task<()>,
+    /// The hidden half of a cursor blink.
+    blinked: bool,
+    _blink: Task<()>,
     scroll_remainder: f32,
     marked: String,
     marked_selection: Range<usize>,
@@ -23,16 +46,42 @@ pub struct Pane {
     composer: Entity<TextareaState>,
     _submit: Subscription,
     composer_error: Option<&'static str>,
+    highlight: highlight::Highlight,
+    _composed: Subscription,
     history: BlockList,
     /// Set while the user types straight into the idle shell, which hides the blocks.
     raw: bool,
+    /// Input goes to the shell's own prompt; no composer or blocks.
+    shell_mode: bool,
     prompt_revision: u64,
     return_to_composer: bool,
+    /// Screen rows of the running command, which only grow while it runs.
+    live_rows: usize,
+    live_since: Option<std::time::Instant>,
     find: Entity<InputState>,
     _find: Subscription,
     find_open: bool,
     finding: bool,
     found: Option<bool>,
+    search_state: find::Search,
+    picker: Option<picker::Picker>,
+    filter_query: Entity<InputState>,
+    timeline_query: Entity<InputState>,
+    timeline: bool,
+    timeline_failed: bool,
+    _queries: [Subscription; 2],
+    nav: Option<history::Nav>,
+    history_scroll: ScrollHandle,
+    forgotten: Vec<String>,
+    menu: Option<completion::Menu>,
+    lookup: Option<completion::Lookup>,
+    search: Entity<InputState>,
+    _search: Subscription,
+    search_open: bool,
+    search_index: usize,
+    running: Option<history::Running>,
+    /// Finished command waiting for the workspace to store it.
+    record: Option<Record>,
 }
 
 impl Pane {
@@ -41,7 +90,58 @@ impl Pane {
     }
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
+        if Prefs::get(cx).settings.shell_input {
+            return self.focus.clone();
+        }
         self.composer.focus_handle(cx)
+    }
+
+    /// The shell is waiting at a prompt, so typed text belongs to the composer.
+    fn composer_ready(&self) -> bool {
+        !self.shell_mode
+            && !self.terminal.shell_context().busy
+            && self.terminal.status().is_none()
+            && !self.terminal.alternate_screen()
+    }
+
+    /// Where keyboard focus goes when the pane is selected.
+    pub fn input_focus(&self, cx: &App) -> FocusHandle {
+        if self.composer_ready() {
+            return self.composer.focus_handle(cx);
+        }
+        self.focus.clone()
+    }
+
+    /// Text typed or pasted on the output while the composer is ready.
+    fn compose(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.focus_handle(cx).focus(window, cx);
+        self.composer
+            .update(cx, |editor, cx| editor.insert(text.to_owned(), window, cx));
+        cx.notify();
+    }
+
+    /// Submit a command as the composer does.
+    fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.track(command);
+        match self.terminal.submit(command) {
+            Ok(()) => {
+                self.nav = None;
+                self.close_menu(cx);
+                self.history.clear_selection();
+                self.composer_error = None;
+                self.raw = false;
+                self.return_to_composer = true;
+                self.focus.focus(window, cx);
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.running = None;
+                self.composer_error = Some(error);
+                cx.notify();
+                false
+            }
+        }
     }
 
     pub fn configure(&self, cx: &App) {
@@ -64,7 +164,7 @@ impl Pane {
             self.history.clear_search();
             self.focus.focus(window, cx);
         }
-        cx.notify();
+        self.search_blocks(true, cx);
     }
 
     fn run_find(&mut self, backwards: bool, cx: &mut Context<Self>) {
@@ -72,16 +172,13 @@ impl Pane {
         if self.finding || query.is_empty() {
             return;
         }
-        if self.showing_blocks() {
-            self.found = Some(self.history.find(&query, backwards));
-            cx.notify();
-            return;
-        }
         self.finding = true;
         self.found = None;
         let terminal = self.terminal.clone();
-        let searched =
-            cx.background_spawn(async move { (terminal.find(&query, backwards), query) });
+        let (regex, sensitive) = self.search_flags();
+        let searched = cx.background_spawn(async move {
+            (terminal.find(&query, backwards, regex, sensitive), query)
+        });
         cx.spawn(async move |pane, cx| {
             let (found, query) = searched.await;
             let _ = pane.update(cx, |pane, cx| {
@@ -98,6 +195,16 @@ impl Pane {
         cx.notify();
     }
 
+    /// Send a pointer event to a tracking program unless Shift keeps it local.
+    fn report(&self, position: Point<Pixels>, event: Mouse, modifiers: Modifiers) -> bool {
+        if modifiers.shift || modifiers.platform {
+            return false;
+        }
+        let (row, x) = self.cell_at(position);
+        self.terminal
+            .mouse(row, x as usize, event, modifiers.alt, modifiers.control)
+    }
+
     pub fn new(
         terminal: Terminal,
         size: Size,
@@ -108,7 +215,7 @@ impl Pane {
             TextareaState::new(window, cx)
                 .auto_grow(1, 5)
                 .submit_on_enter(true)
-                .placeholder("Enter a command")
+                .placeholder("Enter a command…")
         });
         let submit = cx.subscribe_in(
             &composer,
@@ -119,36 +226,60 @@ impl Pane {
                     if draft.trim().is_empty() {
                         return;
                     }
-                    match this.terminal.submit(&draft) {
-                        Ok(()) => {
-                            composer.update(cx, |editor, cx| editor.set_value("", window, cx));
-                            this.composer_error = None;
-                            this.raw = false;
-                            this.return_to_composer = true;
-                            this.focus.focus(window, cx);
-                        }
-                        Err(error) => this.composer_error = Some(error),
+                    if this.run_command(&draft, window, cx) {
+                        composer.update(cx, |editor, cx| editor.set_value("", window, cx));
                     }
                     cx.notify();
                 }
-                InputEvent::Change if this.composer_error.is_some() => {
+                InputEvent::Change => {
                     this.composer_error = None;
+                    this.menu_outdated(cx);
+                    this.draft_changed(cx);
+                }
+                _ => {}
+            },
+        );
+        // Also sees values set in code, which raise no change event.
+        let composed = cx.observe(&composer, |this, _, cx| this.highlight(cx));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find terminal output"));
+        let find_events = cx.subscribe(&find, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
+            InputEvent::Change => {
+                this.found = None;
+                this.terminal.clear_search();
+                this.search_blocks(true, cx);
+            }
+            _ => {}
+        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search command history…"));
+        let search_events = cx.subscribe_in(
+            &search,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.choose(this.search_index, window, cx),
+                InputEvent::Change => {
+                    this.search_index = 0;
+                    this.history_scroll.scroll_to_bottom();
                     cx.notify();
                 }
                 _ => {}
             },
         );
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find in terminal"));
-        let find_events = cx.subscribe(&find, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { shift, .. } => this.run_find(*shift, cx),
-            InputEvent::Change => {
-                this.found = None;
-                this.terminal.clear_search();
-                this.history.clear_search();
-                cx.notify();
-            }
-            _ => {}
-        });
+        let filter_query = Self::new_query("Filter output", window, cx);
+        let timeline_query = Self::new_query("Search commands", window, cx);
+        let queries = [
+            cx.subscribe(&filter_query, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.apply_filter(|_| {}, cx);
+                }
+            }),
+            cx.subscribe(&timeline_query, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             focus: cx.focus_handle(),
             terminal,
@@ -157,31 +288,271 @@ impl Pane {
             line: Prefs::get(cx).line_height(),
             origin: point(px(0.), px(0.)),
             cursor: None,
+            git_summary: None,
+            _git: Task::ready(()),
+            blinked: false,
+            _blink: Self::blink(window, cx),
             scroll_remainder: 0.,
             marked: String::new(),
             marked_selection: 0..0,
             input_busy: false,
             composer,
+            highlight: Default::default(),
+            _composed: composed,
             _submit: submit,
             composer_error: None,
             history: BlockList::default(),
             raw: false,
+            shell_mode: Prefs::get(cx).settings.shell_input,
             prompt_revision: 0,
             return_to_composer: false,
+            live_rows: 0,
+            live_since: None,
             find,
             _find: find_events,
             find_open: false,
             finding: false,
             found: None,
+            search_state: Default::default(),
+            picker: None,
+            filter_query,
+            timeline_query,
+            timeline: false,
+            timeline_failed: false,
+            _queries: queries,
+            nav: None,
+            history_scroll: ScrollHandle::new(),
+            forgotten: Vec::new(),
+            menu: None,
+            lookup: None,
+            search,
+            _search: search_events,
+            search_open: false,
+            search_index: 0,
+            running: None,
+            record: None,
         }
     }
 
+    fn blink(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let updated = this.update_in(cx, |pane, window, cx| {
+                    let hide = !pane.blinked
+                        && Prefs::get(cx).settings.cursor_blink
+                        && window.is_window_active()
+                        && pane.focus.is_focused(window);
+                    if hide != pane.blinked {
+                        pane.blinked = hide;
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Read the repository state off the main thread after each prompt.
+    fn refresh_git(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
+        let Some(cwd) = cwd else {
+            self.git_summary = None;
+            return;
+        };
+        self._git = cx.spawn(async move |this, cx| {
+            let summary = cx
+                .background_spawn(async move {
+                    rakit_terminal::git::summary::inspect(&cwd, &AtomicBool::new(false)).ok()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git_summary = summary;
+                cx.notify();
+            });
+        });
+    }
+
+    /// The folder, branch and change chips of RaKit's composer.
+    fn context_row(
+        &self,
+        cwd: Option<String>,
+        message: Option<&str>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let chip = |id: &'static str, color: u32| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(5.))
+                .py(px(1.))
+                .min_w_0()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.control_border))
+                .bg(rgb(theme.control))
+                .text_color(rgb(color))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(move |item| item.bg(rgb(theme.raised)))
+        };
+        let git = self.git_summary.as_ref();
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .min_w_0()
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .font_weight(FontWeight::BOLD)
+            .font_family("Menlo")
+            .children(cwd.map(|cwd| {
+                chip("chip-folder", theme.accent)
+                    .tooltip({
+                        let full = SharedString::from(cwd.clone());
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                .build(window, cx)
+                        }
+                    })
+                    .child(icon("folder", 11., theme.accent))
+                    .child(div().truncate().child(short_path(&cwd)))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        let above = event.position() - point(px(14.), px(14.));
+                        this.open_picker(picker::Kind::Folder, above, window, cx)
+                    }))
+            }))
+            .children(git.map(|git| {
+                chip("chip-branch", theme.success)
+                    .max_w(px(220.))
+                    .child(icon("git-branch", 11., theme.success))
+                    .child(div().truncate().child(git.branch.clone()))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        let above = event.position() - point(px(14.), px(14.));
+                        this.open_picker(picker::Kind::Branch, above, window, cx)
+                    }))
+            }))
+            .children(git.map(|git| {
+                let clean = git.files == 0
+                    && git
+                        .lines
+                        .as_ref()
+                        .is_some_and(|lines| lines.added == 0 && lines.removed == 0);
+                let chip = chip("chip-changes", theme.secondary).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::workspace::ToggleGit), cx)
+                });
+                if clean {
+                    return chip.child("±").child("0");
+                }
+                chip.child(icon("file-text", 11., theme.secondary))
+                    .child(git.files.to_string())
+                    .child("·")
+                    .map(|chip| match &git.lines {
+                        Some(lines) => chip
+                            .child(
+                                div()
+                                    .text_color(rgb(theme.success))
+                                    .child(format!("+{}", lines.added)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(theme.error))
+                                    .child(format!("−{}", lines.removed)),
+                            ),
+                        None => chip.child("—"),
+                    })
+            }))
+            .children(message.map(|message| {
+                div()
+                    .text_color(rgb(theme.warning))
+                    .child(message.to_owned())
+            }))
+    }
+
     fn showing_blocks(&self) -> bool {
-        !self.raw
-            && !self.history.blocks.is_empty()
-            && !self.terminal.shell_context().busy
+        let shell = self.terminal.shell_context();
+        !self.shell_mode
+            && (shell.busy
+                || !self.raw && (!self.history.blocks.is_empty() || shell.prompt_revision > 0))
             && self.terminal.status().is_none()
             && !self.terminal.alternate_screen()
+    }
+
+    fn heads_blocks(&self) -> bool {
+        !self.shell_mode && !self.terminal.alternate_screen()
+    }
+
+    /// A command is running inside the block list.
+    fn live(&self) -> bool {
+        self.terminal.shell_context().busy && self.showing_blocks()
+    }
+
+    /// Track the running command's height and age. Returns whether the composer
+    /// has stepped aside, which it does once a command outlasts a quick run.
+    fn update_live(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        const QUICK: Duration = Duration::from_millis(250);
+        if !self.live() {
+            self.live_rows = 0;
+            self.live_since = None;
+            self.history.set_live(None);
+            return self.terminal.alternate_screen();
+        }
+        if self.live_since.is_none() {
+            self.live_since = Some(std::time::Instant::now());
+            // Redraws the elapsed time and collapses a quiet command's composer.
+            cx.spawn(async move |pane, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let running = pane.update(cx, |pane, cx| {
+                        cx.notify();
+                        pane.live_since.is_some()
+                    });
+                    if !matches!(running, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let age = self
+            .live_since
+            .map(|since| since.elapsed())
+            .unwrap_or_default();
+        // Until the command starts, the grid still holds the prompt and its echo. A
+        // command that never starts (an open quote) is shown after the same delay.
+        let started = self.terminal.shell_context().executing || age >= QUICK;
+        let rows = if started {
+            self.terminal.content_rows().max(self.live_rows)
+        } else {
+            0
+        };
+        if rows != self.live_rows {
+            self.live_rows = rows;
+            self.history.follow();
+        }
+        let cwd = self.terminal.shell_context().cwd;
+        let place = cwd.as_deref().map(short_path).unwrap_or_default();
+        self.history
+            .set_live(self.running.as_ref().filter(|_| started).map(|run| {
+                (
+                    run.command().to_owned(),
+                    format!("{place} ({:.1}s)", age.as_secs_f64()),
+                )
+            }));
+        let collapsed = age >= QUICK;
+        if collapsed && self.composer.focus_handle(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        collapsed
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
@@ -228,7 +599,11 @@ impl Pane {
             .select(row, x as usize, x.fract() >= 0.5, extend);
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed in the composer or find field also bubble here; they are not the shell's.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let key = &event.keystroke;
         // shortcut: GPUI does not report which Option key is held, so left/right act as both.
         if Prefs::get(cx).settings.option_as_meta
@@ -255,13 +630,10 @@ impl Pane {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
-                "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.typed(cx);
-                        self.input_busy = !self.terminal.paste(&text);
-                        cx.notify();
-                    }
-                }
+                "v" => match cx.read_from_clipboard().and_then(|item| item.text()) {
+                    Some(text) if self.composer_ready() => self.compose(&text, window, cx),
+                    _ => self.paste_clipboard(cx),
+                },
                 _ => return,
             }
         } else if !self.marked.is_empty() {
@@ -311,16 +683,34 @@ impl Render for Pane {
         let line_height = prefs.line_height();
         let font_size = prefs.font_size();
         let base_font = Font {
-            weight: FontWeight(f32::from(prefs.settings.font_weight)),
+            weight: FontWeight(f32::from(
+                // Thin strokes are one weight step lighter, as in RaKit.
+                if prefs.settings.thin_strokes == "always"
+                    || prefs.settings.thin_strokes == "highDpi" && window.scale_factor() >= 2.
+                {
+                    prefs.settings.font_weight - 100
+                } else {
+                    prefs.settings.font_weight
+                },
+            )),
+            features: if prefs.settings.ligatures {
+                FontFeatures::default()
+            } else {
+                FontFeatures::disable_ligatures()
+            },
             ..font(prefs.settings.font_family.clone())
         };
         let background = theme.terminal.background;
         let foreground = theme.terminal.foreground;
         self.line = line_height;
+        let surface = prefs.background(background);
+        let prefs_panel = prefs.background(theme.panel);
+        let composer_font = prefs.settings.font_family.clone();
+        let ghost_font = SharedString::from(composer_font.clone());
         let border = if self.focus.is_focused(window) {
-            theme.accent
+            rgba((theme.accent << 8) | 0x20)
         } else {
-            theme.line
+            rgba(0)
         };
         let message = self
             .terminal
@@ -330,104 +720,109 @@ impl Render for Pane {
         let shell = self.terminal.shell_context();
         if shell.prompt_revision != self.prompt_revision {
             self.prompt_revision = shell.prompt_revision;
+            self.refresh_git(shell.cwd.clone(), cx);
             self.raw = false;
             if std::mem::take(&mut self.return_to_composer) && self.focus.is_focused(window) {
                 self.composer.focus_handle(cx).focus(window, cx);
             }
         }
         let terminal = &self.terminal;
-        self.history
-            .update(terminal.blocks_revision(), || terminal.blocks());
+        if self
+            .history
+            .update(terminal.blocks_revision(), || terminal.blocks())
+            && self.find_open
+        {
+            self.search_blocks(false, cx);
+        }
+        let composer_hidden = self.update_live(window, cx);
+        let live_rows = (self.live() && self.live_rows > 0).then_some(self.live_rows);
+        let below = live_rows.map(|rows| line_height * rows as f32 + LIVE_BOTTOM);
         let blocks = self
             .showing_blocks()
-            .then(|| self.render_blocks(line_height, cx));
+            .then(|| self.render_blocks(line_height, below, cx));
         div()
             .size_full()
-            .bg(rgb(theme.frame))
-            .p(px(3.))
             .flex()
             .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .when(self.find_open, |pane| {
-                pane.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .px(px(3.))
-                        .pb(px(4.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.find).aria_label("Find in Terminal")),
-                        )
-                        .children(self.found.filter(|found| !found).map(|_| {
-                            div()
-                                .text_sm()
-                                .text_color(rgb(theme.warning))
-                                .child("No match")
-                        }))
-                        .child(
-                            div()
-                                .id("find-previous")
-                                .cursor_pointer()
-                                .px_1()
-                                .text_color(rgb(theme.text))
-                                .on_click(cx.listener(|this, _, _, cx| this.run_find(true, cx)))
-                                .child("↑"),
-                        )
-                        .child(
-                            div()
-                                .id("find-next")
-                                .cursor_pointer()
-                                .px_1()
-                                .text_color(rgb(theme.text))
-                                .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx)))
-                                .child("↓"),
-                        )
-                        .child(
-                            div()
-                                .id("close-find")
-                                .cursor_pointer()
-                                .px_1()
-                                .text_color(rgb(theme.text))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.toggle_find(window, cx)),
-                                )
-                                .child("×"),
-                        ),
-                )
-            })
+            .children(self.render_find(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .relative()
-                    .rounded(px(10.))
                     .border_1()
-                    .border_color(rgb(border))
+                    .border_color(border)
                     .overflow_hidden()
-                    .bg(rgb(background))
+                    .bg(surface)
+                    .children(crate::background::layer(
+                        !self.history.blocks.is_empty(),
+                        cx,
+                    ))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.attach_paths(paths.paths(), cx);
+                    }))
+                    .children(self.takes_image_paths().then(|| {
+                        div()
+                            .id("attach-image")
+                            .absolute()
+                            .right(px(8.))
+                            .bottom(px(8.))
+                            .cursor_pointer()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .bg(rgb(theme.raised))
+                            .text_sm()
+                            .text_color(rgb(theme.text))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_image(window, cx)),
+                            )
+                            .child("Attach image")
+                    }))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.scroll_remainder += event.delta.pixel_delta(this.line).y / this.line;
                         let lines = this.scroll_remainder.trunc() as i32;
                         if lines != 0 {
                             this.scroll_remainder -= lines as f32;
-                            this.terminal.scroll_lines(lines);
+                            let (row, x) = this.cell_at(event.position);
+                            this.terminal
+                                .wheel(row, x as usize, lines, event.modifiers.shift);
                             cx.notify();
                         }
                     }))
                     .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.report(event.position, Mouse::Press(2), event.modifiers);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseUpEvent, _, _| {
+                            this.report(event.position, Mouse::Release(2), event.modifiers);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseUpEvent, _, _| {
+                            this.report(event.position, Mouse::Release(0), event.modifiers);
+                        }),
+                    )
+                    .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             this.focus.focus(window, cx);
-                            this.click(event, cx);
+                            if !this.report(event.position, Mouse::Press(0), event.modifiers) {
+                                this.click(event, cx);
+                            }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
+                        if event.pressed_button == Some(MouseButton::Left)
+                            && !this.report(event.position, Mouse::Drag(0), event.modifiers)
+                        {
                             this.select(event.position, true);
                             cx.notify();
                         }
@@ -449,11 +844,23 @@ impl Render for Pane {
                                     .text_system()
                                     .shape_line("M".into(), font_size, &[probe], None)
                                     .width();
-                                let origin = bounds.origin + point(PAD, PAD);
                                 let available = bounds.size - size(PAD * 2., PAD * 2.);
+                                // A block leaves room for its heading above the output.
+                                let heading = if pane.read(cx).heads_blocks() { 3. } else { 0. };
                                 let size = Size {
                                     cols: (available.width / cell).clamp(2., 500.) as u16,
-                                    rows: (available.height / line_height).clamp(2., 300.) as u16,
+                                    rows: (available.height / line_height - heading).clamp(2., 300.)
+                                        as u16,
+                                };
+                                // A running command grows upward from the bottom.
+                                let origin = match live_rows {
+                                    Some(rows) => point(
+                                        bounds.left() + PAD,
+                                        bounds.bottom()
+                                            - LIVE_BOTTOM
+                                            - line_height * rows.min(size.rows as usize) as f32,
+                                    ),
+                                    None => bounds.origin + point(PAD, PAD),
                                 };
                                 let (frame, marked, focus) = pane.update(cx, |pane, _| {
                                     pane.origin = origin;
@@ -499,7 +906,9 @@ impl Render for Pane {
                                         run.text, font, run.fg, cell, metrics, start, window, cx,
                                     );
                                 }
-                                if let Some((row, col, caret)) = frame.cursor {
+                                let blinked = pane.read(cx).blinked;
+                                let cursor = frame.cursor.filter(|_| !blinked);
+                                if let Some((row, col, caret)) = cursor {
                                     let start =
                                         origin + point(cell * col as f32, line_height * row as f32);
                                     let (offset, dimensions) = match caret {
@@ -550,36 +959,67 @@ impl Render for Pane {
                         )
                         .size_full(),
                     )
-                    .children(blocks),
+                    .children(blocks)
+                    .children(self.render_timeline(cx)),
             )
-            .child(
-                Textarea::new(&self.composer)
-                    .disabled(shell.busy)
-                    .aria_label("Terminal command"),
-            )
-            .child(
+            .children(self.render_filter(cx))
+            .children(self.render_history(cx))
+            .children(self.render_picker(cx))
+            .children(self.render_menu(cx))
+            .children((!self.shell_mode && !composer_hidden).then(|| {
                 div()
-                    .h(px(26.))
                     .flex_none()
                     .flex()
-                    .items_center()
-                    .min_w_0()
-                    .px_2()
-                    .text_sm()
-                    .text_color(rgb(if message.is_some() {
-                        theme.warning
-                    } else {
-                        theme.muted
-                    }))
-                    .truncate()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .pb(px(8.))
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .bg(prefs_panel)
+                    .child(self.context_row(shell.cwd.clone(), message, theme, cx))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(message.map(str::to_owned).or(shell.cwd).unwrap_or_default()),
-                    ),
-            )
+                            .relative()
+                            // Line the text up with the chips despite the input's own padding.
+                            .mx(px(-10.))
+                            .font_family(composer_font)
+                            .text_size(font_size)
+                            .capture_action(cx.listener(Self::composer_up))
+                            .capture_action(cx.listener(Self::composer_down))
+                            .capture_action(cx.listener(Self::composer_escape))
+                            .capture_action(cx.listener(Self::completion_tab))
+                            .capture_action(cx.listener(Self::completion_enter))
+                            .capture_action(cx.listener(Self::accept_suggestion))
+                            .capture_action(cx.listener(Self::composer_top))
+                            .capture_key_down(cx.listener(
+                                |this, event: &KeyDownEvent, window, cx| {
+                                    this.completion_key(event, window, cx);
+                                    let key = &event.keystroke;
+                                    if key.modifiers.control && key.key == "r" {
+                                        cx.stop_propagation();
+                                        this.open_search(window, cx);
+                                    }
+                                },
+                            ))
+                            .child(
+                                Textarea::new(&self.composer)
+                                    .appearance(false)
+                                    .disabled(shell.busy)
+                                    .aria_label("Terminal command"),
+                            )
+                            .children(self.render_ghost(ghost_font, font_size, cx)),
+                    )
+            }))
+            .children(message.filter(|_| self.shell_mode).map(|message| {
+                div()
+                    .px(px(14.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.warning))
+                    .child(message.to_owned())
+            }))
     }
 }
 
@@ -648,13 +1088,17 @@ impl EntityInputHandler for Pane {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.marked.is_empty() {
             self.marked.clear();
             self.marked_selection = 0..0;
             cx.notify();
+        }
+        if self.composer_ready() {
+            self.compose(text, window, cx);
+            return;
         }
         self.input(text.as_bytes(), cx);
     }

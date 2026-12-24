@@ -16,6 +16,20 @@ pub struct Theme {
     pub accent_soft: u32,
     pub warning: u32,
     pub cursor: u32,
+    /// Sidebars and the composer.
+    pub panel: u32,
+    /// Chips and input fields.
+    pub control: u32,
+    pub success: u32,
+    pub error: u32,
+    /// Sidebar rows and idle tabs; between `muted` and `text`.
+    pub secondary: u32,
+    pub heading: u32,
+    pub control_border: u32,
+    pub syntax_string: u32,
+    pub syntax_number: u32,
+    /// Text on an accent background.
+    pub accent_contrast: u32,
     pub terminal: TerminalColors,
 }
 
@@ -82,6 +96,16 @@ fn full(entry: &Value, dark: bool) -> Option<Theme> {
         accent_soft: color("selection")?,
         warning: color("warning")?,
         cursor: color("cursor")?,
+        panel: color("panel")?,
+        control: color("control")?,
+        success: color("success")?,
+        error: color("error")?,
+        secondary: color("secondary")?,
+        heading: color("heading")?,
+        control_border: color("control-border")?,
+        syntax_string: color("syntax-string")?,
+        syntax_number: color("syntax-number")?,
+        accent_contrast: 0,
         terminal: TerminalColors {
             foreground: text,
             background,
@@ -108,6 +132,16 @@ fn compact(entry: &Value, dark: bool) -> Option<Theme> {
         accent_soft: mix(background, accent, if dark { 0.15 } else { 0.09 }),
         warning: ansi[3],
         cursor: accent,
+        panel: mix(background, text, 0.04),
+        control: mix(background, text, 0.08),
+        success: ansi[2],
+        error: ansi[1],
+        secondary: mix(background, text, 0.8),
+        heading: text,
+        control_border: mix(background, text, 0.25),
+        syntax_string: ansi[2],
+        syntax_number: ansi[3],
+        accent_contrast: 0,
         terminal: TerminalColors {
             foreground: text,
             background,
@@ -151,7 +185,167 @@ pub fn resolve(settings: &Settings, system_dark: bool) -> Theme {
             .find(matches)
             .and_then(|e| compact(e, dark))
     };
-    selected
+    let mut theme = selected
         .or_else(|| base.get(usize::from(!dark)).and_then(|e| full(e, dark)))
-        .expect("bundled RaKit palettes are valid")
+        .expect("bundled RaKit palettes are valid");
+    theme.accent_contrast = contrast(theme.accent);
+    theme
+}
+
+/// Black or white, whichever reads better on `color`.
+fn contrast(color: u32) -> u32 {
+    let linear = |shift: u32| {
+        let value = ((color >> shift) & 255) as f32 / 255.;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    if 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) > 0.179 {
+        0x000000
+    } else {
+        0xffffff
+    }
+}
+
+/// Theme ids and names available for one mode, in catalog order.
+pub fn presets(dark: bool) -> Vec<(String, String)> {
+    let mode = if dark { "dark" } else { "light" };
+    [
+        include_str!("../assets/base.json"),
+        include_str!("../assets/community.json"),
+    ]
+    .iter()
+    .flat_map(|text| serde_json::from_str::<Vec<Value>>(text).unwrap_or_default())
+    .filter(|entry| entry.get("mode").and_then(Value::as_str) == Some(mode))
+    .filter_map(|entry| {
+        let field = |name: &str| entry.get(name).and_then(Value::as_str).map(str::to_owned);
+        Some((field("id")?, field("name")?))
+    })
+    .collect()
+}
+
+/// Color roles of a RaKit theme file.
+const ROLES: [&str; 31] = [
+    "canvas",
+    "panel",
+    "toolbar",
+    "border",
+    "card",
+    "control",
+    "hover",
+    "line",
+    "control-border",
+    "muted",
+    "secondary",
+    "text",
+    "heading",
+    "accent",
+    "success",
+    "action-pause",
+    "error",
+    "warning",
+    "warning-bg",
+    "warning-border",
+    "selection",
+    "success-border",
+    "danger-bg",
+    "danger-hover",
+    "danger-border",
+    "cursor",
+    "syntax-keyword",
+    "syntax-string",
+    "syntax-number",
+    "syntax-type",
+    "syntax-function",
+];
+
+/// Validate a theme file the way RaKit does; returns it with its `mode`.
+pub fn parse_file(text: &str) -> Result<(Value, bool), &'static str> {
+    const INVALID: &str = "Invalid theme file.";
+    if text.len() > 8192 {
+        return Err("Theme file exceeds 8 KiB.");
+    }
+    let value: Value = serde_json::from_str(text).map_err(|_| INVALID)?;
+    let color = |entry: &Value| {
+        entry.as_str().is_some_and(|text| {
+            text.len() == 7
+                && text.starts_with('#')
+                && text[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    };
+    let dark = match value.get("mode").and_then(Value::as_str) {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => return Err(INVALID),
+    };
+    let name = value.get("name").and_then(Value::as_str).ok_or(INVALID)?;
+    let colors = value
+        .get("colors")
+        .and_then(Value::as_object)
+        .ok_or(INVALID)?;
+    let ansi = value.get("ansi").and_then(Value::as_array).ok_or(INVALID)?;
+    let valid = value.as_object().is_some_and(|object| object.len() == 4)
+        && !name.trim().is_empty()
+        && name.chars().count() <= 60
+        && !name.chars().any(char::is_control)
+        && colors.len() == ROLES.len()
+        && ROLES
+            .iter()
+            .all(|role| colors.get(*role).is_some_and(color))
+        && ansi.len() == 16
+        && ansi.iter().all(color);
+    valid.then_some((value, dark)).ok_or(INVALID)
+}
+
+/// The active theme as a theme file. Stored full themes are written as they
+/// are; compact ones are filled in from the colors the native UI derives.
+pub fn export(settings: &Settings, system_dark: bool) -> Value {
+    let theme = resolve(settings, system_dark);
+    let (id, custom) = if theme.dark {
+        (&settings.appearance_dark, &settings.custom_dark)
+    } else {
+        (&settings.appearance_light, &settings.custom_light)
+    };
+    if let Some(custom) = custom.as_ref().filter(|_| id == "custom") {
+        return custom.clone();
+    }
+    let hex = |color: u32| Value::from(format!("#{color:06x}"));
+    let ansi = theme.terminal.ansi;
+    let colors: serde_json::Map<String, Value> = ROLES
+        .iter()
+        .map(|&role| {
+            let color = match role {
+                "canvas" => theme.terminal.background,
+                "panel" | "card" => theme.surface,
+                "toolbar" => theme.frame,
+                "control" | "hover" => theme.raised,
+                "border" | "line" | "control-border" => theme.line,
+                "muted" | "secondary" => theme.muted,
+                "text" | "heading" => theme.text,
+                "accent" | "syntax-keyword" => theme.accent,
+                "selection" => theme.accent_soft,
+                "cursor" => theme.cursor,
+                "success" | "success-border" | "syntax-string" => ansi[2],
+                "error" | "danger-hover" | "danger-border" => ansi[1],
+                "danger-bg" | "warning-bg" => theme.raised,
+                "syntax-number" => ansi[5],
+                "syntax-type" => ansi[6],
+                "syntax-function" => ansi[4],
+                _ => theme.warning,
+            };
+            (role.to_owned(), hex(color))
+        })
+        .collect();
+    let name = presets(theme.dark)
+        .into_iter()
+        .find(|(preset, _)| preset == id)
+        .map_or_else(|| "RaKit theme".to_owned(), |(_, name)| name);
+    serde_json::json!({
+        "name": name,
+        "mode": if theme.dark { "dark" } else { "light" },
+        "colors": colors,
+        "ansi": ansi.map(hex),
+    })
 }

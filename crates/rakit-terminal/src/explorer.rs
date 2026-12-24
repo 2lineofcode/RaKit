@@ -1,11 +1,20 @@
 use std::{
+    collections::VecDeque,
+    ffi::CString,
     fs,
-    io::Read,
-    os::unix::fs::OpenOptionsExt,
+    io::{Read, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 const LIMIT: usize = 500;
+const SEARCH_SCANNED: usize = 20_000;
+const SEARCH_BYTES: usize = 32 * 1024 * 1024;
 const TEXT_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone)]
@@ -150,4 +159,269 @@ pub fn preview(cwd: &str, path: &str) -> Result<Preview, String> {
         .map_err(|_| "This file is not a UTF-8 text document.")?;
     text = text.replace("\r\n", "\n");
     Ok(Preview { text, truncated })
+}
+
+pub struct ContentMatch {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+pub struct Matches {
+    pub matches: Vec<ContentMatch>,
+    pub limited: bool,
+}
+
+/// Regular files under `cwd`, breadth first and bounded. `visit` returns false to stop.
+fn walk(
+    cwd: &str,
+    hidden: bool,
+    stopped: &AtomicBool,
+    mut visit: impl FnMut(&Path, &str) -> bool,
+) -> Result<bool, String> {
+    local_path(cwd, cwd)?;
+    let mut pending = VecDeque::from([(PathBuf::from(cwd), 0)]);
+    let (mut scanned, mut limited) = (0, false);
+    let started = Instant::now();
+    while let Some((directory, depth)) = pending.pop_front() {
+        let Ok(items) = fs::read_dir(&directory) else {
+            limited = true;
+            continue;
+        };
+        for item in items.flatten() {
+            if stopped.load(Ordering::Acquire) {
+                return Err("Search cancelled.".into());
+            }
+            if scanned >= SEARCH_SCANNED || started.elapsed() >= Duration::from_secs(2) {
+                return Ok(true);
+            }
+            scanned += 1;
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                limited = true;
+                continue;
+            };
+            // Build output and dependencies would use up the whole budget.
+            if matches!(name, ".git" | "node_modules" | "target")
+                || !hidden && name.starts_with('.')
+            {
+                continue;
+            }
+            let path = directory.join(name);
+            // The entry type does not follow symlinks, so the walk stays inside `cwd`.
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < 32 {
+                    pending.push_back((path, depth + 1));
+                }
+            } else if kind.is_file()
+                && let Some(relative) = path.strip_prefix(cwd).ok().and_then(Path::to_str)
+                && !relative.chars().any(char::is_control)
+                && !visit(&path, relative)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(limited)
+}
+
+fn search_query(query: &str) -> Result<(), String> {
+    if query.trim().is_empty() || query.len() > 256 || query.chars().any(char::is_control) {
+        return Err("Invalid Explorer search.".into());
+    }
+    Ok(())
+}
+
+/// Files whose relative path contains `query`, ignoring ASCII case.
+pub fn search(
+    cwd: &str,
+    query: &str,
+    hidden: bool,
+    stopped: &AtomicBool,
+) -> Result<Directory, String> {
+    search_query(query)?;
+    let query = query.to_ascii_lowercase();
+    let mut entries = Vec::new();
+    let limited = walk(cwd, hidden, stopped, |path, relative| {
+        if relative.to_ascii_lowercase().contains(&query) {
+            entries.push(Entry {
+                name: relative.to_owned(),
+                path: path.to_string_lossy().into_owned(),
+                is_dir: false,
+                symlink: false,
+            });
+        }
+        entries.len() < LIMIT
+    })?;
+    entries.sort_by_cached_key(|entry| (entry.name.len(), entry.name.to_ascii_lowercase()));
+    Ok(Directory { entries, limited })
+}
+
+/// Lines matching a literal or a regular expression in text files under `cwd`.
+pub fn content_search(
+    cwd: &str,
+    query: &str,
+    case_sensitive: bool,
+    regex: bool,
+    hidden: bool,
+    stopped: &AtomicBool,
+) -> Result<Matches, String> {
+    search_query(query)?;
+    let pattern = if regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    let matcher = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .size_limit(256 * 1024)
+        .build()
+        .map_err(|_| "Invalid or unsupported search expression.")?;
+    let mut matches = Vec::new();
+    let mut bytes = 0;
+    let limited = walk(cwd, hidden, stopped, |path, _| {
+        let Ok(file) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+        else {
+            return true;
+        };
+        let mut data = Vec::new();
+        if file.take(1 << 20).read_to_end(&mut data).is_err() || data.contains(&0) {
+            return true;
+        }
+        bytes += data.len();
+        let Ok(text) = std::str::from_utf8(&data) else {
+            return true;
+        };
+        for (index, line) in text.lines().enumerate() {
+            if let Some(hit) = matcher.find(line) {
+                let start = line[..hit.start()]
+                    .char_indices()
+                    .rev()
+                    .nth(40)
+                    .map_or(0, |(at, _)| at);
+                matches.push(ContentMatch {
+                    path: path.to_string_lossy().into_owned(),
+                    line: index + 1,
+                    text: line[start..].chars().take(160).collect(),
+                });
+                if matches.len() >= LIMIT {
+                    return false;
+                }
+            }
+        }
+        bytes < SEARCH_BYTES
+    })?;
+    Ok(Matches { matches, limited })
+}
+
+/// Replace a previewed file, unless it changed on disk since it was read.
+pub fn save(cwd: &str, path: &str, expected: &str, text: &str) -> Result<(), String> {
+    const FAILED: &str = "Unable to save file.";
+    const CHANGED: &str = "File changed on disk. Reopen the preview before saving.";
+    if text.len() > TEXT_LIMIT || text.contains('\0') {
+        return Err("Only complete UTF-8 text files up to 64 KiB can be saved.".into());
+    }
+    let target = local_path(cwd, path)?;
+    let metadata = fs::metadata(&target).map_err(|_| FAILED)?;
+    if metadata.nlink() != 1 {
+        return Err("Files with hard links are read-only.".into());
+    }
+    let unchanged =
+        || preview(cwd, path).is_ok_and(|current| !current.truncated && current.text == expected);
+    if metadata.permissions().readonly() || !unchanged() {
+        return Err(CHANGED.into());
+    }
+    let temporary = target.with_file_name(format!(".rakit-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(|_| FAILED)?;
+        file.write_all(text.as_bytes()).map_err(|_| FAILED)?;
+        file.set_permissions(metadata.permissions())
+            .map_err(|_| FAILED)?;
+        file.sync_all().map_err(|_| FAILED)?;
+        if !unchanged() {
+            return Err(CHANGED.to_owned());
+        }
+        fs::rename(&temporary, &target).map_err(|_| FAILED.to_owned())
+    })();
+    let _ = fs::remove_file(temporary);
+    result
+}
+
+fn sibling(cwd: &str, directory: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name.len() > 255 || matches!(name, "." | "..") || name.contains('/') {
+        return Err("Enter a file name without slashes.".into());
+    }
+    let path = directory.join(name);
+    validate(cwd, path.to_str().ok_or("Invalid Explorer path.")?)?;
+    Ok(path)
+}
+
+/// Create an empty file, or a folder when `name` ends with a slash.
+pub fn create(cwd: &str, folder: &str, name: &str) -> Result<(), String> {
+    let folder = local_path(cwd, folder)?;
+    let (name, is_dir) = name
+        .strip_suffix('/')
+        .map_or((name, false), |name| (name, true));
+    // `local_path` returns the physical folder, which may differ from `cwd` by a symlink.
+    let path = sibling(
+        folder.to_str().ok_or("Invalid Explorer path.")?,
+        &folder,
+        name,
+    )?;
+    if is_dir {
+        fs::create_dir(path)
+    } else {
+        fs::File::create_new(path).map(drop)
+    }
+    .map_err(|_| "Unable to create. The name may already exist.".into())
+}
+
+/// Rename in place without replacing an existing entry.
+pub fn rename(cwd: &str, path: &str, name: &str) -> Result<(), String> {
+    let source = local_path(cwd, path)?;
+    let parent = source.parent().ok_or("Invalid Explorer path.")?;
+    let target = sibling(
+        parent.to_str().ok_or("Invalid Explorer path.")?,
+        parent,
+        name,
+    )?;
+    let c_path = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| "Invalid Explorer path.")
+    };
+    let (source, target) = (c_path(&source)?, c_path(&target)?);
+    // Both strings are NUL terminated and live for the duration of the call.
+    let renamed = unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
+    if renamed == 0 {
+        Ok(())
+    } else {
+        Err("Unable to rename. The name may already exist.".into())
+    }
+}
+
+/// Move an entry to the macOS Trash.
+pub fn trash(cwd: &str, path: &str, stopped: &AtomicBool) -> Result<(), String> {
+    let target = local_path(cwd, path)?;
+    if fs::canonicalize(cwd).is_ok_and(|root| root == target) {
+        return Err("The current Explorer root cannot be deleted.".into());
+    }
+    let mut command = std::process::Command::new("/usr/bin/trash");
+    command.arg("--").arg(target);
+    let output = crate::process_wait::run_prepared(command, stopped, Duration::from_secs(10))
+        .map_err(|_| "Unable to move to Trash.")?;
+    if output.success {
+        Ok(())
+    } else {
+        Err("Unable to move to Trash.".into())
+    }
 }

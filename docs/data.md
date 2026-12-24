@@ -29,7 +29,7 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 | --- | --- | --- |
 | Hotkey Quake `Cmd+Shift+X` | Pendaftaran kedua gagal, atau aplikasi yang salah merespons | Quake nonaktif secara default |
 | Ping dan tunnel yang dilanjutkan otomatis | Probe dobel, port lokal bentrok | Autostart nonaktif, database dev kosong |
-| Konfigurasi Codex milik pengguna | Relay notifikasi saling menimpa | Setup Codex tidak dijalankan sampai fase SSH |
+| Konfigurasi Codex milik pengguna | Relay notifikasi saling menimpa | Setup Codex ditolak di profil dev; format relay sama dengan RaKit lama sehingga setup yang sudah ada tetap bekerja |
 | `TERM_PROGRAM=RaKit` di shell | Skrip pengguna menganggap keduanya sama | Dipertahankan demi paritas, ditinjau saat cutover |
 | Ikon menu bar | Dua ikon yang mirip | Ikon dev diberi tanda |
 
@@ -41,7 +41,11 @@ Penggantian aplikasi di akhir roadmap memerlukan paritas fitur, cadangan otomati
 
 | File | Akses RaKit Native |
 | --- | --- |
-| `settings.json`, `keybindings.json` | Hanya dibaca, di profil mana pun |
+| `keybindings.json` | Hanya dibaca, di profil mana pun |
+| `settings.json` | Profil RaKit hanya dibaca; panel Settings menulis hanya bila `RAKIT_DATA_DIR` diisi, key lain dipertahankan |
+| `terminal-background-<uuid>.jpg` | Dibuat hanya bila `RAKIT_DATA_DIR` diisi |
+| `rakit.sqlite3` (`saved_commands`, `palette_recents`) | Profil RaKit hanya dibaca; ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 | `rakit.sqlite3` (`terminal_workspace`) | Profil RaKit hanya dibaca; layout ditulis hanya bila `RAKIT_DATA_DIR` diisi |
+| `rakit.sqlite3` (`terminal_history`) | Profil RaKit hanya dibaca; history lokal ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 
 Penulisan layout ke profil RaKit diaktifkan setelah kompatibilitas dua arah diuji pada tahap validasi. Layout yang berisi tab SSH tidak dipulihkan dan tidak ditimpa sampai SSH dipindahkan.

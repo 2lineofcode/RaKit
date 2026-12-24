@@ -82,3 +82,15 @@ Prototipe mengikuti D3 dengan menyimpan 64 baris riwayat terbaru sebagai sel bia
 ## D13. Porting fitur didahulukan
 
 **24 Desember 2026, atas arahan pemilik proyek.** Lanjutkan porting mengikuti urutan inventaris. Tes fitur, uji IME manual, dan pengukuran resmi dijalankan setelah porting. Hasil benchmark tetap menjadi syarat rilis. Ambang D9 tetap berlaku.
+
+## D14. Susunan UI mengikuti RaKit lama
+
+Dibandingkan berdampingan, UI native yang hanya berfungsi terasa jauh di bawah RaKit lama. Untuk Terminal, susunan RaKit lama menjadi acuan lebih dulu: title bar berisi tab, composer dengan chip folder dan Git, command block dengan aksi saat disorot, dan Explorer berbentuk tree. Kartu bergaya Winc di [desain](design.md) ditunda sampai paritas rupa dengan RaKit tercapai.
+
+Ukuran, warna, dan jarak diambil dari CSS RaKit lama. Ikonnya sama dengan RaKit lama: Codicons (CC BY 4.0) dan Simple Icons (CC0); atribusinya ada di `crates/rakit-app/assets/icons/LICENSE-CODICONS`.
+
+## D15. Kode Warp boleh diadaptasi
+
+**24 Desember 2026, atas permintaan pemilik proyek.** RaKit Native dipakai sendiri, jadi kode Warp boleh dibaca dan diadaptasi agar perilaku terminalnya matang. RaKit lama tetap menentukan fitur apa yang ada.
+
+`warpui` dan `warpui_core` berlisensi MIT, sisanya AGPL v3. Kewajiban AGPL berlaku saat aplikasi dibagikan: sebelum itu, proyek harus dilepas sebagai AGPL v3 beserta source-nya, atau bagian hasil adaptasi ditulis ulang. Karena itu tiap berkas hasil adaptasi diberi penanda asal dan lisensi.
