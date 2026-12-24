@@ -3,6 +3,7 @@ pub mod keybindings;
 pub mod layout;
 pub mod saved;
 pub mod settings;
+pub mod ssh;
 pub mod theme;
 
 use std::collections::VecDeque;

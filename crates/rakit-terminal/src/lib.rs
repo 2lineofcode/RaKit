@@ -6,6 +6,7 @@ pub mod explorer;
 pub mod git;
 mod process_wait;
 mod shell;
+pub mod ssh;
 pub use blocks::{Block, OutputLine, Span};
 pub use shell::ShellContext;
 
@@ -136,6 +137,7 @@ struct Shared {
 pub struct Terminal {
     shared: Arc<Shared>,
     input: Sender<Vec<u8>>,
+    ssh: bool,
 }
 
 pub struct Worker {
@@ -200,12 +202,30 @@ impl Terminal {
         cwd: Option<PathBuf>,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        Self::start_process(size, cwd, None, prepare)
+    }
+
+    pub fn start_ssh(size: Size, target: ssh::Target) -> io::Result<(Self, Receiver<()>, Worker)> {
+        Self::start_process(size, None, Some(target.command()), || Ok(()))
+    }
+
+    pub fn is_ssh(&self) -> bool {
+        self.ssh
+    }
+
+    fn start_process(
+        size: Size,
+        cwd: Option<PathBuf>,
+        remote: Option<CommandBuilder>,
+        prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        let ssh = remote.is_some();
         let (input, commands) = async_channel::bounded(64);
         let (changed, changes) = async_channel::bounded(1);
         let replies = Arc::new(Mutex::new(Vec::new()));
         let colors = Arc::new(Mutex::new(Colors::default()));
         let shared = Arc::new(Shared {
-            shell_mode: AtomicBool::new(false),
+            shell_mode: AtomicBool::new(ssh),
             grid: Mutex::new(Term::new(
                 Config {
                     scrolling_history: 20_000,
@@ -227,6 +247,7 @@ impl Terminal {
         let terminal = Self {
             shared: shared.clone(),
             input,
+            ssh,
         };
         let thread = thread::Builder::new()
             .name("rakit-pty".into())
@@ -236,9 +257,14 @@ impl Terminal {
                 } else if prepare().is_err() {
                     Err("The development data path is invalid.")
                 } else {
-                    run_shell(&shared, size, cwd.as_deref(), &commands, &changed)
+                    run_shell(&shared, size, cwd.as_deref(), remote, &commands, &changed)
                 };
-                *shared.status.lock().unwrap() = Some(result.err().unwrap_or("Shell exited."));
+                let exited = if ssh {
+                    "SSH connection closed."
+                } else {
+                    "Shell exited."
+                };
+                *shared.status.lock().unwrap() = Some(result.err().unwrap_or(exited));
                 commands.close();
                 let _ = changed.try_send(());
             })?;
@@ -462,7 +488,9 @@ impl Terminal {
 
     /// In Shell input mode the prompt and command output stay in the live grid.
     pub fn set_shell_mode(&self, enabled: bool) {
-        self.shared.shell_mode.store(enabled, Ordering::Release);
+        self.shared
+            .shell_mode
+            .store(enabled || self.ssh, Ordering::Release);
     }
 
     pub fn application_cursor(&self) -> bool {
@@ -788,6 +816,7 @@ fn run_shell(
     shared: &Shared,
     size: Size,
     cwd: Option<&Path>,
+    remote: Option<CommandBuilder>,
     commands: &Receiver<Vec<u8>>,
     changed: &Sender<()>,
 ) -> Result<(), &'static str> {
@@ -814,26 +843,39 @@ fn run_shell(
     {
         return Err("The shell working directory is invalid.");
     }
-    let mut shell = CommandBuilder::new("/bin/zsh");
-    shell.args(["-l", "-i"]);
+    let ssh = remote.is_some();
+    let mut shell = remote.unwrap_or_else(|| {
+        let mut shell = CommandBuilder::new("/bin/zsh");
+        shell.args(["-l", "-i"]);
+        shell.env("SHELL", "/bin/zsh");
+        shell.env_remove("HISTFILE");
+        shell
+    });
     shell.cwd(cwd);
     shell.env("TERM", "xterm-256color");
     shell.env("COLORTERM", "truecolor");
     shell.env("TERM_PROGRAM", "RaKit");
-    shell.env("SHELL", "/bin/zsh");
-    shell.env_remove("HISTFILE");
     #[cfg(test)]
     let test_dotdir = tempfile::tempdir().map_err(|_| failed)?;
     #[cfg(test)]
     let user_dotdir = Some(test_dotdir.path().as_os_str().to_owned());
     #[cfg(not(test))]
     let user_dotdir = std::env::var_os("ZDOTDIR");
-    let mut integration = shell::Integration::install(&mut shell, user_dotdir.as_deref())
-        .map_err(|_| "Failed to prepare zsh integration.")?;
-    let mut process = pair
-        .slave
-        .spawn_command(shell)
-        .map_err(|_| "Failed to start zsh.")?;
+    let mut integration = if ssh {
+        None
+    } else {
+        Some(
+            shell::Integration::install(&mut shell, user_dotdir.as_deref())
+                .map_err(|_| "Failed to prepare zsh integration.")?,
+        )
+    };
+    let mut process = pair.slave.spawn_command(shell).map_err(|_| {
+        if ssh {
+            "Failed to start OpenSSH."
+        } else {
+            "Failed to start zsh."
+        }
+    })?;
     let Some(pid) = process.process_id() else {
         let _ = process.kill();
         let _ = process.wait();
@@ -898,6 +940,16 @@ fn run_shell(
                     Ok(0) => break,
                     Ok(count) => {
                         let mut grid = shared.grid.lock().unwrap();
+                        let Some(integration) = &mut integration else {
+                            shared.search.lock().unwrap().take();
+                            parser.advance(&mut *grid, &bytes[..count]);
+                            replies = std::mem::take(&mut *shared.replies.lock().unwrap());
+                            drop(grid);
+                            if parser.sync_bytes_count() < count {
+                                let _ = changed.try_send(());
+                            }
+                            continue;
+                        };
                         let mut current = shared.shell_context.lock().unwrap();
                         let mut context = current.clone();
                         let mut boundaries = Vec::new();
@@ -998,7 +1050,9 @@ fn run_shell(
                 .map_err(|_| failed)?;
         }
         let mut grid = shared.grid.lock().unwrap();
-        parser.advance(&mut *grid, &integration.decoder.finish());
+        if let Some(integration) = &mut integration {
+            parser.advance(&mut *grid, &integration.decoder.finish());
+        }
         if parser.sync_bytes_count() != 0 {
             parser.stop_sync(&mut *grid);
         }
@@ -1028,6 +1082,33 @@ fn write_pending(write: &mut impl Write, bytes: &[u8], offset: &mut usize) -> io
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn remote_pty_keeps_output_in_the_grid() {
+        let mut command = CommandBuilder::new("/bin/echo");
+        command.arg("RAKIT-RAW-FIXTURE");
+        let (terminal, _, worker) =
+            Terminal::start_process(Size { cols: 80, rows: 24 }, None, Some(command), || Ok(()))
+                .unwrap();
+        terminal.set_shell_mode(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminal.status().is_none() {
+            assert!(Instant::now() < deadline, "PTY fixture did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(terminal.is_ssh());
+        assert_eq!(terminal.status(), Some("SSH connection closed."));
+        assert!(
+            terminal
+                .frame()
+                .runs
+                .iter()
+                .any(|run| run.text.contains("RAKIT-RAW-FIXTURE"))
+        );
+        assert!(terminal.shell_context().cwd.is_none());
+        assert!(terminal.blocks().is_empty());
+        worker.join();
+    }
 
     #[test]
     fn shell_round_trip_resize_and_descendant_cleanup() {
