@@ -1,0 +1,28 @@
+#!/bin/bash
+# Rebuild on source changes and reopen RaKit Native with a separate dev profile.
+cd "$(dirname "$0")/.." || exit 1
+profile="$PWD/target/dev-profile"
+mkdir -p "$profile"
+# Start with a copy of the RaKit preferences; the originals are only read.
+for file in settings.json keybindings.json; do
+  [ -f "$HOME/Documents/RaKit/$file" ] && [ ! -e "$profile/$file" ] && cp "$HOME/Documents/RaKit/$file" "$profile/"
+done
+app=
+trap '[ -n "$app" ] && kill "$app" 2>/dev/null' EXIT
+trap 'exit 0' INT TERM
+stamp=
+while true; do
+  now=$(find crates Cargo.toml Cargo.lock -type f -exec stat -f '%m %N' {} + | cksum)
+  if [ "$now" != "$stamp" ]; then
+    stamp=$now
+    if cargo build -q -p rakit-app; then
+      [ -n "$app" ] && kill "$app" 2>/dev/null && wait "$app" 2>/dev/null
+      RAKIT_DATA_DIR="$profile" target/debug/rakit-app &
+      app=$!
+      echo "$(date +%T) running pid $app"
+    else
+      echo "$(date +%T) build failed; the previous app stays open"
+    fi
+  fi
+  sleep 2
+done

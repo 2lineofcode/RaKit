@@ -14,6 +14,13 @@ pub struct ShellContext {
     pub exit_status: Option<u8>,
 }
 
+/// Terminal output, split at the shell's command boundaries.
+pub(crate) enum Chunk<'a> {
+    Output(&'a [u8]),
+    Busy,
+    Ready,
+}
+
 pub(crate) struct Integration {
     _directory: TempDir,
     pub(crate) decoder: Decoder,
@@ -83,7 +90,7 @@ impl Decoder {
     pub(crate) fn feed(
         &mut self,
         bytes: &[u8],
-        mut output: impl FnMut(&[u8]),
+        mut emit: impl FnMut(Chunk<'_>),
         context: &mut ShellContext,
     ) {
         self.pending.extend_from_slice(bytes);
@@ -92,17 +99,21 @@ impl Decoder {
             .windows(self.prefix.len())
             .position(|part| part == self.prefix)
         {
-            output(&pending[..start]);
+            emit(Chunk::Output(&pending[..start]));
             pending = &pending[start..];
             let payload = &pending[self.prefix.len()..];
             if let Some(end) = payload.iter().position(|&byte| byte == 7) {
                 let frame = &payload[..end];
                 if end > MAX_FRAME || !decode(frame, context) {
-                    output(&pending[..self.prefix.len() + end + 1]);
+                    emit(Chunk::Output(&pending[..self.prefix.len() + end + 1]));
+                } else if frame == b"busy" {
+                    emit(Chunk::Busy);
+                } else {
+                    emit(Chunk::Ready);
                 }
                 pending = &payload[end + 1..];
             } else if payload.len() > MAX_FRAME {
-                output(&pending[..self.prefix.len()]);
+                emit(Chunk::Output(&pending[..self.prefix.len()]));
                 pending = payload;
             } else {
                 let retain = pending.len();
@@ -114,7 +125,7 @@ impl Decoder {
             .rev()
             .find(|&len| pending.ends_with(&self.prefix[..len]))
             .unwrap_or(0);
-        output(&pending[..pending.len() - tail]);
+        emit(Chunk::Output(&pending[..pending.len() - tail]));
         self.pending.drain(..self.pending.len() - tail);
     }
 
@@ -180,7 +191,15 @@ mod tests {
             let mut context = ShellContext::default();
             let mut output = Vec::new();
             for part in [&input[..split], &input[split..]] {
-                decoder.feed(part, |bytes| output.extend_from_slice(bytes), &mut context);
+                decoder.feed(
+                    part,
+                    |chunk| {
+                        if let Chunk::Output(bytes) = chunk {
+                            output.extend_from_slice(bytes)
+                        }
+                    },
+                    &mut context,
+                );
             }
             output.extend(decoder.finish());
             assert_eq!(context.cwd.as_deref(), Some("/tmp"));

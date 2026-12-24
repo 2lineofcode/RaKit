@@ -1,20 +1,13 @@
+mod blocks;
+
 use crate::prefs::Prefs;
+use blocks::BlockList;
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use rakit_terminal::{Caret, Size, Terminal};
-use std::{collections::VecDeque, ops::Range, time::Instant};
+use std::ops::Range;
 
 const PAD: Pixels = px(8.);
-const MAX_BLOCKS: usize = 64;
-
-struct CommandBlock {
-    command: SharedString,
-    cwd: Option<String>,
-    submitted_at: Instant,
-    prompt_revision: u64,
-    result: Option<(Option<u8>, f64)>,
-}
-
 pub struct Pane {
     pub focus: FocusHandle,
     terminal: Terminal,
@@ -30,8 +23,11 @@ pub struct Pane {
     composer: Entity<TextareaState>,
     _submit: Subscription,
     composer_error: Option<&'static str>,
-    blocks: VecDeque<CommandBlock>,
-    show_blocks: bool,
+    history: BlockList,
+    /// Set while the user types straight into the idle shell, which hides the blocks.
+    raw: bool,
+    prompt_revision: u64,
+    return_to_composer: bool,
     find: Entity<InputState>,
     _find: Subscription,
     find_open: bool,
@@ -65,6 +61,7 @@ impl Pane {
             self.find.focus_handle(cx).focus(window, cx);
         } else {
             self.terminal.clear_search();
+            self.history.clear_search();
             self.focus.focus(window, cx);
         }
         cx.notify();
@@ -73,6 +70,11 @@ impl Pane {
     fn run_find(&mut self, backwards: bool, cx: &mut Context<Self>) {
         let query = self.find.read(cx).value();
         if self.finding || query.is_empty() {
+            return;
+        }
+        if self.showing_blocks() {
+            self.found = Some(self.history.find(&query, backwards));
+            cx.notify();
             return;
         }
         self.finding = true;
@@ -117,21 +119,12 @@ impl Pane {
                     if draft.trim().is_empty() {
                         return;
                     }
-                    let shell = this.terminal.shell_context();
                     match this.terminal.submit(&draft) {
                         Ok(()) => {
                             composer.update(cx, |editor, cx| editor.set_value("", window, cx));
                             this.composer_error = None;
-                            if this.blocks.len() == MAX_BLOCKS {
-                                this.blocks.pop_front();
-                            }
-                            this.blocks.push_back(CommandBlock {
-                                command: draft,
-                                cwd: shell.cwd,
-                                submitted_at: Instant::now(),
-                                prompt_revision: shell.prompt_revision,
-                                result: None,
-                            });
+                            this.raw = false;
+                            this.return_to_composer = true;
                             this.focus.focus(window, cx);
                         }
                         Err(error) => this.composer_error = Some(error),
@@ -151,6 +144,7 @@ impl Pane {
             InputEvent::Change => {
                 this.found = None;
                 this.terminal.clear_search();
+                this.history.clear_search();
                 cx.notify();
             }
             _ => {}
@@ -170,8 +164,10 @@ impl Pane {
             composer,
             _submit: submit,
             composer_error: None,
-            blocks: VecDeque::new(),
-            show_blocks: false,
+            history: BlockList::default(),
+            raw: false,
+            prompt_revision: 0,
+            return_to_composer: false,
             find,
             _find: find_events,
             find_open: false,
@@ -180,7 +176,23 @@ impl Pane {
         }
     }
 
+    fn showing_blocks(&self) -> bool {
+        !self.raw
+            && !self.history.blocks.is_empty()
+            && !self.terminal.shell_context().busy
+            && self.terminal.status().is_none()
+            && !self.terminal.alternate_screen()
+    }
+
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        if !self.raw && !self.terminal.shell_context().busy {
+            self.raw = true;
+            cx.notify();
+        }
+    }
+
     fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.typed(cx);
         let scrolled = self.terminal.is_scrolled();
         let busy = !self.terminal.send(bytes);
         if scrolled || busy != self.input_busy {
@@ -245,6 +257,7 @@ impl Pane {
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.typed(cx);
                         self.input_busy = !self.terminal.paste(&text);
                         cx.notify();
                     }
@@ -315,57 +328,19 @@ impl Render for Pane {
             .or(self.composer_error)
             .or(self.input_busy.then_some("Input buffer is full."));
         let shell = self.terminal.shell_context();
-        if let Some(block) = self.blocks.back_mut()
-            && block.result.is_none()
-            && (shell.prompt_revision > block.prompt_revision || self.terminal.status().is_some())
-        {
-            let status = (shell.prompt_revision > block.prompt_revision)
-                .then_some(shell.exit_status)
-                .flatten();
-            block.result = Some((status, block.submitted_at.elapsed().as_secs_f64()));
+        if shell.prompt_revision != self.prompt_revision {
+            self.prompt_revision = shell.prompt_revision;
+            self.raw = false;
+            if std::mem::take(&mut self.return_to_composer) && self.focus.is_focused(window) {
+                self.composer.focus_handle(cx).focus(window, cx);
+            }
         }
-        let blocks = self.show_blocks.then(|| {
-            div()
-                .id("command-blocks")
-                .max_h(px(152.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .children(self.blocks.iter().enumerate().rev().map(|(index, block)| {
-                    let command = block.command.clone();
-                    let status = match block.result {
-                        Some((Some(code), seconds)) => format!("Exit {code} · {seconds:.2}s"),
-                        Some((None, seconds)) => format!("Ended · {seconds:.2}s"),
-                        None => "Running".into(),
-                    };
-                    div()
-                        .id(("command-block", index))
-                        .cursor_pointer()
-                        .rounded(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_sm()
-                        .text_color(rgb(theme.text))
-                        .hover(move |row| row.bg(rgb(theme.raised)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.composer.update(cx, |editor, cx| {
-                                editor.replace_all(command.clone(), window, cx)
-                            });
-                            this.composer_focus(cx).focus(window, cx);
-                        }))
-                        .child(div().truncate().child(block.command.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(theme.muted))
-                                .child(block.cwd.as_ref().map_or_else(
-                                    || status.clone(),
-                                    |cwd| format!("{cwd} · {status}"),
-                                )),
-                        )
-                }))
-        });
+        let terminal = &self.terminal;
+        self.history
+            .update(terminal.blocks_revision(), || terminal.blocks());
+        let blocks = self
+            .showing_blocks()
+            .then(|| self.render_blocks(line_height, cx));
         div()
             .size_full()
             .bg(rgb(theme.frame))
@@ -574,9 +549,9 @@ impl Render for Pane {
                             },
                         )
                         .size_full(),
-                    ),
+                    )
+                    .children(blocks),
             )
-            .children(blocks)
             .child(
                 Textarea::new(&self.composer)
                     .disabled(shell.busy)
@@ -603,20 +578,7 @@ impl Render for Pane {
                             .min_w_0()
                             .truncate()
                             .child(message.map(str::to_owned).or(shell.cwd).unwrap_or_default()),
-                    )
-                    .when(!self.blocks.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .id("toggle-command-blocks")
-                                .cursor_pointer()
-                                .ml(px(6.))
-                                .child("Commands")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_blocks = !this.show_blocks;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    ),
             )
     }
 }

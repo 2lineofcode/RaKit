@@ -1,6 +1,8 @@
+mod blocks;
 mod child;
 pub mod explorer;
 mod shell;
+pub use blocks::{Block, OutputLine, Span};
 pub use shell::ShellContext;
 
 use alacritty_terminal::{
@@ -119,6 +121,9 @@ struct Shared {
     shell_context: Mutex<ShellContext>,
     search: Mutex<Option<(String, Match)>>,
     colors: Arc<Mutex<Colors>>,
+    blocks: Mutex<blocks::Blocks>,
+    /// Draft submitted from the composer that has not finished yet.
+    command: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -200,6 +205,8 @@ impl Terminal {
             shell_context: Mutex::new(ShellContext::default()),
             search: Mutex::new(None),
             colors,
+            blocks: Mutex::default(),
+            command: Mutex::new(None),
         });
         let terminal = Self {
             shared: shared.clone(),
@@ -253,6 +260,24 @@ impl Terminal {
         });
     }
 
+    /// Changes whenever a block is added or removed.
+    pub fn blocks_revision(&self) -> u64 {
+        self.shared.blocks.lock().unwrap().revision
+    }
+
+    pub fn blocks(&self) -> Vec<Arc<Block>> {
+        self.shared.blocks.lock().unwrap().snapshot()
+    }
+
+    pub fn alternate_screen(&self) -> bool {
+        self.shared
+            .grid
+            .lock()
+            .unwrap()
+            .mode()
+            .contains(TermMode::ALT_SCREEN)
+    }
+
     /// Drop screen and scrollback, keeping the cursor line and terminal modes.
     pub fn clear(&self) -> bool {
         let mut term = self.shared.grid.lock().unwrap();
@@ -260,6 +285,7 @@ impl Terminal {
             return false;
         }
         self.shared.search.lock().unwrap().take();
+        self.shared.blocks.lock().unwrap().clear();
         let buffer = term.grid_mut();
         let current = buffer[buffer.cursor.point.line].clone();
         buffer.reset_region(..);
@@ -332,10 +358,12 @@ impl Terminal {
             }
             context.busy = true;
         }
+        *self.shared.command.lock().unwrap() = Some(draft.to_owned());
         if self.send(bytes.as_bytes()) {
             Ok(())
         } else {
             self.shared.shell_context.lock().unwrap().busy = false;
+            self.shared.command.lock().unwrap().take();
             Err("Unable to submit the command.")
         }
     }
@@ -723,6 +751,10 @@ fn run_shell(
         let mut reply_offset = 0;
         let mut events = Events::new();
         let mut exit_observed = false;
+        // Start time of the running command; the first prompt also flushes startup output.
+        let mut running: Option<Instant> = None;
+        let mut first_prompt = true;
+        let mut cwd: Option<String> = None;
         while !commands.is_closed() {
             if let Some(size) = shared.size.lock().unwrap().take() {
                 pair.master
@@ -758,16 +790,62 @@ fn run_shell(
                     Ok(0) => break,
                     Ok(count) => {
                         let mut grid = shared.grid.lock().unwrap();
+                        let mut current = shared.shell_context.lock().unwrap();
+                        let mut context = current.clone();
+                        let mut boundaries = Vec::new();
                         integration.decoder.feed(
                             &bytes[..count],
-                            |output| {
-                                if !output.is_empty() {
+                            |chunk| match chunk {
+                                shell::Chunk::Output([]) => {}
+                                shell::Chunk::Output(output) => {
                                     shared.search.lock().unwrap().take();
                                     parser.advance(&mut *grid, output);
                                 }
+                                shell::Chunk::Busy => {
+                                    running = Some(Instant::now());
+                                    boundaries.push(false);
+                                    // The prompt and echoed draft are shown by the block header.
+                                    if shared.command.lock().unwrap().is_some() {
+                                        blocks::reset(&mut grid);
+                                    }
+                                }
+                                shell::Chunk::Ready => {
+                                    let started = running.take();
+                                    if started.is_none() && !first_prompt {
+                                        return;
+                                    }
+                                    first_prompt = false;
+                                    boundaries.push(true);
+                                    if parser.sync_bytes_count() != 0 {
+                                        parser.stop_sync(&mut *grid);
+                                    }
+                                    let palette = *shared.colors.lock().unwrap();
+                                    let command = shared.command.lock().unwrap().take();
+                                    let lines = blocks::capture(&mut grid, &palette);
+                                    let mut list = shared.blocks.lock().unwrap();
+                                    if command.as_deref().is_some_and(|c| c.trim() == "clear") {
+                                        list.clear();
+                                    } else if command.is_some() || !lines.is_empty() {
+                                        list.push(blocks::Block {
+                                            id: 0,
+                                            command: command.unwrap_or_default(),
+                                            cwd: cwd.clone(),
+                                            exit_status: None,
+                                            seconds: started.map(|at| at.elapsed().as_secs_f64()),
+                                            lines,
+                                        });
+                                    }
+                                    blocks::reset(&mut grid);
+                                }
                             },
-                            &mut shared.shell_context.lock().unwrap(),
+                            &mut context,
                         );
+                        if boundaries.last() == Some(&true) {
+                            shared.blocks.lock().unwrap().finish(context.exit_status);
+                        }
+                        cwd = context.cwd.clone();
+                        *current = context;
+                        drop(current);
                         replies = std::mem::take(&mut *shared.replies.lock().unwrap());
                         drop(grid);
                         if parser.sync_bytes_count() < count {

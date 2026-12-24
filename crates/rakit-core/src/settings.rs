@@ -37,6 +37,7 @@ pub struct Settings {
     pub scrollback: usize,
     pub option_as_meta: bool,
     pub word_chars: String,
+    pub sticky_headers: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +57,7 @@ impl Default for Settings {
             scrollback: 20_000,
             option_as_meta: false,
             word_chars: "-.~/\\".into(),
+            sticky_headers: true,
         }
     }
 }
@@ -121,6 +123,12 @@ impl Settings {
             .filter(|c| c.len() <= 256 && !c.chars().any(|c| c.is_control() && !c.is_whitespace()))
         {
             settings.word_chars = chars.into();
+        }
+        if let Some(sticky) = value
+            .pointer("/terminal/stickyHeaders")
+            .and_then(Value::as_bool)
+        {
+            settings.sticky_headers = sticky;
         }
         settings
     }
