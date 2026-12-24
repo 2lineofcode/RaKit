@@ -6,6 +6,7 @@ mod icons;
 mod palette;
 mod pane;
 mod prefs;
+mod preview;
 mod quake;
 mod settings;
 mod store;
@@ -75,11 +76,14 @@ fn main() {
             }
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys(
-                workspace::bindings(&keys, cx)
-                    .into_iter()
-                    .chain([KeyBinding::new("cmd-q", Quit, None)]),
-            );
+            cx.bind_keys(workspace::bindings(&keys, cx).into_iter().chain([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new(
+                    "cmd-enter",
+                    git::CommitChanges,
+                    Some(git::COMMIT_KEY_CONTEXT),
+                ),
+            ]));
             cx.set_menus([Menu {
                 name: "RaKit Native".into(),
                 disabled: false,

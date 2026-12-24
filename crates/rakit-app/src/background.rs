@@ -46,9 +46,7 @@ pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
         1.
     };
     let art = if settings.background == "custom" {
-        img(photo(settings.background_image.as_deref()?)?)
-            .size_full()
-            .object_fit(ObjectFit::Cover)
+        img(photo(settings.background_image.as_deref()?)?).object_fit(ObjectFit::Cover)
     } else {
         let key = (settings.background.clone(), prefs.theme.accent);
         let cached = cx
@@ -65,14 +63,17 @@ pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
                 image
             }
         };
-        img(image).size_full().object_fit(ObjectFit::Contain)
+        img(image).object_fit(ObjectFit::Contain)
     };
     Some(
         div()
             .absolute()
             .inset_0()
             .opacity(opacity)
-            .child(art)
+            .flex()
+            .flex_col()
+            // The box decides the size; the picture's own ratio must not stretch it.
+            .child(art.w_full().flex_1().min_h_0())
             .into_any_element(),
     )
 }

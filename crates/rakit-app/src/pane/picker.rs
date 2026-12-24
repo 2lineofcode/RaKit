@@ -189,6 +189,13 @@ impl Pane {
         }
     }
 
+    /// `cd` there, as the folder picker does.
+    pub fn change_directory(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_ready() {
+            self.run_command(&format!("builtin cd -- {}", quoted(path)), window, cx);
+        }
+    }
+
     pub(super) fn render_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.picker.as_ref()?;
         let theme = Prefs::get(cx).theme;

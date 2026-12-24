@@ -425,3 +425,140 @@ pub fn trash(cwd: &str, path: &str, stopped: &AtomicBool) -> Result<(), String> 
         Err("Unable to move to Trash.".into())
     }
 }
+
+/// Entries one import or size walk will visit.
+const WALK_LIMIT: usize = 20_000;
+
+/// Copy files and folders dropped on a folder. Nothing existing is replaced and
+/// symlinks are left out.
+pub fn import(
+    cwd: &str,
+    folder: &str,
+    sources: &[PathBuf],
+    stopped: &AtomicBool,
+) -> Result<(), String> {
+    const FAILED: &str = "Unable to copy the dropped files.";
+    let folder = local_path(cwd, folder)?;
+    let mut copies = Vec::new();
+    for source in sources {
+        let name = source.file_name().ok_or("Invalid dropped path.")?;
+        let target = folder.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(format!(
+                "{} already exists in that folder.",
+                name.to_string_lossy()
+            ));
+        }
+        let physical = fs::canonicalize(source).map_err(|_| "Dropped file is unavailable.")?;
+        if folder.starts_with(&physical) {
+            return Err("A folder cannot be copied into itself.".into());
+        }
+        copies.push((physical, target));
+    }
+    // Look at everything first, so a refusal leaves no half copy behind.
+    let mut files = Vec::new();
+    while let Some((from, to)) = copies.pop() {
+        if stopped.load(Ordering::Acquire) {
+            return Err(FAILED.into());
+        }
+        if files.len() >= WALK_LIMIT {
+            return Err("Too many files to copy at once.".into());
+        }
+        let kind = fs::symlink_metadata(&from).map_err(|_| FAILED)?.file_type();
+        if kind.is_dir() {
+            for entry in fs::read_dir(&from).map_err(|_| FAILED)? {
+                let entry = entry.map_err(|_| FAILED)?;
+                copies.push((entry.path(), to.join(entry.file_name())));
+            }
+            files.push((from, to, true));
+        } else if kind.is_file() {
+            files.push((from, to, false));
+        }
+    }
+    // Folders were pushed before their contents.
+    for (from, to, is_dir) in files {
+        if stopped.load(Ordering::Acquire) {
+            return Err(FAILED.into());
+        }
+        if is_dir {
+            fs::create_dir(&to).map_err(|_| FAILED)?;
+        } else {
+            let mut source = fs::File::open(&from).map_err(|_| FAILED)?;
+            let mut target = fs::File::create_new(&to).map_err(|_| FAILED)?;
+            std::io::copy(&mut source, &mut target).map_err(|_| FAILED)?;
+            let permissions = source.metadata().map_err(|_| FAILED)?.permissions();
+            target.set_permissions(permissions).map_err(|_| FAILED)?;
+        }
+    }
+    Ok(())
+}
+
+/// Bytes under `path`; true when the walk stopped early.
+pub fn size(cwd: &str, path: &str, stopped: &AtomicBool) -> Result<(u64, bool), String> {
+    let mut queue = vec![local_path(cwd, path)?];
+    let (mut bytes, mut seen, mut partial) = (0u64, 0, false);
+    let started = Instant::now();
+    while let Some(next) = queue.pop() {
+        seen += 1;
+        if seen > WALK_LIMIT
+            || started.elapsed() > Duration::from_secs(3)
+            || stopped.load(Ordering::Acquire)
+        {
+            return Ok((bytes, true));
+        }
+        let Ok(metadata) = fs::symlink_metadata(&next) else {
+            partial = true;
+            continue;
+        };
+        if metadata.is_file() {
+            bytes = bytes.saturating_add(metadata.len());
+        } else if metadata.is_dir() {
+            match fs::read_dir(&next) {
+                Ok(entries) => queue.extend(entries.filter_map(Result::ok).map(|e| e.path())),
+                Err(_) => partial = true,
+            }
+        }
+    }
+    Ok((bytes, partial))
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn copies_without_replacing() {
+        let dropped = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_str().unwrap();
+        let folder = dropped.path().join("assets");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "hello").unwrap();
+        let stopped = AtomicBool::new(false);
+        import(
+            root_path,
+            root_path,
+            std::slice::from_ref(&folder),
+            &stopped,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("assets/a.txt")).unwrap(),
+            "hello"
+        );
+        assert_eq!(size(root_path, root_path, &stopped).unwrap(), (5, false));
+        assert!(import(root_path, root_path, &[folder], &stopped).is_err());
+        // A folder never lands inside itself.
+        let inside = root.path().join("assets");
+        let inside_path = inside.to_str().unwrap();
+        assert!(
+            import(
+                root_path,
+                inside_path,
+                &[root.path().to_path_buf()],
+                &stopped
+            )
+            .is_err()
+        );
+    }
+}

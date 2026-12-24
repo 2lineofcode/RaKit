@@ -1,6 +1,9 @@
 //! Git Tools for the active pane's working tree.
 
+mod date;
 mod diff_rows;
+mod graph;
+mod history_view;
 mod view;
 
 use gpui::{prelude::*, *};
@@ -12,7 +15,12 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
+
+actions!(git_tools, [CommitChanges]);
+
+pub const COMMIT_KEY_CONTEXT: &str = "GitCommitMessage";
 
 pub enum Event {
     Close,
@@ -23,7 +31,7 @@ impl EventEmitter<Event> for GitPanel {}
 /// Directory and prompt revision; a finished command triggers a refresh.
 pub type Target = Option<(String, u64)>;
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Tab {
     #[default]
     Changes,
@@ -31,6 +39,20 @@ enum Tab {
     Branches,
     Stashes,
     Pulls,
+}
+
+impl Tab {
+    const ALL: [(Self, &'static str); 5] = [
+        (Self::Changes, "Changes"),
+        (Self::History, "History"),
+        (Self::Branches, "Branches"),
+        (Self::Stashes, "Stashes"),
+        (Self::Pulls, "Pull Requests"),
+    ];
+
+    fn index(self) -> usize {
+        self as usize
+    }
 }
 
 /// What the file list under a commit, stash, or pull request belongs to.
@@ -50,11 +72,34 @@ enum Loaded {
     Pulls(String, Vec<pulls::Pull>),
 }
 
+/// A commit as the list and its menu need it.
+#[derive(Clone)]
+struct Picked {
+    hash: String,
+    subject: String,
+    author: String,
+    timestamp: i64,
+    refs: Vec<String>,
+    stash: bool,
+}
+
+/// A menu opened at a pointer position.
+enum Menu {
+    Files(Point<Pixels>),
+    Commit(Point<Pixels>, Picked),
+    Branch(Point<Pixels>, Branch),
+}
+
+/// What a typed name or message is for.
+enum Ask {
+    Commit(&'static str, String),
+    Branch(&'static str, Branch),
+}
+
 struct Opened {
     source: Source,
     /// File paths, or nothing while only a diff is shown.
     files: Vec<(String, String)>,
-    title: String,
 }
 
 pub struct GitPanel {
@@ -72,6 +117,7 @@ pub struct GitPanel {
     stop: Arc<AtomicBool>,
     write_stop: Arc<AtomicBool>,
     message: Entity<TextareaState>,
+    _message: Subscription,
     search: Entity<InputState>,
     _search: Subscription,
     /// The diff on show, side by side; none for a plain file.
@@ -80,6 +126,32 @@ pub struct GitPanel {
     tree: bool,
     /// Collapsed groups and `group/folder` rows of the changes list.
     collapsed: HashSet<String>,
+    widths: [Option<Pixels>; Tab::ALL.len()],
+    branch_commits_width: Option<Pixels>,
+    /// Divider, pointer offset and the width to restore on Escape.
+    resizing: Option<(bool, Pixels, Option<Pixels>)>,
+    list_scroll: ScrollHandle,
+    branch_scroll: ScrollHandle,
+    /// Chosen rows of the changes list, as `(path, group)`.
+    marked: Vec<(String, String)>,
+    /// The row a Shift+click ranges from.
+    anchor: Option<(String, String)>,
+    menu: Option<Menu>,
+    ask: Option<(Ask, &'static str)>,
+    answer: Entity<InputState>,
+    _answer: Subscription,
+    field: history::SearchField,
+    searching: Option<Task<()>>,
+    /// The commit whose message and files are on the right.
+    picked: Option<Picked>,
+    message_text: String,
+    /// The branch whose history is shown, and that history.
+    tip: Option<Branch>,
+    tip_history: Option<history::Page>,
+    pull_state: &'static str,
+    pull: Option<pulls::Pull>,
+    /// The file of a commit whose diff is open.
+    file: Option<usize>,
 }
 
 impl Drop for GitPanel {
@@ -113,12 +185,21 @@ impl GitPanel {
                 .auto_grow(2, 6)
                 .placeholder("Message (⌘Enter to commit)")
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or name"));
-        let events = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. })
-                && matches!(this.tab, Tab::History | Tab::Stashes)
-            {
-                this.refresh(cx);
+        let message_events = cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Git history…"));
+        let events = cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => this.search_now(cx),
+            InputEvent::Change => this.search_later(cx),
+            _ => {}
+        });
+        let answer = cx.new(|cx| InputState::new(window, cx));
+        let answered = cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.answer(cx);
             }
         });
         Self {
@@ -135,6 +216,7 @@ impl GitPanel {
             stop: Arc::default(),
             write_stop: Arc::default(),
             message,
+            _message: message_events,
             search,
             _search: events,
             rows: Arc::default(),
@@ -143,8 +225,28 @@ impl GitPanel {
                 focus.focus(window, cx);
                 focus
             },
-            tree: false,
-            collapsed: HashSet::new(),
+            tree: true,
+            collapsed: HashSet::from(["staged".to_owned()]),
+            widths: [None; Tab::ALL.len()],
+            branch_commits_width: None,
+            resizing: None,
+            list_scroll: ScrollHandle::new(),
+            branch_scroll: ScrollHandle::new(),
+            marked: Vec::new(),
+            anchor: None,
+            menu: None,
+            ask: None,
+            answer,
+            _answer: answered,
+            field: history::SearchField::Message,
+            searching: None,
+            picked: None,
+            message_text: String::new(),
+            tip: None,
+            tip_history: None,
+            pull_state: "open",
+            pull: None,
+            file: None,
         }
     }
 
@@ -153,18 +255,61 @@ impl GitPanel {
             return;
         }
         if self.target.as_ref().map(|t| &t.0) != target.as_ref().map(|t| &t.0) {
+            self.branch.clear();
             self.data = None;
             self.close_detail();
+            self.tip = None;
+            self.tip_history = None;
+            self.marked.clear();
+            self.anchor = None;
+            self.menu = None;
+            self.ask = None;
         }
         self.target = target;
         self.refresh(cx);
     }
 
-    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        let placeholder = match tab {
+            Tab::Stashes => "Search stashes…",
+            Tab::Branches => "Search branches…",
+            Tab::Pulls => "Search pull requests…",
+            _ => "Search Git history…",
+        };
+        self.search.update(cx, |search, cx| {
+            search.set_value("", window, cx);
+            search.set_placeholder(placeholder, window, cx);
+        });
+        self.searching = None;
+        self.resizing = None;
+        self.menu = None;
+        self.ask = None;
+        self.tip = None;
+        self.tip_history = None;
+        self.marked.clear();
+        self.anchor = None;
         self.tab = tab;
         self.data = None;
+        self.list_scroll.set_offset(point(px(0.), px(0.)));
         self.close_detail();
         self.refresh(cx);
+    }
+
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if let Some((branch_divider, _, before)) = self.resizing.take() {
+            if branch_divider {
+                self.branch_commits_width = before;
+            } else {
+                self.widths[self.tab.index()] = before;
+            }
+        } else if self.menu.take().is_none() && self.ask.take().is_none() {
+            cx.emit(Event::Close);
+            return;
+        }
+        cx.notify();
     }
 
     fn close_detail(&mut self) {
@@ -172,6 +317,10 @@ impl GitPanel {
         self.patches = Vec::new();
         self.lines = Arc::default();
         self.rows = Arc::default();
+        self.picked = None;
+        self.message_text = String::new();
+        self.pull = None;
+        self.file = None;
     }
 
     fn show_diff(&mut self, text: &str) {
@@ -190,6 +339,9 @@ impl GitPanel {
         self.stop = Arc::default();
         let stop = self.stop.clone();
         let Some((cwd, _)) = self.target.clone() else {
+            self.loading = false;
+            self.error = None;
+            cx.notify();
             return;
         };
         self.loading = true;
@@ -254,6 +406,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        let target = self.target.clone();
         let answer = window.prompt(
             PromptLevel::Warning,
             title,
@@ -263,7 +416,11 @@ impl GitPanel {
         );
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(1) {
-                let _ = this.update(cx, then);
+                let _ = this.update(cx, |panel, cx| {
+                    if panel.target == target {
+                        then(panel, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -273,12 +430,188 @@ impl GitPanel {
         self.search.read(cx).value().trim().to_owned()
     }
 
+    fn search_now(&mut self, cx: &mut Context<Self>) {
+        self.searching = None;
+        if matches!(self.tab, Tab::History | Tab::Stashes) && !self.search.read(cx).is_composing() {
+            self.close_detail();
+            self.data = None;
+            self.list_scroll.set_offset(point(px(0.), px(0.)));
+            self.refresh(cx);
+        }
+    }
+
+    /// Branches and pull requests are filtered in place; the history asks Git again.
+    fn search_later(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if !matches!(self.tab, Tab::History | Tab::Stashes) {
+            return;
+        }
+        self.searching = Some(cx.spawn(async move |panel, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = panel.update(cx, |panel, cx| panel.search_now(cx));
+        }));
+    }
+
+    fn set_field(&mut self, field: history::SearchField, cx: &mut Context<Self>) {
+        self.field = field;
+        self.search_now(cx);
+    }
+
+    fn set_pull_state(&mut self, state: &'static str, cx: &mut Context<Self>) {
+        self.pull_state = state;
+        self.data = None;
+        self.close_detail();
+        self.refresh(cx);
+    }
+
+    /// Show one branch's history beside the branch list.
+    fn open_branch(&mut self, branch: Branch, cx: &mut Context<Self>) {
+        self.close_detail();
+        self.tip_history = None;
+        self.branch_scroll.set_offset(point(px(0.), px(0.)));
+        let query = history::Request {
+            tip: branch.hash.clone(),
+            ..Default::default()
+        };
+        self.tip = Some(branch);
+        self.read(
+            cx,
+            move |cwd, stop| git::history::list(cwd, &query, stop),
+            |panel, page, _| panel.tip_history = Some(page),
+        );
+    }
+
+    fn pick_commit(&mut self, picked: Picked, cx: &mut Context<Self>) {
+        self.close_detail();
+        let source = if picked.stash {
+            Source::Stash(picked.hash.clone())
+        } else {
+            Source::Commit(picked.hash.clone())
+        };
+        let (hash, stash, subject) = (picked.hash.clone(), picked.stash, picked.subject.clone());
+        self.picked = Some(picked);
+        self.read(
+            cx,
+            move |cwd, stop| {
+                if stash {
+                    let files = file_list(&git::stashes::files(cwd, &hash, stop)?)?;
+                    Ok((subject, files))
+                } else {
+                    let detail = git::history::inspect(cwd, &hash, stop)?;
+                    let files = detail
+                        .files
+                        .into_iter()
+                        .map(|file| (file.status, file.path))
+                        .collect();
+                    Ok((detail.message, files))
+                }
+            },
+            move |panel, (message, files): (String, Vec<(String, String)>), _| {
+                panel.message_text = message.trim_end().to_owned();
+                panel.opened = Some(Opened { source, files });
+            },
+        );
+    }
+
+    /// Ask for a name or a message before the action.
+    fn prompt_for(
+        &mut self,
+        ask: Ask,
+        title: &'static str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = value.to_owned();
+        self.answer.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.insert(value, window, cx);
+        });
+        self.answer.focus_handle(cx).focus(window, cx);
+        self.ask = Some((ask, title));
+        cx.notify();
+    }
+
+    fn answer(&mut self, cx: &mut Context<Self>) {
+        let text = self.answer.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let Some((ask, _)) = self.ask.take() else {
+            return;
+        };
+        match ask {
+            Ask::Commit(action, hash) => self.commit_action(action, hash, "", text, cx),
+            Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),
+        }
+    }
+
+    /// Choose rows of the changes list; `order` is what is on screen.
+    fn choose(
+        &mut self,
+        key: (String, String),
+        order: &[(String, String)],
+        extend: bool,
+        toggle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let at = |wanted: &(String, String)| order.iter().position(|row| row == wanted);
+        let from = self.anchor.as_ref().and_then(at);
+        if extend && let (Some(from), Some(to)) = (from, at(&key)) {
+            self.marked = order[from.min(to)..=from.max(to)].to_vec();
+        } else if toggle {
+            match self.marked.iter().position(|row| *row == key) {
+                Some(index) => {
+                    self.marked.remove(index);
+                }
+                None => self.marked.push(key.clone()),
+            }
+            self.anchor = Some(key.clone());
+        } else {
+            self.marked = vec![key.clone()];
+            self.anchor = Some(key.clone());
+        }
+        // One row has a preview; several have none.
+        match self.marked.as_slice() {
+            [(path, group)] => self.open_change(path.clone(), group.clone(), cx),
+            _ => {
+                self.stop.store(true, Ordering::Release);
+                self.loading = false;
+                self.close_detail();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Stage, unstage or stash the chosen rows.
+    fn update_marked(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        let files: Vec<git::DiscardFile> = self
+            .marked
+            .iter()
+            .map(|(path, group)| git::DiscardFile {
+                path: path.clone(),
+                group: group.clone(),
+            })
+            .collect();
+        self.write(cx, move |cwd, stop| {
+            git::staging::selected(cwd, action, &files, stop)
+        });
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let tab = self.tab;
         let query = history::Request {
             search: self.typed(cx),
+            field: if tab == Tab::History {
+                self.field
+            } else {
+                history::SearchField::Message
+            },
             ..Default::default()
         };
+        let state = self.pull_state;
         self.read(
             cx,
             move |cwd, stop| {
@@ -290,7 +623,7 @@ impl GitPanel {
                     Tab::Stashes => Loaded::Stashes(git::stashes::list(cwd, &query, stop)?),
                     Tab::Pulls => {
                         let repository = git::github_repository(cwd, stop)?;
-                        let pulls = git::pulls::list(&repository, "open", stop)?;
+                        let pulls = git::pulls::list(&repository, state, stop)?;
                         Loaded::Pulls(repository, pulls)
                     }
                 };
@@ -299,6 +632,11 @@ impl GitPanel {
             |panel, (branch, loaded), cx| {
                 panel.branch = branch;
                 panel.data = Some(loaded);
+                if let Some(Loaded::Changes(changes)) = &panel.data {
+                    panel.marked.retain(|(path, group)| {
+                        changes.iter().any(|c| c.path == *path && c.group == *group)
+                    });
+                }
                 // A change that was open may have moved or vanished.
                 if let Some(Opened {
                     source: Source::Change { path, group },
@@ -319,45 +657,120 @@ impl GitPanel {
     }
 
     fn open_change(&mut self, path: String, group: String, cx: &mut Context<Self>) {
+        self.close_detail();
+        if group == "conflicts" {
+            self.stop.store(true, Ordering::Release);
+            self.loading = false;
+            self.error = None;
+            cx.notify();
+            return;
+        }
+        let plain = group == "untracked"
+            || group == "staged"
+                && matches!(&self.data, Some(Loaded::Changes(changes)) if changes.iter().any(|file|
+                    file.path == path && file.group == group && file.status == "Added"));
         self.opened = Some(Opened {
             source: Source::Change {
                 path: path.clone(),
                 group: group.clone(),
             },
             files: Vec::new(),
-            title: path.clone(),
         });
         self.read(
             cx,
             move |cwd, stop| {
-                if group == "untracked" {
+                if plain {
                     git::file::inspect(cwd, &path, &group, stop)
                 } else {
                     git::diff::inspect(cwd, &path, &group, stop)
                 }
             },
-            |panel, text: String, _| panel.show_diff(&text),
+            move |panel, text: String, _| {
+                if plain {
+                    panel.lines = diff_lines(&text);
+                } else {
+                    panel.show_diff(&text);
+                }
+            },
         );
     }
 
-    fn open_commit(&mut self, source: Source, title: String, cx: &mut Context<Self>) {
-        self.close_detail();
-        let request = source.clone();
+    fn next_page(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.busy || self.searching.is_some() || self.error.is_some() {
+            return;
+        }
+        let (page, tip) = match (&self.data, self.tab) {
+            (Some(Loaded::History(page) | Loaded::Stashes(page)), _) => (page, None),
+            (_, Tab::Branches) => {
+                let (Some(page), Some(branch)) = (&self.tip_history, &self.tip) else {
+                    return;
+                };
+                (page, Some(branch.hash.clone()))
+            }
+            _ => return,
+        };
+        if !page.has_more || page.commits.len() >= 1_000 {
+            return;
+        }
+        let branch_history = tip.is_some();
+        let request = history::Request {
+            offset: page.commits.len(),
+            anchor: page.anchor.clone(),
+            search: if branch_history {
+                String::new()
+            } else {
+                self.typed(cx)
+            },
+            field: if self.tab == Tab::History {
+                self.field
+            } else {
+                history::SearchField::Message
+            },
+            tip: tip.unwrap_or_default(),
+        };
+        let stashes = self.tab == Tab::Stashes;
         self.read(
             cx,
-            move |cwd, stop| match &request {
-                Source::Commit(hash) => file_list(&git::history::files(cwd, hash, stop)?),
-                Source::Stash(hash) => file_list(&git::stashes::files(cwd, hash, stop)?),
-                _ => Err("Nothing to show.".into()),
+            move |cwd, stop| {
+                if stashes {
+                    git::stashes::list(cwd, &request, stop)
+                } else {
+                    git::history::list(cwd, &request, stop)
+                }
             },
-            move |panel, files, _| {
-                panel.opened = Some(Opened {
-                    source,
-                    files,
-                    title,
-                });
+            move |panel, next, _| {
+                let page = if branch_history {
+                    panel.tip_history.as_mut()
+                } else {
+                    match panel.data.as_mut() {
+                        Some(Loaded::History(page) | Loaded::Stashes(page)) => Some(page),
+                        _ => None,
+                    }
+                };
+                if let Some(page) = page {
+                    page.commits.extend(next.commits);
+                    page.has_more = next.has_more;
+                }
             },
         );
+    }
+
+    fn scroll_history(
+        &mut self,
+        branch: bool,
+        event: &ScrollEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scroll = if branch {
+            &self.branch_scroll
+        } else {
+            &self.list_scroll
+        };
+        let delta = event.delta.pixel_delta(window.line_height()).y;
+        if delta < px(0.) && scroll.max_offset().y + scroll.offset().y + delta < px(96.) {
+            self.next_page(cx);
+        }
     }
 
     fn open_pull(&mut self, number: u32, cx: &mut Context<Self>) {
@@ -370,9 +783,9 @@ impl GitPanel {
             cx,
             move |_, stop| git::pulls::detail(&repository, number, stop),
             move |panel, detail: pulls::Detail, _| {
+                panel.pull = Some(detail.pull);
                 panel.opened = Some(Opened {
                     source: Source::Pull(number),
-                    title: format!("#{} {}", detail.pull.number, detail.pull.title),
                     files: detail
                         .files
                         .iter()
@@ -391,6 +804,9 @@ impl GitPanel {
         let Some((_, path)) = opened.files.get(index).cloned() else {
             return;
         };
+        self.file = Some(index);
+        self.lines = Arc::default();
+        self.rows = Arc::default();
         match opened.source.clone() {
             Source::Pull(_) => {
                 let patch = self.patches.get(index).cloned().flatten();
@@ -444,23 +860,19 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// `action` is one of `commit_actions`; the typed text names new refs or messages.
+    /// `action` is one of `commit_actions`; `text` names a new ref or rewrites a message.
     fn commit_action(
         &mut self,
         action: &'static str,
         hash: String,
         mode: &'static str,
+        text: String,
         cx: &mut Context<Self>,
     ) {
-        let name = if matches!(action, "branch" | "tag") {
-            self.typed(cx)
+        let (name, message) = if action == "reword" {
+            (String::new(), text)
         } else {
-            String::new()
-        };
-        let message = if action == "reword" {
-            self.message.read(cx).value().to_string()
-        } else {
-            String::new()
+            (text, String::new())
         };
         if action == "patch" {
             self.read(
@@ -475,8 +887,13 @@ impl GitPanel {
         });
     }
 
-    fn branch_action(&mut self, action: &'static str, branch: Branch, cx: &mut Context<Self>) {
-        let typed = self.typed(cx);
+    fn branch_action(
+        &mut self,
+        action: &'static str,
+        branch: Branch,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
         let current = match &self.data {
             Some(Loaded::Branches(branches)) => branches.iter().find(|b| b.current).cloned(),
             _ => None,
@@ -485,7 +902,7 @@ impl GitPanel {
             "action": action,
             "reference": branch.reference,
             "hash": branch.hash,
-            "name": if matches!(action, "create" | "rename") { typed } else { String::new() },
+            "name": name,
         });
         match action {
             "create" => request["checkout"] = true.into(),
@@ -498,6 +915,8 @@ impl GitPanel {
             }
             _ => {}
         }
+        self.tip = None;
+        self.tip_history = None;
         self.write(cx, move |cwd, stop| git::branch_action(cwd, request, stop));
     }
 }

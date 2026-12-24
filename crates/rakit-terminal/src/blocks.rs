@@ -188,7 +188,31 @@ pub(crate) fn capture<T: EventListener>(term: &mut Term<T>, palette: &Colors) ->
     }
     term.grid_mut().release_cached_rows(first, end);
     lines.reverse();
-    lines
+    joined(lines)
+}
+
+/// Longest logical line the block view lays out as one.
+const MAX_LOGICAL_LINE: usize = 8192;
+
+/// Undo the grid's soft wraps, so the view can wrap at its own width.
+fn joined(lines: Vec<OutputLine>) -> Vec<OutputLine> {
+    let mut joined: Vec<OutputLine> = Vec::with_capacity(lines.len());
+    for mut line in lines {
+        match joined.last_mut() {
+            Some(last) if last.wrapped && last.text.len() + line.text.len() <= MAX_LOGICAL_LINE => {
+                let offset = last.text.len();
+                last.text.push_str(&line.text);
+                last.spans.extend(line.spans.drain(..).map(|mut span| {
+                    span.range.start += offset;
+                    span.range.end += offset;
+                    span
+                }));
+                last.wrapped = line.wrapped;
+            }
+            _ => joined.push(line),
+        }
+    }
+    joined
 }
 
 /// Empty the primary screen and history while keeping terminal modes.
@@ -202,4 +226,28 @@ pub(crate) fn reset<T: EventListener>(term: &mut Term<T>) {
     grid.cursor.point = Point::new(Line(0), Column(0));
     grid.cursor.input_needs_wrap = false;
     term.selection = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OutputLine, Span, joined};
+
+    #[test]
+    fn soft_wraps_become_one_line() {
+        let row = |text: &str, wrapped| OutputLine {
+            text: text.into(),
+            spans: vec![Span {
+                range: 0..1,
+                fg: None,
+                bg: None,
+                bold: true,
+                italic: false,
+            }],
+            wrapped,
+        };
+        let lines = joined(vec![row("ab", true), row("cd", false), row("ef", false)]);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "abcd");
+        assert_eq!(lines[0].spans[1].range, 2..3);
+    }
 }

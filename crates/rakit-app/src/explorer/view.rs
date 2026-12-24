@@ -1,12 +1,12 @@
 //! Rendering of the Explorer.
 
-use super::{Event, Explorer, Mark, Naming};
+use super::{DraggedPath, Event, Explorer, Mark, Naming};
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::input::{Escape, Input};
 use rakit_core::theme::Theme;
 use rakit_terminal::explorer::Entry;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,54 @@ fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) 
         .text_color(rgb(theme.muted))
         .hover(move |item| item.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
         .child(label.into())
+}
+
+/// What follows the pointer while a row is dragged.
+pub(super) fn drag_chip(glyph: &'static str, name: String, cx: &App) -> Div {
+    let theme = Prefs::get(cx).theme;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.panel))
+        .text_size(px(12.))
+        .text_color(rgb(theme.text))
+        .child(icon(glyph, 14., theme.muted))
+        .child(name)
+}
+
+/// "1.2 MB", in RaKit's binary steps.
+fn file_size(bytes: u64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit < units.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
+/// The 14 px status column at the end of a row.
+fn status_mark(text: &'static str, size: f32) -> Div {
+    div()
+        .w(px(14.))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .text_size(px(size))
+        .line_height(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
 }
 
 fn row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
@@ -105,7 +153,7 @@ pub(crate) fn file_icon(name: &str, theme: Theme) -> (&'static str, u32) {
 }
 
 /// Indent guides, one hairline per parent folder.
-fn guides(depth: usize, theme: Theme) -> impl Iterator<Item = Div> {
+pub(crate) fn guides(depth: usize, theme: Theme) -> impl Iterator<Item = Div> {
     (0..depth).map(move |level| {
         div()
             .absolute()
@@ -178,19 +226,28 @@ impl Explorer {
                     .min_w_0()
                     .flex()
                     .gap(px(5.))
-                    .child(div().min_w_0().truncate().child(entry.name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(!letter.is_empty(), |name| {
+                                name.font_weight(FontWeight::MEDIUM)
+                            })
+                            .child(entry.name.clone()),
+                    )
                     .children(entry.symlink.then(|| div().flex_none().child("↗"))),
             )
             // A letter or dot keeps the status readable without color.
             .children(mark.filter(|mark| *mark != Mark::Ignored).map(|_| {
-                div().flex_none().text_size(px(11.)).child(if entry.is_dir {
-                    "•"
+                if entry.is_dir {
+                    status_mark("•", 16.)
                 } else {
-                    letter
-                })
+                    status_mark(letter, 10.)
+                }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected = Some(click.clone());
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.select(click.clone(), cx);
                 if click.symlink {
                 } else if click.is_dir {
                     this.folder = Some(click.path.clone());
@@ -199,16 +256,43 @@ impl Explorer {
                     this.folder = Path::new(&click.path)
                         .parent()
                         .map(|parent| parent.to_string_lossy().into_owned());
-                    this.open_file(click.path.clone(), window, cx);
+                    // One click selects, two open, as in RaKit.
+                    if event.click_count() > 1 {
+                        this.open_file(click.path.clone(), window, cx);
+                    }
                 }
-                cx.notify();
             }))
+            .when(!entry.symlink, |row| {
+                let dragged = (entry.path.clone(), entry.name.clone(), glyph);
+                row.on_drag(
+                    DraggedPath {
+                        path: dragged.0,
+                        name: dragged.1,
+                        glyph: dragged.2,
+                    },
+                    |value, _, _, cx| {
+                        cx.new(|_| DraggedPath {
+                            path: value.path.clone(),
+                            name: value.name.clone(),
+                            glyph: value.glyph,
+                        })
+                    },
+                )
+            })
+            .when(entry.is_dir && !entry.symlink, |row| {
+                let folder = entry.path.clone();
+                row.drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(rgb(theme.accent_soft)))
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        this.import(folder.clone(), paths.paths().to_vec(), window, cx);
+                    }))
+            })
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.selected = Some(menu.clone());
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.select(menu.clone(), cx);
                     this.menu = Some(event.position);
-                    cx.notify();
                 }),
             )
             .into_any_element()
@@ -249,21 +333,55 @@ impl Explorer {
         let name = Path::new(&root)
             .file_name()
             .map_or_else(|| root.clone(), |name| name.to_string_lossy().into_owned());
+        let mark = self.marks.get(&root).copied();
+        let color = match mark {
+            Some(Mark::Modified) => theme.warning,
+            Some(Mark::Added) => theme.success,
+            Some(Mark::Deleted) => theme.error,
+            _ => theme.secondary,
+        };
+        let changed = mark.is_some_and(|mark| mark != Mark::Ignored);
         rows.push(
             row("tree-root", theme)
                 .pl(px(8.))
+                .text_color(rgb(color))
                 .child(
                     div()
                         .w(px(10.))
                         .child(icon("chevron-down", 10., theme.muted)),
                 )
                 .child(icon("folder", 14., theme.muted))
-                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(changed, |name| name.font_weight(FontWeight::MEDIUM))
+                        .child(name),
+                )
+                .children(changed.then(|| status_mark("•", 16.)))
+                .when(
+                    self.selected.as_ref().is_some_and(|e| e.path == root),
+                    |row| row.bg(rgb(theme.accent_soft)),
+                )
                 .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
                     this.folder = this.root.clone();
-                    this.selected = None;
-                    this.reload(window, cx);
+                    if let Some(entry) = this.root_entry() {
+                        this.select(entry, cx);
+                    }
+                    this.reload_keeping(window, cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        if let Some(entry) = this.root_entry() {
+                            this.select(entry, cx);
+                            this.menu = Some(event.position);
+                        }
+                    }),
+                )
                 .into_any_element(),
         );
         self.tree(&root, 1, &mut rows, theme, cx);
@@ -307,90 +425,6 @@ impl Explorer {
             );
         }
         rows
-    }
-
-    fn preview_column(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.open.as_ref()?;
-        let name = Path::new(&open.path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let changed = open.editable && *self.preview.read(cx).value() != open.original;
-        let body = if open.image {
-            div()
-                .flex_1()
-                .min_h_0()
-                .p(px(8.))
-                .child(
-                    img(PathBuf::from(&open.path))
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .font_family(Prefs::get(cx).settings.font_family.clone())
-                .child(
-                    Textarea::new(&self.preview)
-                        .appearance(false)
-                        .readonly(!open.editable)
-                        .h_full()
-                        .aria_label("File preview"),
-                )
-                .into_any_element()
-        };
-        Some(
-            div()
-                .w(px(420.))
-                .flex_none()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .bg(rgb(theme.terminal.background))
-                .border_r_1()
-                .border_color(rgb(theme.line))
-                .child(
-                    div()
-                        .h(px(38.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .child(icon(
-                            file_icon(&name, theme).0,
-                            14.,
-                            file_icon(&name, theme).1,
-                        ))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                        .when(changed, |bar| {
-                            bar.child(
-                                link("save-file", "Save", theme).on_click(
-                                    cx.listener(|this, _, window, cx| this.save(window, cx)),
-                                ),
-                            )
-                        })
-                        .child(
-                            icon_button("close-preview", "x", "Close preview", theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_preview(cx))),
-                        ),
-                )
-                .child(body)
-                .when(!open.editable && !open.image, |area| {
-                    area.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(4.))
-                            .text_color(rgb(theme.muted))
-                            .child("Preview truncated; editing is off."),
-                    )
-                })
-                .into_any_element(),
-        )
     }
 
     fn header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -473,67 +507,334 @@ impl Explorer {
             )
     }
 
+    fn root_entry(&self) -> Option<Entry> {
+        let path = self.root.clone()?;
+        Some(Entry {
+            name: Path::new(&path)
+                .file_name()
+                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+            path,
+            is_dir: true,
+            symlink: false,
+        })
+    }
+
+    /// The rows on screen, top to bottom.
+    fn shown(&self) -> Vec<Entry> {
+        fn walk(explorer: &Explorer, folder: &str, rows: &mut Vec<Entry>) {
+            let Some(directory) = explorer.listings.get(folder) else {
+                return;
+            };
+            for entry in &directory.entries {
+                if !explorer.hidden && entry.name.starts_with('.') {
+                    continue;
+                }
+                rows.push(entry.clone());
+                if entry.is_dir && explorer.expanded.contains(&entry.path) {
+                    walk(explorer, &entry.path, rows);
+                }
+            }
+        }
+        let mut rows: Vec<Entry> = self.root_entry().into_iter().collect();
+        if let Some(root) = &self.root {
+            walk(self, root, &mut rows);
+        }
+        rows
+    }
+
+    /// Arrows, Enter and Escape on the focused tree, as in RaKit.
+    fn tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        if keys.modifiers.platform {
+            match keys.key.as_str() {
+                "f" => {
+                    cx.stop_propagation();
+                    self.set_finding(true, window, cx);
+                }
+                "." => {
+                    cx.stop_propagation();
+                    if self.selected.is_some() {
+                        self.menu = Some(point(px(40.), px(120.)));
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if keys.modifiers.control || keys.modifiers.alt {
+            return;
+        }
+        let rows = self.shown();
+        let at = self
+            .selected
+            .as_ref()
+            .and_then(|chosen| rows.iter().position(|row| row.path == chosen.path));
+        let chosen = at.and_then(|at| rows.get(at)).cloned();
+        let last = rows.len().saturating_sub(1);
+        let to = match keys.key.as_str() {
+            "down" => Some(at.map_or(0, |at| (at + 1).min(last))),
+            "up" => Some(at.map_or(0, |at| at.saturating_sub(1))),
+            "home" => Some(0),
+            "end" => Some(last),
+            "escape" => {
+                cx.stop_propagation();
+                if self.finding {
+                    self.set_finding(false, window, cx);
+                } else {
+                    cx.emit(Event::Close);
+                }
+                return;
+            }
+            "enter" | "space" | "left" | "right" => None,
+            _ => return,
+        };
+        cx.stop_propagation();
+        if let Some(to) = to {
+            if let Some(entry) = rows.get(to).cloned() {
+                self.select(entry, cx);
+            }
+            return;
+        }
+        let Some(entry) = chosen else {
+            return;
+        };
+        let root = self.root.as_deref() == Some(entry.path.as_str());
+        let open = root || self.expanded.contains(&entry.path);
+        match keys.key.as_str() {
+            "right" if entry.is_dir && !open => {
+                self.toggle_folder(entry.path, window, cx);
+            }
+            "right" if entry.is_dir => {
+                let child = rows.get(at.unwrap_or_default() + 1).cloned();
+                if let Some(child) =
+                    child.filter(|child| Path::new(&child.path).starts_with(&entry.path))
+                {
+                    self.select(child, cx);
+                }
+            }
+            "left" if entry.is_dir && open && !root => {
+                self.toggle_folder(entry.path, window, cx);
+            }
+            "left" => {
+                let parent = Path::new(&entry.path)
+                    .parent()
+                    .and_then(|parent| rows.iter().find(|row| Path::new(&row.path) == parent))
+                    .cloned();
+                if let Some(parent) = parent {
+                    self.select(parent, cx);
+                }
+            }
+            "enter" | "space" if entry.is_dir && !root => {
+                self.toggle_folder(entry.path, window, cx);
+            }
+            "enter" | "space" if !entry.symlink => self.open_file(entry.path, window, cx),
+            _ => {}
+        }
+    }
+
     fn context_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let position = self.menu?;
-        let item = |id: &'static str, label: &'static str| {
-            link(id, label, theme)
-                .px(px(8.))
-                .py(px(4.))
-                .text_color(rgb(theme.text))
+        let entry = self.selected.clone()?;
+        let root = self.root.clone()?;
+        let is_root = entry.path == root;
+        let usable = !entry.symlink;
+        let relative = entry
+            .path
+            .strip_prefix(&root)
+            .map(|path| path.trim_start_matches('/'))
+            .filter(|path| !path.is_empty())
+            .unwrap_or(".")
+            .to_owned();
+        type Run = Box<dyn Fn(&mut Explorer, &mut Window, &mut Context<Explorer>)>;
+        let mut items: Vec<(&'static str, bool, bool, Run)> = Vec::new();
+        let mut item = |label, enabled, separated, run: Run| {
+            items.push((label, enabled, separated, run));
         };
-        let new_entry =
-            item("new-entry", "New file or folder").on_click(cx.listener(|this, _, window, cx| {
-                this.menu = None;
-                this.start_naming(Naming::New, window, cx);
-            }));
+        item(
+            "New file",
+            usable,
+            false,
+            Box::new(|this, window, cx| this.start_naming(Naming::New, window, cx)),
+        );
+        if entry.is_dir {
+            let path = entry.path.clone();
+            item(
+                "cd to directory",
+                usable,
+                true,
+                Box::new(move |_, _, cx| cx.emit(Event::Cd(path.clone()))),
+            );
+            let path = entry.path.clone();
+            item(
+                "Open in new tab",
+                usable,
+                false,
+                Box::new(move |_, _, cx| cx.emit(Event::NewTab(path.clone()))),
+            );
+        }
+        let path = PathBuf::from(&entry.path);
+        item(
+            "Reveal in Finder",
+            usable,
+            false,
+            Box::new(move |_, _, cx| cx.reveal_path(&path)),
+        );
+        item(
+            "Rename",
+            usable && !is_root,
+            false,
+            Box::new(|this, window, cx| this.start_naming(Naming::Rename, window, cx)),
+        );
+        item(
+            "Delete",
+            usable && !is_root,
+            false,
+            Box::new(|this, window, cx| this.delete(window, cx)),
+        );
+        item(
+            "Insert path",
+            usable,
+            true,
+            Box::new(|this, _, cx| this.insert_path(cx)),
+        );
+        let copy = |text: String| -> Run {
+            Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        };
+        item("Copy path", true, true, copy(entry.path.clone()));
+        item("Copy relative path", true, false, copy(relative));
+        let rows = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, enabled, separated, run))| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(separated, |group| {
+                        group.child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
+                    })
+                    .child(
+                        div()
+                            .id(("explorer-menu", index))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(4.))
+                            .when(!enabled, |row| row.opacity(0.4))
+                            .when(enabled, |row| {
+                                row.cursor_pointer()
+                                    .hover(move |row| row.bg(rgb(theme.accent_soft)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.menu = None;
+                                        run(this, window, cx);
+                                        cx.notify();
+                                    }))
+                            })
+                            .child(label),
+                    )
+            })
+            .collect::<Vec<_>>();
         let menu = div()
             .occlude()
             .flex()
             .flex_col()
-            .p_1()
-            .min_w(px(150.))
-            .rounded(px(8.))
+            .min_w(px(170.))
+            .p(px(5.))
+            .rounded(px(7.))
             .border_1()
-            .border_color(rgb(theme.line))
+            .border_color(rgb(theme.control_border))
             .bg(rgb(theme.panel))
-            .shadow_md()
+            .shadow_lg()
             .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
             }))
-            .child(new_entry)
-            .child(
-                item("insert-path", "Insert path").on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    this.insert_path(cx);
-                })),
-            )
-            .child(
-                item("rename-entry", "Rename").on_click(cx.listener(|this, _, window, cx| {
-                    this.menu = None;
-                    this.start_naming(Naming::Rename, window, cx);
-                })),
-            )
-            .child(item("delete-entry", "Move to Trash").on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.menu = None;
-                    this.delete(window, cx);
-                },
-            )));
+            .children(rows);
         Some(
-            deferred(anchored().position(position).child(menu))
-                .with_priority(1)
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(4.))
+                    .child(menu),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
+    }
+
+    /// Files whose name matched ⌘F.
+    fn find_results(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let note = |text: &str| {
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .text_color(rgb(theme.muted))
+                .child(text.to_owned())
+                .into_any_element()
+        };
+        let Some(found) = &self.found else {
+            return vec![note("Searching…")];
+        };
+        let root = self.root.clone().unwrap_or_default();
+        let mut rows: Vec<AnyElement> = found
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let (glyph, color) = file_icon(&entry.name, theme);
+                let relative = entry
+                    .path
+                    .strip_prefix(&root)
+                    .unwrap_or(&entry.path)
+                    .trim_start_matches('/')
+                    .to_owned();
+                let (click, path) = (entry.clone(), entry.path.clone());
+                row(("found", index), theme)
+                    .h(px(36.))
+                    .px(px(8.))
+                    .child(icon(glyph, 14., color))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(entry.name.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.muted))
+                                    .child(relative),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.select(click.clone(), cx);
+                        if event.click_count() > 1 {
+                            this.open_file(path.clone(), window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(note("No matching files."));
+        } else if found.limited {
+            rows.push(note("Search results are limited."));
+        }
+        rows
     }
 }
 
 impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
+        let filtering = self.finding && !self.find.read(cx).value().trim().is_empty();
         let rows = if self.searching {
             self.results(theme, cx)
+        } else if filtering {
+            self.find_results(theme, cx)
         } else {
             self.files(theme, cx)
         };
@@ -558,11 +859,16 @@ impl Render for Explorer {
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             link(id, label, theme).when(on, |item| item.bg(rgb(theme.accent_soft)))
         };
-        let footer = self
-            .selected
-            .as_ref()
-            .map(|entry| crate::icons::short_path(&entry.path))
-            .unwrap_or_default();
+        // The chosen entry and what it weighs.
+        let footer = self.selected.as_ref().map(|entry| {
+            let size = match self.size {
+                None => "Calculating size…".to_owned(),
+                Some((bytes, false)) => file_size(bytes),
+                Some((bytes, true)) => format!("Partial · {}", file_size(bytes)),
+            };
+            (entry.name.clone(), size)
+        });
+        let root = self.root.clone();
         let sidebar = div()
             .relative()
             .w(px(self.width))
@@ -610,6 +916,31 @@ impl Render for Explorer {
                         ),
                 )
             })
+            .when(self.finding && !self.searching, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .p(px(6.))
+                        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                            cx.stop_propagation();
+                            this.set_finding(false, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.find).aria_label("Find in Explorer")),
+                        )
+                        .child(
+                            icon_button("close-find", "x", "Close search", theme)
+                                .size(px(22.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_finding(false, window, cx)
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("explorer-rows")
@@ -619,6 +950,14 @@ impl Render for Explorer {
                     .flex_col()
                     .py(px(3.))
                     .overflow_y_scroll()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::tree_key))
+                    .when_some(root, |tree, root| {
+                        // Dropped on the empty part of the tree: into the root.
+                        tree.on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                            this.import(root.clone(), paths.paths().to_vec(), window, cx);
+                        }))
+                    })
                     .children(rows),
             )
             .children(status.map(|status| {
@@ -634,12 +973,23 @@ impl Render for Explorer {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .justify_between()
+                    .gap(px(8.))
                     .px(px(8.))
                     .border_t_1()
                     .border_color(rgb(theme.line))
                     .text_size(px(11.))
                     .text_color(rgb(theme.muted))
-                    .child(div().truncate().child(footer)),
+                    .children(footer.map(|(name, size)| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(div().min_w_0().truncate().child(name))
+                            .child(div().flex_none().child(size))
+                    })),
             )
             .child(
                 div()
@@ -664,15 +1014,7 @@ impl Render for Explorer {
                 this.width = width.clamp(WIDTH.0, WIDTH.1);
                 cx.notify();
             }))
-            // Keys typed in the Explorer must not reach the shell.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.platform && event.keystroke.key == "s" {
-                    this.save(window, cx);
-                }
-                cx.stop_propagation();
-            }))
             .child(sidebar)
-            .children(self.preview_column(theme, cx))
             .children(self.context_menu(theme, cx))
     }
 }

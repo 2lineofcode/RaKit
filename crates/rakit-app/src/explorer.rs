@@ -1,28 +1,33 @@
-//! File tree, preview and edit, and Global Search for the active pane's folder.
+//! File tree and Global Search for the active pane's folder.
 
 pub(crate) mod view;
 
+use crate::{
+    prefs::Prefs,
+    preview::{self, FilePreview},
+};
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use rakit_terminal::explorer::{self, Directory, Entry, Matches, Preview};
+use gpui_kit::component::input::{InputEvent, InputState};
+use rakit_core::{DataDir, settings};
+use rakit_terminal::explorer::{self, Directory, Entry, Matches};
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
-const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
-
 /// How a file differs from the last commit.
-#[derive(Clone, Copy, PartialEq)]
+/// The order is RaKit's priority when a folder holds several kinds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Mark {
-    Modified,
-    Added,
-    Deleted,
     Ignored,
+    Added,
+    Modified,
+    Deleted,
 }
 
 pub enum Event {
@@ -31,6 +36,23 @@ pub enum Event {
     Timeline,
     /// Put a quoted path into the composer.
     Insert(String),
+    /// Run `cd` to a folder in the active pane.
+    Cd(String),
+    /// Open a folder in a new tab.
+    NewTab(String),
+}
+
+/// A row dragged out of the tree, onto a terminal.
+pub struct DraggedPath {
+    pub path: String,
+    name: String,
+    glyph: &'static str,
+}
+
+impl Render for DraggedPath {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        view::drag_chip(self.glyph, self.name.clone(), cx)
+    }
 }
 
 impl EventEmitter<Event> for Explorer {}
@@ -39,14 +61,6 @@ impl EventEmitter<Event> for Explorer {}
 enum Naming {
     New,
     Rename,
-}
-
-struct Open {
-    path: String,
-    /// The text on disk when it was read, used to detect outside changes.
-    original: String,
-    editable: bool,
-    image: bool,
 }
 
 pub struct Explorer {
@@ -59,8 +73,8 @@ pub struct Explorer {
     marks: HashMap<String, Mark>,
     menu: Option<Point<Pixels>>,
     selected: Option<Entry>,
-    open: Option<Open>,
-    preview: Entity<TextareaState>,
+    /// The file preview; the workspace places it right of the terminals.
+    pub preview: Entity<FilePreview>,
     name: Entity<InputState>,
     naming: Option<Naming>,
     query: Entity<InputState>,
@@ -73,7 +87,19 @@ pub struct Explorer {
     loading: bool,
     error: Option<String>,
     stop: Arc<AtomicBool>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 4],
+    /// Focus of the tree, for its keys.
+    focus: FocusHandle,
+    /// Bytes under the selected entry, and whether the walk stopped early.
+    size: Option<(u64, bool)>,
+    measuring: Option<(Arc<AtomicBool>, Task<()>)>,
+    /// ⌘F: find files by name.
+    finding: bool,
+    find: Entity<InputState>,
+    found: Option<Directory>,
+    seeking: Option<(Arc<AtomicBool>, Task<()>)>,
+    /// The pane's prompt count; a new one means a command finished.
+    revision: u64,
 }
 
 impl Drop for Explorer {
@@ -90,7 +116,18 @@ impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("name, or folder/"));
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search files…"));
+        let preview = cx.new(FilePreview::new);
         let events = [
+            cx.subscribe(&preview, |this, _, event, cx| {
+                let preview::Event::Saved = event;
+                this.refresh_marks(cx);
+            }),
+            cx.subscribe_in(&find, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.find_files(cx);
+                }
+            }),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.apply_name(window, cx);
@@ -110,8 +147,7 @@ impl Explorer {
             marks: HashMap::new(),
             menu: None,
             selected: None,
-            open: None,
-            preview: cx.new(|cx| TextareaState::new(window, cx)),
+            preview,
             name,
             naming: None,
             query,
@@ -119,13 +155,122 @@ impl Explorer {
             case_sensitive: false,
             regex: false,
             matches: None,
-            hidden: false,
+            hidden: Prefs::get(cx).settings.explorer_show_hidden,
             width: 224.,
             loading: false,
             error: None,
             stop: Arc::default(),
             _events: events,
+            focus: cx.focus_handle(),
+            size: None,
+            measuring: None,
+            finding: false,
+            find,
+            found: None,
+            seeking: None,
+            revision: 0,
         }
+    }
+
+    /// Read the tree again once a command has finished.
+    pub fn refresh_after(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.revision, revision) != revision {
+            self.reload_keeping(window, cx);
+        }
+    }
+
+    /// Select a row and measure what it holds.
+    fn select(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if let Some((stop, _)) = self.measuring.take() {
+            stop.store(true, Ordering::Release);
+        }
+        self.size = None;
+        if let Some(root) = self.root.clone() {
+            let path = entry.path.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let size = cx
+                    .background_spawn(async move { explorer::size(&root, &path, &flag).ok() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.size = size;
+                    cx.notify();
+                });
+            });
+            self.measuring = Some((stop, task));
+        }
+        self.selected = Some(entry);
+        cx.notify();
+    }
+
+    fn set_finding(&mut self, finding: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = finding;
+        self.found = None;
+        self.seeking = None;
+        self.find
+            .update(cx, |find, cx| find.set_value("", window, cx));
+        if finding {
+            self.find.focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn find_files(&mut self, cx: &mut Context<Self>) {
+        if let Some((stop, _)) = self.seeking.take() {
+            stop.store(true, Ordering::Release);
+        }
+        self.found = None;
+        cx.notify();
+        let query = self.find.read(cx).value().trim().to_owned();
+        let Some(root) = self.root.clone().filter(|_| !query.is_empty()) else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let found = cx
+                .background_spawn(async move { explorer::search(&root, &query, false, &flag).ok() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.found = found;
+                cx.notify();
+            });
+        });
+        self.seeking = Some((stop, task));
+    }
+
+    /// Copy what was dropped on a folder into it.
+    fn import(
+        &mut self,
+        folder: String,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            window,
+            cx,
+            move |root, stop| explorer::import(root, &folder, &paths, stop),
+            |this, (), window, cx| this.reload_keeping(window, cx),
+        );
+    }
+
+    fn reload_keeping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut open: Vec<_> = self.expanded.iter().cloned().collect();
+        open.extend(self.root.clone());
+        for path in open {
+            self.list(path, window, cx);
+        }
+        self.refresh_marks(cx);
     }
 
     pub fn set_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,7 +287,6 @@ impl Explorer {
         self.matches = None;
         self.error = None;
         self.loading = false;
-        self.close_preview(cx);
         if let Some(path) = root {
             self.list(path, window, cx);
             self.refresh_marks(cx);
@@ -152,12 +296,20 @@ impl Explorer {
 
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
+        // Remembered where the profile may be written.
+        if let Ok(data) = DataDir::from_env()
+            && data.is_isolated()
+            && let Ok(updated) =
+                settings::update(&data, "/terminal/explorerShowHidden", self.hidden.into())
+        {
+            cx.global_mut::<Prefs>().settings = updated;
+        }
         cx.notify();
     }
 
-    pub fn close_preview(&mut self, cx: &mut Context<Self>) {
-        self.open = None;
-        cx.notify();
+    pub fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.close(window, cx));
     }
 
     pub fn show_search(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,7 +370,19 @@ impl Explorer {
                 }
                 match listed {
                     Ok(directory) => {
+                        // A file opened before its folder was read is selected now.
+                        let shown = this.preview.read(cx).path();
+                        let entry = shown.filter(|_| this.selected.is_none()).and_then(|shown| {
+                            directory
+                                .entries
+                                .iter()
+                                .find(|entry| entry.path == shown)
+                                .cloned()
+                        });
                         this.listings.insert(path, directory);
+                        if let Some(entry) = entry {
+                            this.select(entry, cx);
+                        }
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -264,8 +428,8 @@ impl Explorer {
                 this.marks.clear();
                 for (path, change) in changes {
                     let mark = match change.status.as_str() {
-                        "Untracked" | "Added" => Mark::Added,
-                        "Deleted" => Mark::Deleted,
+                        "Untracked" | "Added" | "Copied" => Mark::Added,
+                        "Deleted" | "Unmerged" => Mark::Deleted,
                         "Ignored" => {
                             // Dimmed by itself; its parents are not changed by it.
                             this.marks.insert(path, Mark::Ignored);
@@ -279,12 +443,11 @@ impl Explorer {
                             .marks
                             .entry(folder.to_string_lossy().into_owned())
                             .or_insert(mark);
-                        if *slot != mark {
-                            *slot = Mark::Modified;
-                        }
+                        *slot = (*slot).max(mark);
                         parent = folder.parent();
                     }
-                    this.marks.insert(path, mark);
+                    let slot = this.marks.entry(path).or_insert(mark);
+                    *slot = (*slot).max(mark);
                 }
                 cx.notify();
             });
@@ -293,58 +456,21 @@ impl Explorer {
     }
 
     pub fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let image = Path::new(&path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| IMAGES.contains(&extension.to_ascii_lowercase().as_str()));
-        if image {
-            self.open = Some(Open {
-                path,
-                original: String::new(),
-                editable: false,
-                image: true,
-            });
-            cx.notify();
-            return;
-        }
-        let target = path.clone();
-        self.run(
-            window,
-            cx,
-            move |root, _| explorer::preview(root, &target),
-            move |this, preview: Preview, window, cx| {
-                this.preview.update(cx, |editor, cx| {
-                    editor.set_value(preview.text.clone(), window, cx)
-                });
-                this.open = Some(Open {
-                    path,
-                    original: preview.text,
-                    editable: !preview.truncated,
-                    image: false,
-                });
-            },
-        );
-    }
-
-    /// ⌘S in the preview.
-    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_ref().filter(|open| open.editable) else {
+        let Some(root) = self.root.clone() else {
             return;
         };
-        let (path, expected) = (open.path.clone(), open.original.clone());
-        let text = self.preview.read(cx).value().to_string();
-        let saved = text.clone();
-        self.run(
-            window,
-            cx,
-            move |root, _| explorer::save(root, &path, &expected, &text),
-            move |this, (), _, cx| {
-                this.refresh_marks(cx);
-                if let Some(open) = &mut this.open {
-                    open.original = saved;
-                }
-            },
-        );
+        // The row on show is the selected one, with its size in the footer.
+        let entry = self
+            .listings
+            .values()
+            .flat_map(|directory| &directory.entries)
+            .find(|entry| entry.path == path)
+            .cloned();
+        if let Some(entry) = entry {
+            self.select(entry, cx);
+        }
+        self.preview
+            .update(cx, |preview, cx| preview.open(root, path, window, cx));
     }
 
     fn start_naming(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,6 +482,17 @@ impl Explorer {
             },
         };
         self.naming = Some(naming);
+        if naming == Naming::New
+            && let Some(entry) = &self.selected
+        {
+            self.folder = if entry.is_dir {
+                Some(entry.path.clone())
+            } else {
+                Path::new(&entry.path)
+                    .parent()
+                    .map(|parent| parent.to_string_lossy().into_owned())
+            };
+        }
         self.name.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.insert(initial, window, cx);
@@ -370,6 +507,10 @@ impl Explorer {
             return;
         };
         let (folder, selected) = (self.folder.clone(), self.selected.clone());
+        let renamed = selected
+            .as_ref()
+            .filter(|_| naming == Naming::Rename)
+            .map(|entry| entry.path.clone());
         self.run(
             window,
             cx,
@@ -378,8 +519,11 @@ impl Explorer {
                 (Naming::Rename, _, Some(entry)) => explorer::rename(root, &entry.path, &name),
                 _ => Err("Nothing is selected.".into()),
             },
-            |this, (), window, cx| {
-                this.open = None;
+            move |this, (), window, cx| {
+                if let Some(path) = renamed {
+                    this.preview
+                        .update(cx, |preview, cx| preview.forget(&path, cx));
+                }
                 this.reload(window, cx);
             },
         );
@@ -391,8 +535,8 @@ impl Explorer {
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Move to Trash?",
-            Some(&entry.name),
+            "Move to Trash. Restore manually from Trash if needed.",
+            Some(&entry.path),
             &["Cancel", "Move to Trash"],
             cx,
         );
@@ -404,9 +548,13 @@ impl Explorer {
                 this.run(
                     window,
                     cx,
-                    move |root, stop| explorer::trash(root, &entry.path, stop),
-                    |this, (), window, cx| {
-                        this.open = None;
+                    {
+                        let path = entry.path.clone();
+                        move |root, stop| explorer::trash(root, &path, stop)
+                    },
+                    move |this, (), window, cx| {
+                        this.preview
+                            .update(cx, |preview, cx| preview.forget(&entry.path, cx));
                         this.reload(window, cx);
                     },
                 );
@@ -432,9 +580,9 @@ impl Explorer {
 
     fn insert_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self
-            .open
-            .as_ref()
-            .map(|open| open.path.clone())
+            .preview
+            .read(cx)
+            .path()
             .or_else(|| self.selected.as_ref().map(|entry| entry.path.clone()))
         {
             cx.emit(Event::Insert(quote(&path)));

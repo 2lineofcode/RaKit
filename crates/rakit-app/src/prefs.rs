@@ -1,7 +1,8 @@
 //! Preferences loaded once at startup and shared by every view.
 
 use gpui::{
-    App, Global, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, px, rgba,
+    App, Global, Hsla, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, px, rgb,
+    rgba,
 };
 use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
 use rakit_core::{
@@ -88,6 +89,25 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
         ThemeMode::Light
     };
     KitTheme::change(mode, None, cx);
+    // Kit controls, the code editor and Markdown follow RaKit's colors.
+    let colors = &mut KitTheme::global_mut(cx).colors;
+    let color = |value: u32| Hsla::from(rgb(value));
+    colors.background = color(theme.terminal.background);
+    colors.foreground = color(theme.text);
+    colors.muted = color(theme.control);
+    colors.muted_foreground = color(theme.muted);
+    colors.border = color(theme.line);
+    colors.input = color(theme.control_border);
+    colors.link = color(theme.accent);
+    colors.link_hover = color(theme.accent);
+    colors.link_active = color(theme.accent);
+    colors.caret = color(theme.accent);
+    colors.ring = color(theme.accent);
+    colors.selection = color(theme.accent_soft);
+    colors.table_head = color(theme.panel);
+    colors.table_head_foreground = color(theme.heading);
+    // Markdown takes its defaults from the colors above.
+    KitTheme::sync_base(cx);
 }
 
 /// Change the terminal font size for this run; `settings.json` is left untouched.

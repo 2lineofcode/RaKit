@@ -53,10 +53,15 @@ impl Workspace {
                     pane.update(cx, |pane, cx| pane.insert_command(&command, window, cx));
                 }
             }
+            // As in RaKit, only the preview opens; the Explorer stays as it was.
             Choice::File(path) => {
-                self.show_explorer(false, window, cx);
-                self.explorer
-                    .update(cx, |explorer, cx| explorer.open_file(path, window, cx));
+                let root = self
+                    .current_cwd(cx)
+                    .and_then(|cwd| cwd.into_os_string().into_string().ok());
+                if let Some(root) = root {
+                    let preview = self.explorer.read(cx).preview.clone();
+                    preview.update(cx, |preview, cx| preview.open(root, path, window, cx));
+                }
             }
             Choice::Settings(destination, tab) => {
                 self.open_settings(window, cx);

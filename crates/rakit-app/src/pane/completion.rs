@@ -124,7 +124,7 @@ impl Pane {
     }
 
     /// Replace bytes of the draft and leave the caret after the replacement.
-    fn replace_range(
+    pub(super) fn replace_range(
         &mut self,
         range: Range<usize>,
         text: &str,

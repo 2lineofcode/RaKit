@@ -2,7 +2,7 @@
 
 Penulisan ulang [RaKit](/Users/adit/Workspaces/@personal/RaKit) sebagai aplikasi macOS native dengan Rust dan GPUI, tanpa WebView. Target akhirnya seluruh fitur RaKit, dimulai dari Terminal.
 
-**Porting Terminal inti sedang berjalan.** Buka RaKit Native di macOS dengan `cargo run --locked -p rakit-app`. Urutan porting dan validasi ada di [roadmap](docs/roadmap.md).
+**Porting Terminal inti sedang berjalan.** Jalankan versi dev dengan `make run` (profil terpisah di `target/dev-profile`); `make help` menampilkan perintah lain. Urutan porting dan validasi ada di [roadmap](docs/roadmap.md).
 
 ## Dokumentasi
 

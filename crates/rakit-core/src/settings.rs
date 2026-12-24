@@ -39,6 +39,7 @@ pub struct Settings {
     pub word_chars: String,
     pub sticky_headers: bool,
     pub vertical_tabs: bool,
+    pub explorer_show_hidden: bool,
     /// Type straight into the shell's own prompt instead of the composer.
     pub shell_input: bool,
     pub notify_long_commands: bool,
@@ -79,6 +80,7 @@ impl Default for Settings {
             word_chars: "-.~/\\".into(),
             sticky_headers: true,
             vertical_tabs: false,
+            explorer_show_hidden: false,
             shell_input: false,
             notify_long_commands: true,
             window_opacity: 100,
@@ -169,6 +171,12 @@ impl Settings {
             settings.sticky_headers = sticky;
         }
         settings.vertical_tabs = string("/terminal/tabLayout") == Some("vertical");
+        if let Some(shown) = value
+            .pointer("/terminal/explorerShowHidden")
+            .and_then(Value::as_bool)
+        {
+            settings.explorer_show_hidden = shown;
+        }
         if let Some(opacity @ 70..=100) = number("/general/windowOpacity") {
             settings.window_opacity = opacity;
         }

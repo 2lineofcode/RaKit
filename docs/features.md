@@ -53,11 +53,13 @@ Status 🟨 berarti kode sudah ada dan lolos kompilasi, tetapi UI belum diverifi
 - Block: filter output masih baris terpisah di atas composer (bukan di header), dan menu block belum punya "Save command" dan "Copy selection".
 - Find: di command yang sedang berjalan hanya bisa melompat antar hasil, tanpa hitungan.
 - Settings: baris RaKit yang belum berfungsi di native tidak ditampilkan (UI font size, bahasa, menu bar, autosuggestion, Tab behavior, completion saat mengetik, Smart Select, pair brackets, font Notes); belum ada Restore defaults.
-- Git: lebar daftar file tetap, belum ada multi-pilih dan menu konteks file, tab History/Branches/Stashes/PR belum memakai layout lama sepenuhnya (tanpa commit graph).
+- Git: Changes memakai tampilan pohon secara default dan file baru tampil dengan nomor baris. Tab dapat diganti dengan tombol panah saat bilah tab fokus. Daftar commit di History, Branches, dan Stashes meminta halaman berikutnya saat digulir mendekati akhir. Menu commit masih memakai satu commit; pemilihan banyak commit atau branch, navigasi keyboard dalam daftar, rebase, squash, fixup, dan compare masih terbuka.
 - Command Palette: form saved command belum punya default dan required per argumen.
+- Output block: seleksi belum bisa lintas pane, teks output tidak di-reflow melebar lebih dari baris logis 8 KiB; command yang sedang berjalan masih memakai grid terminal.
+- Tanda kurung dan kutip selalu dipasangkan; setting untuk mematikannya belum ada.
+- Explorer: drop dari Finder ke folder menyalin file ke situ (tambahan native, tidak ada di RaKit lama); preview belum bisa dibuka dengan Enter dari hasil ⌘F.
 - Completion: lexer lebih sederhana dari RaKit (tanpa heredoc), tanpa host SSH.
-- Git: belum ada squash, fixup, rebase, bandingkan banyak commit.
-- Explorer: tanpa sorotan kode dan ukuran file.
+- Preview file: tanpa lipat kode (fold shell) dan dimensi gambar; warna sintaks memakai tema bawaan komponen, bukan warna `--preview-*` RaKit; Markdown tanpa KaTeX dan diagram.
 - Tab: belum ada tukar pane lewat keyboard.
 - Command Palette: tanpa pencarian pengaturan.
 

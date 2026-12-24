@@ -1,5 +1,87 @@
-.PHONY: check
-check:
+SHELL := /bin/sh
+.DEFAULT_GOAL := help
+
+INSTALL_DIR ?= /Applications
+BUNDLE_DIR := $(CURDIR)/target/release/bundle
+APP_BUNDLE := $(BUNDLE_DIR)/RaKit Native.app
+DMG := $(BUNDLE_DIR)/RaKit-Native.dmg
+export INSTALL_DIR APP_BUNDLE DMG
+
+.PHONY: help deps run build install bundle-macos check test clean doctor macos
+
+help:
+	@printf '%s\n' \
+	  'RaKit Native — macOS desktop' \
+	  '' \
+	  '  make deps          Unduh crate sesuai Cargo.lock' \
+	  '  make run           Jalankan app dev (rebuild otomatis, profil terpisah)' \
+	  '  make build         Build release "RaKit Native.app"' \
+	  '  make install       Build lalu pasang ke /Applications' \
+	  '  make bundle-macos  Build disk image (.dmg)' \
+	  '  make check         Cek format dan Clippy' \
+	  '  make test          Jalankan test Rust' \
+	  '  make clean         Hapus hasil build (profil dev tetap ada)' \
+	  '  make doctor        Cek toolchain lokal' \
+	  '' \
+	  'Ganti lokasi pasang: make install INSTALL_DIR="$$HOME/Applications"'
+
+macos:
+	@test "$$(uname -s)" = Darwin || { echo 'RaKit Native butuh macOS.' >&2; exit 1; }
+
+deps: macos
+	cargo fetch --locked
+
+run: macos
+	scripts/dev-watch
+
+build: macos
+	cargo build --release --locked -p rakit-app
+	@rm -rf -- "$$APP_BUNDLE"
+	@mkdir -p "$(BUNDLE_DIR)"
+	scripts/bundle-native target/release/rakit-app "$$APP_BUNDLE"
+	/usr/bin/codesign --verify --deep --strict "$$APP_BUNDLE"
+
+bundle-macos: build
+	/usr/bin/hdiutil create -quiet -volname 'RaKit Native' -srcfolder "$$APP_BUNDLE" -ov -format UDZO "$$DMG"
+	@printf 'Disk image: %s\n' "$$DMG"
+
+install: build
+	@set -eu; \
+	case "$$INSTALL_DIR" in /*) ;; *) echo 'INSTALL_DIR harus path absolut.' >&2; exit 1 ;; esac; \
+	destination="$$INSTALL_DIR/RaKit Native.app"; \
+	test ! -L "$$destination" || { echo 'Menolak menimpa symlink.' >&2; exit 1; }; \
+	if ps -axo comm= | /usr/bin/grep -Fxq "$$destination/Contents/MacOS/rakit-app"; then \
+	  echo 'Keluar dulu dari RaKit Native yang terpasang.' >&2; exit 1; \
+	fi; \
+	mkdir -p "$$INSTALL_DIR"; \
+	/usr/bin/rsync -aE --delete "$$APP_BUNDLE/" "$$destination/"; \
+	printf 'Terpasang: %s\n' "$$destination"
+
+check: macos
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+
+test: macos
 	cargo test --workspace --locked
+
+clean: macos
+	rm -rf -- "$(CURDIR)/target/debug" "$(CURDIR)/target/release"
+
+doctor: macos
+	@status=0; \
+	probe() { \
+	  label="$$1"; shift; \
+	  if detail=$$("$$@" 2>&1); then \
+	    printf '[OK] %s: %s\n' "$$label" "$$detail"; \
+	  else \
+	    printf '[FAIL] %s: %s\n' "$$label" "$$detail"; status=1; \
+	  fi; \
+	}; \
+	probe Rust rustc --version; \
+	probe Cargo cargo --version; \
+	probe rustfmt cargo fmt --version; \
+	probe Clippy cargo clippy --version; \
+	probe Git git --version; \
+	probe 'Xcode developer directory' xcode-select -p; \
+	probe 'macOS SDK' xcrun --sdk macosx --show-sdk-path; \
+	exit "$$status"

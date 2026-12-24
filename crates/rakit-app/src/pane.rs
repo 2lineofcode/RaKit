@@ -2,10 +2,12 @@ mod attach;
 mod block_tools;
 mod blocks;
 mod completion;
+mod drop;
 mod find;
 mod highlight;
 mod history;
 mod picker;
+mod select;
 
 use crate::{
     icons::{icon, short_path},
@@ -14,11 +16,13 @@ use crate::{
 pub use block_tools::BlockCommand;
 use blocks::BlockList;
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Copy, InputEvent, InputState, Textarea, TextareaState};
 use rakit_core::history::Record;
 use rakit_core::theme::Theme;
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -65,6 +69,8 @@ pub struct Pane {
     found: Option<bool>,
     search_state: find::Search,
     picker: Option<picker::Picker>,
+    /// Where the folder and branch chips were last drawn; their pickers open above.
+    chips: Rc<[Cell<Bounds<Pixels>>; 2]>,
     filter_query: Entity<InputState>,
     timeline_query: Entity<InputState>,
     timeline: bool,
@@ -82,6 +88,19 @@ pub struct Pane {
     running: Option<history::Running>,
     /// Finished command waiting for the workspace to store it.
     record: Option<Record>,
+}
+
+/// `3409` as `3,409`, as RaKit's locale writes it.
+fn grouped(number: impl ToString) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 impl Pane {
@@ -233,6 +252,7 @@ impl Pane {
                 }
                 InputEvent::Change => {
                     this.composer_error = None;
+                    this.clear_selection(cx);
                     this.menu_outdated(cx);
                     this.draft_changed(cx);
                 }
@@ -315,6 +335,7 @@ impl Pane {
             found: None,
             search_state: Default::default(),
             picker: None,
+            chips: Rc::default(),
             filter_query,
             timeline_query,
             timeline: false,
@@ -403,6 +424,13 @@ impl Pane {
                 .hover(move |item| item.bg(rgb(theme.raised)))
         };
         let git = self.git_summary.as_ref();
+        // Records the chip it is inside of, for the picker to sit on.
+        let measure = |slot: usize| {
+            let chips = self.chips.clone();
+            canvas(move |bounds, _, _| chips[slot].set(bounds), |_, _, _, _| ())
+                .absolute()
+                .inset_0()
+        };
         div()
             .flex()
             .items_center()
@@ -424,8 +452,10 @@ impl Pane {
                     })
                     .child(icon("folder", 11., theme.accent))
                     .child(div().truncate().child(short_path(&cwd)))
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        let above = event.position() - point(px(14.), px(14.));
+                    .relative()
+                    .child(measure(0))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let above = this.chips[0].get().origin - point(px(0.), px(6.));
                         this.open_picker(picker::Kind::Folder, above, window, cx)
                     }))
             }))
@@ -434,8 +464,10 @@ impl Pane {
                     .max_w(px(220.))
                     .child(icon("git-branch", 11., theme.success))
                     .child(div().truncate().child(git.branch.clone()))
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        let above = event.position() - point(px(14.), px(14.));
+                    .relative()
+                    .child(measure(1))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let above = this.chips[1].get().origin - point(px(0.), px(6.));
                         this.open_picker(picker::Kind::Branch, above, window, cx)
                     }))
             }))
@@ -459,12 +491,12 @@ impl Pane {
                             .child(
                                 div()
                                     .text_color(rgb(theme.success))
-                                    .child(format!("+{}", lines.added)),
+                                    .child(format!("+{}", grouped(lines.added))),
                             )
                             .child(
                                 div()
                                     .text_color(rgb(theme.error))
-                                    .child(format!("−{}", lines.removed)),
+                                    .child(format!("−{}", grouped(lines.removed))),
                             ),
                         None => chip.child("—"),
                     })
@@ -605,6 +637,12 @@ impl Pane {
             return;
         }
         let key = &event.keystroke;
+        // Enter on the output goes back to the composer without running anything.
+        if key.key == "enter" && !key.modifiers.modified() && self.composer_ready() {
+            self.composer.focus_handle(cx).focus(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // shortcut: GPUI does not report which Option key is held, so left/right act as both.
         if Prefs::get(cx).settings.option_as_meta
             && key.modifiers.alt
@@ -625,8 +663,11 @@ impl Pane {
         }
         if key.modifiers.platform {
             match key.key.as_str() {
+                "a" if self.showing_blocks() => self.select_all(cx),
                 "c" => {
-                    if let Some(text) = self.terminal.copy() {
+                    if !(self.showing_blocks() && self.copy_selection(cx))
+                        && let Some(text) = self.terminal.copy()
+                    {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
@@ -746,6 +787,14 @@ impl Render for Pane {
             .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_drop(cx.listener(Self::drop_external))
+            .on_drop(cx.listener(Self::drop_explorer))
+            // Cmd+C in the composer copies the output selection when the draft has none.
+            .capture_action(cx.listener(|this, _: &Copy, _, cx| {
+                if this.composer.read(cx).selected_range().is_empty() && this.copy_selection(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .children(self.render_find(cx))
             .child(
                 div()
@@ -760,9 +809,6 @@ impl Render for Pane {
                         !self.history.blocks.is_empty(),
                         cx,
                     ))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        this.attach_paths(paths.paths(), cx);
-                    }))
                     .children(self.takes_image_paths().then(|| {
                         div()
                             .id("attach-image")
@@ -862,7 +908,11 @@ impl Render for Pane {
                                     ),
                                     None => bounds.origin + point(PAD, PAD),
                                 };
-                                let (frame, marked, focus) = pane.update(cx, |pane, _| {
+                                let (frame, marked, focus) = pane.update(cx, |pane, cx| {
+                                    // Finished blocks wrap at the same width as the grid.
+                                    if pane.history.wrap(size.cols.into()) {
+                                        cx.notify();
+                                    }
                                     pane.origin = origin;
                                     pane.cell = cell;
                                     if size != pane.size {
@@ -997,6 +1047,14 @@ impl Render for Pane {
                                 |this, event: &KeyDownEvent, window, cx| {
                                     this.completion_key(event, window, cx);
                                     let key = &event.keystroke;
+                                    if this.pair_key(event, window, cx) {
+                                        cx.stop_propagation();
+                                    }
+                                    if key.modifiers.control
+                                        && this.composer_control(&key.key, window, cx)
+                                    {
+                                        cx.stop_propagation();
+                                    }
                                     if key.modifiers.control && key.key == "r" {
                                         cx.stop_propagation();
                                         this.open_search(window, cx);
@@ -1005,6 +1063,7 @@ impl Render for Pane {
                             ))
                             .child(
                                 Textarea::new(&self.composer)
+                                    .text_size(font_size)
                                     .appearance(false)
                                     .disabled(shell.busy)
                                     .aria_label("Terminal command"),

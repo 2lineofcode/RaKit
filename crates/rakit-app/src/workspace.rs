@@ -420,9 +420,17 @@ impl Workspace {
             cx.refresh_windows();
         });
         let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let preview = explorer.read(cx).preview.clone();
+        cx.observe(&preview, |_, _, cx| cx.notify()).detach();
         let inserted = cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
             let path = match event {
                 crate::explorer::Event::Insert(path) => path,
+                crate::explorer::Event::Cd(path) => {
+                    return this.change_directory(path.clone(), window, cx);
+                }
+                crate::explorer::Event::NewTab(path) => {
+                    return this.open_tab_at(PathBuf::from(path), window, cx);
+                }
                 crate::explorer::Event::Close => return this.toggle_explorer(window, cx),
                 crate::explorer::Event::Timeline => {
                     if let Some(tab) = this.tabs.get(this.active_tab) {
@@ -737,8 +745,15 @@ impl Workspace {
             let path = self
                 .current_cwd(cx)
                 .and_then(|cwd| cwd.into_os_string().into_string().ok());
-            self.explorer
-                .update(cx, |explorer, cx| explorer.set_root(path, window, cx));
+            let revision = self
+                .tabs
+                .get(self.active_tab)
+                .and_then(|tab| self.views.get(&tab.active))
+                .map_or(0, |view| view.pane.read(cx).shell_context().prompt_revision);
+            self.explorer.update(cx, |explorer, cx| {
+                explorer.set_root(path, window, cx);
+                explorer.refresh_after(revision, window, cx);
+            });
         }
     }
 
@@ -798,8 +813,30 @@ impl Workspace {
         cx.notify();
     }
 
+    fn change_directory(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.views.get(&tab.active))
+        else {
+            return;
+        };
+        view.pane
+            .clone()
+            .update(cx, |pane, cx| pane.change_directory(&path, window, cx));
+    }
+
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.spawn_pane(self.current_cwd(cx), window, cx) {
+        let cwd = self.current_cwd(cx);
+        self.open_tab(cwd, window, cx);
+    }
+
+    fn open_tab_at(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(Some(cwd), window, cx);
+    }
+
+    fn open_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.spawn_pane(cwd, window, cx) {
             let tab = self.id();
             self.tabs.push(Tab {
                 id: tab,
@@ -1047,6 +1084,7 @@ impl Render for Workspace {
             (strip, None)
         };
         let menu = self.tab_menu(cx);
+        let preview = self.explorer.read(cx).preview.clone();
         let layout = self.tabs.get(self.active_tab).map(|tab| {
             let layout = if tab.maximized {
                 Layout::Pane(tab.active)
@@ -1102,9 +1140,9 @@ impl Render for Workspace {
                 this.explorer
                     .update(cx, |explorer, cx| explorer.toggle_hidden(cx))
             }))
-            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
+            .on_action(cx.listener(|this, _: &TogglePreview, window, cx| {
                 this.explorer
-                    .update(cx, |explorer, cx| explorer.close_preview(cx))
+                    .update(cx, |explorer, cx| explorer.close_preview(window, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
             .on_action(
@@ -1208,7 +1246,9 @@ impl Render for Workspace {
                             .children(strip)
                     }))
                     .children(self.explorer_visible.then(|| self.explorer.clone()))
-                    .children(layout),
+                    // An expanded preview covers the terminals.
+                    .children(layout.filter(|_| !preview.read(cx).expanded))
+                    .child(preview),
             )
             .children(menu)
             .children(self.app_menu(cx))

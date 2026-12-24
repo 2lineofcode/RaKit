@@ -14,8 +14,11 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 serde_json = "1"
+libc = "0.2"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+# Grammars for the file preview; the component itself comes through gpui-kit.
+gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-css", "tree-sitter-diff", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript", "tree-sitter", "tree-sitter-make", "tree-sitter-markdown", "tree-sitter-python", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-sql", "tree-sitter-swift", "tree-sitter-toml", "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml"] }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component"] }
 
 rakit-core = { path = "../rakit-core" }

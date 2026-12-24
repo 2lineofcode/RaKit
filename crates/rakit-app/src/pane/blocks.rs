@@ -1,7 +1,12 @@
 //! Command blocks as one virtual list. While a command runs, its heading ends
 //! the list and the live grid continues it below, so output never moves views.
 
-use super::{Pane, block_tools::Filter, find::Match};
+use super::{
+    Pane,
+    block_tools::Filter,
+    find::Match,
+    select::{Pos, Selection, links},
+};
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
@@ -22,8 +27,9 @@ type Marks = Vec<(Range<usize>, bool)>;
 #[derive(Clone, Copy)]
 enum Row {
     Meta(usize),
-    Command(usize, usize),
-    Output(usize, usize),
+    /// Block, line, and the byte where this screen row starts.
+    Command(usize, usize, usize),
+    Output(usize, usize, usize),
     Gap(usize),
     LiveGap,
     LiveMeta,
@@ -34,7 +40,9 @@ impl Row {
     /// The finished block this row belongs to; none for the running command.
     fn block(self) -> Option<usize> {
         match self {
-            Self::Meta(b) | Self::Command(b, _) | Self::Output(b, _) | Self::Gap(b) => Some(b),
+            Self::Meta(b) | Self::Command(b, _, _) | Self::Output(b, _, _) | Self::Gap(b) => {
+                Some(b)
+            }
             Self::LiveGap | Self::LiveMeta | Self::LiveCommand(_) => None,
         }
     }
@@ -51,8 +59,10 @@ pub(super) struct BlockList {
     scroll: UniformListScrollHandle,
     /// Find matches by block, command or output, and line.
     marks: HashMap<(u64, bool, usize), Marks>,
-    /// The open block menu and where it was opened.
-    menu: Option<(u64, Point<Pixels>)>,
+    /// The open block menu, where it was opened and the path clicked.
+    menu: Option<(u64, Point<Pixels>, Option<std::path::PathBuf>)>,
+    /// Text selected across the finished blocks.
+    pub(super) selection: Option<Selection>,
     /// The block whose output was just copied.
     copied: Option<u64>,
     selected: Option<u64>,
@@ -62,6 +72,8 @@ pub(super) struct BlockList {
     pub(super) filter: Option<Filter>,
     query: String,
     pub(super) sticky_off: bool,
+    /// Screen columns; zero until the pane is measured.
+    cols: usize,
 }
 
 impl BlockList {
@@ -89,25 +101,36 @@ impl BlockList {
         changed
     }
 
+    /// Wrap to `cols` columns; true when the rows changed.
+    pub(super) fn wrap(&mut self, cols: usize) -> bool {
+        if cols == self.cols {
+            return false;
+        }
+        self.cols = cols;
+        self.rebuild();
+        true
+    }
+
     fn rebuild(&mut self) {
+        let cols = self.cols;
         self.rows.clear();
         for (index, block) in self.blocks.iter().enumerate() {
             self.rows.push(Row::Gap(index));
             self.rows.push(Row::Meta(index));
-            self.rows
-                .extend((0..block.command.lines().count()).map(|line| Row::Command(index, line)));
+            for (line, text) in block.command.lines().enumerate() {
+                self.rows
+                    .extend(breaks(text, cols).map(|start| Row::Command(index, line, start)));
+            }
             if !self.collapsed.contains(&block.id) {
                 let filter = self.filter.as_ref().filter(|f| f.block == block.id);
-                match filter {
-                    Some(filter) => self.rows.extend(
-                        filter
-                            .lines(block, &self.query)
-                            .into_iter()
-                            .map(|line| Row::Output(index, line)),
-                    ),
-                    None => self
-                        .rows
-                        .extend((0..block.lines.len()).map(|line| Row::Output(index, line))),
+                let lines = match filter {
+                    Some(filter) => filter.lines(block, &self.query),
+                    None => (0..block.lines.len()).collect(),
+                };
+                for line in lines {
+                    let text = &block.lines[line].text;
+                    self.rows
+                        .extend(breaks(text, cols).map(|start| Row::Output(index, line, start)));
                 }
             }
         }
@@ -174,6 +197,25 @@ impl BlockList {
     pub(super) fn select(&mut self, id: u64) {
         self.selected = Some(id);
         self.scroll_to(id);
+    }
+
+    fn selection_style(
+        &self,
+        block: u64,
+        part: u8,
+        line: usize,
+        len: usize,
+        theme: Theme,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let style = HighlightStyle {
+            background_color: Some(rgba((theme.accent << 8) | 0x40).into()),
+            ..Default::default()
+        };
+        self.selection
+            .and_then(|selection| selection.range(block, part, line, len))
+            .map(|range| (range, style))
+            .into_iter()
+            .collect()
     }
 
     pub(super) fn selected(&self) -> Option<u64> {
@@ -284,10 +326,10 @@ impl BlockList {
             self.rebuild();
         }
         let row = self.rows.iter().position(|row| match *row {
-            Row::Command(b, l) => {
+            Row::Command(b, l, _) => {
                 found.command && l == found.line && self.blocks[b].id == found.block
             }
-            Row::Output(b, l) => {
+            Row::Output(b, l, _) => {
                 !found.command && l == found.line && self.blocks[b].id == found.block
             }
             _ => false,
@@ -332,7 +374,12 @@ fn mark_styles(
     })
 }
 
-fn output_text(line: &OutputLine, marks: Option<&Marks>, theme: Theme) -> StyledText {
+fn output_highlights(
+    line: &OutputLine,
+    marks: Option<&Marks>,
+    chosen: Vec<(Range<usize>, HighlightStyle)>,
+    theme: Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let spans = line.spans.iter().map(|span| {
         (
             span.range.clone(),
@@ -345,10 +392,79 @@ fn output_text(line: &OutputLine, marks: Option<&Marks>, theme: Theme) -> Styled
             },
         )
     });
-    StyledText::new(line.text.clone()).with_highlights(combine_highlights(
+    let linked = links(&line.text).into_iter().map(|range| {
+        let underline = UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: false,
+        };
+        let style = HighlightStyle {
+            underline: Some(underline),
+            ..Default::default()
+        };
+        (range, style)
+    });
+    let shown = combine_highlights(
         spans.collect::<Vec<_>>(),
         mark_styles(marks, theme).collect::<Vec<_>>(),
-    ))
+    )
+    .collect::<Vec<_>>();
+    let shown = combine_highlights(shown, linked.collect::<Vec<_>>()).collect::<Vec<_>>();
+    combine_highlights(shown, chosen).collect()
+}
+
+/// Columns a character takes on screen; an approximation of East Asian width.
+fn columns(c: char) -> usize {
+    match u32::from(c) {
+        0x300..=0x36f | 0x200b..=0x200f | 0xfe00..=0xfe0f => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe4f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1faff
+        | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+/// Where the screen row that starts at byte `start` ends.
+fn row_end(text: &str, start: usize, cols: usize) -> usize {
+    let mut used = 0;
+    if cols > 0 {
+        for (at, c) in text[start..].char_indices() {
+            used += columns(c);
+            if used > cols && at > 0 {
+                return start + at;
+            }
+        }
+    }
+    text.len()
+}
+
+/// The start of every screen row of `text`; an empty line still takes one.
+fn breaks(text: &str, cols: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(0), move |&start| {
+        let end = row_end(text, start, cols);
+        (end < text.len()).then_some(end)
+    })
+}
+
+/// The highlights of one screen row, relative to its start.
+fn within(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    row: &Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlights
+        .into_iter()
+        .filter_map(|(range, style)| {
+            let start = range.start.max(row.start);
+            let end = range.end.min(row.end);
+            (start < end).then(|| (start - row.start..end - row.start, style))
+        })
+        .collect()
 }
 
 impl Pane {
@@ -431,7 +547,7 @@ impl Pane {
                     action("block-menu", "ellipsis", "Block actions").on_click(cx.listener(
                         move |this, event: &ClickEvent, _, cx| {
                             this.history.selected = Some(id);
-                            this.history.menu = Some((id, event.position()));
+                            this.history.menu = Some((id, event.position(), None));
                             cx.notify();
                         },
                     )),
@@ -469,7 +585,7 @@ impl Pane {
     }
 
     fn block_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, position) = self.history.menu?;
+        let (id, position, ref path) = self.history.menu.clone()?;
         let theme = Prefs::get(cx).theme;
         let sticky_enabled = Prefs::get(cx).settings.sticky_headers;
         let block = self.history.blocks.iter().find(|b| b.id == id)?.clone();
@@ -486,6 +602,28 @@ impl Pane {
         let copy = |text: String| -> Run {
             Box::new(move |this, _, cx| this.copy_block(id, text.clone(), cx))
         };
+        if let Some(path) = path.clone() {
+            let shown = path.clone();
+            item(
+                "Open file",
+                true,
+                false,
+                Box::new(move |_, _, cx| cx.open_with_system(&path)),
+            );
+            item(
+                "Show in Finder",
+                true,
+                false,
+                Box::new(move |_, _, cx| cx.reveal_path(&shown)),
+            );
+        }
+        let selected = self.selected_text();
+        item(
+            "Copy selection",
+            selected.is_some(),
+            false,
+            copy(selected.unwrap_or_default()),
+        );
         item(
             "Copy command",
             !command.is_empty(),
@@ -613,6 +751,61 @@ impl Pane {
         )
     }
 
+    /// Mouse selection over one line of text.
+    fn text_row(
+        &self,
+        row: Stateful<Div>,
+        at: Pos,
+        layout: TextLayout,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let spot = move |layout: &TextLayout, position: Point<Pixels>| {
+            let byte = match layout.index_for_position(position) {
+                Ok(byte) | Err(byte) => byte,
+            };
+            Pos {
+                byte: at.byte + byte,
+                ..at
+            }
+        };
+        let (moved, released, menu) = (layout.clone(), layout.clone(), layout.clone());
+        let id = at.block;
+        row.cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.press_text(spot(&layout, event.position), event, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.drag_text(spot(&moved, event.position), cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                    this.release_text(spot(&released, event.position), event, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let position = event.position;
+                    this.history.selected = Some(id);
+                    this.history.menu = Some((id, position, None));
+                    // The path, if any, joins the menu once it is found.
+                    this.with_path(spot(&menu, position), cx, move |this, path, cx| {
+                        if let Some(open) = &mut this.history.menu {
+                            open.2 = Some(path);
+                            cx.notify();
+                        }
+                    });
+                    cx.notify();
+                }),
+            )
+    }
+
     fn block_row(&self, index: usize, height: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Prefs::get(cx).theme;
         let row = self.history.rows[index];
@@ -660,7 +853,7 @@ impl Pane {
                 .pr_0()
                 .child(div().mt(height / 2.).w_full().h(px(1.)).bg(rgb(theme.line))),
             Row::Meta(block) => element.child(self.block_header(block, cx)),
-            Row::Command(block, line) => {
+            Row::Command(block, line, start) => {
                 let block = &self.history.blocks[block];
                 let text = block
                     .command
@@ -668,9 +861,22 @@ impl Pane {
                     .nth(line)
                     .unwrap_or_default()
                     .to_owned();
+                let shown = start..row_end(&text, start, self.history.cols);
                 let marks = self.history.marks.get(&(id, true, line));
-                let styled = StyledText::new(text).with_highlights(mark_styles(marks, theme));
-                let foldable = line == 0 && !block.lines.is_empty();
+                let chosen = self.history.selection_style(id, 0, line, text.len(), theme);
+                let highlights =
+                    combine_highlights(mark_styles(marks, theme).collect::<Vec<_>>(), chosen)
+                        .collect::<Vec<_>>();
+                let styled = StyledText::new(text[shown.clone()].to_owned())
+                    .with_highlights(within(highlights, &shown));
+                let at = Pos {
+                    block: id,
+                    part: 0,
+                    line,
+                    byte: start,
+                };
+                let element = self.text_row(element, at, styled.layout().clone(), cx);
+                let foldable = line == 0 && start == 0 && !block.lines.is_empty();
                 let glyph = if self.history.collapsed.contains(&id) {
                     "chevron-right"
                 } else {
@@ -682,10 +888,12 @@ impl Pane {
                         .group("block-command")
                         .relative()
                         .size_full()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.history.toggle(id);
-                            cx.notify();
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                            // A drag selects; only a plain click folds.
+                            if event.click_count() == 1 && this.selected_text().is_none() {
+                                this.history.toggle(id);
+                                cx.notify();
+                            }
                         }))
                         .children(foldable.then(|| {
                             div()
@@ -708,11 +916,29 @@ impl Pane {
                         ),
                 )
             }
-            Row::Output(block, line) => element.child(output_text(
-                &self.history.blocks[block].lines[line],
-                self.history.marks.get(&(id, false, line)),
-                theme,
-            )),
+            Row::Output(block, line, start) => {
+                let value = &self.history.blocks[block].lines[line];
+                let shown = start..row_end(&value.text, start, self.history.cols);
+                let chosen = self
+                    .history
+                    .selection_style(id, 1, line, value.text.len(), theme);
+                let highlights = output_highlights(
+                    value,
+                    self.history.marks.get(&(id, false, line)),
+                    chosen,
+                    theme,
+                );
+                let styled = StyledText::new(value.text[shown.clone()].to_owned())
+                    .with_highlights(within(highlights, &shown));
+                let at = Pos {
+                    block: id,
+                    part: 1,
+                    line,
+                    byte: start,
+                };
+                self.text_row(element, at, styled.layout().clone(), cx)
+                    .child(styled)
+            }
             Row::LiveGap | Row::LiveMeta | Row::LiveCommand(_) => element,
         }
     }
@@ -794,6 +1020,29 @@ impl Pane {
                 ),
             })
             .id("block-list")
+            // The list hides the pane behind it from the mouse, so it takes drops itself.
+            .on_drop(cx.listener(Self::drop_external))
+            .on_drop(cx.listener(Self::drop_explorer))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let dragging = this.history.selection.is_some_and(|s| s.dragging)
+                    && event.pressed_button == Some(MouseButton::Left);
+                if !dragging {
+                    return;
+                }
+                let handle = this.history.scroll.0.borrow().base_handle.clone();
+                let (bounds, offset) = (handle.bounds(), handle.offset());
+                let step = if event.position.y < bounds.top() + line_height {
+                    line_height
+                } else if event.position.y > bounds.bottom() - line_height {
+                    -line_height
+                } else {
+                    return;
+                };
+                let lowest = -handle.max_offset().y.abs();
+                let y = (offset.y + step).clamp(lowest, px(0.));
+                handle.set_offset(point(offset.x, y));
+                cx.notify();
+            }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered && this.history.hovered.take().is_some() {
                     cx.notify();
@@ -855,5 +1104,20 @@ impl Pane {
             }))
             .children(self.block_menu(cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `*`: GPUI's prelude has its own `test`.
+    use super::{breaks, row_end};
+
+    #[test]
+    fn wraps_by_screen_columns() {
+        assert_eq!(breaks("", 4).collect::<Vec<_>>(), [0]);
+        assert_eq!(breaks("abcdefghij", 4).collect::<Vec<_>>(), [0, 4, 8]);
+        // A wide character never straddles two rows.
+        assert_eq!(row_end("abc漢d", 0, 4), 3);
+        assert_eq!(breaks("abcd", 0).collect::<Vec<_>>(), [0]);
     }
 }
