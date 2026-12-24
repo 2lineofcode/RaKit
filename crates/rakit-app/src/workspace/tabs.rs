@@ -1,18 +1,21 @@
-//! Tab strip and pane headers: rename, pin, color, reorder, and moving panes.
+//! Title bar, tab strip (horizontal or vertical), tab menu, app menu and rename.
 
-use super::{Axis, Layout, MAX_PER_TAB, Tab, Workspace};
+use super::{
+    CloseTab, Tab, Workspace,
+    panes::{DragPane, PaneTarget},
+};
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    ResizableState,
     input::{Escape, Input, InputEvent, InputState},
+    tooltip::Tooltip,
 };
-use rakit_core::theme::Theme;
+use rakit_core::{DataDir, theme::Theme};
+use std::rc::Rc;
 
-/// The colors RaKit stores by name.
 /// RaKit's accent colors for tabs: name, label, dark and light.
 const COLORS: [(&str, &str, u32, u32); 6] = [
     ("blue", "Blue", 0x79a9ff, 0x315caa),
@@ -23,14 +26,16 @@ const COLORS: [(&str, &str, u32, u32); 6] = [
     ("teal", "Teal", 0x59d6cb, 0x21736d),
 ];
 
-#[derive(Clone)]
-pub(super) struct DragTab(u32);
+const TITLE_HEIGHT: f32 = 40.;
 
 #[derive(Clone)]
-pub(super) struct DragPane(pub EntityId);
+pub(super) struct DragTab {
+    id: u32,
+    pinned: bool,
+}
 
 /// The label that follows the pointer.
-struct Ghost(SharedString);
+pub(super) struct Ghost(pub SharedString);
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -40,24 +45,50 @@ impl Render for Ghost {
             .py_1()
             .rounded(px(6.))
             .bg(rgb(theme.raised))
-            .text_sm()
+            .text_size(px(11.))
             .text_color(rgb(theme.text))
             .child(self.0.clone())
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Side {
-    Left,
-    Right,
-    Top,
-    Bottom,
 }
 
 pub(super) struct Rename {
     tab: u32,
     input: Entity<InputState>,
     _events: Subscription,
+}
+
+/// An open popup menu and its keyboard highlight.
+pub(super) struct Menu {
+    /// The tab the menu is for; the app menu has none.
+    tab: Option<(u32, Point<Pixels>)>,
+    highlight: usize,
+    focus: FocusHandle,
+}
+
+type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+struct Entry {
+    label: SharedString,
+    shortcut: &'static str,
+    enabled: bool,
+    separated: bool,
+    /// A color swatch: its shade and whether it is the tab's color.
+    swatch: Option<(u32, bool)>,
+    run: Run,
+}
+
+fn entry(
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> Entry {
+    Entry {
+        label: label.into(),
+        shortcut: "",
+        enabled: true,
+        separated: false,
+        swatch: None,
+        run: Rc::new(run),
+    }
 }
 
 fn tint(tab: &Tab, theme: Theme) -> Option<u32> {
@@ -68,39 +99,32 @@ fn tint(tab: &Tab, theme: Theme) -> Option<u32> {
         .map(|&(_, _, dark, light)| if theme.dark { dark } else { light })
 }
 
-fn button(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .rounded(px(6.))
-        .px(px(8.))
-        .py(px(4.))
-        .text_size(px(13.))
-        .text_color(rgb(theme.text))
-        .hover(move |item| item.bg(rgb(theme.raised)))
+fn alpha(color: u32, alpha: u8) -> Rgba {
+    rgba((color << 8) | u32::from(alpha))
+}
+
+fn tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
 impl Workspace {
-    pub(super) fn title(&self, tab: &Tab, cx: &App) -> String {
-        tab.name.clone().unwrap_or_else(|| {
-            self.views[&tab.active]
-                .pane
-                .read(cx)
-                .shell_context()
-                .cwd
-                // The parent folder tells same-named projects apart.
-                .map(|cwd| {
-                    let short = short_path(&cwd);
-                    let inside = short.strip_prefix("~/").unwrap_or(&short);
-                    let mut parts: Vec<_> = inside.rsplit('/').take(2).collect();
-                    parts.reverse();
-                    parts.join("/")
-                })
-                .unwrap_or_else(|| "Terminal".into())
-        })
+    fn cwd_label(&self, tab: &Tab, cx: &App) -> Option<String> {
+        self.views[&tab.active]
+            .pane
+            .read(cx)
+            .shell_context()
+            .cwd
+            .map(|cwd| short_path(&cwd))
     }
 
-    fn index_of(&self, tab: u32) -> Option<usize> {
+    pub(super) fn title(&self, tab: &Tab, cx: &App) -> String {
+        tab.name
+            .clone()
+            .or_else(|| self.cwd_label(tab, cx))
+            .unwrap_or_else(|| "~".into())
+    }
+
+    pub(super) fn index_of(&self, tab: u32) -> Option<usize> {
         self.tabs.iter().position(|item| item.id == tab)
     }
 
@@ -119,6 +143,9 @@ impl Workspace {
         let (Some(from), Some(to)) = (self.index_of(from), self.index_of(to)) else {
             return;
         };
+        if self.tabs[from].pinned != self.tabs[to].pinned {
+            return;
+        }
         self.reorder(|tabs| {
             let tab = tabs.remove(from);
             tabs.insert(to.min(tabs.len()), tab);
@@ -130,23 +157,19 @@ impl Workspace {
         let Some(index) = self.index_of(id) else {
             return;
         };
-        let title = self.title(&self.tabs[index], cx);
-        let input = cx.new(|cx| InputState::new(window, cx));
-        input.update(cx, |input, cx| input.insert(title, window, cx));
-        let events = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let name: String = input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(80)
-                    .collect();
-                this.finish_rename(Some(name), window, cx);
+        let name = self.tabs[index].name.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Use automatic title")
+                .default_value(name)
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.finish_rename(true, window, cx);
             }
         });
         input.focus_handle(cx).focus(window, cx);
+        input.update(cx, |input, cx| input.select_all(window, cx));
         self.menu = None;
         self.rename = Some(Rename {
             tab: id,
@@ -156,191 +179,163 @@ impl Workspace {
         cx.notify();
     }
 
-    fn finish_rename(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else {
             return;
         };
-        if let (Some(name), Some(index)) = (name, self.index_of(rename.tab)) {
+        if save && let Some(index) = self.index_of(rename.tab) {
+            let name: String = rename
+                .input
+                .read(cx)
+                .value()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(80)
+                .collect();
             // An empty name goes back to following the folder.
             self.tabs[index].name = (!name.is_empty()).then_some(name);
         }
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            self.focus(tab.active, window, cx);
-        }
+        self.focus_active(window, cx);
     }
 
-    /// Detach a pane from its tab, dropping the tab when it was the last one.
-    fn take_pane(&mut self, pane: EntityId) -> bool {
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.layout.panes().contains(&pane))
-        else {
-            return false;
+    pub(super) fn rename_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rename = self.rename.as_ref()?;
+        let theme = Prefs::get(cx).theme;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(30.))
+                .px(px(11.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .border_1()
+                .cursor_pointer()
+                .child(label)
         };
-        let tab = &mut self.tabs[index];
-        match tab.layout.remove(&[pane]) {
-            Some(layout) => {
-                if tab.active == pane {
-                    tab.active = layout.panes()[0];
-                }
-                tab.layout = layout;
-                tab.maximized = false;
-            }
-            None => {
-                self.tabs.remove(index);
-                if self.active_tab > index {
-                    self.active_tab -= 1;
-                }
-                self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
-            }
-        }
-        true
+        let dialog = div()
+            .occlude()
+            .w(px(410.))
+            .max_w_full()
+            .p(px(18.))
+            .flex()
+            .flex_col()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(rgb(theme.control_border))
+            .bg(rgb(theme.panel))
+            .shadow_lg()
+            .text_size(px(12.))
+            .text_color(rgb(theme.text))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.finish_rename(false, window, cx);
+            }))
+            // Workspace shortcuts wait until the dialog is gone.
+            .capture_action(|_: &CloseTab, _, cx| cx.stop_propagation())
+            .capture_action(|_: &super::ClosePane, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(
+                cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(px(14.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(rgb(theme.heading))
+                            .child("Rename tab"),
+                    )
+                    .child(icon_button("rename-dismiss", "x", "Close", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .mb(px(6.))
+                    .text_color(rgb(theme.secondary))
+                    .child("Tab name"),
+            )
+            .child(Input::new(&rename.input).aria_label("Tab name"))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .mt(px(18.))
+                    .child(
+                        button("rename-cancel", "Cancel")
+                            .border_color(rgb(theme.control_border))
+                            .bg(rgb(theme.control))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_rename(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        button("rename-save", "Save")
+                            .border_color(rgb(theme.accent))
+                            .bg(rgb(theme.accent))
+                            .text_color(rgb(theme.terminal.background))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_rename(true, window, cx)
+                            })),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(16.))
+                .bg(rgba(0x0000_0066))
+                .occlude()
+                .child(dialog)
+                .into_any_element(),
+        )
     }
 
-    /// Put `pane` on one side of `target`, which may live in another tab.
-    pub(super) fn drop_pane(
-        &mut self,
-        pane: EntityId,
-        target: EntityId,
-        side: Side,
-        window: &mut Window,
+    fn close_button(&self, id: u32, group: SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Prefs::get(cx).theme;
+        icon_button(
+            ("tab-close", id as usize),
+            "x",
+            "Close tab and stop its sessions",
+            theme,
+        )
+        .w(px(22.))
+        .h(px(22.))
+        .rounded(px(5.))
+        .invisible()
+        .group_hover(group, |close| close.visible())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.request_close_in(id, None, window, cx);
+        }))
+    }
+
+    fn tab_item(
+        &self,
+        index: usize,
+        vertical: bool,
+        collapsed: bool,
         cx: &mut Context<Self>,
-    ) {
-        let Some(destination) = self
-            .tabs
-            .iter()
-            .find(|tab| tab.layout.panes().contains(&target))
-        else {
-            return;
-        };
-        let panes = destination.layout.panes();
-        if pane == target || (!panes.contains(&pane) && panes.len() >= MAX_PER_TAB) {
-            return;
-        }
-        let destination = destination.id;
-        if !self.take_pane(pane) {
-            return;
-        }
-        let Some(index) = self.index_of(destination) else {
-            return;
-        };
-        let node = self.id();
-        let state = cx.new(|_| ResizableState::default());
-        let axis = match side {
-            Side::Left | Side::Right => Axis::Horizontal,
-            Side::Top | Side::Bottom => Axis::Vertical,
-        };
-        let before = matches!(side, Side::Left | Side::Top);
-        let tab = &mut self.tabs[index];
-        tab.layout.place(target, pane, before, axis, node, &state);
-        tab.active = pane;
-        tab.maximized = false;
-        self.active_tab = index;
-        self.focus(pane, window, cx);
-    }
-
-    /// Dropping on a tab puts the pane at the left of that tab.
-    fn drop_pane_on_tab(
-        &mut self,
-        pane: EntityId,
-        tab: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self.index_of(tab) else {
-            return;
-        };
-        let panes = self.tabs[index].layout.panes();
-        if panes.contains(&pane) || panes.len() >= MAX_PER_TAB || !self.take_pane(pane) {
-            return;
-        }
-        let Some(index) = self.index_of(tab) else {
-            return;
-        };
-        let node = self.id();
-        let state = cx.new(|_| ResizableState::default());
-        let tab = &mut self.tabs[index];
-        tab.layout = Layout::Split(
-            Axis::Horizontal,
-            node,
-            0.5,
-            state,
-            Box::new(Layout::Pane(pane)),
-            Box::new(tab.layout.clone()),
-        );
-        tab.active = pane;
-        tab.maximized = false;
-        self.active_tab = index;
-        self.focus(pane, window, cx);
-    }
-
-    fn drop_pane_on_new_tab(
-        &mut self,
-        pane: EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let alone = self.tabs.iter().any(|tab| tab.layout.panes() == [pane]);
-        if alone || self.tabs.len() >= 16 || !self.take_pane(pane) {
-            return;
-        }
-        let id = self.id();
-        self.tabs.push(Tab {
-            id,
-            name: None,
-            pinned: false,
-            color: None,
-            layout: Layout::Pane(pane),
-            active: pane,
-            maximized: false,
-        });
-        self.active_tab = self.tabs.len() - 1;
-        self.focus(pane, window, cx);
-    }
-
-    fn tab_item(&self, index: usize, vertical: bool, cx: &mut Context<Self>) -> AnyElement {
+    ) -> AnyElement {
         let theme = Prefs::get(cx).theme;
         let tab = &self.tabs[index];
         let id = tab.id;
-        let title = self.title(tab, cx);
+        let pinned = tab.pinned;
         let color = tint(tab, theme);
-        let renaming = self.rename.as_ref().filter(|rename| rename.tab == id);
-        let busy = tab
-            .layout
-            .panes()
-            .iter()
-            .any(|pane| self.views[pane].pane.read(cx).session_busy());
-        let ghost = SharedString::from(title.clone());
-        let active = index == self.active_tab;
-        let group = SharedString::from(format!("tab-{id}"));
-        let text = if active {
-            theme.heading
-        } else {
-            theme.secondary
-        };
-        // Folder tabs show a folder; the home shell shows a terminal, as RaKit does.
-        let folder = tab.name.is_none() && title != "~" && title != "Terminal";
-        // A pinned tab shows the start of its name.
-        let monogram = tab.pinned.then(|| {
-            let last = title
-                .rsplit('/')
-                .find(|part| !part.is_empty())
-                .unwrap_or(&title);
-            if last == "~" {
-                (index + 1).to_string()
-            } else {
-                last.chars().take(2).collect()
-            }
-        });
-        // The whole path, when the title only shows its end.
-        let full = self.views[&tab.active]
-            .pane
-            .read(cx)
-            .shell_context()
-            .cwd
-            .map(|cwd| short_path(&cwd))
-            .filter(|full| tab.name.is_none() && *full != title);
+        let full = self.title(tab, cx);
+        let folder = tab.name.is_none() && self.cwd_label(tab, cx).is_some() && full != "~";
         let glyph = if self.views[&tab.active].ssh.is_some() {
             "server"
         } else if folder {
@@ -348,62 +343,84 @@ impl Workspace {
         } else {
             "terminal"
         };
-        let badge = if active && folder {
-            (theme.accent_soft, theme.accent)
+        // Horizontal tabs show the folder and its parent; that tells projects apart.
+        let title = if folder && !vertical {
+            let inside = full.strip_prefix("~/").unwrap_or(&full);
+            let mut parts: Vec<_> = inside.rsplit('/').filter(|p| !p.is_empty()).collect();
+            parts.truncate(2);
+            parts.reverse();
+            parts.join("/")
         } else {
-            (theme.control, text)
+            full.clone()
         };
-        let idle = rgba((theme.heading << 8) | 0x0f);
-        let hover = rgba((theme.heading << 8) | 0x1c);
-        let corner = |name: &'static str| {
-            svg()
-                .path(name)
-                .absolute()
-                .bottom_0()
-                .size(px(5.))
-                .text_color(rgb(theme.terminal.background))
+        let busy = tab
+            .layout
+            .panes()
+            .iter()
+            .any(|pane| self.views[pane].pane.read(cx).session_busy());
+        let drag = self.pane_drag.as_ref();
+        let preview = drag.and_then(|drag| drag.preview);
+        let shown = preview.map_or(index == self.active_tab, |shown| shown == id);
+        let merge = drag.is_some_and(|drag| drag.target == PaneTarget::Tab(id));
+        let insert = drag.is_some_and(|drag| drag.target == PaneTarget::Insert(index));
+        let group = SharedString::from(format!("tab-{id}"));
+        let ghost = SharedString::from(title.clone());
+        let text = if shown {
+            theme.heading
+        } else {
+            theme.secondary
         };
-        div()
-            .id(("tab", id as usize))
-            .group(group.clone())
-            .when_some(full, |tab, full| {
-                let full = SharedString::from(full);
-                tab.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-                })
-            })
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(px(10.))
-            .pr(px(4.))
-            .cursor_pointer()
-            .relative()
-            .text_size(px(11.))
-            .text_color(rgb(text))
-            .map(|item| {
-                if vertical {
-                    item.w_full().h(px(28.)).rounded(px(8.))
-                } else if active {
-                    // The active tab runs into the terminal below it.
-                    item.w(px(176.))
-                        .min_w(px(96.))
-                        .h(px(35.))
-                        .rounded_t(px(10.))
-                        .bg(rgb(theme.terminal.background))
-                        .child(corner("tab-corner-left").left(px(-5.)))
-                        .child(corner("tab-corner-right").right(px(-5.)))
+        // A pinned horizontal tab has room for two letters only.
+        let monogram = (pinned && !vertical).then(|| {
+            let last = tab.name.as_deref().unwrap_or_else(|| {
+                full.rsplit('/')
+                    .find(|part| !part.is_empty())
+                    .unwrap_or(&full)
+            });
+            if last == "~" {
+                (index + 1).to_string()
+            } else {
+                last.chars().take(2).collect::<String>().to_uppercase()
+            }
+        });
+        let dot = |size: f32, color: u32| {
+            div()
+                .flex_none()
+                .size(px(size))
+                .rounded_full()
+                .bg(rgb(color))
+        };
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .map(|label| {
+                if folder {
+                    label.text_ellipsis_start()
                 } else {
-                    item.w(px(172.))
-                        .min_w(px(92.))
-                        .h(px(27.))
-                        .mb(px(5.))
-                        .mx(px(2.))
-                        .rounded(px(12.))
-                        .bg(idle)
-                        .hover(move |item| item.bg(hover))
+                    label.text_ellipsis()
                 }
             })
+            .child(title.clone());
+        let mut item = div()
+            .id(("tab", id as usize))
+            .group(group.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_size(px(11.))
+            .font_weight(if shown {
+                FontWeight::BOLD
+            } else {
+                FontWeight(550.)
+            })
+            .text_color(rgb(text));
+        if vertical || title != full {
+            item = item.tooltip(tooltip(full.clone().into()));
+        }
+        let item = item
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {
                     this.start_rename(id, window, cx);
@@ -413,115 +430,358 @@ impl Workspace {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.menu = Some((id, event.position));
-                    cx.notify();
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu(Some((id, event.position)), window, cx);
                 }),
             )
             // Pressing a tab must not start a window drag from the title bar.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_drag(DragTab(id), move |_, _, _, cx| {
+            .on_drag(DragTab { id, pinned }, move |_, _, _, cx| {
                 cx.new(|_| Ghost(ghost.clone()))
             })
-            .drag_over::<DragTab>(move |item, _, _, _| item.bg(rgb(theme.accent_soft)))
-            .drag_over::<DragPane>(move |item, _, _, _| item.bg(rgb(theme.accent_soft)))
-            .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| this.move_tab(drag.0, id, cx)))
-            .on_drop(cx.listener(move |this, drag: &DragPane, window, cx| {
-                this.drop_pane_on_tab(drag.0, id, window, cx)
-            }))
-            .child(
+            .drag_over::<DragTab>(move |item, drag, _, _| {
+                if drag.pinned == pinned && drag.id != id {
+                    item.bg(alpha(theme.accent, 0x30))
+                } else {
+                    item
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| this.move_tab(drag.id, id, cx)))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DragPane>, _, cx| {
+                    if !event.bounds.contains(&event.event.position) {
+                        return;
+                    }
+                    let offset = event.event.position - event.bounds.origin;
+                    let offset = if vertical {
+                        offset.y / event.bounds.size.height
+                    } else {
+                        offset.x / event.bounds.size.width
+                    };
+                    this.pane_over_tab(id, offset);
+                    cx.notify();
+                }),
+            );
+        // Where a dragged pane would open, or the tab it would join.
+        let marks = [
+            insert.then(|| {
+                let bar = div().absolute().bg(rgb(theme.accent));
+                if vertical {
+                    bar.top(px(-2.)).left_0().right_0().h(px(2.))
+                } else {
+                    bar.left(px(-3.)).top_0().bottom_0().w(px(2.))
+                }
+            }),
+            merge.then(|| {
                 div()
-                    .size(px(17.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .bg(rgb(badge.0))
-                    .map(|mark| match monogram {
-                        Some(letters) => mark
-                            .text_size(px(9.))
-                            .text_color(rgb(color.unwrap_or(badge.1)))
-                            .child(letters),
-                        None => mark.child(icon(glyph, 14., color.unwrap_or(badge.1))),
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(if vertical { 5. } else { 10. }))
+                    .border_1()
+                    .border_color(rgb(theme.accent))
+            }),
+        ];
+        if vertical {
+            let selected = theme.accent;
+            let name = if collapsed { None } else { Some(label) };
+            return item
+                .w_full()
+                .h(px(29.))
+                .flex_none()
+                .rounded(px(5.))
+                .when(shown, |item| item.bg(alpha(theme.accent, 0x30)))
+                .when(!shown, |item| {
+                    item.hover(move |item| item.bg(rgb(theme.raised)))
+                })
+                .gap(px(6.))
+                .map(|item| {
+                    if collapsed {
+                        item.justify_center()
+                    } else {
+                        item.pl(px(6.)).pr(px(4.))
+                    }
+                })
+                .children(shown.then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(rgb(selected))
+                }))
+                .children(color.filter(|_| !shown).map(|color| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(rgb(color))
+                }))
+                .child(icon(glyph, 15., color.unwrap_or(text)))
+                .children(name)
+                .child(
+                    dot(
+                        4.,
+                        if busy {
+                            theme.success
+                        } else if shown {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        },
+                    )
+                    .absolute()
+                    .top(px(4.))
+                    .map(|dot| {
+                        if collapsed {
+                            dot.right(px(4.))
+                        } else {
+                            dot.left(px(17.))
+                        }
+                    }),
+                )
+                .children((!collapsed).then(|| self.close_button(id, group, cx)))
+                .children(marks.into_iter().flatten())
+                .into_any_element();
+        }
+        let width = if folder { 176. } else { 160. };
+        // The active tab is one surface with the terminal below, joined by curves.
+        let corner = |name: &'static str| {
+            svg()
+                .path(name)
+                .absolute()
+                .bottom_0()
+                .size(px(5.))
+                .text_color(rgb(theme.terminal.background))
+        };
+        let item = item.h(px(35.)).map(|item| {
+            if pinned {
+                item.w(px(32.)).flex_none().justify_center()
+            } else {
+                item.w(px(width)).min_w(px(96.)).flex_shrink(1.)
+            }
+        });
+        let item = if shown {
+            item.rounded_t(px(10.))
+                .bg(rgb(theme.terminal.background))
+                .child(corner("tab-corner-left").left(px(-5.)))
+                .child(corner("tab-corner-right").right(px(-5.)))
+        } else {
+            item.child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .bottom(px(5.))
+                    .left(px(2.))
+                    .right(px(2.))
+                    .rounded(px(12.))
+                    .bg(alpha(theme.heading, 0x0f))
+                    .group_hover(group.clone(), move |surface| {
+                        surface.bg(alpha(theme.heading, 0x1c))
                     }),
             )
-            .children(busy.then(|| {
+        };
+        let line = color.map(|color| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(2.))
+                .bg(rgb(color))
+        });
+        let item = item.children(line);
+        match monogram {
+            Some(letters) => {
+                item.child(
+                    div()
+                        .relative()
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(color.unwrap_or(text)))
+                        .child(letters),
+                )
+                .children(busy.then(|| dot(5., theme.success).absolute().top(px(6.)).right(px(5.))))
+            }
+            None => item.child(
                 div()
-                    .flex_none()
-                    .size(px(5.))
-                    .rounded_full()
-                    .bg(rgb(theme.success))
-            }))
-            .child(match renaming {
-                Some(rename) => div()
+                    .relative()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                        cx.stop_propagation();
-                        this.finish_rename(None, window, cx);
-                    }))
-                    .child(Input::new(&rename.input).aria_label("Tab name"))
-                    .into_any_element(),
-                None => div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(if active {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .child(title)
-                    .into_any_element(),
+                    .h_full()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(10.))
+                    .child(
+                        div()
+                            .size(px(17.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .bg(if shown && folder {
+                                rgb(theme.accent_soft)
+                            } else {
+                                rgb(theme.control)
+                            })
+                            .child(icon(
+                                glyph,
+                                14.,
+                                if shown && folder { theme.accent } else { text },
+                            )),
+                    )
+                    .children(busy.then(|| dot(5., theme.success)))
+                    .child(label)
+                    .child(self.close_button(id, group, cx).mr(px(6.))),
+            ),
+        }
+        .children(marks.into_iter().flatten())
+        .into_any_element()
+    }
+
+    fn new_tab_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Prefs::get(cx).theme;
+        let end = self.tabs.len();
+        let target = self
+            .pane_drag
+            .as_ref()
+            .is_some_and(|drag| drag.target == PaneTarget::Insert(end));
+        let full = self.sessions.borrow().active.len() >= super::MAX_PANES;
+        icon_button("new-terminal", "plus", "New terminal tab (⌘T)", theme)
+            .border_1()
+            .border_color(if target {
+                rgb(theme.accent).into()
+            } else {
+                transparent_black()
             })
-            .child(
-                icon_button(("tab-close", id as usize), "x", "Close tab", theme)
-                    .size(px(22.))
-                    .mr(px(2.))
-                    .invisible()
-                    .group_hover(group, |close| close.visible())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(index) = this.index_of(id) {
-                            this.select_tab(index, window, cx);
-                            this.request_close(true, window, cx);
-                        }
-                    })),
-            )
-            .into_any_element()
+            .when(full, |plus| plus.opacity(0.35))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragPane>, _, cx| {
+                if event.bounds.contains(&event.event.position) {
+                    this.pane_over_end();
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
     }
 
-    /// The tabs and the "+" button, which also accepts a dragged pane.
-    pub(super) fn tab_strip(&self, vertical: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = Prefs::get(cx).theme;
-        let mut items: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.tab_item(index, vertical, cx))
+    /// The scrolling list of tabs.
+    fn tab_list(&self, vertical: bool, collapsed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .map(|index| self.tab_item(index, vertical, collapsed, cx))
             .collect();
-        items.push(
-            icon_button("new-terminal", "plus", "New terminal tab", theme)
-                .when(!vertical, |plus| plus.mb(px(4.)).ml(px(2.)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .drag_over::<DragPane>(move |item, _, _, _| item.bg(rgb(theme.accent_soft)))
-                .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
-                .on_drop(cx.listener(|this, drag: &DragPane, window, cx| {
-                    this.drop_pane_on_new_tab(drag.0, window, cx)
-                }))
-                .into_any_element(),
-        );
-        items
+        div()
+            .id("terminal-tabs")
+            .track_scroll(&self.tab_scroll)
+            .flex()
+            .min_w_0()
+            .min_h_0()
+            .map(|list| {
+                if vertical {
+                    list.flex_col()
+                        .flex_1()
+                        .gap(px(2.))
+                        .px(px(5.))
+                        .py(px(3.))
+                        .overflow_y_scroll()
+                } else {
+                    list.gap(px(4.)).h(px(35.)).px(px(5.)).overflow_x_scroll()
+                }
+            })
+            // Past the last tab, a dragged pane opens a tab at the end.
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragPane>, _, cx| {
+                if event.bounds.contains(&event.event.position) {
+                    this.pane_over_end();
+                    cx.notify();
+                }
+            }))
+            .children(tabs)
     }
 
-    /// The window's title bar: Explorer toggle, tabs and the app menu.
-    pub(super) fn title_bar(&self, tabs: Vec<AnyElement>, cx: &mut Context<Self>) -> Div {
-        let theme = Prefs::get(cx).theme;
+    /// Vertical tabs: a rail left of the Explorer.
+    pub(super) fn tab_rail(&self, cx: &mut Context<Self>) -> Div {
+        let prefs = Prefs::get(cx);
+        let theme = prefs.theme;
+        let collapsed = prefs.settings.vertical_tabs_collapsed;
+        let toggle = icon_button(
+            "toggle-tab-rail",
+            if collapsed {
+                "panel-left"
+            } else {
+                "panel-left-open"
+            },
+            if collapsed {
+                "Expand terminal tabs"
+            } else {
+                "Collapse terminal tabs"
+            },
+            theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx)));
         div()
-            .relative()
-            .h(px(40.))
             .flex_none()
             .flex()
-            .items_end()
-            .pl(px(82.))
+            .flex_col()
+            .min_h_0()
+            .w(px(if collapsed { 44. } else { 164. }))
+            .bg(rgb(theme.panel))
+            .border_r_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(5.))
+                    .py(px(4.))
+                    .when(collapsed, |actions| actions.flex_col().gap(px(3.)))
+                    .child(toggle)
+                    .child(self.new_tab_button(cx)),
+            )
+            .child(self.tab_list(true, collapsed, cx))
+    }
+
+    fn toggle_rail(&mut self, cx: &mut Context<Self>) {
+        let settings = &mut cx.global_mut::<Prefs>().settings;
+        settings.vertical_tabs_collapsed = !settings.vertical_tabs_collapsed;
+        let collapsed = settings.vertical_tabs_collapsed;
+        // RaKit's own profile stays read-only, as in the Settings panel.
+        if let Ok(data) = DataDir::from_env()
+            && data.is_isolated()
+        {
+            cx.background_spawn(async move {
+                if let Err(error) = rakit_core::settings::update(
+                    &data,
+                    "/terminal/verticalTabsCollapsed",
+                    collapsed.into(),
+                ) {
+                    eprintln!("{error}");
+                }
+            })
+            .detach();
+        }
+        cx.refresh_windows();
+    }
+
+    /// The window's title bar: Explorer toggle, tabs, "+" and the app menu.
+    pub(super) fn title_bar(&self, vertical: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = Prefs::get(cx).theme;
+        let explorer = self.explorer_visible;
+        let menu_open = self.menu.as_ref().is_some_and(|menu| menu.tab.is_none());
+        let tabs = (!vertical).then(|| self.tab_list(false, false, cx));
+        let plus = (!vertical).then(|| self.new_tab_button(cx).mt(px(8.)).ml(px(2.)));
+        div()
+            .relative()
+            .h(px(TITLE_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_start()
+            // Full screen has no traffic lights to clear.
+            .pl(px(if window.is_fullscreen() { 0. } else { 82. }))
             .pr(px(8.))
             .bg(rgb(theme.frame))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -548,316 +808,350 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .mb(px(6.))
+                    .mt(px(6.))
+                    .ml(px(6.))
                     .mr(px(8.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .bg(if self.explorer_visible {
+                    .bg(if explorer {
                         rgb(theme.accent_soft)
                     } else {
-                        rgba((theme.heading << 8) | 0x0f)
+                        alpha(theme.heading, 0x0f)
                     })
                     .child(icon(
-                        if self.explorer_visible {
+                        if explorer {
                             "panel-left-open"
                         } else {
                             "panel-left"
                         },
                         16.,
-                        if self.explorer_visible {
+                        if explorer {
                             theme.accent
                         } else {
                             theme.secondary
                         },
                     ))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Explorer (⌘B)")
-                            .build(window, cx)
-                    })
+                    .tooltip(tooltip("Toggle Explorer (⌘B)".into()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
             )
+            .children(tabs.map(|tabs| tabs.mt(px(5.))))
+            .children(plus)
+            .child(div().flex_1())
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .items_end()
-                    .px(px(5.))
-                    .gap(px(4.))
-                    .overflow_hidden()
-                    .children(tabs),
-            )
-            .child(
-                icon_button("app-menu", "ellipsis", "More", theme)
-                    .mb(px(5.))
+                icon_button("app-menu", "ellipsis", "Workspace menu (⌥`)", theme)
+                    .mt(px(6.))
+                    .when(menu_open, |trigger| trigger.bg(rgb(theme.accent_soft)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app_menu = !this.app_menu;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx))),
             )
     }
 
-    pub(super) fn app_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.app_menu {
-            return None;
+    pub(super) fn toggle_app_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|menu| menu.tab.is_none()) {
+            self.close_menu(window, cx);
+        } else {
+            self.open_menu(None, window, cx);
         }
-        let theme = Prefs::get(cx).theme;
-        let item = |key: &'static str, label: &'static str, shortcut: &'static str| {
-            button(key, theme)
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .child(div().flex_1().child(label))
-                .child(div().text_color(rgb(theme.muted)).child(shortcut))
-        };
-        Some(
-            div()
-                .absolute()
-                .top(px(40.))
-                .right(px(8.))
-                .occlude()
-                .flex()
-                .flex_col()
-                .p_1()
-                .min_w(px(210.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.panel))
-                .shadow_md()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.app_menu = false;
-                    cx.notify();
-                }))
-                .child(
-                    item("menu-palette", "Command Palette", "⌘P").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.app_menu = false;
-                            this.open_palette("", window, cx);
-                        },
-                    )),
-                )
-                .child(item("menu-ssh", "SSH", "⌥3").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.app_menu = false;
-                        this.open_ssh(window, cx);
-                    },
-                )))
-                .child(item("menu-git", "Git Changes", "⌘⇧+").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.app_menu = false;
-                        this.toggle_git(window, cx);
-                    },
-                )))
-                .child(
-                    item("menu-settings", "Settings", "⌘,").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.app_menu = false;
-                            this.open_settings(window, cx);
-                        },
-                    )),
-                )
-                .into_any_element(),
-        )
     }
 
-    pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, position) = self.menu?;
-        let index = self.index_of(id)?;
+    fn open_menu(
+        &mut self,
+        tab: Option<(u32, Point<Pixels>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        self.menu = Some(Menu {
+            tab,
+            highlight: 0,
+            focus,
+        });
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.take() {
+            // Give the keyboard back, unless it has already moved elsewhere.
+            if menu.focus.is_focused(window) {
+                self.focus_active(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn entries(&self, cx: &App) -> Vec<Entry> {
+        let Some(menu) = &self.menu else {
+            return Vec::new();
+        };
+        let Some((id, _)) = menu.tab else {
+            return vec![
+                Entry {
+                    shortcut: "⌥3",
+                    ..entry("SSH", |this, window, cx| this.open_ssh(window, cx))
+                },
+                Entry {
+                    shortcut: "⇧⌘+",
+                    ..entry("Git Changes", |this, window, cx| {
+                        this.toggle_git(window, cx)
+                    })
+                },
+                Entry {
+                    shortcut: "⌘P",
+                    separated: true,
+                    ..entry("Command Palette", |this, window, cx| {
+                        this.open_palette("", window, cx)
+                    })
+                },
+                Entry {
+                    shortcut: "⌘,",
+                    ..entry("Settings", |this, window, cx| {
+                        this.open_settings(window, cx)
+                    })
+                },
+            ];
+        };
+        let Some(index) = self.index_of(id) else {
+            return Vec::new();
+        };
         let prefs = Prefs::get(cx);
         let theme = prefs.theme;
+        let vertical = prefs.settings.vertical_tabs;
         let sticky = prefs.settings.sticky_headers;
         let tab = &self.tabs[index];
         let pinned = tab.pinned;
         let title = self.title(tab, cx);
-        let same_group = |other: Option<&Tab>| other.is_some_and(|other| other.pinned == pinned);
-        let before = index
-            .checked_sub(1)
-            .and_then(|at| self.tabs.get(at))
-            .filter(|other| other.pinned == pinned)
-            .map(|other| other.id);
-        let after = self
-            .tabs
-            .get(index + 1)
-            .filter(|_| same_group(self.tabs.get(index + 1)));
-        let after = after.map(|other| other.id);
-        let vertical = prefs.settings.vertical_tabs;
-
-        type Run = Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
-        let mut items: Vec<(&'static str, bool, bool, Run)> = Vec::new();
-        let mut item = |label, enabled, separated, run: Run| {
-            items.push((label, enabled, separated, run));
+        let neighbor = |at: Option<usize>| {
+            at.and_then(|at| self.tabs.get(at))
+                .filter(|other| other.pinned == pinned)
+                .map(|other| other.id)
         };
-        item(
-            if pinned { "Unpin tab" } else { "Pin tab" },
-            true,
-            false,
-            Box::new(move |this, _, _| {
-                this.reorder(|tabs| {
-                    if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
-                        tab.pinned = !tab.pinned;
+        let before = neighbor(index.checked_sub(1));
+        let after = neighbor(Some(index + 1));
+        let move_to = move |other: Option<u32>| {
+            move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                if let Some(other) = other {
+                    this.move_tab(id, other, cx);
+                }
+            }
+        };
+        let mut entries = vec![
+            entry(
+                if pinned { "Unpin tab" } else { "Pin tab" },
+                move |this, _, _| {
+                    this.reorder(|tabs| {
+                        if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                            tab.pinned = !tab.pinned;
+                        }
+                    });
+                },
+            ),
+            Entry {
+                separated: true,
+                ..entry("Copy tab title", move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(title.clone()))
+                })
+            },
+            entry("Rename tab", move |this, window, cx| {
+                this.start_rename(id, window, cx)
+            }),
+            Entry {
+                enabled: tab.name.is_some(),
+                ..entry("Reset tab name", move |this, _, _| {
+                    if let Some(index) = this.index_of(id) {
+                        this.tabs[index].name = None;
                     }
-                });
-            }),
-        );
-        item(
-            "Copy tab title",
-            true,
-            true,
-            Box::new(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(title.clone()))
-            }),
-        );
-        item(
-            "Rename tab",
-            true,
-            false,
-            Box::new(move |this, window, cx| this.start_rename(id, window, cx)),
-        );
-        item(
-            "Reset tab name",
-            tab.name.is_some(),
-            false,
-            Box::new(move |this, _, _| {
-                if let Some(index) = this.index_of(id) {
-                    this.tabs[index].name = None;
-                }
-            }),
-        );
-        item(
-            if vertical {
-                "Move tab up"
-            } else {
-                "Move tab left"
+                })
             },
-            before.is_some(),
-            true,
-            Box::new(move |this, _, cx| {
-                if let Some(before) = before {
-                    this.move_tab(id, before, cx);
-                }
-            }),
-        );
-        item(
-            if vertical {
-                "Move tab down"
-            } else {
-                "Move tab right"
+            Entry {
+                separated: true,
+                enabled: before.is_some(),
+                ..entry(
+                    if vertical {
+                        "Move tab up"
+                    } else {
+                        "Move tab left"
+                    },
+                    move_to(before),
+                )
             },
-            after.is_some(),
-            false,
-            Box::new(move |this, _, cx| {
-                if let Some(after) = after {
-                    this.move_tab(id, after, cx);
-                }
-            }),
-        );
-        item(
-            "Close tab",
-            true,
-            true,
-            Box::new(move |this, window, cx| {
-                if let Some(index) = this.index_of(id) {
-                    this.select_tab(index, window, cx);
-                    this.request_close(true, window, cx);
-                }
-            }),
-        );
-        item(
-            if sticky {
-                "Hide sticky command headers"
-            } else {
-                "Show sticky command headers"
+            Entry {
+                enabled: after.is_some(),
+                ..entry(
+                    if vertical {
+                        "Move tab down"
+                    } else {
+                        "Move tab right"
+                    },
+                    move_to(after),
+                )
             },
-            true,
-            false,
-            Box::new(|_, window, cx| {
-                window.dispatch_action(Box::new(crate::workspace::StickyAll), cx)
-            }),
-        );
-        let rows = items
-            .into_iter()
-            .enumerate()
-            .map(|(number, (label, enabled, separated, run))| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(separated, |group| {
-                        group.child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
-                    })
-                    .child(
-                        div()
-                            .id(("tab-menu", number))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(4.))
-                            .when(!enabled, |row| row.opacity(0.4))
-                            .when(enabled, |row| {
-                                row.cursor_pointer()
-                                    .hover(move |row| row.bg(rgb(theme.accent_soft)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.menu = None;
-                                        run(this, window, cx);
-                                        cx.notify();
-                                    }))
-                            })
-                            .child(label),
-                    )
-            })
-            .collect::<Vec<_>>();
-        // The default color and RaKit's six accents, the current one ringed.
-        let current = tab.color.clone();
-        let swatches = [None]
+            Entry {
+                separated: true,
+                ..entry("Close tab", move |this, window, cx| {
+                    this.request_close_in(id, None, window, cx)
+                })
+            },
+            entry(
+                if sticky {
+                    "Hide sticky command headers"
+                } else {
+                    "Show sticky command headers"
+                },
+                |_, window, cx| window.dispatch_action(Box::new(super::StickyAll), cx),
+            ),
+        ];
+        // The default color and RaKit's six accents.
+        let current = tab.color.as_deref();
+        for (number, color) in [None]
             .into_iter()
             .chain(COLORS.iter().map(Some))
             .enumerate()
-            .map(|(number, color)| {
-                let chosen = current.as_deref() == color.map(|(name, ..)| *name);
-                let shade = color.map_or(
-                    theme.muted,
-                    |&(_, _, dark, light)| {
-                        if theme.dark { dark } else { light }
-                    },
+        {
+            let name = color.map(|(name, ..)| *name);
+            let shade = color.map_or(
+                theme.muted,
+                |&(_, _, dark, light)| {
+                    if theme.dark { dark } else { light }
+                },
+            );
+            let label = color.map_or_else(
+                || "Default tab color".to_owned(),
+                |(_, label, ..)| format!("{label} tab color"),
+            );
+            entries.push(Entry {
+                separated: number == 0,
+                swatch: Some((shade, current == name)),
+                ..entry(label, move |this, _, _| {
+                    if let Some(index) = this.index_of(id) {
+                        this.tabs[index].color = name.map(str::to_owned);
+                    }
+                })
+            });
+        }
+        entries
+    }
+
+    fn run_entry(&mut self, run: &Run, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        run(self, window, cx);
+        cx.notify();
+    }
+
+    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.entries(cx);
+        let enabled: Vec<_> = (0..entries.len())
+            .filter(|index| entries[*index].enabled)
+            .collect();
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let position = enabled
+            .iter()
+            .position(|index| *index == menu.highlight)
+            .unwrap_or(0);
+        let count = enabled.len().max(1);
+        let step = |by: usize| enabled.get((position + by) % count).copied().unwrap_or(0);
+        match event.keystroke.key.as_str() {
+            "down" => menu.highlight = step(1),
+            "up" => menu.highlight = step(count - 1),
+            "home" => menu.highlight = enabled.first().copied().unwrap_or(0),
+            "end" => menu.highlight = enabled.last().copied().unwrap_or(0),
+            "enter" | "space" => {
+                if let Some(entry) = entries.get(menu.highlight).filter(|entry| entry.enabled) {
+                    let run = entry.run.clone();
+                    self.run_entry(&run, window, cx);
+                }
+            }
+            "escape" | "tab" => self.close_menu(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The tab's context menu at the pointer, or the app menu under its button.
+    pub(super) fn popup_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let theme = Prefs::get(cx).theme;
+        let position = menu.tab.map(|(_, position)| position);
+        let wide = position.is_none();
+        let highlight = menu.highlight;
+        let mut rows = Vec::new();
+        let mut swatches = Vec::new();
+        for (number, item) in self.entries(cx).into_iter().enumerate() {
+            let separator = div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line));
+            let run = item.run.clone();
+            let row = div()
+                .id(("menu-item", number))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| this.run_entry(&run, window, cx)));
+            if let Some((shade, chosen)) = item.swatch {
+                if item.separated {
+                    rows.push(separator.into_any_element());
+                }
+                swatches.push(
+                    row.size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_2()
+                        .border_color(if chosen || number == highlight {
+                            rgb(theme.accent).into()
+                        } else {
+                            transparent_black()
+                        })
+                        .tooltip(tooltip(item.label))
+                        .child(div().size(px(14.)).rounded_full().bg(rgb(shade))),
                 );
-                let label = color.map_or_else(
-                    || "Default tab color".to_owned(),
-                    |(_, name, ..)| format!("{name} tab color"),
-                );
+                continue;
+            }
+            if item.separated {
+                rows.push(separator.into_any_element());
+            }
+            let enabled = item.enabled;
+            rows.push(
                 div()
-                    .id(("tab-color", number))
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgba(if chosen {
-                        (theme.accent << 8) | 0xff
-                    } else {
-                        0
-                    }))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+                    .id(("menu-row", number))
+                    .child(
+                        row.flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .when(wide, |row| row.h(px(32.)))
+                            .rounded(px(4.))
+                            .when(number == highlight && enabled, |row| {
+                                row.bg(rgb(theme.accent_soft))
+                            })
+                            .when(!enabled, |row| row.opacity(0.4).cursor_default())
+                            .when(enabled, |row| {
+                                row.hover(move |row| row.bg(rgb(theme.accent_soft)))
+                            })
+                            .child(div().flex_1().child(item.label))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.muted))
+                                    .child(item.shortcut),
+                            ),
+                    )
+                    // A disabled item swallows the click.
+                    .when(!enabled, |row| {
+                        row.capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     })
-                    .child(div().size(px(14.)).rounded_full().bg(rgb(shade)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        if let Some(index) = this.index_of(id) {
-                            this.tabs[index].color = color.map(|(name, ..)| (*name).to_owned());
-                        }
-                        cx.notify();
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let menu = div()
+                    .into_any_element(),
+            );
+        }
+        let surface = div()
+            .track_focus(&menu.focus)
+            .on_key_down(cx.listener(Self::menu_key))
             .occlude()
             .flex()
             .flex_col()
-            .min_w(px(170.))
+            .min_w(px(if wide { 210. } else { 170. }))
             .p(px(5.))
             .rounded(px(7.))
             .border_1()
@@ -867,106 +1161,44 @@ impl Workspace {
             .text_size(px(12.))
             .line_height(px(17.))
             .text_color(rgb(theme.text))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The app menu's own button closes it through its click.
+                    let trigger = wide
+                        && event.position.y < px(TITLE_HEIGHT)
+                        && event.position.x > window.viewport_size().width - px(40.);
+                    if !trigger {
+                        this.close_menu(window, cx);
+                    }
+                }),
+            )
             .children(rows)
-            .child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(2.))
-                    .px(px(3.))
-                    .children(swatches),
-            );
-        Some(
-            deferred(
+            .when(!swatches.is_empty(), |menu| {
+                menu.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .px(px(3.))
+                        .py(px(5.))
+                        .children(swatches),
+                )
+            });
+        Some(match position {
+            Some(position) => deferred(
                 anchored()
                     .position(position)
                     .snap_to_window_with_margin(px(4.))
-                    .child(menu),
+                    .child(surface),
             )
             .with_priority(1)
             .into_any_element(),
-        )
-    }
-
-    /// A pane in a split, with a drag handle and drop zones on each side.
-    pub(super) fn pane_frame(&self, pane: EntityId, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Prefs::get(cx).theme;
-        let view = &self.views[&pane];
-        let split = self
-            .tabs
-            .get(self.active_tab)
-            .is_some_and(|tab| tab.layout.panes().len() > 1 && !tab.maximized);
-        let title = view
-            .pane
-            .read(cx)
-            .shell_context()
-            .cwd
-            .unwrap_or_else(|| "Terminal".into());
-        let ghost = SharedString::from(title.clone());
-        let dragging = cx.has_active_drag();
-        let zone = |side: Side, cx: &mut Context<Self>| {
-            let base = div()
-                .id(("drop-zone", side as usize))
+            None => div()
                 .absolute()
-                .drag_over::<DragPane>(move |zone, _, _, _| {
-                    zone.bg(rgba((theme.accent << 8) | 0x40))
-                })
-                .on_drop(cx.listener(move |this, drag: &DragPane, window, cx| {
-                    this.drop_pane(drag.0, pane, side, window, cx)
-                }));
-            let quarter = relative(0.25);
-            match side {
-                Side::Left => base.left_0().top_0().bottom_0().w(quarter),
-                Side::Right => base.right_0().top_0().bottom_0().w(quarter),
-                Side::Top => base.top_0().left(quarter).right(quarter).h(relative(0.5)),
-                Side::Bottom => base
-                    .bottom_0()
-                    .left(quarter)
-                    .right(quarter)
-                    .h(relative(0.5)),
-            }
-        };
-        let zones = dragging
-            .then(|| [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|side| zone(side, cx)));
-        div()
-            .id(("pane", pane))
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .when(split, |frame| {
-                frame.child(
-                    div()
-                        .id(("pane-header", pane))
-                        .flex_none()
-                        .px_2()
-                        .h(px(18.))
-                        .truncate()
-                        .cursor_grab()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.muted))
-                        .on_drag(DragPane(pane), move |_, _, _, cx| {
-                            cx.new(|_| Ghost(ghost.clone()))
-                        })
-                        .child(format!("⠿ {title}")),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(view.pane.clone()),
-            )
-            .children(zones.into_iter().flatten())
-            .into_any_element()
+                .top(px(TITLE_HEIGHT - 1.))
+                .right(px(8.))
+                .child(surface)
+                .into_any_element(),
+        })
     }
 }

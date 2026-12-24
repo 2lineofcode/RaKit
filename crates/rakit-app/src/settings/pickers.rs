@@ -1,0 +1,774 @@
+//! The theme and Terminal Background drawers: a live preview with Apply and Cancel.
+
+use super::{Event, SettingsPanel, button, field, heading, primary};
+use crate::{
+    icons::{icon, icon_button},
+    prefs::Prefs,
+};
+use gpui::{prelude::*, *};
+use gpui_kit::component::{
+    input::{InputEvent, InputState, MoveDown, MoveUp},
+    slider::{Slider, SliderEvent, SliderState},
+};
+use rakit_core::{
+    settings::Settings,
+    theme::{self, Preset, Theme},
+};
+use serde_json::{Value, json};
+
+enum Kind {
+    Themes {
+        dark: bool,
+        presets: Vec<Preset>,
+    },
+    Background {
+        opacity: Entity<SliderState>,
+        _opacity: Subscription,
+    },
+}
+
+/// The open drawer. The draft lives in `Prefs`, so the whole app previews it.
+pub(super) struct Picker {
+    /// The preferences to return to on Cancel.
+    saved: Settings,
+    query: Entity<InputState>,
+    scroll: ScrollHandle,
+    kind: Kind,
+    _query: Subscription,
+}
+
+fn system_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+fn resolve_dark(mode: &str, window: &Window) -> bool {
+    match mode {
+        "dark" => true,
+        "light" => false,
+        _ => system_dark(window),
+    }
+}
+
+impl SettingsPanel {
+    /// The name shown on the Color theme button.
+    pub(super) fn theme_name(&self, dark: bool, cx: &App) -> String {
+        let settings = &Prefs::get(cx).settings;
+        let (id, custom) = if dark {
+            (&settings.appearance_dark, &settings.custom_dark)
+        } else {
+            (&settings.appearance_light, &settings.custom_light)
+        };
+        if id == "custom" {
+            let name = custom.as_ref().and_then(|theme| theme.get("name"));
+            return name.and_then(Value::as_str).unwrap_or("Custom").to_owned();
+        }
+        theme::presets(dark)
+            .into_iter()
+            .find(|(preset, _)| preset == id)
+            .map_or_else(|| id.clone(), |(_, name)| name)
+    }
+
+    /// Open the drawer alone, as the Command Palette does.
+    pub fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker_only = true;
+        self.open_themes(window, cx);
+    }
+
+    pub fn show_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker_only = true;
+        self.open_background(window, cx);
+    }
+
+    fn drawer_query(
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let events =
+            cx.subscribe_in(
+                &query,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.apply_picker(window, cx),
+                    _ => {}
+                },
+            );
+        (query, events)
+    }
+
+    pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (query, events) = Self::drawer_query("Search themes", window, cx);
+        let settings = Prefs::get(cx).settings.clone();
+        let dark = resolve_dark(&settings.theme, window);
+        query.focus_handle(cx).focus(window, cx);
+        self.picker = Some(Picker {
+            query,
+            _query: events,
+            scroll: ScrollHandle::new(),
+            kind: Kind::Themes {
+                dark,
+                presets: theme::previews(&settings, dark),
+            },
+            saved: settings,
+        });
+        self.reveal_choice(cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (query, events) = Self::drawer_query("Search backgrounds", window, cx);
+        let settings = Prefs::get(cx).settings.clone();
+        let value = settings.background_opacity as f32;
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .step(1.)
+                .default_value(value)
+        });
+        let slid = cx.subscribe(&opacity, |this, _, event: &SliderEvent, cx| {
+            let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+            cx.global_mut::<Prefs>().settings.background_opacity = value.start().round() as u64;
+            this.preview(cx);
+        });
+        query.focus_handle(cx).focus(window, cx);
+        self.picker = Some(Picker {
+            query,
+            _query: events,
+            scroll: ScrollHandle::new(),
+            kind: Kind::Background {
+                opacity,
+                _opacity: slid,
+            },
+            saved: settings,
+        });
+        self.reveal_choice(cx);
+        cx.notify();
+    }
+
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Event::Changed);
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
+        if self.picker_only {
+            cx.emit(Event::Close);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Return the preferences to what they were before the drawer's preview.
+    pub(super) fn drop_preview(&mut self, cx: &mut App) {
+        if let Some(picker) = self.picker.take() {
+            cx.global_mut::<Prefs>().settings = picker.saved;
+        }
+    }
+
+    pub(super) fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.take() {
+            cx.global_mut::<Prefs>().settings = picker.saved;
+            self.error = None;
+            self.preview(cx);
+        }
+        self.close_picker(window, cx);
+    }
+
+    fn apply_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let settings = &Prefs::get(cx).settings;
+        let changes = match picker.kind {
+            Kind::Themes { .. } => vec![
+                ("/general/theme", Value::from(settings.theme.clone())),
+                (
+                    "/general/appearance",
+                    json!({
+                        "dark": settings.appearance_dark,
+                        "light": settings.appearance_light,
+                        "customDark": settings.custom_dark,
+                        "customLight": settings.custom_light,
+                    }),
+                ),
+            ],
+            Kind::Background { .. } => {
+                let mut changes = vec![
+                    (
+                        "/terminal/backgroundAnimation",
+                        Value::from(settings.background.clone()),
+                    ),
+                    (
+                        "/terminal/backgroundOpacity",
+                        settings.background_opacity.into(),
+                    ),
+                ];
+                if let Some(image) = &settings.background_image {
+                    changes.push(("/terminal/backgroundImageId", image.clone().into()));
+                }
+                changes
+            }
+        };
+        if self.write(changes, cx) {
+            self.close_picker(window, cx);
+        }
+    }
+
+    /// Choices left by the search, as ids in list order.
+    fn filtered(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(picker) = &self.picker else {
+            return Vec::new();
+        };
+        let query = picker.query.read(cx).value().trim().to_lowercase();
+        let all: Vec<(String, String)> = match &picker.kind {
+            Kind::Themes { presets, .. } => presets
+                .iter()
+                .map(|preset| (preset.id.clone(), preset.name.clone()))
+                .collect(),
+            Kind::Background { .. } => {
+                let mut list = crate::background::choices();
+                list.retain(|(key, _)| key != "custom");
+                if Prefs::get(cx).settings.background_image.is_some() {
+                    list.insert(0, ("custom".into(), "Custom Image".into()));
+                }
+                list
+            }
+        };
+        all.into_iter()
+            .filter(|(_, name)| name.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    fn selected(&self, cx: &App) -> String {
+        let settings = &Prefs::get(cx).settings;
+        match self.picker.as_ref().map(|picker| &picker.kind) {
+            Some(Kind::Themes { dark: true, .. }) => settings.appearance_dark.clone(),
+            Some(Kind::Themes { .. }) => settings.appearance_light.clone(),
+            _ => settings.background.clone(),
+        }
+    }
+
+    fn reveal_choice(&mut self, cx: &App) {
+        let selected = self.selected(cx);
+        let at = self.filtered(cx).iter().position(|(id, _)| *id == selected);
+        if let (Some(picker), Some(at)) = (&self.picker, at) {
+            picker.scroll.scroll_to_item(at);
+        }
+    }
+
+    fn choose(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let settings = &mut cx.global_mut::<Prefs>().settings;
+        match picker.kind {
+            Kind::Themes { dark: true, .. } => settings.appearance_dark = id,
+            Kind::Themes { .. } => settings.appearance_light = id,
+            Kind::Background { .. } => settings.background = id,
+        }
+        self.preview(cx);
+    }
+
+    fn step_choice(&mut self, forward: bool, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let list = self.filtered(cx);
+        if list.is_empty() {
+            return;
+        }
+        let selected = self.selected(cx);
+        let count = list.len();
+        let next = match list.iter().position(|(id, _)| *id == selected) {
+            Some(at) => (at + if forward { 1 } else { count - 1 }) % count,
+            None if forward => 0,
+            None => count - 1,
+        };
+        if let Some(picker) = &self.picker {
+            picker.scroll.scroll_to_item(next);
+        }
+        self.choose(list[next].0.clone(), cx);
+    }
+
+    fn set_mode(&mut self, mode: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = resolve_dark(mode, window);
+        cx.global_mut::<Prefs>().settings.theme = mode.into();
+        let settings = Prefs::get(cx).settings.clone();
+        if let Some(Picker {
+            kind:
+                Kind::Themes {
+                    dark: current,
+                    presets,
+                },
+            ..
+        }) = &mut self.picker
+        {
+            *current = dark;
+            *presets = theme::previews(&settings, dark);
+        }
+        self.reveal_choice(cx);
+        self.preview(cx);
+    }
+
+    /// Put an imported theme in its mode's custom slot and select it.
+    fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import theme".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.pop() else {
+                return;
+            };
+            let read = cx
+                .background_spawn(async move {
+                    // A FIFO or a large file is refused before reading.
+                    let small = std::fs::metadata(&path)
+                        .is_ok_and(|file| file.is_file() && file.len() <= 8192);
+                    let text = small.then(|| std::fs::read_to_string(path).ok()).flatten();
+                    theme::parse_file(&text.ok_or("Unable to read theme file.")?)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok((value, dark)) => {
+                    // The drawer may have closed while the dialog was open.
+                    if this.picker.is_none() {
+                        return;
+                    }
+                    let settings = &mut cx.global_mut::<Prefs>().settings;
+                    if dark {
+                        settings.custom_dark = Some(value);
+                        settings.appearance_dark = "custom".into();
+                    } else {
+                        settings.custom_light = Some(value);
+                        settings.appearance_light = "custom".into();
+                    }
+                    let mode = if resolve_dark(&settings.theme, window) == dark {
+                        None
+                    } else {
+                        Some(if dark { "dark" } else { "light" })
+                    };
+                    let current = if settings.theme == "system" {
+                        "system"
+                    } else if settings.theme == "dark" {
+                        "dark"
+                    } else {
+                        "light"
+                    };
+                    this.set_mode(mode.unwrap_or(current), window, cx);
+                }
+                Err(error) => {
+                    this.error = Some(error.into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn export_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = Prefs::get(cx);
+        let value = theme::export(&prefs.settings, system_dark(window));
+        let home = std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from);
+        let picked = cx.prompt_for_new_path(&home, Some("rakit-theme.json"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn(async move {
+                    let text = serde_json::to_string_pretty(&value).ok()?;
+                    std::fs::write(path, text).ok()
+                })
+                .await;
+            if written.is_none() {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some("Unable to export the theme.".into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn pick_photo(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as background".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.pop() else {
+                return;
+            };
+            let imported = cx
+                .background_spawn(async move { crate::background::import(path) })
+                .await;
+            let _ = this.update(cx, |this, cx| match imported {
+                Ok(id) => {
+                    if this.picker.is_some() {
+                        let settings = &mut cx.global_mut::<Prefs>().settings;
+                        settings.background_image = Some(id);
+                        settings.background = "custom".into();
+                        this.preview(cx);
+                    }
+                }
+                Err(error) => {
+                    this.error = Some(error.into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn theme_body(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(picker) = &self.picker else {
+            return div();
+        };
+        let Kind::Themes { presets, .. } = &picker.kind else {
+            return div();
+        };
+        let mode = Prefs::get(cx).settings.theme.clone();
+        let modes =
+            [("system", "monitor"), ("light", "sun"), ("dark", "moon")].map(|(value, glyph)| {
+                let chosen = mode == value;
+                div()
+                    .id(value)
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(if chosen {
+                        theme.accent
+                    } else {
+                        theme.control_border
+                    }))
+                    .when(chosen, |item| item.bg(rgb(theme.accent_soft)))
+                    .cursor_pointer()
+                    .child(icon(glyph, 16., theme.secondary))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.set_mode(value, window, cx)),
+                    )
+            });
+        let selected = self.selected(cx);
+        let list = self.filtered(cx);
+        let rows: Vec<_> = list
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (id, name))| {
+                let preset = presets.iter().find(|preset| preset.id == *id)?;
+                let swatches = preset
+                    .ansi
+                    .map(|color| div().size(px(7.)).rounded(px(1.)).bg(rgb(color)));
+                Some(
+                    choice_row(index, id.clone(), name.clone(), *id == selected, theme, cx).child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(3.))
+                            .bg(rgb(preset.background))
+                            .text_color(rgb(preset.foreground))
+                            .font_family("Menlo")
+                            .text_size(px(10.))
+                            .child("Aa")
+                            .child(div().flex().gap(px(3.)).children(swatches)),
+                    ),
+                )
+            })
+            .collect();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_between()
+                    .gap(px(6.))
+                    .mb(px(10.))
+                    .child(div().flex().gap(px(6.)).children(modes))
+                    .child(
+                        field(&picker.query, "Search themes", theme, window, cx)
+                            .h(px(28.))
+                            .w(px(150.)),
+                    ),
+            )
+            .child(choice_list(&picker.scroll, rows))
+            .when(list.is_empty(), |body| {
+                body.child(div().text_color(rgb(theme.muted)).child("No themes found."))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(6.))
+                    .my(px(10.))
+                    .child(
+                        button("theme-import", "Import", theme).on_click(
+                            cx.listener(|this, _, window, cx| this.import_theme(window, cx)),
+                        ),
+                    )
+                    .child(button("theme-export", "Export", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.export_theme(window, cx)),
+                    )),
+            )
+    }
+
+    fn background_body(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(picker) = &self.picker else {
+            return div();
+        };
+        let Kind::Background { opacity, .. } = &picker.kind else {
+            return div();
+        };
+        let settings = Prefs::get(cx).settings.clone();
+        let photo = settings.background == "custom";
+        let art = crate::background::layer(photo, cx);
+        let selected = self.selected(cx);
+        let list = self.filtered(cx);
+        let current = picker.saved.background.clone();
+        let rows: Vec<_> = list
+            .iter()
+            .enumerate()
+            .map(|(index, (id, name))| {
+                choice_row(index, id.clone(), name.clone(), *id == selected, theme, cx)
+                    .when(*id == current, |row| row.child("✓"))
+            })
+            .collect();
+        let label = if settings.background_image.is_some() {
+            "Replace Image…"
+        } else {
+            "Choose Image…"
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(120.))
+                    .overflow_hidden()
+                    .mb(px(10.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgb(theme.control_border))
+                    .bg(rgb(theme.terminal.background))
+                    .children(art)
+                    .when(photo, |preview| {
+                        preview.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .font_family(SharedString::from(settings.font_family.clone()))
+                                .text_color(rgb(theme.terminal.foreground))
+                                .child("~ $ pwd")
+                                .child("/Users/demo"),
+                        )
+                    }),
+            )
+            .child(
+                div().flex().mb(px(10.)).child(
+                    button("background-photo", label, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_photo(cx))),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .mb(px(10.))
+                    .child("Opacity")
+                    .child(
+                        div().flex_1().child(
+                            Slider::new(opacity)
+                                .bg(rgb(theme.accent))
+                                .text_color(rgb(theme.panel)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(36.))
+                            .flex()
+                            .justify_end()
+                            .child(format!("{}%", settings.background_opacity)),
+                    ),
+            )
+            .child(
+                field(&picker.query, "Search backgrounds", theme, window, cx)
+                    .flex_none()
+                    .h(px(28.))
+                    .mb(px(10.)),
+            )
+            .child(choice_list(&picker.scroll, rows))
+            .when(list.is_empty(), |body| {
+                body.child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child("No backgrounds found."),
+                )
+            })
+    }
+
+    /// The drawer over the right edge of the window.
+    pub(super) fn picker(
+        &mut self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let themes = matches!(self.picker.as_ref()?.kind, Kind::Themes { .. });
+        let (title, body) = if themes {
+            ("Themes", self.theme_body(theme, window, cx))
+        } else {
+            (
+                "Terminal Background",
+                self.background_body(theme, window, cx),
+            )
+        };
+        let width = px(300.).min(window.viewport_size().width - px(56.));
+        let drawer = div()
+            .id("picker")
+            .occlude()
+            .w(width)
+            .h_full()
+            .flex()
+            .flex_col()
+            .p(px(16.))
+            .border_l_1()
+            .border_color(rgb(theme.control_border))
+            .bg(rgb(theme.frame))
+            .shadow_lg()
+            .font_family(".SystemUIFont")
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(rgb(theme.text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_choice(false, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step_choice(true, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(px(10.))
+                    .child(heading(title, theme))
+                    .child(icon_button("picker-close", "x", "Close", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
+                    )),
+            )
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| div().mb(px(8.)).text_color(rgb(theme.warning)).child(error)),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(12.))
+                    .child(button("picker-cancel", "Cancel", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
+                    ))
+                    .child(primary("picker-apply", "Apply", true, theme).on_click(
+                        cx.listener(|this, _, window, cx| this.apply_picker(window, cx)),
+                    )),
+            );
+        Some(
+            div()
+                .id("picker-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_end()
+                .bg(rgba(0x0000_0022))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
+                )
+                .child(drawer)
+                .into_any_element(),
+        )
+    }
+}
+
+fn choice_row(
+    index: usize,
+    id: String,
+    name: String,
+    chosen: bool,
+    theme: Theme,
+    cx: &mut Context<SettingsPanel>,
+) -> Stateful<Div> {
+    div()
+        .id(("choice", index))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .min_h(px(34.))
+        .px(px(8.))
+        .py(px(5.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if chosen {
+            theme.accent
+        } else {
+            theme.control_border
+        }))
+        .when(chosen, |row| row.bg(rgb(theme.accent_soft)))
+        .cursor_pointer()
+        .child(div().min_w_0().truncate().child(name))
+        .on_click(cx.listener(move |this, _, _, cx| this.choose(id.clone(), cx)))
+}
+
+fn choice_list(scroll: &ScrollHandle, rows: Vec<Stateful<Div>>) -> impl IntoElement {
+    div()
+        .id("choice-list")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .children(rows)
+}

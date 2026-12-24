@@ -11,26 +11,31 @@ use gpui_kit::component::input::{
 };
 use rakit_core::{
     DataDir,
+    keybindings::{self, Overrides},
     saved::{self, SavedCommand},
 };
 use std::{
+    cell::Cell,
     collections::HashMap,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 #[derive(Clone)]
 pub enum Choice {
     /// Run a workspace action, named by its palette key.
     Action(&'static str),
-    Tab(u32),
     Insert(String),
     /// Preview a file in the Explorer.
     File(String),
-    /// Open Settings at a destination and tab.
-    Settings(&'static str, &'static str),
+    /// Open Settings at a destination, tab and row.
+    Settings(&'static str, &'static str, Option<&'static str>),
+    Themes,
+    Background,
 }
 
 pub enum Event {
@@ -48,7 +53,7 @@ struct Item {
     category: Option<&'static str>,
     detail: String,
     glyph: &'static str,
-    shortcut: Option<&'static str>,
+    shortcut: Option<String>,
     target: Target,
 }
 
@@ -96,17 +101,29 @@ enum Target {
     NewSaved,
 }
 
+struct Field {
+    value: Entity<InputState>,
+    required: bool,
+    _events: Subscription,
+}
+
 struct Editor {
     id: Option<i64>,
     name: Entity<InputState>,
     command: Entity<TextareaState>,
     template: bool,
     previous: Vec<saved::Argument>,
+    /// Default value and Required of each argument, by name.
+    fields: HashMap<String, Field>,
+    /// Asking before the command is deleted.
+    deleting: bool,
+    _events: [Subscription; 2],
 }
 
 struct Fill {
     entry: SavedCommand,
     values: Vec<Entity<InputState>>,
+    _events: Vec<Subscription>,
 }
 
 enum Mode {
@@ -120,18 +137,22 @@ pub struct Palette {
     _query: Subscription,
     selected: usize,
     mode: Mode,
-    /// Actions of this app, found by searching.
-    actions: Vec<Item>,
     scroll: ScrollHandle,
     /// The saved command whose menu is open, and where.
     menu: Option<(SavedCommand, Point<Pixels>)>,
+    /// Where the selected row was last painted, to anchor its menu.
+    row: Rc<Cell<Point<Pixels>>>,
     saved: Vec<SavedCommand>,
     recent: Vec<String>,
+    /// The saved commands are still being read.
+    loading: bool,
+    shortcuts: Overrides,
     data: Option<DataDir>,
     error: Option<&'static str>,
     _task: Option<Task<()>>,
     cwd: Option<String>,
-    files: Vec<Item>,
+    /// Files found for the current `@query`; `None` while searching.
+    files: Option<Result<(Vec<Item>, bool), String>>,
     /// Cancels the running file search.
     searching: Option<(Arc<AtomicBool>, Task<()>)>,
 }
@@ -139,67 +160,83 @@ pub struct Palette {
 impl Palette {
     pub fn new(
         prefix: &str,
-        tabs: Vec<(u32, String)>,
         cwd: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search… · @ Files · > Saved Commands")
-        });
+        let query = cx.new(|cx| InputState::new(window, cx));
         query.update(cx, |query, cx| query.insert(prefix.to_owned(), window, cx));
         let events = cx.subscribe_in(&query, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.choose(this.selected, window, cx),
-            InputEvent::Change => {
-                this.selected = 0;
-                this.scroll.scroll_to_item(0);
-                this.search_files(cx);
-                cx.notify();
-            }
+            InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            } => match this.menu.take() {
+                Some((entry, _)) => this.edit(entry, window, cx),
+                None => this.choose(this.selected, window, cx),
+            },
+            InputEvent::Change => this.query_changed(window, cx),
             _ => {}
         });
         query.focus_handle(cx).focus(window, cx);
-        let mut actions: Vec<_> = [
-            ("new-tab", "New terminal tab", "plus"),
-            ("split-right", "Split right", "terminal"),
-            ("split-down", "Split down", "terminal"),
-            ("maximize", "Toggle pane maximization", "terminal"),
-            ("explorer", "Toggle Explorer", "files"),
-            ("find", "Find in terminal", "search"),
-            ("clear", "Clear terminal output", "trash"),
-        ]
-        .into_iter()
-        .map(|(key, label, glyph)| action(key, label, glyph))
-        .collect();
-        actions.extend(tabs.into_iter().map(|(id, title)| Item {
-            detail: "Tab".into(),
-            ..item(
-                format!("tab:{id}"),
-                title,
-                "terminal",
-                Target::Choice(Choice::Tab(id)),
-            )
-        }));
         let mut palette = Self {
             query,
             _query: events,
             selected: 0,
             mode: Mode::List,
-            actions,
             scroll: ScrollHandle::new(),
             menu: None,
+            row: Rc::default(),
             saved: Vec::new(),
             recent: Vec::new(),
+            loading: false,
+            shortcuts: Overrides::new(),
             data: DataDir::from_env().ok(),
             error: None,
             _task: None,
             cwd,
-            files: Vec::new(),
+            files: None,
             searching: None,
         };
         palette.reload(None, cx);
-        palette.search_files(cx);
+        palette.query_changed(window, cx);
         palette
+    }
+
+    fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.menu = None;
+        self.scroll.scroll_to_item(0);
+        let query = self.query.read(cx).value();
+        let placeholder = if query.starts_with('@') {
+            "Search files…"
+        } else if query.starts_with('>') {
+            "Search saved commands…"
+        } else if self.cwd.is_some() {
+            "Search… · @ Files · > Saved Commands"
+        } else {
+            "Search… · > Saved Commands"
+        };
+        self.query.update(cx, |query, cx| {
+            query.set_placeholder(placeholder, window, cx)
+        });
+        self.search_files(cx);
+        cx.notify();
+    }
+
+    /// Switch to a mode's prefix, or close when already in it.
+    fn toggle_prefix(&mut self, prefix: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let in_mode = !prefix.is_empty() && self.query.read(cx).value().starts_with(prefix);
+        if prefix.is_empty() || in_mode || !matches!(self.mode, Mode::List) {
+            cx.emit(Event::Close);
+            return;
+        }
+        self.query.update(cx, |query, cx| {
+            query.set_value("", window, cx);
+            query.insert(prefix, window, cx);
+        });
+        self.query.focus_handle(cx).focus(window, cx);
+        self.query_changed(window, cx);
     }
 
     /// `@query` lists files under the active folder.
@@ -207,7 +244,7 @@ impl Palette {
         if let Some((stop, _)) = self.searching.take() {
             stop.store(true, Ordering::Release);
         }
-        self.files.clear();
+        self.files = None;
         let query = self.query.read(cx).value();
         let (Some(query), Some(cwd)) = (query.strip_prefix('@'), self.cwd.clone()) else {
             return;
@@ -216,30 +253,45 @@ impl Palette {
         if query.is_empty() {
             return;
         }
+        if query.len() > 256 || query.chars().any(char::is_control) {
+            self.files = Some(Err("Invalid Explorer search.".into()));
+            return;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        // Wait for a pause in typing before walking the folder.
+        let pause = cx.background_executor().timer(Duration::from_millis(250));
         let job = cx.background_spawn(async move {
-            rakit_terminal::explorer::search(&cwd, &query, false, &flag)
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                let Ok(found) = result else {
-                    return;
-                };
-                this.files = found
-                    .entries
-                    .into_iter()
-                    .map(|entry| Item {
-                        detail: entry.path.clone(),
+            pause.await;
+            if flag.load(Ordering::Acquire) {
+                return Err(String::new());
+            }
+            let found = rakit_terminal::explorer::search(&cwd, &query, false, &flag)?;
+            let prefix = format!("{}/", cwd.trim_end_matches('/'));
+            let items = found
+                .entries
+                .into_iter()
+                .filter(|entry| !entry.is_dir && !entry.symlink)
+                .filter_map(|entry| {
+                    let relative = entry.path.strip_prefix(&prefix)?.to_owned();
+                    let name = relative.rsplit('/').next()?.to_owned();
+                    Some(Item {
+                        detail: relative,
                         ..item(
                             format!("file:{}", entry.path),
-                            entry.name,
+                            name,
                             "file-text",
                             Target::Choice(Choice::File(entry.path)),
                         )
                     })
-                    .collect();
+                })
+                .collect();
+            Ok((items, found.limited))
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.files = Some(result);
                 cx.notify();
             });
         });
@@ -251,19 +303,28 @@ impl Palette {
         let Some(data) = self.data.clone() else {
             return;
         };
+        self.loading = true;
         let task = cx.background_spawn(async move {
             let written = write.map_or(Ok(()), |write| match write {
                 Write::Save(entry) => saved::save(&data, &entry),
                 Write::Delete(id) => saved::delete(&data, id),
             });
-            (written, saved::load(&data), saved::recents(&data))
+            let shortcuts = keybindings::parse_overrides(keybindings::read(&data).as_deref());
+            (
+                written,
+                saved::load(&data),
+                saved::recents(&data),
+                shortcuts.unwrap_or_default(),
+            )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (written, loaded, recent) = task.await;
+            let (written, loaded, recent, shortcuts) = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.loading = false;
                 this.error = written.err().or(loaded.as_ref().err().copied());
                 this.saved = loaded.unwrap_or_default();
                 this.recent = recent;
+                this.shortcuts = shortcuts;
                 cx.notify();
             });
         }));
@@ -281,13 +342,15 @@ impl Palette {
     fn groups(&self, cx: &App) -> Vec<Group> {
         let raw = self.query.read(cx).value();
         if raw.starts_with('@') {
-            return vec![Group {
-                label: "Files",
-                items: self.files.clone(),
-            }];
+            let items = match &self.files {
+                Some(Ok((items, _))) => items.clone(),
+                _ => Vec::new(),
+            };
+            return vec![Group { label: "", items }];
         }
         let saved_only = raw.starts_with('>');
-        let query = raw.trim_start_matches('>').trim().to_lowercase();
+        let query = raw.strip_prefix('>').unwrap_or(&raw).trim().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
         let mut commands: Vec<Item> = self
             .saved
             .iter()
@@ -325,47 +388,47 @@ impl Palette {
             let page = |key: &str, label: &str, glyph, choice| {
                 item(key, label, glyph, Target::Choice(choice))
             };
+            let settings_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:settings");
+            let ssh_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:ssh");
+            let mut go = vec![
+                page(
+                    "page:terminal",
+                    "Terminal",
+                    "terminal",
+                    Choice::Action("terminal"),
+                ),
+                Item {
+                    shortcut: (!ssh_chord.is_empty()).then_some(ssh_chord),
+                    ..page("page:ssh", "SSH", "server", Choice::Action("ssh"))
+                },
+                Item {
+                    shortcut: (!settings_chord.is_empty()).then_some(settings_chord),
+                    ..page(
+                        "page:settings",
+                        "Settings",
+                        "settings",
+                        Choice::Action("settings"),
+                    )
+                },
+            ];
+            if self.cwd.is_some() {
+                go.push(action("git-changes", "Open Git Changes", "terminal"));
+            }
             groups.push(Group {
                 label: "Go to",
-                items: vec![
-                    page(
-                        "page:terminal",
-                        "Terminal",
-                        "terminal",
-                        Choice::Action("terminal"),
-                    ),
-                    Item {
-                        shortcut: Some("⌘,"),
-                        ..page(
-                            "page:settings",
-                            "Settings",
-                            "settings",
-                            Choice::Action("settings"),
-                        )
-                    },
-                    Item {
-                        shortcut: Some("⌥3"),
-                        ..page("page:ssh", "SSH", "server", Choice::Action("ssh"))
-                    },
-                    action("git-changes", "Open Git Changes", "terminal"),
-                ],
+                items: go,
             });
             groups.push(Group {
                 label: "Appearance",
                 items: vec![
-                    page(
-                        "themes",
-                        "Change Theme",
-                        "settings",
-                        Choice::Settings("General", "Appearance"),
-                    ),
+                    page("themes", "Change Theme", "settings", Choice::Themes),
                     Item {
                         detail: "Terminal".into(),
                         ..page(
                             "background-animation",
                             "Terminal Background",
                             "terminal",
-                            Choice::Settings("Terminal", "Appearance"),
+                            Choice::Background,
                         )
                     },
                 ],
@@ -392,56 +455,27 @@ impl Palette {
             );
             return groups;
         }
-        let terms: Vec<_> = query.split_whitespace().collect();
         if !saved_only {
             groups.push(Group {
-                label: "Actions",
-                items: self.actions.clone(),
-            });
-            let mut settings = Vec::new();
-            for (destination, tab, labels) in SETTINGS {
-                let path = format!("Settings › {destination} › {tab}");
-                let target = Target::Choice(Choice::Settings(destination, tab));
-                for label in [None].into_iter().chain(labels.iter().map(Some)) {
-                    let name = label.map_or_else(
-                        || format!("{destination} › {tab}"),
-                        |label| (*label).to_owned(),
-                    );
-                    let matched = name.to_lowercase();
-                    if !terms.iter().any(|term| matched.contains(term)) {
-                        continue;
-                    }
-                    settings.push(Item {
-                        detail: if label.is_some() {
-                            path.clone()
-                        } else {
-                            "Settings".into()
-                        },
-                        ..item(
-                            format!("setting:{destination}/{tab}/{name}"),
-                            name,
-                            "settings",
-                            target.clone(),
-                        )
-                    });
-                }
-            }
-            groups.push(Group {
                 label: "Settings",
-                items: settings,
+                items: setting_items(&terms),
             });
         }
         let text = |group: &str, item: &Item| {
             format!("{} {} {group}", item.label, item.detail).to_lowercase()
         };
+        // The saved command itself is searched beyond the shortened detail.
+        let matched = |group: &str, item: &Item| {
+            let mut text = text(group, item);
+            if let Target::Saved(entry) = &item.target {
+                text.push(' ');
+                text.push_str(&entry.command.to_lowercase());
+            }
+            terms.iter().all(|term| text.contains(term))
+        };
         let mut found: Vec<Item> = groups
             .iter()
-            .flat_map(|group| {
-                group.items.iter().filter(|item| {
-                    let text = text(group.label, item);
-                    terms.iter().all(|term| text.contains(term))
-                })
-            })
+            .flat_map(|group| group.items.iter().filter(|item| matched(group.label, item)))
             .cloned()
             .collect();
         if found.is_empty() && terms.len() == 1 && query.len() >= 2 {
@@ -464,8 +498,18 @@ impl Palette {
                 3
             }
         });
+        if saved_only {
+            found.retain(|item| matches!(item.target, Target::Saved(_)));
+            for item in &mut found {
+                item.category = None;
+            }
+            return vec![Group {
+                label: "Saved Commands",
+                items: found,
+            }];
+        }
         vec![Group {
-            label: "Results",
+            label: "",
             items: found,
         }]
     }
@@ -490,7 +534,7 @@ impl Palette {
         let mut before = 0;
         let mut child = 0;
         for group in groups.iter().filter(|group| !group.items.is_empty()) {
-            child += usize::from(group.label != "Results");
+            child += usize::from(!group.label.is_empty());
             if self.selected < before + group.items.len() {
                 child += self.selected - before;
                 break;
@@ -509,7 +553,16 @@ impl Palette {
         let Some(item) = self.entries(cx).into_iter().nth(index) else {
             return;
         };
-        if let Some(data) = self.data.clone().filter(DataDir::is_isolated) {
+        // Editors and settings results are not remembered, as in RaKit.
+        let remember = !matches!(
+            item.target,
+            Target::NewSaved | Target::Choice(Choice::Settings(..) | Choice::File(_))
+        );
+        if let Some(data) = self
+            .data
+            .clone()
+            .filter(|data| remember && data.is_isolated())
+        {
             let key = item.key.clone();
             cx.background_spawn(async move {
                 if let Err(error) = saved::record_recent(&data, &key) {
@@ -522,6 +575,7 @@ impl Palette {
             Target::Choice(choice) => cx.emit(Event::Choose(choice)),
             Target::NewSaved => self.edit(SavedCommand::default(), window, cx),
             Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
+                let mut events = Vec::new();
                 let values: Vec<_> = entry
                     .arguments
                     .iter()
@@ -530,13 +584,28 @@ impl Palette {
                         input.update(cx, |input, cx| {
                             input.insert(argument.default_value.clone(), window, cx)
                         });
+                        events.push(cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                            match event {
+                                InputEvent::Change => {
+                                    this.error = None;
+                                    cx.notify();
+                                }
+                                InputEvent::PressEnter { .. } => this.insert_filled(cx),
+                                _ => {}
+                            }
+                        }));
                         input
                     })
                     .collect();
                 if let Some(first) = values.first() {
                     first.focus_handle(cx).focus(window, cx);
                 }
-                self.mode = Mode::Fill(Fill { entry, values });
+                self.error = None;
+                self.mode = Mode::Fill(Fill {
+                    entry,
+                    values,
+                    _events: events,
+                });
                 cx.notify();
             }
             Target::Saved(entry) => cx.emit(Event::Choose(Choice::Insert(entry.command))),
@@ -556,27 +625,122 @@ impl Palette {
     }
 
     fn edit(&mut self, entry: SavedCommand, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let name = cx.new(|cx| InputState::new(window, cx));
         name.update(cx, |input, cx| input.insert(entry.name, window, cx));
         let command = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(3, 10)
-                .placeholder("Command, e.g. git switch {{branch}}")
+                .auto_grow(4, 10)
+                .placeholder("git switch -- {{branch}}")
         });
         command.update(cx, |input, cx| input.insert(entry.command, window, cx));
         name.focus_handle(cx).focus(window, cx);
+        let events = [
+            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save(window, cx);
+                }
+            }),
+            cx.subscribe_in(
+                &command,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.error = None;
+                        this.sync_fields(window, cx);
+                    }
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.save(window, cx),
+                    _ => {}
+                },
+            ),
+        ];
         self.error = None;
         self.mode = Mode::Edit(Editor {
             id: entry.id,
             name,
             command,
-            template: entry.template,
+            // A new command takes arguments unless switched off.
+            template: entry.template || entry.id.is_none(),
             previous: entry.arguments,
+            fields: HashMap::new(),
+            deleting: false,
+            _events: events,
         });
+        self.sync_fields(window, cx);
+    }
+
+    /// The arguments the command names, or why they cannot be read.
+    fn arguments(&self, cx: &App) -> Result<Vec<saved::Argument>, &'static str> {
+        let Mode::Edit(editor) = &self.mode else {
+            return Ok(Vec::new());
+        };
+        if !editor.template {
+            return Ok(Vec::new());
+        }
+        let template = saved::parse_template(&editor.command.read(cx).value())?;
+        let mut arguments = saved::template_arguments(&template, &editor.previous);
+        for argument in &mut arguments {
+            if let Some(field) = editor.fields.get(&argument.name) {
+                argument.default_value = field.value.read(cx).value().to_string();
+                argument.required = field.required;
+            }
+        }
+        Ok(arguments)
+    }
+
+    /// Give every argument its fields; typed values survive edits to the command.
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        let Ok(arguments) = self.arguments(cx) else {
+            return;
+        };
+        let Mode::Edit(editor) = &mut self.mode else {
+            return;
+        };
+        for argument in arguments {
+            editor.fields.entry(argument.name).or_insert_with(|| {
+                let value = cx.new(|cx| InputState::new(window, cx));
+                value.update(cx, |input, cx| {
+                    input.insert(argument.default_value, window, cx)
+                });
+                let events = cx.subscribe(&value, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                });
+                Field {
+                    value,
+                    required: argument.required,
+                    _events: events,
+                }
+            });
+        }
+    }
+
+    /// Insert a placeholder with a free name at the cursor.
+    fn add_argument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names = self.arguments(cx).unwrap_or_default();
+        let Mode::Edit(editor) = &mut self.mode else {
+            return;
+        };
+        let mut name = "arg".to_owned();
+        let mut index = 2;
+        while names.iter().any(|argument| argument.name == name) {
+            name = format!("arg{index}");
+            index += 1;
+        }
+        editor.template = true;
+        let command = editor.command.clone();
+        command.update(cx, |input, cx| {
+            input.insert(format!("{{{{{name}}}}}"), window, cx)
+        });
+        command.focus_handle(cx).focus(window, cx);
+        self.sync_fields(window, cx);
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let arguments = self.arguments(cx);
         if !self.writable() {
             cx.notify();
             return;
@@ -584,32 +748,29 @@ impl Palette {
         let Mode::Edit(editor) = &self.mode else {
             return;
         };
-        let command = editor.command.read(cx).value().to_string();
-        let arguments = if editor.template {
-            match saved::parse_template(&command) {
-                Ok(template) => saved::template_arguments(&template, &editor.previous),
-                Err(error) => {
-                    self.error = Some(error);
-                    cx.notify();
-                    return;
-                }
+        if editor.deleting {
+            if let Some(id) = editor.id {
+                self.back(window, cx);
+                self.reload(Some(Write::Delete(id)), cx);
             }
-        } else {
-            Vec::new()
-        };
-        let entry = SavedCommand {
-            id: editor.id,
-            name: editor.name.read(cx).value().to_string(),
-            command,
-            template: editor.template,
-            arguments,
-        };
-        if let Err(error) = entry.validate() {
-            self.error = Some(error);
-        } else {
-            self.mode = Mode::List;
-            self.query.focus_handle(cx).focus(window, cx);
-            self.reload(Some(Write::Save(entry)), cx);
+            return;
+        }
+        let entry = arguments.and_then(|arguments| {
+            let entry = SavedCommand {
+                id: editor.id,
+                name: editor.name.read(cx).value().to_string(),
+                command: editor.command.read(cx).value().to_string(),
+                template: editor.template,
+                arguments,
+            };
+            entry.validate().map(|()| entry)
+        });
+        match entry {
+            Ok(entry) => {
+                self.back(window, cx);
+                self.reload(Some(Write::Save(entry)), cx);
+            }
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }
@@ -618,13 +779,7 @@ impl Palette {
         let Mode::Fill(fill) = &self.mode else {
             return;
         };
-        let values: HashMap<_, _> = fill
-            .entry
-            .arguments
-            .iter()
-            .zip(&fill.values)
-            .map(|(argument, input)| (argument.name.clone(), input.read(cx).value().to_string()))
-            .collect();
+        let values = fill_values(fill, cx);
         match saved::expand(&fill.entry.command, &fill.entry.arguments, &values) {
             Ok(command) => cx.emit(Event::Choose(Choice::Insert(command))),
             Err(error) => {
@@ -634,7 +789,7 @@ impl Palette {
         }
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> Div {
+    fn list(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = Prefs::get(cx).theme;
         let raw = self.query.read(cx).value();
         let groups = self.groups(cx);
@@ -654,13 +809,15 @@ impl Palette {
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
-        let key = |text: &'static str| {
+        let key = |text: SharedString| {
             div()
                 .flex_none()
                 .text_size(px(10.))
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
+        let row_at = self.row.clone();
+        let label_of = |action: &str| keybindings::shortcut_label(&self.shortcuts, action);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut index = 0;
         for group in groups {
@@ -668,12 +825,12 @@ impl Palette {
                 continue;
             }
             let label = group.label;
-            if label != "Results" {
+            if !label.is_empty() {
                 children.push(
                     div()
                         .flex_none()
                         .px(px(9.))
-                        .pt(px(7.))
+                        .pt(px(if children.is_empty() { 7. } else { 11. }))
                         .pb(px(4.))
                         .text_size(px(10.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -692,9 +849,10 @@ impl Palette {
                 };
                 let category = item
                     .category
-                    .filter(|_| matches!(label, "Recent" | "Results"));
+                    .filter(|_| label == "Recent" || (label.is_empty() && !raw.starts_with('@')));
                 let detail = (!item.detail.is_empty()).then_some(item.detail);
                 let trailing = detail.is_none();
+                let row_at = row_at.clone();
                 children.push(
                     div()
                         .id(("palette-item", at))
@@ -710,8 +868,17 @@ impl Palette {
                         .cursor_pointer()
                         .map(|row| {
                             if chosen {
+                                let row_at = row_at.clone();
                                 row.bg(rgb(theme.accent_soft))
                                     .text_color(rgb(theme.heading))
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| row_at.set(bounds.bottom_left()),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
                                     .child(
                                         div()
                                             .absolute()
@@ -761,7 +928,7 @@ impl Palette {
                                 .child(detail)
                         }))
                         .map(|row| match item.shortcut {
-                            Some(shortcut) => row.child(key(shortcut)),
+                            Some(shortcut) => row.child(key(shortcut.into())),
                             None => row.children((chosen || !trailing).then(|| {
                                 icon("arrow-right", 14., theme.muted)
                                     .when(!chosen, |arrow| arrow.invisible())
@@ -772,13 +939,19 @@ impl Palette {
             }
         }
         if let Some(files) = raw.strip_prefix('@') {
-            let note = match &self.cwd {
-                None => Some("Explorer is available after the shell is ready.".to_owned()),
-                Some(cwd) if files.trim().is_empty() => Some(cwd.clone()),
-                Some(_) if count == 0 => Some("No matching files.".to_owned()),
-                Some(_) => None,
+            let note = match (&self.cwd, &self.files) {
+                (None, _) => Some("Explorer is available after the shell is ready.".to_owned()),
+                (Some(cwd), _) if files.trim().is_empty() => Some(cwd.clone()),
+                (_, None) => Some("Searching…".to_owned()),
+                (_, Some(Err(error))) => Some(error.clone()),
+                (_, Some(Ok(_))) if count == 0 => Some("No matching files.".to_owned()),
+                (_, Some(Ok((_, limited)))) => {
+                    limited.then(|| "Search results are limited.".to_owned())
+                }
             };
             children.extend(note.map(|note| status(note).into_any_element()));
+        } else if self.loading && self.saved.is_empty() {
+            children.push(status("Loading…".into()).into_any_element());
         } else if count == 0 {
             let note = if raw.starts_with('>') && self.saved.is_empty() {
                 "No saved commands."
@@ -787,6 +960,9 @@ impl Palette {
             };
             children.push(status(note.into()).into_any_element());
         }
+        let actions_hint = label_of("workspace:palette-actions");
+        let files_hint = label_of("workspace:palette-files");
+        let saved_hint = label_of("workspace:palette-saved");
         let primary = current.as_ref().map(|item| match &item.target {
             Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
                 "↵ Fill arguments"
@@ -800,20 +976,29 @@ impl Palette {
             _ => None,
         });
         let has_saved = saved.is_some();
+        let focused = self.query.focus_handle(cx).is_focused(window);
+        let actions_chord = self.shortcuts.clone();
         div()
             .flex()
             .flex_col()
             .min_h_0()
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
-            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if key.modifiers.platform
-                    && key.key == "k"
-                    && let Some(entry) = saved.clone()
-                {
+            // ⌘K is bound to Clear in the terminal; here it opens the row's actions.
+            .capture_action(
+                cx.listener(|this, _: &crate::workspace::ClearTerminal, _, cx| {
                     cx.stop_propagation();
-                    this.edit(entry, window, cx);
+                    this.open_actions(cx);
+                }),
+            )
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                let defaults = ["cmd+k".to_owned()];
+                let bound =
+                    keybindings::chords(&actions_chord, "workspace:palette-actions", &defaults);
+                if bound.contains(&chord_of(key)) || key.key == "f10" && key.modifiers.shift {
+                    cx.stop_propagation();
+                    this.open_actions(cx);
                 }
             }))
             .child(
@@ -825,7 +1010,8 @@ impl Palette {
                     .px(px(14.))
                     .py(px(10.))
                     .border_b_1()
-                    .border_color(rgb(theme.line))
+                    .border_color(rgb(if focused { theme.accent } else { theme.line }))
+                    .text_color(rgb(theme.muted))
                     .child(icon("search", 17., theme.muted))
                     .child(
                         div().flex_1().mx(px(-10.)).text_size(px(13.)).child(
@@ -843,7 +1029,6 @@ impl Palette {
                             .border_1()
                             .border_color(rgb(theme.control_border))
                             .text_size(px(10.))
-                            .text_color(rgb(theme.muted))
                             .cursor_pointer()
                             .child("esc")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
@@ -864,8 +1049,10 @@ impl Palette {
                 div()
                     .flex_none()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(14.))
+                    .gap_x(px(14.))
+                    .gap_y(px(4.))
                     .px(px(14.))
                     .py(px(7.))
                     .border_t_1()
@@ -874,11 +1061,32 @@ impl Palette {
                     .text_color(rgb(theme.muted))
                     .child("↑ ↓")
                     .children(primary)
-                    .children(has_saved.then_some("⌘K Actions"))
+                    .children(
+                        (has_saved && !actions_hint.is_empty())
+                            .then(|| format!("{actions_hint} Actions")),
+                    )
                     .child(div().flex_1())
-                    .child("⌥⌘P Files")
-                    .child("> Saved Commands"),
+                    .children((!files_hint.is_empty()).then(|| format!("{files_hint} Files")))
+                    .children(
+                        (!saved_hint.is_empty()).then(|| format!("{saved_hint} Saved Commands")),
+                    ),
             )
+    }
+
+    /// The actions of the selected saved command, below its row.
+    fn open_actions(&mut self, cx: &mut Context<Self>) {
+        let entry = self
+            .entries(cx)
+            .into_iter()
+            .nth(self.selected)
+            .and_then(|item| match item.target {
+                Target::Saved(entry) => Some(entry),
+                _ => None,
+            });
+        if let Some(entry) = entry {
+            self.menu = Some((entry, self.row.get()));
+            cx.notify();
+        }
     }
 
     fn command_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -924,35 +1132,40 @@ impl Palette {
     /// The save and fill forms, headed like RaKit's dialogs.
     fn form(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = Prefs::get(cx).theme;
-        let button = |id: &'static str, label: &'static str, primary: bool| {
+        let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(5.))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .px(px(11.))
+                .rounded(px(4.))
                 .border_1()
-                .border_color(rgb(if primary {
-                    theme.accent
-                } else {
-                    theme.control_border
-                }))
+                .border_color(rgb(theme.control_border))
+                .bg(rgb(theme.control))
+                .text_color(rgb(theme.secondary))
                 .cursor_pointer()
-                .when(primary, |button| {
-                    button
-                        .bg(rgb(theme.accent))
-                        .text_color(rgb(theme.accent_contrast))
-                })
+                .hover(move |button| button.bg(rgb(theme.raised)))
                 .child(label)
         };
-        let heading = |title: &'static str| {
+        let primary = |id: &'static str, label: &'static str| {
+            button(id, label)
+                .border_color(rgb(theme.accent))
+                .bg(rgb(theme.accent))
+                .text_color(rgb(theme.accent_contrast))
+                .hover(move |button| button.bg(rgb(theme.accent)).opacity(0.9))
+        };
+        let heading = |title: SharedString| {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .min_w_0()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.heading))
                         .child(title),
                 )
                 .child(
@@ -964,101 +1177,266 @@ impl Palette {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(6.))
                 .child(div().text_color(rgb(theme.secondary)).child(label))
                 .child(control)
         };
-        let actions = || div().flex().justify_end().gap(px(8.));
-        let body = div().flex().flex_col().gap(px(10.)).p(px(16.));
-        match &self.mode {
-            Mode::List => None,
+        let check = |id: SharedString, on: bool, label: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(15.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(rgb(if on {
+                            theme.accent
+                        } else {
+                            theme.control_border
+                        }))
+                        .when(on, |mark| {
+                            mark.bg(rgb(theme.accent)).child(icon(
+                                "check",
+                                12.,
+                                theme.accent_contrast,
+                            ))
+                        }),
+                )
+                .child(label)
+        };
+        let error = |text: &'static str| div().text_color(rgb(theme.error)).child(text);
+        let actions = || div().flex().justify_end().gap(px(8.)).mt(px(6.));
+        let body = div()
+            .id("form")
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .overflow_y_scroll();
+        let body = match &self.mode {
+            Mode::List => return None,
+            Mode::Edit(editor) if editor.deleting => body
+                .child(heading("Delete saved command?".into()))
+                .child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child(editor.name.read(cx).value()),
+                )
+                .children(self.error.map(error))
+                .child(
+                    actions()
+                        .child(
+                            button("cancel-command", "Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                        )
+                        .child(
+                            button("delete-command", "Delete")
+                                .text_color(rgb(theme.error))
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        ),
+                ),
             Mode::Edit(editor) => {
                 let id = editor.id;
-                let template = editor.template;
-                Some(
-                    body.child(heading(if id.is_some() {
+                let parsed = self.arguments(cx);
+                let problem = parsed.as_ref().err().copied();
+                let arguments = parsed.unwrap_or_default();
+                body.child(heading(
+                    if id.is_some() {
                         "Edit saved command"
                     } else {
                         "Save command"
-                    }))
-                    .child(field(
-                        "Name".into(),
-                        Input::new(&editor.name)
-                            .aria_label("Saved command name")
-                            .into_any_element(),
-                    ))
-                    .child(field(
-                        "Command".into(),
-                        Textarea::new(&editor.command)
-                            .aria_label("Saved command")
-                            .into_any_element(),
-                    ))
-                    .child(
+                    }
+                    .into(),
+                ))
+                .child(field(
+                    "Name".into(),
+                    Input::new(&editor.name)
+                        .aria_label("Name")
+                        .into_any_element(),
+                ))
+                .child(field(
+                    "Command".into(),
+                    Textarea::new(&editor.command)
+                        .aria_label("Command")
+                        .into_any_element(),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            check("template".into(), editor.template, "Template arguments")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Mode::Edit(editor) = &mut this.mode {
+                                        editor.template = !editor.template;
+                                    }
+                                    this.error = None;
+                                    this.sync_fields(window, cx);
+                                })),
+                        )
+                        .child(button("add-argument", "Add argument").on_click(
+                            cx.listener(|this, _, window, cx| this.add_argument(window, cx)),
+                        )),
+                )
+                .children(problem.map(error))
+                .children(arguments.into_iter().filter_map(|argument| {
+                    let value = editor.fields.get(&argument.name)?.value.clone();
+                    let name = argument.name.clone();
+                    Some(
                         div()
-                            .id("template")
-                            .cursor_pointer()
-                            .child(format!(
-                                "{} Template arguments, like {{{{name}}}}",
-                                if template { "☑" } else { "☐" }
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .p(px(10.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(theme.control_border))
+                            .child(format!("{{{{{}}}}}", argument.name))
+                            .child(field(
+                                "Default value".into(),
+                                Input::new(&value)
+                                    .aria_label(format!("Default for {}", argument.name))
+                                    .into_any_element(),
                             ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Mode::Edit(editor) = &mut this.mode {
-                                    editor.template = !editor.template;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        actions()
-                            .children(id.map(|id| {
-                                button("delete-command", "Delete", false)
-                                    .text_color(rgb(theme.error))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.writable() {
-                                            this.back(window, cx);
-                                            this.reload(Some(Write::Delete(id)), cx);
+                            .child(
+                                check(
+                                    SharedString::from(format!("required-{}", argument.name)),
+                                    argument.required,
+                                    "Required",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Mode::Edit(editor) = &mut this.mode
+                                            && let Some(field) = editor.fields.get_mut(&name)
+                                        {
+                                            field.required = !field.required;
                                         }
                                         cx.notify();
-                                    }))
-                            }))
-                            .child(div().flex_1())
-                            .child(
-                                button("cancel-command", "Cancel", false).on_click(
-                                    cx.listener(|this, _, window, cx| this.back(window, cx)),
-                                ),
-                            )
-                            .child(button("save-command", "Save", true).on_click(
-                                cx.listener(|this, _, window, cx| this.save(window, cx)),
-                            )),
-                    ),
-                )
-            }
-            Mode::Fill(fill) => {
-                Some(
-                    body.child(heading("Fill arguments"))
-                        .child(fill.entry.name.clone())
-                        .children(fill.entry.arguments.iter().zip(&fill.values).map(
-                            |(argument, input)| {
-                                field(
-                                    argument.name.clone(),
-                                    Input::new(input)
-                                        .aria_label(argument.name.clone())
-                                        .into_any_element(),
-                                )
-                            },
-                        ))
-                        .child(
-                            actions()
-                                .child(button("cancel-fill", "Cancel", false).on_click(
-                                    cx.listener(|this, _, window, cx| this.back(window, cx)),
-                                ))
-                                .child(button("insert-command", "Insert", true).on_click(
-                                    cx.listener(|this, _, _, cx| this.insert_filled(cx)),
+                                    },
                                 )),
+                            ),
+                    )
+                }))
+                .children(self.error.map(error))
+                .child(
+                    actions()
+                        .children(id.map(|_| {
+                            button("ask-delete", "Delete").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Mode::Edit(editor) = &mut this.mode {
+                                        editor.deleting = true;
+                                    }
+                                    this.error = None;
+                                    cx.notify();
+                                },
+                            ))
+                        }))
+                        .child(
+                            button("cancel-command", "Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                        )
+                        .child(
+                            primary("save-command", "Save")
+                                .when(problem.is_some(), |save| save.opacity(0.35))
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                         ),
                 )
             }
-        }
+            Mode::Fill(fill) => {
+                let values = fill_values(fill, cx);
+                // The preview shows the command even before required values exist.
+                let optional: Vec<_> = fill
+                    .entry
+                    .arguments
+                    .iter()
+                    .map(|argument| saved::Argument {
+                        required: false,
+                        ..argument.clone()
+                    })
+                    .collect();
+                let preview = saved::expand(&fill.entry.command, &optional, &values)
+                    .unwrap_or_else(|_| fill.entry.command.clone());
+                body.child(heading(fill.entry.name.clone().into()))
+                    .children(fill.entry.arguments.iter().zip(&fill.values).map(
+                        |(argument, input)| {
+                            let label = if argument.required {
+                                argument.name.clone()
+                            } else {
+                                format!("{} · Optional", argument.name)
+                            };
+                            field(
+                                label,
+                                Input::new(input)
+                                    .aria_label(argument.name.clone())
+                                    .into_any_element(),
+                            )
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_color(rgb(theme.secondary))
+                                    .child("Command preview"),
+                            )
+                            .child(
+                                div()
+                                    .id("preview")
+                                    .max_h(px(160.))
+                                    .overflow_y_scroll()
+                                    .p(px(10.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(theme.control_border))
+                                    .bg(rgb(theme.control))
+                                    .font_family("Menlo")
+                                    .child(preview),
+                            ),
+                    )
+                    .children(self.error.map(error))
+                    .child(
+                        actions()
+                            .child(
+                                button("cancel-fill", "Cancel").on_click(
+                                    cx.listener(|this, _, window, cx| this.back(window, cx)),
+                                ),
+                            )
+                            .child(
+                                primary("insert-command", "Insert command")
+                                    .on_click(cx.listener(|this, _, _, cx| this.insert_filled(cx))),
+                            ),
+                    )
+            }
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .capture_action(cx.listener(
+                    |this, _: &crate::workspace::FocusComposer, window, cx| {
+                        cx.stop_propagation();
+                        match this.mode {
+                            Mode::Edit(_) => this.save(window, cx),
+                            Mode::Fill(_) => this.insert_filled(cx),
+                            Mode::List => {}
+                        }
+                    },
+                ))
+                .child(body),
+        )
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1067,6 +1445,70 @@ impl Palette {
         self.query.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
+}
+
+fn fill_values(fill: &Fill, cx: &App) -> HashMap<String, String> {
+    fill.entry
+        .arguments
+        .iter()
+        .zip(&fill.values)
+        .map(|(argument, input)| (argument.name.clone(), input.read(cx).value().to_string()))
+        .collect()
+}
+
+/// A keystroke as `keybindings.json` writes it.
+fn chord_of(keystroke: &Keystroke) -> String {
+    let modifiers = &keystroke.modifiers;
+    let mut parts: Vec<&str> = [
+        ("cmd", modifiers.platform),
+        ("ctrl", modifiers.control),
+        ("alt", modifiers.alt),
+        ("shift", modifiers.shift),
+    ]
+    .into_iter()
+    .filter_map(|(name, held)| held.then_some(name))
+    .collect();
+    parts.push(&keystroke.key);
+    parts.join("+")
+}
+
+/// Settings rows and tabs that name one of the terms.
+fn setting_items(terms: &[&str]) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (destination, tab, labels) in SETTINGS {
+        let section = if tab.is_empty() {
+            destination.to_owned()
+        } else {
+            format!("{destination} › {tab}")
+        };
+        let path = format!("Settings › {section}");
+        let entry = |label: Option<&'static str>| {
+            let name = label.map_or_else(|| section.clone(), str::to_owned);
+            Item {
+                detail: if label.is_some() {
+                    path.clone()
+                } else {
+                    "Settings".into()
+                },
+                ..item(
+                    format!("setting:{destination}/{tab}/{}", label.unwrap_or_default()),
+                    name,
+                    "settings",
+                    Target::Choice(Choice::Settings(destination, tab, label)),
+                )
+            }
+        };
+        if !tab.is_empty() {
+            items.push(entry(None));
+        }
+        for &label in labels {
+            let name = label.to_lowercase();
+            if terms.iter().any(|term| name.contains(term)) {
+                items.push(entry(Some(label)));
+            }
+        }
+    }
+    items
 }
 
 enum Write {
@@ -1078,7 +1520,14 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let viewport = window.viewport_size();
-        let body = self.form(cx).unwrap_or_else(|| self.list(cx));
+        let form = self.form(cx);
+        let editing = form.is_some();
+        let body = form.unwrap_or_else(|| self.list(window, cx));
+        let (width, height) = if editing {
+            (px(410.), viewport.height - px(48.))
+        } else {
+            (px(560.), px(360.).min(viewport.height - px(56.)))
+        };
         div()
             .absolute()
             .inset_0()
@@ -1086,23 +1535,40 @@ impl Render for Palette {
             .flex()
             .justify_center()
             .items_center()
-            .bg(rgba(0x0000_0044))
+            .bg(rgba(if editing { 0x0000_0066 } else { 0x0000_0044 }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
-                if matches!(this.mode, Mode::List) {
+                if this.menu.take().is_some() {
+                    cx.notify();
+                } else if matches!(this.mode, Mode::List) {
                     cx.emit(Event::Close);
                 } else {
                     this.back(window, cx);
                 }
             }))
+            .capture_action(
+                cx.listener(|this, _: &crate::workspace::OpenPalette, window, cx| {
+                    this.toggle_prefix("", window, cx)
+                }),
+            )
+            .capture_action(
+                cx.listener(|this, _: &crate::workspace::OpenFiles, window, cx| {
+                    this.toggle_prefix("@", window, cx)
+                }),
+            )
+            .capture_action(cx.listener(
+                |this, _: &crate::workspace::OpenSavedCommands, window, cx| {
+                    this.toggle_prefix(">", window, cx)
+                },
+            ))
             .child(
                 div()
-                    .w(px(560.).min(viewport.width - px(32.)))
-                    .max_h(px(360.).min(viewport.height - px(56.)))
+                    .w(width.min(viewport.width - px(32.)))
+                    .max_h(height)
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .rounded(px(10.))
+                    .rounded(px(if editing { 9. } else { 10. }))
                     .border_1()
                     .border_color(rgb(theme.control_border))
                     .bg(rgb(theme.frame))
@@ -1117,7 +1583,7 @@ impl Render for Palette {
                         }
                     }))
                     .child(body)
-                    .children(self.error.map(|error| {
+                    .children(self.error.filter(|_| !editing).map(|error| {
                         div()
                             .px(px(14.))
                             .py(px(6.))

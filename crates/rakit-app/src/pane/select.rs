@@ -178,27 +178,10 @@ impl Pane {
         }
     }
 
-    /// Select everything in the blocks, as Cmd+A on the output does.
+    /// Select every block, as Cmd+A on the output does.
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
-        let (Some(first), Some(last)) = (self.history.blocks.first(), self.history.blocks.last())
-        else {
-            return;
-        };
-        self.history.selection = Some(Selection {
-            anchor: Pos {
-                block: first.id,
-                part: 0,
-                line: 0,
-                byte: 0,
-            },
-            head: Pos {
-                block: last.id,
-                part: 1,
-                line: last.lines.len(),
-                byte: 0,
-            },
-            dragging: false,
-        });
+        self.history.selection = None;
+        self.history.pick_all();
         cx.notify();
     }
 
@@ -251,7 +234,13 @@ impl Pane {
     }
 
     /// The end of a press: a click that never moved follows the link under it.
-    pub(super) fn release_text(&mut self, at: Pos, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    pub(super) fn release_text(
+        &mut self,
+        at: Pos,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(selection) = &mut self.history.selection else {
             return;
         };
@@ -269,6 +258,20 @@ impl Pane {
             cx.open_url(&text[link]);
         } else if event.modifiers.platform {
             self.with_path(at, cx, |_, path, cx| cx.open_with_system(&path));
+        } else if at.part == 1 && !event.modifiers.modified() {
+            // A plain click on a path offers what to do with it.
+            let position = point(event.position.x, event.position.y + px(4.));
+            let window = window.window_handle();
+            self.with_path(at, cx, move |_, path, cx| {
+                let pane = cx.entity();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        pane.update(cx, |pane, cx| {
+                            pane.open_path_menu(at.block, position, path, window, cx)
+                        });
+                    });
+                });
+            });
         }
     }
 

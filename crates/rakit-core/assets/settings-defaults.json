@@ -1,0 +1,95 @@
+{
+  "ai": {
+    "enabled": false,
+    "provider": "openAiCompatible",
+    "name": "AgnesAI",
+    "serverUrl": "https://apihub.agnes-ai.com/v1/chat/completions",
+    "model": "agnes-3.0-flash",
+    "codexModel": "gpt-6-luna"
+  },
+  "general": {
+    "language": "en",
+    "theme": "system",
+    "accentColor": "orange",
+    "windowOpacity": 100,
+    "windowBlurRadius": 0,
+    "uiFontScale": 100,
+    "closeToTray": true,
+    "hideFromDock": false,
+    "appearance": {
+      "dark": "aura",
+      "light": "alabaster",
+      "customDark": null,
+      "customLight": null
+    }
+  },
+  "ping": {
+    "intervalSeconds": 1,
+    "notifications": true,
+    "notificationMisses": 10,
+    "resumeOnStartup": true
+  },
+  "portScan": {
+    "timeoutMs": 500,
+    "concurrency": 128
+  },
+  "traceroute": {
+    "maxHops": 30,
+    "waitSeconds": 1,
+    "saveHistory": true
+  },
+  "terminal": {
+    "quake": {
+      "enabled": true,
+      "shortcut": "Super+Shift+X",
+      "widthPercent": 60,
+      "heightPercent": 60,
+      "animation": "slide"
+    },
+    "backgroundAnimation": "tunnel",
+    "backgroundOpacity": 9,
+    "explorerShowHidden": false,
+    "tabLayout": "horizontal",
+    "inputType": "rakit",
+    "verticalTabsCollapsed": false,
+    "fontFamily": "Fira Code",
+    "fontWeight": 400,
+    "fontSize": 12,
+    "lineHeight": 1.0,
+    "fontLigatures": true,
+    "thinStrokes": "off",
+    "cursorStyle": "block",
+    "cursorBlink": true,
+    "notesFontSize": 14,
+    "notesMatchTerminal": false,
+    "scrollback": 20000,
+    "pairBrackets": true,
+    "stickyHeaders": true,
+    "notifications": {
+      "codex": true,
+      "longCommands": true,
+      "longCommandSeconds": 10
+    },
+    "smartSelect": true,
+    "autosuggestions": true,
+    "completionsWhileTyping": false,
+    "tabBehavior": "completions",
+    "optionAsMeta": "none",
+    "wordCharAllowlist": "-.~/\\"
+  },
+  "systray": {
+    "showIcon": false,
+    "latencyHostId": null,
+    "latencyDisplay": "dot",
+    "networkSpeed": true,
+    "networkSpeedUpdateSeconds": 2,
+    "fontSize": null,
+    "popupSections": {
+      "processes": true,
+      "ping": false,
+      "ssh": false,
+      "notes": false,
+      "database": false
+    }
+  }
+}

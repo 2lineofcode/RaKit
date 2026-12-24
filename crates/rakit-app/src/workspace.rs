@@ -1,4 +1,5 @@
 mod palette;
+mod panes;
 mod ssh;
 mod tabs;
 
@@ -11,7 +12,7 @@ use crate::{
     store::LayoutStore,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{ResizableState, h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::input::Escape;
 use rakit_core::{DataDir, layout};
 use rakit_terminal::{Size, Terminal, Worker};
 use std::{
@@ -64,6 +65,7 @@ actions!(
         OpenSettings,
         StickyAll,
         SaveCommand,
+        OpenWorkspaceMenu,
     ]
 );
 
@@ -74,6 +76,16 @@ pub struct SelectTab(pub usize);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = terminal_workspace, no_json)]
 pub struct Blocks(pub BlockCommand);
+
+/// From a block's menu: keep its command as a saved command.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal_workspace, no_json)]
+pub struct SaveBlockCommand(pub String);
+
+/// From a path's menu: show the file in the preview.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal_workspace, no_json)]
+pub struct PreviewPath(pub String);
 
 /// Tell the user about a long command that finished while RaKit was in the background.
 fn notify_finished(record: &rakit_core::history::Record, cx: &App) {
@@ -153,6 +165,7 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 };
             }
             match action.as_str() {
+                "workspace:menu" => bind!(OpenWorkspaceMenu),
                 "workspace:ssh" => bind!(OpenSsh),
                 "workspace:palette" => bind!(OpenPalette),
                 "workspace:palette-saved" => bind!(OpenSavedCommands),
@@ -208,24 +221,17 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
     bindings
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Axis {
     Horizontal,
     Vertical,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Layout {
     Pane(EntityId),
-    /// Axis, persisted node id, initial first-panel ratio, sizes, children.
-    Split(
-        Axis,
-        u32,
-        f32,
-        Entity<ResizableState>,
-        Box<Layout>,
-        Box<Layout>,
-    ),
+    /// Axis, persisted node id, first child's share, children.
+    Split(Axis, u32, f32, Box<Layout>, Box<Layout>),
 }
 
 impl Layout {
@@ -252,7 +258,6 @@ impl Layout {
         before: bool,
         axis: Axis,
         node: u32,
-        state: &Entity<ResizableState>,
     ) -> bool {
         match self {
             Self::Pane(current) if *current == target => {
@@ -260,7 +265,6 @@ impl Layout {
                     axis,
                     node,
                     0.5,
-                    state.clone(),
                     Box::new(Self::Pane(if before { id } else { target })),
                     Box::new(Self::Pane(if before { target } else { id })),
                 );
@@ -268,8 +272,8 @@ impl Layout {
             }
             Self::Pane(_) => false,
             Self::Split(.., first, second) => {
-                first.place(target, id, before, axis, node, state)
-                    || second.place(target, id, before, axis, node, state)
+                first.place(target, id, before, axis, node)
+                    || second.place(target, id, before, axis, node)
             }
         }
     }
@@ -277,53 +281,17 @@ impl Layout {
     fn remove(&self, ids: &[EntityId]) -> Option<Self> {
         match self {
             Self::Pane(id) => (!ids.contains(id)).then_some(Self::Pane(*id)),
-            Self::Split(axis, node, ratio, state, first, second) => {
+            Self::Split(axis, node, ratio, first, second) => {
                 match (first.remove(ids), second.remove(ids)) {
                     (Some(first), Some(second)) => Some(Self::Split(
                         *axis,
                         *node,
                         *ratio,
-                        state.clone(),
                         Box::new(first),
                         Box::new(second),
                     )),
                     (first, second) => first.or(second),
                 }
-            }
-        }
-    }
-
-    /// Current first-panel share, or the initial one before the first layout.
-    fn ratio(initial: f32, state: &Entity<ResizableState>, cx: &App) -> f32 {
-        if let [left, right] = state.read(cx).sizes().as_slice()
-            && *left + *right > px(0.)
-        {
-            *left / (*left + *right)
-        } else {
-            initial
-        }
-    }
-
-    fn geometry(&self, rect: Bounds<f32>, panes: &mut Vec<(EntityId, Bounds<f32>)>, cx: &App) {
-        match self {
-            Self::Pane(id) => panes.push((*id, rect)),
-            Self::Split(axis, _, initial, state, first, second) => {
-                let (mut a, mut b) = (rect, rect);
-                let ratio = Self::ratio(*initial, state, cx);
-                match axis {
-                    Axis::Horizontal => {
-                        a.size.width *= ratio;
-                        b.size.width -= a.size.width;
-                        b.origin.x += a.size.width;
-                    }
-                    Axis::Vertical => {
-                        a.size.height *= ratio;
-                        b.size.height -= a.size.height;
-                        b.origin.y += a.size.height;
-                    }
-                }
-                first.geometry(a, panes, cx);
-                second.geometry(b, panes, cx);
             }
         }
     }
@@ -343,6 +311,8 @@ struct View {
     id: u32,
     pane: Entity<Pane>,
     ssh: Option<rakit_core::ssh::Host>,
+    /// The keyboard focus of the pane's move handle.
+    handle: FocusHandle,
     _focus: Subscription,
     _output: Task<()>,
     _cwd: Subscription,
@@ -399,9 +369,15 @@ pub struct Workspace {
     ssh: Option<Entity<ssh::Vault>>,
     next_id: u32,
     saved: String,
-    /// Tab context menu: tab id and where it was opened.
-    app_menu: bool,
-    menu: Option<(u32, Point<Pixels>)>,
+    /// The tab context menu or the app menu.
+    menu: Option<tabs::Menu>,
+    pane_drag: Option<panes::PaneDrag>,
+    /// The divider being dragged: split node and its share before the drag.
+    divider: Option<(u32, f32)>,
+    tab_scroll: ScrollHandle,
+    /// Active tab and tab count last scrolled into view.
+    revealed: (usize, usize),
+    _activation: Subscription,
     rename: Option<tabs::Rename>,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
@@ -452,6 +428,12 @@ impl Workspace {
                     .update(cx, |pane, cx| pane.insert_command(path, window, cx));
             }
         });
+        // Closing the last tab hides the app; coming back opens a new one.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.tabs.is_empty() {
+                this.new_tab(window, cx);
+            }
+        });
         let mut workspace = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -467,7 +449,11 @@ impl Workspace {
             next_id: 1,
             saved: String::new(),
             menu: None,
-            app_menu: false,
+            pane_drag: None,
+            divider: None,
+            tab_scroll: ScrollHandle::new(),
+            revealed: (0, 0),
+            _activation: activation,
             rename: None,
             palette: None,
             settings: None,
@@ -551,7 +537,6 @@ impl Workspace {
                         },
                         *id,
                         *ratio as f32,
-                        cx.new(|_| ResizableState::default()),
                         Box::new(first),
                         Box::new(second),
                     )),
@@ -561,27 +546,27 @@ impl Workspace {
         }
     }
 
-    fn node(&self, layout: &Layout, cx: &App) -> layout::Node {
+    fn node(&self, layout: &Layout) -> layout::Node {
         match layout {
             Layout::Pane(id) => layout::Node::Pane {
                 id: self.views[id].id,
             },
-            Layout::Split(axis, id, initial, state, first, second) => layout::Node::Split {
+            Layout::Split(axis, id, ratio, first, second) => layout::Node::Split {
                 id: *id,
                 axis: match axis {
                     Axis::Horizontal => "x",
                     Axis::Vertical => "y",
                 }
                 .into(),
-                ratio: f64::from(Layout::ratio(*initial, state, cx)).clamp(0.2, 0.8),
-                first: Box::new(self.node(first, cx)),
-                second: Box::new(self.node(second, cx)),
+                ratio: f64::from(*ratio).clamp(0.2, 0.8),
+                first: Box::new(self.node(first)),
+                second: Box::new(self.node(second)),
             },
         }
     }
 
     /// Queue the layout for writing when it differs from the last queued one.
-    fn persist(&mut self, cx: &App) {
+    fn persist(&mut self) {
         // shortcut: leave the last local layout intact while SSH panes are open, until disconnected SSH layouts can restore.
         if self.views.values().any(|view| view.ssh.is_some()) {
             return;
@@ -596,7 +581,7 @@ impl Workspace {
                 .iter()
                 .map(|tab| layout::Tab {
                     id: tab.id,
-                    layout: self.node(&tab.layout, cx),
+                    layout: self.node(&tab.layout),
                     active_pane: self.views[&tab.active].id,
                     name: tab.name.clone(),
                     pinned: tab.pinned,
@@ -713,6 +698,7 @@ impl Workspace {
                 id: node,
                 pane,
                 ssh,
+                handle: cx.focus_handle(),
                 _focus: focus,
                 _output: output,
                 _cwd: cwd,
@@ -790,11 +776,16 @@ impl Workspace {
     fn toggle_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.explorer_visible = !self.explorer_visible;
         self.sync_explorer(window, cx);
+        if !self.explorer_visible {
+            self.focus_active(window, cx);
+        }
         cx.notify();
     }
 
     fn toggle_maximize(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && tab.layout.panes().len() > 1
+        {
             tab.maximized = !tab.maximized;
             cx.notify();
         }
@@ -841,6 +832,12 @@ impl Workspace {
         }
         self.sync_explorer(window, cx);
         cx.notify();
+    }
+
+    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.focus(tab.active, window, cx);
+        }
     }
 
     fn change_directory(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -920,8 +917,7 @@ impl Workspace {
         if let Some(id) = self.spawn_session(self.current_cwd(cx), ssh, window, cx) {
             let node = self.id();
             let tab = &mut self.tabs[self.active_tab];
-            let state = cx.new(|_| ResizableState::default());
-            tab.layout.place(tab.active, id, false, axis, node, &state);
+            tab.layout.place(tab.active, id, false, axis, node);
             tab.active = id;
             tab.maximized = false;
             self.focus(id, window, cx);
@@ -951,59 +947,38 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
-        let mut panes = Vec::new();
-        tab.layout
-            .geometry(Bounds::new(point(0., 0.), size(1., 1.)), &mut panes, cx);
-        let project = |r: Bounds<f32>| {
-            if horizontal {
-                (r.origin.x, r.size.width, r.origin.y, r.size.height)
-            } else {
-                (r.origin.y, r.size.height, r.origin.x, r.size.width)
-            }
-        };
-        let Some((_, current)) = panes.iter().find(|(id, _)| *id == tab.active) else {
-            return;
-        };
-        let (origin, span, cross, cross_span) = project(*current);
-        let next = panes
-            .into_iter()
-            .filter_map(|(id, rect)| {
-                if id == tab.active {
-                    return None;
-                }
-                let (candidate, length, side, side_length) = project(rect);
-                let gap = if forward {
-                    candidate - origin - span
-                } else {
-                    origin - candidate - length
-                };
-                let overlap = (side + side_length).min(cross + cross_span) - side.max(cross);
-                (gap >= -1e-6 && overlap > 1e-6).then_some((
-                    id,
-                    gap,
-                    (side + side_length / 2. - cross - cross_span / 2.).abs(),
-                ))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
-        if let Some((id, _, _)) = next {
+        if let Some(id) = tab.layout.adjacent(tab.active, horizontal, forward) {
             tab.active = id;
             self.focus(id, window, cx);
         }
     }
 
+    /// Close the active pane or tab, asking first while a command runs.
     fn request_close(&mut self, whole_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing {
-            return;
-        }
         let Some(tab) = self.tabs.get(self.active_tab) else {
             window.remove_window();
             return;
         };
-        let ids = if whole_tab {
-            tab.layout.panes()
-        } else {
-            vec![tab.active]
+        let pane = (!whole_tab).then_some(tab.active);
+        self.request_close_in(tab.id, pane, window, cx);
+    }
+
+    /// Close one pane of a tab, or all of it, without selecting it first.
+    fn request_close_in(
+        &mut self,
+        tab: u32,
+        pane: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing || self.rename.is_some() {
+            return;
+        }
+        let Some(index) = self.index_of(tab) else {
+            return;
         };
+        let whole_tab = pane.is_none();
+        let ids = pane.map_or_else(|| self.tabs[index].layout.panes(), |id| vec![id]);
         let busy = ids
             .iter()
             .any(|id| self.views[id].pane.read(cx).session_busy());
@@ -1012,18 +987,41 @@ impl Workspace {
             return;
         }
         self.closing = true;
+        let (title, detail, action) = if whole_tab {
+            (
+                "Close tab with running sessions?",
+                format!("Stops {} sessions, including commands and SSH.", ids.len()),
+                "Stop processes and close tab",
+            )
+        } else {
+            (
+                "Close running terminal session?",
+                "Stops the running command or SSH connection.".to_owned(),
+                "Stop processes and close session",
+            )
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Close running terminal session?",
-            Some("Stops the running command or SSH connection."),
-            &["Cancel", "Close Terminal"],
+            title,
+            Some(&detail),
+            &["Cancel", action],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
             let confirmed = answer.await == Ok(1);
             let _ = this.update_in(cx, |workspace, window, cx| {
                 workspace.closing = false;
-                if confirmed {
+                if !confirmed {
+                    return;
+                }
+                // A pane added while asking is asked about again.
+                let changed = whole_tab
+                    && workspace
+                        .index_of(tab)
+                        .is_some_and(|index| workspace.tabs[index].layout.panes() != ids);
+                if changed {
+                    workspace.request_close_in(tab, None, window, cx);
+                } else {
                     workspace.close(&ids, whole_tab, window, cx);
                 }
             });
@@ -1073,73 +1071,87 @@ impl Workspace {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.focus(tab.active, window, cx);
         } else {
-            self.persist(cx);
-            window.remove_window();
-        }
-    }
-
-    fn render_layout(&self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
-        match layout {
-            Layout::Pane(id) => self.pane_frame(*id, cx),
-            Layout::Split(axis, _, ratio, state, first, second) => {
-                // Initial sizes are proportional; the group scales them to its container.
-                let first = self.render_layout(first, cx);
-                let second = self.render_layout(second, cx);
-                let panel = |share: f32, child| {
-                    resizable_panel()
-                        .size(px(share * 1000.))
-                        .size_range(px(90.)..Pixels::MAX)
-                        .child(child)
-                };
-                let id = ("terminal-split", state.entity_id());
-                let group = match axis {
-                    Axis::Horizontal => h_resizable(id),
-                    Axis::Vertical => v_resizable(id),
-                };
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        group
-                            .with_state(state)
-                            .child(panel(*ratio, first))
-                            .child(panel(1. - *ratio, second)),
-                    )
-                    .into_any_element()
-            }
+            self.persist();
+            cx.notify();
+            cx.hide();
         }
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.persist(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.pane_drag = None;
+            self.divider = None;
+        }
+        // A dragged divider is written once, when it is released.
+        if self.divider.is_none() {
+            self.persist();
+        }
+        let revealed = (self.active_tab, self.tabs.len());
+        if self.revealed != revealed {
+            self.revealed = revealed;
+            self.tab_scroll.scroll_to_item(self.active_tab);
+        }
         let theme = Prefs::get(cx).theme;
         let vertical = Prefs::get(cx).settings.vertical_tabs;
-        let strip = self.tab_strip(vertical, cx);
-        let (top, side) = if vertical {
-            (Vec::new(), Some(strip))
-        } else {
-            (strip, None)
-        };
-        let menu = self.tab_menu(cx);
         let preview = self.explorer.read(cx).preview.clone();
-        let layout = self.tabs.get(self.active_tab).map(|tab| {
-            let layout = if tab.maximized {
-                Layout::Pane(tab.active)
-            } else {
-                tab.layout.clone()
-            };
-            self.render_layout(&layout, cx)
+        let panel = self.panel(cx).unwrap_or_else(|| {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .text_color(rgb(theme.text))
+                .child(crate::icons::icon("terminal", 30., theme.muted))
+                .child("Your terminal is ready.")
+                .child(
+                    div()
+                        .id("empty-new-tab")
+                        .px(px(12.))
+                        .py(px(7.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(theme.accent))
+                        .text_color(rgb(theme.terminal.background))
+                        .child("New terminal tab")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+                )
+                .into_any_element()
         });
+        let shield = self.drag_shield(cx);
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(Prefs::get(cx).background(theme.frame))
+            // Before the panes and tabs report where a dragged pane is.
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<panes::DragPane>, _, cx| {
+                    let source = event.drag(cx).0;
+                    this.pane_dragged(source);
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, _: &panes::DragPane, window, cx| {
+                this.finish_pane_drag(window, cx)
+            }))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.cancel_drag(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.cancel_drag(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenWorkspaceMenu, window, cx| {
+                this.toggle_app_menu(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleExplorer, window, cx| {
@@ -1223,6 +1235,23 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusDown, window, cx| {
                 this.directional(false, true, window, cx)
             }))
+            .on_action(cx.listener(|this, action: &SaveBlockCommand, window, cx| {
+                this.open_palette(">", window, cx);
+                if let Some((palette, _)) = &this.palette {
+                    let command = action.0.clone();
+                    palette.update(cx, |palette, cx| palette.save_command(command, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, action: &PreviewPath, window, cx| {
+                let root = this
+                    .current_cwd(cx)
+                    .and_then(|cwd| cwd.into_os_string().into_string().ok());
+                if let Some(root) = root {
+                    let path = action.0.clone();
+                    let preview = this.explorer.read(cx).preview.clone();
+                    preview.update(cx, |preview, cx| preview.open(root, path, window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, action: &SelectTab, window, cx| {
                 this.select_tab(action.0, window, cx)
             }))
@@ -1256,6 +1285,8 @@ impl Render for Workspace {
                         .read(cx)
                         .composer_focus(cx)
                         .focus(window, cx);
+                } else {
+                    this.new_tab(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Maximize, _, cx| this.toggle_maximize(cx)))
@@ -1268,36 +1299,33 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSavedCommands, window, cx| {
                 this.open_palette(">", window, cx)
             }))
-            .child(self.title_bar(top, cx))
+            .child(self.title_bar(vertical, window, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(side.map(|strip| {
-                        div()
-                            .bg(rgb(theme.panel))
-                            .border_r_1()
-                            .border_color(rgb(theme.line))
-                            .w(px(180.))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .p(px(6.))
-                            .children(strip)
-                    }))
+                    .children(vertical.then(|| self.tab_rail(cx)))
                     .children(self.explorer_visible.then(|| self.explorer.clone()))
                     // An expanded preview covers the terminals.
-                    .children(layout.filter(|_| !preview.read(cx).expanded))
+                    .children((!preview.read(cx).expanded).then(|| {
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(panel)
+                            .children(shield)
+                    }))
                     .child(preview),
             )
-            .children(menu)
-            .children(self.app_menu(cx))
+            .children(self.popup_menu(cx))
             .children(self.git.clone())
             .children(self.ssh.clone())
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
+            .children(self.rename_dialog(cx))
             .children(self.error.map(|error| {
                 div()
                     .px_2()

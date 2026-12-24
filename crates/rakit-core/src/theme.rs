@@ -226,6 +226,70 @@ pub fn presets(dark: bool) -> Vec<(String, String)> {
     .collect()
 }
 
+/// One row of the theme picker: the colors its small preview shows.
+#[derive(Clone, Debug)]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    pub background: u32,
+    pub foreground: u32,
+    /// ANSI red through cyan.
+    pub ansi: [u32; 6],
+}
+
+/// Presets of one mode followed by its custom theme, in picker order.
+pub fn previews(settings: &Settings, dark: bool) -> Vec<Preset> {
+    let mode = if dark { "dark" } else { "light" };
+    let preset = |id: &str, name: &str, theme: Theme| {
+        let mut ansi = [0; 6];
+        ansi.copy_from_slice(&theme.terminal.ansi[1..7]);
+        Preset {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            background: theme.terminal.background,
+            foreground: theme.terminal.foreground,
+            ansi,
+        }
+    };
+    let mut list: Vec<Preset> = [
+        (include_str!("../assets/base.json"), true),
+        (include_str!("../assets/community.json"), false),
+    ]
+    .iter()
+    .flat_map(|(text, base)| {
+        serde_json::from_str::<Vec<Value>>(text)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.get("mode").and_then(Value::as_str) == Some(mode))
+            .filter_map(|entry| {
+                let theme = if *base {
+                    full(&entry, dark)
+                } else {
+                    compact(&entry, dark)
+                }?;
+                Some(preset(
+                    entry.get("id")?.as_str()?,
+                    entry.get("name")?.as_str()?,
+                    theme,
+                ))
+            })
+            .collect::<Vec<_>>()
+    })
+    .collect();
+    let custom = if dark {
+        &settings.custom_dark
+    } else {
+        &settings.custom_light
+    };
+    if let Some(custom) = custom {
+        let name = custom.get("name").and_then(Value::as_str);
+        list.extend(
+            full(custom, dark).map(|theme| preset("custom", name.unwrap_or("Custom"), theme)),
+        );
+    }
+    list
+}
+
 /// Color roles of a RaKit theme file.
 const ROLES: [&str; 31] = [
     "canvas",

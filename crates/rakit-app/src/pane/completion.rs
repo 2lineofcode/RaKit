@@ -6,7 +6,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline};
 use rakit_terminal::completion::{self, Suggestion};
 use std::{
     ops::Range,
@@ -17,6 +17,7 @@ const WIDTH: Pixels = px(330.);
 
 pub(super) struct Menu {
     draft: String,
+    cursor: usize,
     range: Range<usize>,
     items: Vec<Suggestion>,
     selected: usize,
@@ -33,7 +34,7 @@ impl Drop for Lookup {
 }
 
 /// The longest start every replacement shares.
-fn common(items: &[Suggestion]) -> &str {
+fn common<'a>(items: &[&'a Suggestion]) -> &'a str {
     let mut prefix = items.first().map_or("", |item| item.insert.as_str());
     for item in items {
         let end = prefix
@@ -43,7 +44,19 @@ fn common(items: &[Suggestion]) -> &str {
             .map_or(prefix.len().min(item.insert.len()), |((at, _), _)| at);
         prefix = &prefix[..end];
     }
+    // Never stop in the middle of an escape.
+    if prefix.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1 {
+        prefix = &prefix[..prefix.len() - 1];
+    }
     prefix
+}
+
+/// The replacement without the space the engine adds after a finished word.
+fn bare(item: &Suggestion) -> &str {
+    if item.is_dir || item.insert.ends_with("\\ ") {
+        return &item.insert;
+    }
+    item.insert.strip_suffix(' ').unwrap_or(&item.insert)
 }
 
 impl Pane {
@@ -54,15 +67,53 @@ impl Pane {
         }
     }
 
-    /// The menu belongs to the draft it was opened for.
-    pub(super) fn menu_outdated(&mut self, cx: &mut Context<Self>) {
-        let value = self.composer.read(cx).value();
-        if self.menu.as_ref().is_none_or(|menu| menu.draft != *value) {
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// An edit narrows the open menu, or opens it when completing while typing.
+    pub(super) fn draft_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.composer.read(cx);
+        let value = editor.value().to_string();
+        let typing = Prefs::get(cx).settings.completions_while_typing
+            && editor.cursor() == value.len()
+            && value.len() >= 2;
+        // Text set by a completion or by history does not open anything.
+        if self.quiet.take().is_some_and(|quiet| quiet == value) {
+            if self.menu.as_ref().is_some_and(|menu| menu.draft != value) {
+                self.close_menu(cx);
+            }
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|menu| menu.draft == value) {
+            return;
+        }
+        self.dismissed = false;
+        if value.trim().is_empty() {
+            self.close_menu(cx);
+        } else if self.menu.is_some() || typing {
+            self.look_up(false, window, cx);
+        } else {
+            self.lookup = None;
+        }
+    }
+
+    /// A moved caret leaves the word the menu was made for.
+    pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
+        let editor = self.composer.read(cx);
+        let cursor = editor.cursor();
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.draft == *editor.value() && menu.cursor != cursor)
+        {
             self.close_menu(cx);
         }
     }
 
-    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ask for candidates off the main thread. `explicit` is Tab or Ctrl+Space,
+    /// which may insert at once.
+    pub(super) fn look_up(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let shell = self.terminal.shell_context();
         if shell.busy {
             return;
@@ -86,41 +137,90 @@ impl Pane {
                 let Ok(found) = found else {
                     return;
                 };
-                pane.menu = Some(Menu {
-                    draft,
-                    range: found.range,
-                    items: found.items,
-                    selected: 0,
-                    scroll: ScrollHandle::new(),
-                });
-                pane.extend_or_accept(window, cx);
+                if found.items.is_empty() {
+                    pane.menu = None;
+                } else {
+                    // Keep the chosen candidate while the list narrows.
+                    let selected = pane
+                        .menu
+                        .as_ref()
+                        .filter(|menu| menu.selected > 0)
+                        .and_then(|menu| menu.items.get(menu.selected))
+                        .and_then(|old| found.items.iter().position(|item| item.value == old.value))
+                        .unwrap_or(0);
+                    pane.menu = Some(Menu {
+                        draft,
+                        cursor,
+                        range: found.range,
+                        items: found.items,
+                        selected,
+                        scroll: ScrollHandle::new(),
+                    });
+                    if explicit {
+                        pane.decide(window, cx);
+                    }
+                }
                 cx.notify();
             });
         });
         self.lookup = Some(Lookup(stopped, task));
     }
 
-    /// A single candidate is inserted; several first extend to their shared start.
-    fn extend_or_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tab's first answer: a single prefix match is inserted, several extend to
+    /// their shared start, anything else only shows the menu.
+    fn decide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.menu else {
             return;
         };
-        match menu.items.len() {
-            0 => self.menu = None,
-            1 => self.accept(0, window, cx),
-            _ => {
-                let shared = common(&menu.items).to_owned();
-                let typed = menu.draft.get(menu.range.clone()).unwrap_or_default();
-                if shared.len() > typed.len() && shared.starts_with(typed) {
-                    let range = menu.range.clone();
-                    let draft = self.replace_range(range.clone(), &shared, window, cx);
-                    if let Some(menu) = &mut self.menu {
-                        menu.draft = draft;
-                        menu.range = range.start..range.start + shared.len();
-                    }
-                }
+        let matching = |sensitive| {
+            menu.items
+                .iter()
+                .enumerate()
+                .filter(move |(_, item)| item.prefix == Some(sensitive))
+        };
+        let exact: Vec<_> = matching(true).collect();
+        if let [(index, _)] = exact[..] {
+            self.accept(index, window, cx);
+        } else if exact.is_empty() {
+            let loose: Vec<_> = matching(false).collect();
+            if let [(index, _)] = loose[..] {
+                self.accept(index, window, cx);
             }
+        } else {
+            self.extend(window, cx);
         }
+    }
+
+    /// Grow the word to what every prefix match shares.
+    fn extend(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &self.menu else {
+            return false;
+        };
+        let exact: Vec<_> = menu
+            .items
+            .iter()
+            .filter(|item| item.prefix == Some(true))
+            .collect();
+        let shared = if let [only] = exact[..] {
+            bare(only).to_owned()
+        } else {
+            common(&exact).to_owned()
+        };
+        let typed = menu.draft.get(menu.range.clone()).unwrap_or_default();
+        if shared.len() <= typed.len() || !shared.starts_with(typed) {
+            return false;
+        }
+        let single = exact.len() == 1;
+        let range = menu.range.clone();
+        let draft = self.replace_range(range.clone(), &shared, window, cx);
+        if single {
+            self.close_menu(cx);
+        } else if let Some(menu) = &mut self.menu {
+            menu.draft = draft;
+            menu.cursor = range.start + shared.len();
+            menu.range = range.start..menu.cursor;
+        }
+        true
     }
 
     /// Replace bytes of the draft and leave the caret after the replacement.
@@ -131,27 +231,31 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> String {
-        let draft = self.composer.read(cx).value().to_string();
-        let (Some(head), Some(tail)) = (draft.get(..range.start), draft.get(range.end..)) else {
+        let mut draft = self.composer.read(cx).value().to_string();
+        if draft.get(range.clone()).is_none() {
             return draft;
-        };
-        let head = format!("{head}{text}");
-        let result = format!("{head}{tail}");
-        let tail = tail.to_owned();
+        }
+        draft.replace_range(range.clone(), text);
+        self.quiet = Some(draft.clone());
         self.composer.update(cx, |editor, cx| {
-            // Setting a multiline value leaves the caret at the start.
-            editor.set_value(tail, window, cx);
-            editor.insert(head, window, cx);
+            editor.set_selected_range(range, cx);
+            editor.replace(text.to_owned(), window, cx);
         });
-        result
+        draft
     }
 
     fn accept(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else {
             return;
         };
+        self.lookup = None;
         if let Some(item) = menu.items.get(index) {
-            self.replace_range(menu.range.clone(), &item.insert, window, cx);
+            // A space follows only a finished word at the end of the draft.
+            let spaced = !Prefs::get(cx).settings.completions_while_typing
+                && menu.range.end == menu.draft.len();
+            let insert = if spaced { &item.insert } else { bare(item) };
+            self.replace_range(menu.range.clone(), insert, window, cx);
+            self.dismissed = true;
         }
         cx.notify();
     }
@@ -173,39 +277,93 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.stop_propagation();
-        if !self.step_menu(true, cx) {
-            self.open_menu(window, cx);
+        if Prefs::get(cx).settings.tab_behavior == "autosuggestions"
+            && let Some(command) = self.ghost(cx)
+        {
+            cx.stop_propagation();
+            self.set_draft(&command, window, cx);
+            return;
         }
+        if self.menu.is_some() {
+            cx.stop_propagation();
+            if !self.extend(window, cx) {
+                self.step_menu(true, cx);
+            }
+            return;
+        }
+        let editor = self.composer.read(cx);
+        let value = editor.value();
+        let selection = editor.selected_range();
+        if Prefs::get(cx).settings.tab_behavior != "autosuggestions"
+            && !value.trim().is_empty()
+            && selection.len() < value.len()
+        {
+            cx.stop_propagation();
+            self.look_up(true, window, cx);
+        } else if selection.is_empty() {
+            cx.stop_propagation();
+            self.composer
+                .update(cx, |editor, cx| editor.insert("    ", window, cx));
+        }
+        // A selection is indented by the editor.
     }
 
-    /// Shift+Tab steps back; Ctrl+Space opens the menu.
-    pub(super) fn completion_key(
+    pub(super) fn completion_back_tab(
         &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
+        _: &OutdentInline,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = &event.keystroke;
-        if key.modifiers.shift && key.key == "tab" && self.step_menu(false, cx) {
+        if self.step_menu(false, cx) {
             cx.stop_propagation();
-        } else if key.modifiers.control && key.key == "space" {
-            cx.stop_propagation();
-            self.open_menu(window, cx);
         }
     }
 
     pub(super) fn completion_enter(
         &mut self,
-        _: &Enter,
+        action: &Enter,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A held Enter only takes the candidate; the next one runs the command.
+        if action.shift || action.secondary {
+            return;
+        }
+        let editor = self.composer.read(cx);
+        let value = editor.value().to_string();
+        let cursor = editor.cursor();
         if let Some(menu) = &self.menu {
+            // A list still catching up with the draft takes nothing.
+            if menu.draft != value {
+                cx.stop_propagation();
+                return;
+            }
             let selected = menu.selected;
+            let typed = Prefs::get(cx).settings.completions_while_typing
+                && cursor == value.len()
+                && menu
+                    .items
+                    .get(selected)
+                    .zip(value.get(menu.range.clone()))
+                    .is_some_and(|(item, word)| {
+                        let insert = bare(item);
+                        insert == word || item.is_dir && insert.strip_suffix('/') == Some(word)
+                    });
+            if typed {
+                self.close_menu(cx);
+            } else {
+                cx.stop_propagation();
+                self.accept(selected, window, cx);
+                return;
+            }
+        }
+        // A trailing backslash continues the command on a new line.
+        let slashes = value.get(..cursor).map_or(0, |head| {
+            head.chars().rev().take_while(|c| *c == '\\').count()
+        });
+        if slashes % 2 == 1 {
             cx.stop_propagation();
-            self.accept(selected, window, cx);
+            self.composer
+                .update(cx, |editor, cx| editor.insert("\n", window, cx));
         }
     }
 
@@ -246,8 +404,11 @@ impl Pane {
             cx.stop_propagation();
             self.close_menu(cx);
         } else {
+            self.lookup = None;
             self.history_cancel(action, window, cx);
         }
+        self.dismissed = true;
+        cx.notify();
     }
 
     /// RaKit's completion popup, above the caret.
@@ -312,6 +473,7 @@ impl Pane {
             .collect::<Vec<_>>();
         let popup = div()
             .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
             .flex()
             .flex_col()
             .w(WIDTH)
@@ -355,7 +517,11 @@ impl Pane {
                     .font_family(".SystemUIFont")
                     .text_size(px(10.))
                     .text_color(rgb(theme.muted))
-                    .child("↑ ↓ Navigate · ↵ Select")
+                    .child(if Prefs::get(cx).settings.completions_while_typing {
+                        "↑ ↓ Navigate"
+                    } else {
+                        "↑ ↓ Navigate · ↵ Select"
+                    })
                     .child(
                         icon_button("completions-close", "x", "Dismiss suggestions", theme)
                             .size(px(20.))

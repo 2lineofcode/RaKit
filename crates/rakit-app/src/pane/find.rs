@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, Input};
 use rakit_terminal::Block;
 use regex::{Regex, RegexBuilder};
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 /// Matches kept, as in RaKit.
 const LIMIT: usize = 1000;
@@ -51,11 +51,11 @@ fn matches(
     blocks: &[Arc<Block>],
     pattern: &Regex,
     visible: impl Fn(&Block) -> Vec<usize>,
-    scope: Option<u64>,
+    scope: Option<&BTreeSet<u64>>,
 ) -> (Vec<Match>, bool) {
     let mut found = Vec::new();
     for block in blocks.iter().rev() {
-        if scope.is_some_and(|id| id != block.id) {
+        if scope.is_some_and(|ids| !ids.contains(&block.id)) {
             continue;
         }
         let output = visible(block)
@@ -102,7 +102,8 @@ impl Pane {
         if self.find_open && !query.is_empty() && query.len() <= 256 {
             match pattern(&query, search.sensitive, search.regex) {
                 Ok(pattern) => {
-                    let scope = self.history.selected().filter(|_| search.scoped);
+                    let picked = self.history.picked();
+                    let scope = Some(picked).filter(|ids| search.scoped && !ids.is_empty());
                     (search.matches, search.truncated) = matches(
                         &self.history.blocks,
                         &pattern,
@@ -164,7 +165,7 @@ impl Pane {
         let query = self.find.read(cx).value();
         let count = search.matches.len();
         let status = if query.is_empty() {
-            String::new()
+            "No matches".into()
         } else if search.invalid {
             "Invalid regular expression.".into()
         } else if !blocks {
@@ -201,7 +202,12 @@ impl Pane {
         let glyph = |name: &'static str, on: bool| {
             icon(name, 16., if on { theme.accent } else { theme.secondary })
         };
-        let scopable = blocks && self.history.selected().is_some();
+        let scopable = blocks && !self.history.picked().is_empty();
+        let scope_label = if self.history.picked().len() > 1 {
+            "Find in selected blocks"
+        } else {
+            "Search selected block"
+        };
         let steps = !blocks || count > 0;
         Some(
             div()
@@ -217,7 +223,7 @@ impl Pane {
                 .text_size(px(12.))
                 .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                     cx.stop_propagation();
-                    this.toggle_find(window, cx);
+                    this.close_find(window, cx);
                 }))
                 .child(
                     div()
@@ -261,7 +267,7 @@ impl Pane {
                 .child(
                     button(
                         "find-scope",
-                        "Search selected block",
+                        scope_label,
                         search.scoped && scopable,
                         scopable,
                     )
@@ -286,20 +292,33 @@ impl Pane {
                 .child(
                     button("find-close", "Close search", false, true)
                         .child(glyph("x", false))
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_find(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 )
                 .into_any_element(),
         )
     }
 
-    /// Find in one block, from its menu.
+    /// A bar that opens searches the selected blocks, if there are any.
+    pub(super) fn scope_find(&mut self) {
+        self.search_state.scoped = !self.history.picked().is_empty();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.found = None;
+        self.terminal.clear_search();
+        self.history.clear_search();
+        self.focus.focus(window, cx);
+        self.search_blocks(true, cx);
+    }
+
+    /// Find in the selected blocks, from the block menu.
     pub(super) fn find_in_block(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.set_selected(id);
-        self.search_state.scoped = true;
-        if !self.find_open {
-            self.toggle_find(window, cx);
+        if !self.history.picked().contains(&id) {
+            self.history.pick(id);
         }
-        self.find.focus_handle(cx).focus(window, cx);
+        self.toggle_find(window, cx);
+        self.search_state.scoped = true;
         self.search_blocks(true, cx);
     }
 }

@@ -1,7 +1,11 @@
 //! Image attachments for recognized CLI agents running in the foreground.
 
 use super::Pane;
-use gpui::{ClipboardEntry, Context, PathPromptOptions, Window};
+use crate::icons::{icon, icon_button, short_path};
+use gpui::{
+    AnyElement, ClipboardEntry, Context, PathPromptOptions, Window, div, prelude::*, px, rgb,
+};
+use rakit_core::theme::Theme;
 use std::path::{Path, PathBuf};
 
 /// The agent started by a direct launch command, as RaKit recognizes it.
@@ -112,8 +116,60 @@ impl Pane {
             .flatten()
     }
 
-    pub(super) fn takes_image_paths(&self) -> bool {
-        self.agent().and_then(path_format).is_some()
+    /// RaKit's bar under a running CLI agent: its name, attach and folder.
+    pub(super) fn render_agent_bar(
+        &self,
+        cwd: Option<&str>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let running = self.running.as_ref()?;
+        if !self.terminal.shell_context().busy {
+            return None;
+        }
+        let name = agent_name(running.command())?;
+        let item = |icon_name, color: u32, label: String| {
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(5.))
+                .px(px(4.))
+                .text_color(rgb(color))
+                .child(icon(icon_name, 14., color))
+                .child(div().truncate().child(label))
+        };
+        let attach = path_format(name).map(|_| {
+            icon_button("attach-image", "attach", "Attach image", theme)
+                .size(px(26.))
+                .border_1()
+                .border_color(rgb(theme.control_border))
+                .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx)))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .px(px(8.))
+                .py(px(4.))
+                .border_t_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.panel))
+                .text_size(px(11.))
+                .child(item("terminal", theme.accent, name.to_owned()))
+                .children(attach.map(|attach| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().w(px(1.)).h(px(16.)).bg(rgb(theme.line)))
+                        .child(attach)
+                }))
+                .children(cwd.map(|cwd| item("folder", theme.muted, short_path(cwd)).ml_auto()))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {

@@ -60,6 +60,8 @@ pub struct Suggestion {
     pub kind: String,
     /// Byte ranges of `value` matched by the typed word.
     pub matches: Vec<std::ops::Range<usize>>,
+    /// The typed word starts this candidate: `true` with the same case.
+    pub prefix: Option<bool>,
 }
 
 pub struct Completions {
@@ -249,6 +251,7 @@ pub fn complete(
             Suggestion {
                 insert,
                 matches: matching::highlight(&candidate, &word.fragment[prefix..]),
+                prefix: candidate.prefix_match,
                 value: candidate.value,
                 detail: candidate.label,
                 is_dir: candidate.is_dir,

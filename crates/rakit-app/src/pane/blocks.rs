@@ -3,7 +3,7 @@
 
 use super::{
     Pane,
-    block_tools::Filter,
+    block_tools::{Filter, Status},
     find::Match,
     select::{Pos, Selection, links},
 };
@@ -12,11 +12,14 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
+use gpui_kit::component::input::InputState;
 use rakit_core::theme::Theme;
 use rakit_terminal::{Block, OutputLine};
 use std::{
-    collections::{HashMap, HashSet},
+    cell::Cell,
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -29,6 +32,10 @@ enum Row {
     Meta(usize),
     /// Block, line, and the byte where this screen row starts.
     Command(usize, usize, usize),
+    /// Room the block filter bar is drawn over.
+    Filter(usize),
+    /// Lines the filter left out.
+    FilterGap(usize),
     Output(usize, usize, usize),
     Gap(usize),
     LiveGap,
@@ -40,12 +47,27 @@ impl Row {
     /// The finished block this row belongs to; none for the running command.
     fn block(self) -> Option<usize> {
         match self {
-            Self::Meta(b) | Self::Command(b, _, _) | Self::Output(b, _, _) | Self::Gap(b) => {
-                Some(b)
-            }
+            Self::Meta(b)
+            | Self::Command(b, _, _)
+            | Self::Filter(b)
+            | Self::FilterGap(b)
+            | Self::Output(b, _, _)
+            | Self::Gap(b) => Some(b),
             Self::LiveGap | Self::LiveMeta | Self::LiveCommand(_) => None,
         }
     }
+}
+
+/// The open block menu.
+#[derive(Clone)]
+pub(super) struct Menu {
+    pub(super) block: u64,
+    position: Point<Pixels>,
+    /// A path's own menu, which replaces the block actions.
+    path: Option<std::path::PathBuf>,
+    /// The row the arrow keys are on.
+    cursor: usize,
+    restore: Option<FocusHandle>,
 }
 
 #[derive(Default)]
@@ -55,23 +77,41 @@ pub(super) struct BlockList {
     collapsed: HashSet<u64>,
     rows: Vec<Row>,
     /// The running command and its context line.
-    live: Option<(String, String)>,
+    pub(super) live: Option<(String, String)>,
     scroll: UniformListScrollHandle,
     /// Find matches by block, command or output, and line.
     marks: HashMap<(u64, bool, usize), Marks>,
-    /// The open block menu, where it was opened and the path clicked.
-    menu: Option<(u64, Point<Pixels>, Option<std::path::PathBuf>)>,
+    menu: Option<Menu>,
     /// Text selected across the finished blocks.
     pub(super) selection: Option<Selection>,
     /// The block whose output was just copied.
     copied: Option<u64>,
+    /// The block the keyboard is on.
     selected: Option<u64>,
+    /// Every selected block, and where a range starts.
+    picked: BTreeSet<u64>,
+    anchor: Option<u64>,
     /// The block under the pointer, which shows its actions.
     hovered: Option<u64>,
+    /// The block whose heading is under the pointer.
+    heading: Option<u64>,
     bookmarks: HashSet<u64>,
     pub(super) filter: Option<Filter>,
     query: String,
+    /// Options and query of filters that were closed.
+    pub(super) filters: HashMap<u64, (Filter, String)>,
+    /// The "context lines" field of the filter bar.
+    pub(super) context_field: Option<(Entity<InputState>, Subscription)>,
     pub(super) sticky_off: bool,
+    pub(super) status: Status,
+    pub(super) status_menu: bool,
+    /// The timeline row the arrow keys are on.
+    pub(super) timeline_cursor: Option<usize>,
+    /// Scrolled up, so new output leaves the view where it is.
+    away: Cell<bool>,
+    line: Cell<Pixels>,
+    /// Where the hovered block's menu button ends.
+    menu_button: Rc<Cell<Point<Pixels>>>,
     /// Screen columns; zero until the pane is measured.
     cols: usize,
 }
@@ -92,11 +132,14 @@ impl BlockList {
             self.collapsed.retain(kept);
             self.bookmarks.retain(kept);
             self.selected = self.selected.filter(kept);
+            self.picked.retain(kept);
+            self.anchor = self.anchor.filter(kept);
+            self.filters.retain(|id, _| kept(id));
             self.filter = self.filter.take().filter(|filter| kept(&filter.block));
             self.marks.clear();
             self.menu = None;
             self.rebuild();
-            self.scroll.scroll_to_bottom();
+            self.follow();
         }
         changed
     }
@@ -117,17 +160,32 @@ impl BlockList {
         for (index, block) in self.blocks.iter().enumerate() {
             self.rows.push(Row::Gap(index));
             self.rows.push(Row::Meta(index));
+            if block.command.is_empty() {
+                self.rows.push(Row::Command(index, 0, 0));
+            }
             for (line, text) in block.command.lines().enumerate() {
                 self.rows
                     .extend(breaks(text, cols).map(|start| Row::Command(index, line, start)));
             }
+            let filter = self.filter.as_ref().filter(|f| f.block == block.id);
+            if filter.is_some() {
+                // The bar is 50px, or 86px once a narrow pane wraps it.
+                let height = if cols > 0 && cols < 66 { 86. } else { 50. };
+                let line = self.line.get().max(px(12.));
+                let count = (px(height) / line).ceil() as usize;
+                self.rows.extend((0..count).map(|_| Row::Filter(index)));
+            }
             if !self.collapsed.contains(&block.id) {
-                let filter = self.filter.as_ref().filter(|f| f.block == block.id);
                 let lines = match filter {
                     Some(filter) => filter.lines(block, &self.query),
                     None => (0..block.lines.len()).collect(),
                 };
+                let mut next = 0;
                 for line in lines {
+                    if line != next {
+                        self.rows.push(Row::FilterGap(index));
+                    }
+                    next = line + 1;
                     let text = &block.lines[line].text;
                     self.rows
                         .extend(breaks(text, cols).map(|start| Row::Output(index, line, start)));
@@ -154,7 +212,19 @@ impl BlockList {
 
     /// Keep the newest output in view.
     pub(super) fn follow(&self) {
+        if !self.away.get() {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    pub(super) fn jump_to_bottom(&self) {
+        self.away.set(false);
         self.scroll.scroll_to_bottom();
+    }
+
+    fn at_bottom(&self) -> bool {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        handle.offset().y <= -handle.max_offset().y.abs() + px(1.)
     }
 
     pub(super) fn set_filter(&mut self, filter: Option<Filter>, query: &str) {
@@ -184,19 +254,96 @@ impl BlockList {
         self.selected.or_else(|| self.blocks.last().map(|b| b.id))
     }
 
+    /// Put the block's first line at the top.
     fn scroll_to(&self, id: u64) {
         let row = self
             .rows
             .iter()
             .position(|row| matches!(row, Row::Meta(block) if self.blocks[*block].id == id));
         if let Some(row) = row {
+            self.away.set(true);
             self.scroll.scroll_to_item(row, ScrollStrategy::Top);
         }
     }
 
+    /// Scroll no further than it takes to show the block.
+    fn reveal(&self, id: u64) {
+        let belongs = |row: &Row| row.block().is_some_and(|b| self.blocks[b].id == id);
+        let (Some(first), Some(last)) = (
+            self.rows.iter().position(belongs),
+            self.rows.iter().rposition(belongs),
+        ) else {
+            return;
+        };
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let line = self.line.get().max(px(1.));
+        let top = -handle.offset().y / line;
+        let height = handle.bounds().size.height / line;
+        if first as f32 >= top && (last + 1) as f32 <= top + height {
+            return;
+        }
+        self.away.set(true);
+        if (first as f32) < top || (last - first + 1) as f32 > height {
+            self.scroll.scroll_to_item(first, ScrollStrategy::Top);
+        } else {
+            self.scroll.scroll_to_item(last, ScrollStrategy::Bottom);
+        }
+    }
+
     pub(super) fn select(&mut self, id: u64) {
-        self.selected = Some(id);
+        self.pick(id);
         self.scroll_to(id);
+    }
+
+    /// Make `id` the only selected block.
+    pub(super) fn pick(&mut self, id: u64) {
+        self.selected = Some(id);
+        self.anchor = Some(id);
+        self.picked.clear();
+        self.picked.insert(id);
+    }
+
+    /// A click on a block: Shift takes the range, Cmd adds or removes.
+    fn click_block(&mut self, id: u64, modifiers: Modifiers) {
+        if modifiers.shift {
+            self.extend_to(id);
+        } else if modifiers.platform {
+            if !self.picked.remove(&id) {
+                self.picked.insert(id);
+            }
+            self.anchor = Some(id);
+            self.selected = Some(id);
+        } else {
+            self.pick(id);
+        }
+    }
+
+    fn extend_to(&mut self, id: u64) {
+        let anchor = self.anchor.unwrap_or(id);
+        let (from, to) = (anchor.min(id), anchor.max(id));
+        self.picked = self
+            .blocks
+            .iter()
+            .map(|block| block.id)
+            .filter(|id| (from..=to).contains(id))
+            .collect();
+        self.anchor = Some(anchor);
+        self.selected = Some(id);
+    }
+
+    pub(super) fn pick_all(&mut self) {
+        self.picked = self.blocks.iter().map(|block| block.id).collect();
+        self.anchor = self.blocks.first().map(|block| block.id);
+        self.selected = self.blocks.last().map(|block| block.id);
+    }
+
+    pub(super) fn picked(&self) -> &BTreeSet<u64> {
+        &self.picked
+    }
+
+    pub(super) fn deselect(&mut self) {
+        self.selected = None;
+        self.picked.clear();
     }
 
     fn selection_style(
@@ -222,10 +369,6 @@ impl BlockList {
         self.selected
     }
 
-    pub(super) fn set_selected(&mut self, id: u64) {
-        self.selected = Some(id);
-    }
-
     /// Output lines on show, which a filter narrows.
     pub(super) fn visible_lines(&self, block: &Block) -> Vec<usize> {
         match self.filter.as_ref().filter(|f| f.block == block.id) {
@@ -234,23 +377,44 @@ impl BlockList {
         }
     }
 
+    /// A new command: nothing selected, and follow its output.
     pub(super) fn clear_selection(&mut self) {
-        self.selected = None;
+        self.deselect();
+        self.away.set(false);
     }
 
-    pub(super) fn select_step(&mut self, forward: bool) {
-        let ids: Vec<u64> = self.blocks.iter().map(|b| b.id).collect();
-        let current = self
-            .selected
-            .and_then(|id| ids.iter().position(|item| *item == id));
-        let next = match current {
-            Some(index) if forward => (index + 1).min(ids.len() - 1),
-            Some(index) => index.saturating_sub(1),
-            None => ids.len().saturating_sub(1),
-        };
-        if let Some(id) = ids.get(next) {
-            self.select(*id);
+    /// Cmd+Up: the previous block, starting from the newest.
+    pub(super) fn select_previous(&mut self) {
+        let older = self
+            .blocks
+            .iter()
+            .map(|block| block.id)
+            .rfind(|id| self.selected.is_none_or(|selected| *id < selected));
+        if let Some(id) = older.or(self.selected) {
+            self.pick(id);
+            self.reveal(id);
         }
+    }
+
+    /// Arrow keys on a block; false once they run past the newest one.
+    fn arrow(&mut self, up: bool, extend: bool) -> bool {
+        let ids = self.blocks.iter().map(|block| block.id);
+        let current = self.selected.unwrap_or(u64::MAX);
+        let next = if up {
+            ids.filter(|id| *id < current).max().or(self.selected)
+        } else {
+            ids.filter(|id| *id > current).min()
+        };
+        let Some(id) = next else {
+            return false;
+        };
+        if extend {
+            self.extend_to(id);
+        } else {
+            self.pick(id);
+        }
+        self.reveal(id);
+        true
     }
 
     pub(super) fn scroll_to_edge(&mut self, end: bool) {
@@ -269,6 +433,7 @@ impl BlockList {
             } else {
                 ScrollStrategy::Top
             };
+            self.away.set(true);
             self.scroll.scroll_to_item(row, strategy);
         }
     }
@@ -297,11 +462,29 @@ impl BlockList {
         }
     }
 
+    pub(super) fn expand(&mut self, id: u64) {
+        if self.collapsed.remove(&id) {
+            self.rebuild();
+        }
+    }
+
     fn toggle(&mut self, id: u64) {
         if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
         }
         self.rebuild();
+    }
+
+    /// Put the running command's heading at the top.
+    pub(super) fn scroll_to_live(&self) {
+        let row = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::LiveMeta));
+        if let Some(row) = row {
+            self.away.set(true);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
     }
 
     pub(super) fn clear_search(&mut self) {
@@ -335,21 +518,26 @@ impl BlockList {
             _ => false,
         });
         if let Some(row) = row {
+            self.away.set(true);
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
     }
+}
+
+/// `0.055s` or `2s`: up to three decimals, without trailing zeros.
+pub(super) fn duration(seconds: f64) -> String {
+    let text = format!("{seconds:.3}");
+    format!("{}s", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 /// `(0.055s)`, with the exit code spelled out when the command failed.
 fn status(block: &Block) -> String {
     let time = block
         .seconds
-        .map_or_else(String::new, |s| format!(" ({s:.3}s)"));
+        .map_or_else(String::new, |s| format!(" ({})", duration(s)));
     match block.exit_status {
-        Some(0) => time,
-        Some(code) => format!("{time} · Exit {code}"),
-        None if block.seconds.is_some() => format!("{time} · unknown exit"),
-        None => " · shell output".into(),
+        Some(code) if code != 0 => format!("{time} · Exit {code}"),
+        _ => time,
     }
 }
 
@@ -388,6 +576,12 @@ fn output_highlights(
                 background_color: span.bg.map(|c| rgb(c).into()),
                 font_weight: span.bold.then_some(FontWeight::BOLD),
                 font_style: span.italic.then_some(FontStyle::Italic),
+                underline: span.underline.then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: false,
+                }),
+                fade_out: span.dim.then_some(0.35),
                 ..Default::default()
             },
         )
@@ -468,7 +662,7 @@ fn within(
 }
 
 impl Pane {
-    fn block_header(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn block_header(&self, index: usize, pinned: bool, cx: &mut Context<Self>) -> Div {
         let theme = Prefs::get(cx).theme;
         let sticky_enabled = Prefs::get(cx).settings.sticky_headers;
         let block = self.history.blocks[index].clone();
@@ -478,7 +672,7 @@ impl Pane {
         // Only the exit code is colored.
         let failure = meta.find("· Exit").map(|at| {
             (
-                at + "· ".len()..meta.len(),
+                at..meta.len(),
                 HighlightStyle {
                     color: Some(rgb(theme.error).into()),
                     ..Default::default()
@@ -489,6 +683,7 @@ impl Pane {
         let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
         let sticky_off = self.history.sticky_off;
         let copied = self.history.copied == Some(id);
+        let menu_button = self.history.menu_button.clone();
         let action = |name: &'static str, glyph: &'static str, label: &'static str| {
             icon_button((name, id as usize), glyph, label, theme).size(px(20.))
         };
@@ -497,6 +692,7 @@ impl Pane {
             .flex()
             .items_center()
             .gap(px(8.))
+            .pr(px(10.))
             .text_size(px(11.))
             .text_color(rgb(theme.muted))
             .child(
@@ -507,10 +703,10 @@ impl Pane {
                     .truncate()
                     .cursor_pointer()
                     .child(StyledText::new(meta).with_highlights(failure))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.history.selected = Some(id);
-                        this.history.toggle(id);
-                        cx.notify();
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.press_block(id, event.modifiers(), window, cx);
+                        this.press_heading(id, pinned, cx);
                     })),
             )
             .children(
@@ -526,8 +722,9 @@ impl Pane {
                 };
                 row.child(
                     action("block-sticky", "pin", label)
-                        .when(sticky_off, |button| button.bg(rgb(theme.accent_soft)))
+                        .when(!sticky_off, |button| button.bg(rgb(theme.accent_soft)))
                         .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
                             this.history.sticky_off = !this.history.sticky_off;
                             cx.notify();
                         })),
@@ -535,38 +732,76 @@ impl Pane {
             })
             .when(shown || filtering, |row| {
                 row.child(
-                    action("block-filter", "list-filter", "Filter block output")
+                    action("block-filter", "filter", "Filter block output")
                         .when(filtering, |button| button.bg(rgb(theme.accent_soft)))
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
                             this.toggle_filter(id, window, cx)
                         })),
                 )
             })
             .when(shown, |row| {
+                let corner = menu_button.clone();
                 row.child(
-                    action("block-menu", "ellipsis", "Block actions").on_click(cx.listener(
-                        move |this, event: &ClickEvent, _, cx| {
-                            this.history.selected = Some(id);
-                            this.history.menu = Some((id, event.position(), None));
-                            cx.notify();
-                        },
-                    )),
+                    action("block-menu", "ellipsis", "Block actions")
+                        .relative()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| corner.set(bounds.bottom_right()),
+                                |_, _, _, _| (),
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let at = this.history.menu_button.get();
+                            this.open_block_menu(id, at, None, window, cx);
+                        })),
                 )
                 .child(
                     action(
                         "block-copy",
                         if copied { "check" } else { "copy" },
-                        "Copy output",
+                        if copied {
+                            "Output copied"
+                        } else {
+                            "Copy output"
+                        },
                     )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.copy_block(id, block.output(), cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.copy_block(id, block.output(), cx)
+                    })),
                 )
             })
     }
 
+    /// Select a block and give the output the keyboard.
+    fn press_block(
+        &mut self,
+        id: u64,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history.click_block(id, modifiers);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// A click on a heading folds the block; on a pinned one it goes to the start.
+    fn press_heading(&mut self, id: u64, pinned: bool, cx: &mut Context<Self>) {
+        if pinned {
+            self.history.scroll_to(id);
+        } else {
+            self.history.toggle(id);
+        }
+        cx.notify();
+    }
+
     /// Copy text of a block and tick its copy button for a moment.
-    fn copy_block(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
+    pub(super) fn copy_block(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.history.copied = Some(id);
         cx.notify();
@@ -584,28 +819,80 @@ impl Pane {
         .detach();
     }
 
-    fn block_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, position, ref path) = self.history.menu.clone()?;
-        let theme = Prefs::get(cx).theme;
-        let sticky_enabled = Prefs::get(cx).settings.sticky_headers;
-        let block = self.history.blocks.iter().find(|b| b.id == id)?.clone();
-        let command = block.command.clone();
-        let output = block.output();
-        let both = format!("{command}\n{output}");
-        let ready = self.composer_ready() && !command.trim().is_empty();
-        let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
-        type Run = Box<dyn Fn(&mut Pane, &mut Window, &mut Context<Pane>)>;
-        let mut items: Vec<(&'static str, bool, bool, Run)> = Vec::new();
+    fn open_block_menu(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        path: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.history.picked.contains(&id) {
+            self.history.pick(id);
+        }
+        self.history.selected = Some(id);
+        self.history.menu = Some(Menu {
+            block: id,
+            position,
+            path,
+            cursor: 0,
+            restore: window.focused(cx),
+        });
+        // The arrows and Escape work the menu.
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The menu of a path clicked in the output.
+    pub(super) fn open_path_menu(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_block_menu(id, position, Some(path), window, cx);
+    }
+
+    fn close_block_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.history.menu.take() {
+            if let Some(focus) = menu.restore {
+                focus.focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The rows of the open menu: label, enabled, separator above, action.
+    fn menu_items(&self, menu: &Menu) -> Vec<Item> {
+        let mut items = Vec::new();
         let mut item = |label, enabled, separated, run: Run| {
-            items.push((label, enabled, separated, run));
+            items.push(Item {
+                label,
+                enabled,
+                separated,
+                run,
+            });
         };
-        let copy = |text: String| -> Run {
-            Box::new(move |this, _, cx| this.copy_block(id, text.clone(), cx))
-        };
-        if let Some(path) = path.clone() {
+        if let Some(path) = menu.path.clone() {
+            let folder = path.is_dir();
             let shown = path.clone();
+            if !folder && let Some(file) = path.to_str().map(str::to_owned) {
+                item(
+                    "Preview file",
+                    true,
+                    false,
+                    Box::new(move |_, window, cx| {
+                        window.dispatch_action(
+                            Box::new(crate::workspace::PreviewPath(file.clone())),
+                            cx,
+                        )
+                    }),
+                );
+            }
             item(
-                "Open file",
+                if folder { "Open folder" } else { "Open file" },
                 true,
                 false,
                 Box::new(move |_, _, cx| cx.open_with_system(&path)),
@@ -616,7 +903,35 @@ impl Pane {
                 false,
                 Box::new(move |_, _, cx| cx.reveal_path(&shown)),
             );
+            return items;
         }
+        let id = menu.block;
+        let chosen: Vec<&Arc<Block>> = self
+            .history
+            .blocks
+            .iter()
+            .filter(|block| self.history.picked.contains(&block.id) || block.id == id)
+            .collect();
+        let many = chosen.len() > 1;
+        let join = |text: &dyn Fn(&Block) -> String| {
+            chosen
+                .iter()
+                .map(|block| text(block))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let commands = join(&|block| block.command.clone());
+        let outputs = join(&Block::output);
+        let both = join(&|block| format!("{}\n{}", block.command, block.output()));
+        let reusable = chosen
+            .iter()
+            .map(|block| block.command.as_str())
+            .filter(|command| !command.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let copy = |text: String| -> Run {
+            Box::new(move |this, _, cx| this.copy_block(id, text.clone(), cx))
+        };
         let selected = self.selected_text();
         item(
             "Copy selection",
@@ -626,11 +941,11 @@ impl Pane {
         );
         item(
             "Copy command",
-            !command.is_empty(),
+            chosen.iter().all(|block| !block.command.is_empty()),
             false,
-            copy(command.clone()),
+            copy(commands),
         );
-        item("Copy output", true, false, copy(output));
+        item("Copy output", true, false, copy(outputs));
         item("Copy command and output", true, false, copy(both));
         item(
             if self.history.sticky_off {
@@ -638,7 +953,8 @@ impl Pane {
             } else {
                 "Hide sticky header in pane"
             },
-            sticky_enabled,
+            // Filled in by the view, which knows the setting.
+            true,
             true,
             Box::new(|this, _, _| this.history.sticky_off = !this.history.sticky_off),
         );
@@ -646,14 +962,33 @@ impl Pane {
             "Jump to command start",
             true,
             false,
-            Box::new(move |this, _, _| this.history.select(id)),
+            Box::new(move |this, _, _| this.history.scroll_to(id)),
+        );
+        let saved = chosen
+            .first()
+            .map(|block| block.command.clone())
+            .filter(|command| !many && !command.is_empty());
+        item(
+            "Save command",
+            saved.is_some(),
+            false,
+            Box::new(move |_, window, cx| {
+                if let Some(command) = saved.clone() {
+                    window
+                        .dispatch_action(Box::new(crate::workspace::SaveBlockCommand(command)), cx)
+                }
+            }),
         );
         item(
-            "Reuse command",
-            ready,
+            if many {
+                "Reuse selected commands"
+            } else {
+                "Reuse command"
+            },
+            self.composer_ready() && !reusable.is_empty(),
             true,
             Box::new(move |this, window, cx| {
-                this.set_draft(&command, window, cx);
+                this.set_draft(&reusable, window, cx);
                 this.composer.focus_handle(cx).focus(window, cx);
             }),
         );
@@ -667,6 +1002,7 @@ impl Pane {
             false,
             Box::new(move |this, _, _| this.history.toggle_bookmark(id)),
         );
+        let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
         item(
             if filtering {
                 "Hide block filter"
@@ -678,19 +1014,155 @@ impl Pane {
             Box::new(move |this, window, cx| this.toggle_filter(id, window, cx)),
         );
         item(
-            "Find in block",
+            if many {
+                "Find in selected blocks"
+            } else {
+                "Find in block"
+            },
             true,
             false,
             Box::new(move |this, window, cx| this.find_in_block(id, window, cx)),
         );
+        items
+    }
+
+    fn enabled_items(&self, menu: &Menu, cx: &App) -> Vec<Item> {
+        let mut items = self.menu_items(menu);
+        if !Prefs::get(cx).settings.sticky_headers {
+            for item in &mut items {
+                if item.label.ends_with("sticky header in pane") {
+                    item.enabled = false;
+                }
+            }
+        }
+        items
+    }
+
+    fn run_menu_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.history.menu.clone() else {
+            return;
+        };
+        let mut items = self.enabled_items(&menu, cx);
+        if items.get(index).is_some_and(|item| item.enabled) {
+            let item = items.swap_remove(index);
+            self.close_block_menu(window, cx);
+            (item.run)(self, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Keys the output handles before the shell does; true when taken.
+    pub(super) fn block_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let held = key.modifiers;
+        let plain = !held.platform && !held.control && !held.alt;
+        if let Some(menu) = self.history.menu.clone() {
+            let items = self.enabled_items(&menu, cx);
+            let enabled: Vec<usize> = (0..items.len()).filter(|i| items[*i].enabled).collect();
+            let at = enabled.iter().position(|i| *i == menu.cursor).unwrap_or(0);
+            match key.key.as_str() {
+                "up" | "down" if !enabled.is_empty() => {
+                    let step = if key.key == "up" {
+                        enabled.len() - 1
+                    } else {
+                        1
+                    };
+                    let cursor = enabled[(at + step) % enabled.len()];
+                    if let Some(menu) = &mut self.history.menu {
+                        menu.cursor = cursor;
+                    }
+                    cx.notify();
+                }
+                "enter" | "space" => {
+                    if let Some(index) = enabled.get(at) {
+                        self.run_menu_item(*index, window, cx);
+                    }
+                }
+                "escape" | "tab" => self.close_block_menu(window, cx),
+                _ => {}
+            }
+            return true;
+        }
+        if !self.showing_blocks() {
+            return false;
+        }
+        if self.history.picked.is_empty() {
+            // Enter on the output goes to the newest output and the composer.
+            if key.key == "enter" && !held.modified() {
+                self.history.jump_to_bottom();
+            }
+            return false;
+        }
+        match key.key.as_str() {
+            "up" | "down" if plain => {
+                if !self.history.arrow(key.key == "up", held.shift) {
+                    self.leave_blocks(window, cx);
+                }
+            }
+            "escape" if plain => self.leave_blocks(window, cx),
+            "c" if held.platform && self.selected_text().is_none() => {
+                let text = self
+                    .history
+                    .blocks
+                    .iter()
+                    .filter(|block| self.history.picked.contains(&block.id))
+                    .map(|block| block.output().trim_end_matches('\n').to_owned())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            "enter" if !held.modified() && self.composer_ready() => {
+                self.leave_blocks(window, cx);
+                self.history.jump_to_bottom();
+            }
+            // Typing goes to the composer.
+            _ if plain && self.composer_ready() => {
+                let Some(typed) = key.key_char.clone().filter(|_| key.key != "enter") else {
+                    return false;
+                };
+                if typed.chars().any(char::is_control) {
+                    return false;
+                }
+                self.leave_blocks(window, cx);
+                self.history.jump_to_bottom();
+                self.compose(&typed, window, cx);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn leave_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.deselect();
+        if self.composer_ready() {
+            self.composer.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn block_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.history.menu.clone()?;
+        let theme = Prefs::get(cx).theme;
+        let items = self.enabled_items(&menu, cx);
+        let cursor = if items.get(menu.cursor).is_some_and(|item| item.enabled) {
+            menu.cursor
+        } else {
+            items.iter().position(|item| item.enabled).unwrap_or(0)
+        };
         let rows = items
             .into_iter()
             .enumerate()
-            .map(|(index, (label, enabled, separated, run))| {
+            .map(|(index, item)| {
                 div()
                     .flex()
                     .flex_col()
-                    .when(separated, |group| {
+                    .when(item.separated, |group| {
                         group.child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
                     })
                     .child(
@@ -699,21 +1171,30 @@ impl Pane {
                             .px(px(8.))
                             .py(px(5.))
                             .rounded(px(4.))
-                            .when(!enabled, |row| row.opacity(0.4))
-                            .when(enabled, |row| {
+                            .when(!item.enabled, |row| row.opacity(0.4))
+                            .when(item.enabled && index == cursor, |row| {
+                                row.bg(rgb(theme.accent_soft))
+                            })
+                            .when(item.enabled, |row| {
                                 row.cursor_pointer()
-                                    .hover(move |row| row.bg(rgb(theme.accent_soft)))
+                                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                        if let Some(menu) = &mut this.history.menu
+                                            && menu.cursor != index
+                                        {
+                                            menu.cursor = index;
+                                            cx.notify();
+                                        }
+                                    }))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.history.menu = None;
-                                        run(this, window, cx);
-                                        cx.notify();
+                                        cx.stop_propagation();
+                                        this.run_menu_item(index, window, cx);
                                     }))
                             })
-                            .child(label),
+                            .child(item.label),
                     )
             })
             .collect::<Vec<_>>();
-        let menu = div()
+        let panel = div()
             .occlude()
             .flex()
             .flex_col()
@@ -742,9 +1223,9 @@ impl Pane {
         Some(
             deferred(
                 anchored()
-                    .position(position)
+                    .position(menu.position)
                     .snap_to_window_with_margin(px(4.))
-                    .child(menu),
+                    .child(panel),
             )
             .with_priority(1)
             .into_any_element(),
@@ -784,77 +1265,105 @@ impl Pane {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-                    this.release_text(spot(&released, event.position), event, cx)
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                    this.release_text(spot(&released, event.position), event, window, cx)
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     let position = event.position;
-                    this.history.selected = Some(id);
-                    this.history.menu = Some((id, position, None));
-                    // The path, if any, joins the menu once it is found.
-                    this.with_path(spot(&menu, position), cx, move |this, path, cx| {
-                        if let Some(open) = &mut this.history.menu {
-                            open.2 = Some(path);
-                            cx.notify();
-                        }
-                    });
-                    cx.notify();
+                    this.open_block_menu(id, position, None, window, cx);
+                    // A path under the pointer gets its own menu once it is found.
+                    if this.selected_text().is_none() {
+                        this.with_path(spot(&menu, position), cx, move |this, path, cx| {
+                            if let Some(open) = &mut this.history.menu {
+                                open.path = Some(path);
+                                open.cursor = 0;
+                                cx.notify();
+                            }
+                        });
+                    }
                 }),
             )
+    }
+
+    /// The edge color and fill of a block's rows.
+    fn block_paint(&self, index: usize, theme: Theme) -> (Rgba, Option<Rgba>) {
+        let block = &self.history.blocks[index];
+        let picked = self.history.picked.contains(&block.id);
+        let edge = if block.exit_status.is_some_and(|code| code != 0) {
+            rgb(theme.error)
+        } else if picked {
+            rgb(theme.accent)
+        } else {
+            rgba(0)
+        };
+        (edge, picked.then(|| rgb(theme.accent_soft)))
     }
 
     fn block_row(&self, index: usize, height: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Prefs::get(cx).theme;
         let row = self.history.rows[index];
-        let Some(block) = row.block().map(|block| &self.history.blocks[block]) else {
-            return self.live_row(index, row, height, theme);
+        let Some(position) = row.block() else {
+            return self.live_row(index, row, height, cx);
         };
-        let id = block.id;
-        let failed = block.exit_status.is_some_and(|code| code != 0);
-        let selected = self.history.selected == Some(id);
-        let element = div()
+        let id = self.history.blocks[position].id;
+        let base = div()
             .id(("block-row", index))
             .h(height)
             .w_full()
+            .whitespace_nowrap()
+            .overflow_hidden();
+        // The gap is the end of one block, the divider, and the start of the next.
+        if matches!(row, Row::Gap(_)) {
+            let half = |block: Option<usize>| {
+                let (edge, fill) =
+                    block.map_or((rgba(0), None), |block| self.block_paint(block, theme));
+                div()
+                    .h((height - px(1.)) / 2.)
+                    .w_full()
+                    .border_l_2()
+                    .border_color(edge)
+                    .when_some(fill, |half, fill| half.bg(fill))
+            };
+            return base
+                .child(half(position.checked_sub(1)))
+                .child(div().w_full().h(px(1.)).bg(rgb(theme.line)))
+                .child(half(Some(position)));
+        }
+        let (edge, fill) = self.block_paint(position, theme);
+        let element = base
             .pl(px(12.))
             .pr(px(14.))
             .border_l_2()
-            .border_color(rgba(if matches!(row, Row::Gap(_)) {
-                0
-            } else if failed {
-                (theme.error << 8) | 0xff
-            } else if selected {
-                (theme.accent << 8) | 0xff
-            } else {
-                0
-            }))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .when(selected && !matches!(row, Row::Gap(_)), |row| {
-                row.bg(rgb(theme.accent_soft))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.history.selected = Some(id);
-                cx.notify();
+            .border_color(edge)
+            .when_some(fill, |row, fill| row.bg(fill));
+        // The filter bar lies over these rows, so they take no clicks.
+        if matches!(row, Row::Filter(_)) {
+            return element;
+        }
+        let element = element
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.press_block(id, event.modifiers(), window, cx)
             }))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.history.hovered != Some(id) {
+                let heading = matches!(row, Row::Meta(_) | Row::Command(..)).then_some(id);
+                if this.history.hovered != Some(id) || this.history.heading != heading {
                     this.history.hovered = Some(id);
+                    this.history.heading = heading;
                     cx.notify();
                 }
             }));
         match row {
-            // The divider sits in the gap above each block.
-            Row::Gap(_) => element
-                .pl_0()
-                .pr_0()
-                .child(div().mt(height / 2.).w_full().h(px(1.)).bg(rgb(theme.line))),
-            Row::Meta(block) => element.child(self.block_header(block, cx)),
+            Row::Meta(block) => element.child(self.block_header(block, false, cx)),
             Row::Command(block, line, start) => {
                 let block = &self.history.blocks[block];
+                if block.command.is_empty() {
+                    return element
+                        .text_color(rgb(theme.muted))
+                        .child("Background output");
+                }
                 let text = block
                     .command
                     .lines()
@@ -877,6 +1386,7 @@ impl Pane {
                 };
                 let element = self.text_row(element, at, styled.layout().clone(), cx);
                 let foldable = line == 0 && start == 0 && !block.lines.is_empty();
+                let hinted = foldable && self.history.heading == Some(id);
                 let glyph = if self.history.collapsed.contains(&id) {
                     "chevron-right"
                 } else {
@@ -885,17 +1395,18 @@ impl Pane {
                 element.child(
                     div()
                         .id(("block-command", index))
-                        .group("block-command")
                         .relative()
                         .size_full()
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            // A drag selects; only a plain click folds.
-                            if event.click_count() == 1 && this.selected_text().is_none() {
-                                this.history.toggle(id);
-                                cx.notify();
+                            // A drag or a modified click selects; only a plain one folds.
+                            if event.click_count() == 1
+                                && !event.modifiers().modified()
+                                && this.selected_text().is_none()
+                            {
+                                this.press_heading(id, false, cx);
                             }
                         }))
-                        .children(foldable.then(|| {
+                        .children(hinted.then(|| {
                             div()
                                 .absolute()
                                 .left_0()
@@ -903,19 +1414,12 @@ impl Pane {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .invisible()
-                                .group_hover("block-command", |mark| mark.visible())
                                 .child(icon(glyph, 14., theme.secondary))
                         }))
-                        .child(
-                            div()
-                                .when(foldable, |text| {
-                                    text.group_hover("block-command", |text| text.pl(px(18.)))
-                                })
-                                .child(styled),
-                        ),
+                        .child(div().when(hinted, |text| text.pl(px(18.))).child(styled)),
                 )
             }
+            Row::FilterGap(_) => element.text_color(rgb(theme.muted)).child("⋯"),
             Row::Output(block, line, start) => {
                 let value = &self.history.blocks[block].lines[line];
                 let shown = start..row_end(&value.text, start, self.history.cols);
@@ -939,11 +1443,18 @@ impl Pane {
                 self.text_row(element, at, styled.layout().clone(), cx)
                     .child(styled)
             }
-            Row::LiveGap | Row::LiveMeta | Row::LiveCommand(_) => element,
+            _ => element,
         }
     }
 
-    fn live_row(&self, index: usize, row: Row, height: Pixels, theme: Theme) -> Stateful<Div> {
+    fn live_row(
+        &self,
+        index: usize,
+        row: Row,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = Prefs::get(cx).theme;
         let element = div()
             .id(("block-row", index))
             .h(height)
@@ -954,19 +1465,144 @@ impl Pane {
         let Some((command, meta)) = &self.history.live else {
             return element;
         };
+        let jump = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
+            this.history.scroll_to_live();
+            cx.notify();
+        });
         match row {
             Row::LiveGap => element
                 .px_0()
                 .child(div().mt(height / 2.).w_full().h(px(1.)).bg(rgb(theme.line))),
             Row::LiveMeta => element
+                .cursor_pointer()
+                .on_click(jump)
                 .text_size(px(11.))
                 .text_color(rgb(theme.muted))
                 .child(meta.clone()),
-            Row::LiveCommand(line) => {
-                element.child(command.lines().nth(line).unwrap_or_default().to_owned())
-            }
+            Row::LiveCommand(line) => element
+                .cursor_pointer()
+                .on_click(jump)
+                .child(command.lines().nth(line).unwrap_or_default().to_owned()),
             _ => element,
         }
+    }
+
+    /// The header pinned over the list once its own has scrolled away.
+    fn pinned_header(
+        &self,
+        first: usize,
+        line_height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let theme = Prefs::get(cx).theme;
+        let panel = div()
+            .group("pinned")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .pb(px(6.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.terminal.background));
+        let Some(block) = self.history.rows.get(first)?.block() else {
+            let (command, meta) = self.history.live.clone()?;
+            return Some(
+                panel.child(
+                    div()
+                        .id("pinned-live")
+                        .px(px(14.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.history.scroll_to_live();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .h(line_height)
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.muted))
+                                .child(meta),
+                        )
+                        .child(
+                            div()
+                                .h(line_height)
+                                .truncate()
+                                .child(command.lines().next().unwrap_or_default().to_owned()),
+                        ),
+                ),
+            );
+        };
+        let id = self.history.blocks[block].id;
+        let open = !self.history.collapsed.contains(&id);
+        let jumpable = open && !self.history.blocks[block].lines.is_empty();
+        let command = self.history.blocks[block]
+            .command
+            .lines()
+            .next()
+            .unwrap_or("Background output")
+            .to_owned();
+        let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
+        let (edge, fill) = self.block_paint(block, theme);
+        Some(
+            panel
+                .child(
+                    div()
+                        .id("pinned-block")
+                        .pl(px(12.))
+                        .pr(px(14.))
+                        .border_l_2()
+                        .border_color(edge)
+                        .when_some(fill, |header, fill| header.bg(fill))
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            if this.history.hovered != Some(id) {
+                                this.history.hovered = Some(id);
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .h(line_height)
+                                .child(self.block_header(block, true, cx)),
+                        )
+                        .child(
+                            div()
+                                .id("pinned-command")
+                                .h(line_height)
+                                .truncate()
+                                .cursor_pointer()
+                                .child(command)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.press_block(id, Modifiers::default(), window, cx);
+                                    this.press_heading(id, true, cx);
+                                })),
+                        )
+                        .children(filtering.then(|| self.render_filter(cx)).flatten()),
+                )
+                .children(jumpable.then(|| {
+                    div()
+                        .absolute()
+                        .bottom(px(-9.))
+                        .left_0()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .invisible()
+                        .group_hover("pinned", |button| button.visible())
+                        .child(
+                            icon_button("block-jump", "chevron-up", "Jump to command start", theme)
+                                .w(px(28.))
+                                .h(px(18.))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .bg(rgb(theme.panel))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.history.scroll_to(id);
+                                    cx.notify();
+                                })),
+                        )
+                })),
+        )
     }
 
     /// `below` is the height of the live grid under the list while a command runs.
@@ -982,12 +1618,48 @@ impl Pane {
         let family = prefs.settings.font_family.clone();
         let size = prefs.font_size();
         let count = self.history.rows.len();
+        self.history.line.set(line_height);
+        let settled = self
+            .history
+            .scroll
+            .0
+            .borrow()
+            .deferred_scroll_to_item
+            .is_none();
+        if settled && self.history.at_bottom() {
+            self.history.away.set(false);
+        }
+        let jump = self.history.away.get() && !self.history.at_bottom();
         // Pin the header of the block whose own header has scrolled above the viewport.
         let offset = self.history.scroll.0.borrow().base_handle.offset().y;
         let first = ((-offset / line_height).max(0.) as usize).min(count.saturating_sub(1));
         let sticky = (sticky_headers && !self.history.sticky_off && offset < px(0.))
+            .then(|| self.pinned_header(first, line_height, cx))
+            .flatten();
+        // Unless pinned, the filter bar lies over the rows kept for it.
+        let pinned_block = sticky
+            .is_some()
             .then(|| self.history.rows.get(first).and_then(|row| row.block()))
             .flatten();
+        let filter = self
+            .history
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Filter(_)))
+            .filter(|at| self.history.rows[*at].block() != pinned_block)
+            .and_then(|at| {
+                let top = line_height * at as f32 + offset;
+                Some(
+                    div()
+                        .absolute()
+                        .top(top)
+                        .left_0()
+                        .w_full()
+                        .pl(px(14.))
+                        .pr(px(14.))
+                        .child(self.render_filter(cx)?),
+                )
+            });
         let list = uniform_list(
             "command-blocks",
             count,
@@ -1002,6 +1674,16 @@ impl Pane {
         .h(line_height * count as f32)
         .max_h_full()
         .min_h_0();
+        let list = div()
+            .relative()
+            .w_full()
+            .min_h_0()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(list)
+            .children(filter);
         div()
             .absolute()
             .top_0()
@@ -1012,10 +1694,10 @@ impl Pane {
             .flex()
             .flex_col()
             .justify_end()
-            .map(|list| match below {
+            .map(|area| match below {
                 // The pane's own background shows through above the live grid.
-                Some(_) => list.overflow_hidden(),
-                None => list.bg(rgb(theme.terminal.background)).pb(px(8.)).children(
+                Some(_) => area.overflow_hidden(),
+                None => area.bg(rgb(theme.terminal.background)).pb(px(8.)).children(
                     crate::background::layer(!self.history.blocks.is_empty(), cx),
                 ),
             })
@@ -1023,6 +1705,11 @@ impl Pane {
             // The list hides the pane behind it from the mouse, so it takes drops itself.
             .on_drop(cx.listener(Self::drop_external))
             .on_drop(cx.listener(Self::drop_explorer))
+            // The list has scrolled by now; see whether it still follows the output.
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                this.history.away.set(!this.history.at_bottom());
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let dragging = this.history.selection.is_some_and(|s| s.dragging)
                     && event.pressed_button == Some(MouseButton::Left);
@@ -1041,10 +1728,12 @@ impl Pane {
                 let lowest = -handle.max_offset().y.abs();
                 let y = (offset.y + step).clamp(lowest, px(0.));
                 handle.set_offset(point(offset.x, y));
+                this.history.away.set(y > lowest);
                 cx.notify();
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered && this.history.hovered.take().is_some() {
+                    this.history.heading = None;
                     cx.notify();
                 }
             }))
@@ -1053,58 +1742,52 @@ impl Pane {
             .text_size(size)
             .line_height(line_height)
             .child(list)
-            .children(sticky.map(|block| {
-                let id = self.history.blocks[block].id;
-                let command = self.history.blocks[block]
-                    .command
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
+            .children(sticky)
+            .children(jump.then(|| {
                 div()
+                    .id("jump-bottom")
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .px(px(14.))
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .bg(rgb(theme.terminal.background))
-                    .child(div().h(line_height).child(self.block_header(block, cx)))
-                    .child(div().h(line_height).truncate().child(command))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(-9.))
-                            .left_0()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                icon_button(
-                                    "block-jump",
-                                    "chevron-up",
-                                    "Jump to command start",
-                                    theme,
-                                )
-                                .w(px(28.))
-                                .h(px(18.))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .bg(rgb(theme.panel))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.history.select(id);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
+                    .right(px(16.))
+                    .bottom(px(10.))
+                    .occlude()
+                    .cursor_pointer()
+                    .h(px(28.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(theme.control_border))
+                    .bg(rgb(theme.panel))
+                    .shadow(vec![BoxShadow {
+                        color: rgba(0x00000033).into(),
+                        offset: point(px(0.), px(2.)),
+                        blur_radius: px(10.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .font_family(".SystemUIFont")
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.secondary))
+                    .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history.jump_to_bottom();
+                        cx.notify();
+                    }))
+                    .child("Jump to bottom ↓")
             }))
             .children(self.block_menu(cx))
             .into_any_element()
     }
+}
+
+type Run = Box<dyn FnOnce(&mut Pane, &mut Window, &mut Context<Pane>)>;
+
+struct Item {
+    label: &'static str,
+    enabled: bool,
+    separated: bool,
+    run: Run,
 }
 
 #[cfg(test)]

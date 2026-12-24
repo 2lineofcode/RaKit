@@ -2,6 +2,7 @@ mod attach;
 mod block_tools;
 mod blocks;
 mod completion;
+mod composer;
 mod drop;
 mod find;
 mod highlight;
@@ -10,13 +11,16 @@ mod picker;
 mod select;
 
 use crate::{
-    icons::{icon, short_path},
+    icons::{icon, icon_button, short_path},
     prefs::Prefs,
 };
 pub use block_tools::BlockCommand;
 use blocks::BlockList;
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Copy, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{
+    Sizable,
+    input::{Copy, InputEvent, InputState, Textarea, TextareaState},
+};
 use rakit_core::history::Record;
 use rakit_core::theme::Theme;
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
@@ -51,6 +55,13 @@ pub struct Pane {
     _submit: Subscription,
     composer_error: Option<&'static str>,
     highlight: highlight::Highlight,
+    /// Text just set in code, whose change event must not open completions.
+    quiet: Option<String>,
+    /// Escape hid the suggestion until the next edit.
+    dismissed: bool,
+    /// What Ctrl+U and Ctrl+W cut, for Ctrl+Y.
+    killed: String,
+    history_width: Pixels,
     _composed: Subscription,
     history: BlockList,
     /// Set while the user types straight into the idle shell, which hides the blocks.
@@ -74,7 +85,6 @@ pub struct Pane {
     filter_query: Entity<InputState>,
     timeline_query: Entity<InputState>,
     timeline: bool,
-    timeline_failed: bool,
     _queries: [Subscription; 2],
     nav: Option<history::Nav>,
     history_scroll: ScrollHandle,
@@ -179,15 +189,16 @@ impl Pane {
     }
 
     pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find_open = !self.find_open;
-        self.found = None;
-        if self.find_open {
-            self.find.focus_handle(cx).focus(window, cx);
-        } else {
-            self.terminal.clear_search();
-            self.history.clear_search();
-            self.focus.focus(window, cx);
+        // Cmd+F on an open bar refocuses it; Escape and × close it.
+        if !self.find_open {
+            self.scope_find();
         }
+        self.find_open = true;
+        self.found = None;
+        self.find.update(cx, |find, cx| {
+            find.focus(window, cx);
+            find.select_all(window, cx);
+        });
         self.search_blocks(true, cx);
     }
 
@@ -238,7 +249,8 @@ impl Pane {
         let shell_mode = terminal.is_ssh() || Prefs::get(cx).settings.shell_input;
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 5)
+                // RaKit caps the editor at 140px.
+                .auto_grow(1, 7)
                 .submit_on_enter(true)
                 .placeholder("Enter a command…")
         });
@@ -246,7 +258,10 @@ impl Pane {
             &composer,
             window,
             |this, composer, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary: false,
+                } => {
                     let draft = composer.read(cx).value();
                     if draft.trim().is_empty() {
                         return;
@@ -259,14 +274,22 @@ impl Pane {
                 InputEvent::Change => {
                     this.composer_error = None;
                     this.clear_selection(cx);
-                    this.menu_outdated(cx);
+                    this.draft_edited(window, cx);
                     this.draft_changed(cx);
+                }
+                InputEvent::Blur => {
+                    this.close_menu(cx);
+                    this.cancel_preview(window, cx);
                 }
                 _ => {}
             },
         );
         // Also sees values set in code, which raise no change event.
-        let composed = cx.observe(&composer, |this, _, cx| this.highlight(cx));
+        let composed = cx.observe(&composer, |this, _, cx| {
+            this.highlight(cx);
+            this.caret_moved(cx);
+            this.keep_preview(cx);
+        });
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find terminal output"));
         let find_events = cx.subscribe(&find, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
@@ -283,7 +306,17 @@ impl Pane {
             &search,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.choose(this.search_index, window, cx),
+                InputEvent::PressEnter { secondary, .. } => {
+                    let command = this.search_selection(cx);
+                    this.choose(this.search_index, window, cx);
+                    // ⌘Enter runs it right away.
+                    if *secondary
+                        && let Some(command) = command
+                        && this.run_command(&command, window, cx)
+                    {
+                        this.set_draft("", window, cx);
+                    }
+                }
                 InputEvent::Change => {
                     this.search_index = 0;
                     this.history_scroll.scroll_to_bottom();
@@ -292,7 +325,7 @@ impl Pane {
                 _ => {}
             },
         );
-        let filter_query = Self::new_query("Filter output", window, cx);
+        let filter_query = Self::new_query("Filter block output", window, cx);
         let timeline_query = Self::new_query("Search commands", window, cx);
         let queries = [
             cx.subscribe(&filter_query, |this, _, event: &InputEvent, cx| {
@@ -324,6 +357,10 @@ impl Pane {
             input_busy: false,
             composer,
             highlight: Default::default(),
+            quiet: None,
+            dismissed: false,
+            killed: String::new(),
+            history_width: px(700.),
             _composed: composed,
             _submit: submit,
             composer_error: None,
@@ -345,7 +382,6 @@ impl Pane {
             filter_query,
             timeline_query,
             timeline: false,
-            timeline_failed: false,
             _queries: queries,
             nav: None,
             history_scroll: ScrollHandle::new(),
@@ -507,6 +543,16 @@ impl Pane {
                         None => chip.child("—"),
                     })
             }))
+            .children(self.terminal.shell_context().busy.then(|| {
+                icon_button(
+                    "use-terminal-input",
+                    "terminal",
+                    "Use terminal input",
+                    theme,
+                )
+                .size(px(18.))
+                .on_click(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
+            }))
             .children(message.map(|message| {
                 div()
                     .text_color(rgb(theme.warning))
@@ -583,7 +629,7 @@ impl Pane {
             .set_live(self.running.as_ref().filter(|_| started).map(|run| {
                 (
                     run.command().to_owned(),
-                    format!("{place} ({:.1}s)", age.as_secs_f64()),
+                    format!("{place} ({}s)", age.as_secs()),
                 )
             }));
         let collapsed = age >= QUICK;
@@ -640,6 +686,10 @@ impl Pane {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Keys typed in the composer or find field also bubble here; they are not the shell's.
         if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.block_key(event, window, cx) {
+            cx.stop_propagation();
             return;
         }
         let key = &event.keystroke;
@@ -754,6 +804,10 @@ impl Render for Pane {
         let prefs_panel = prefs.background(theme.panel);
         let composer_font = prefs.settings.font_family.clone();
         let ghost_font = SharedString::from(composer_font.clone());
+        let composer_weight = FontWeight(f32::from(prefs.settings.font_weight));
+        // RaKit's editor rows are looser than the terminal grid.
+        let composer_line =
+            px((f32::from(prefs.settings.font_size) * 1.4 * prefs.settings.line_height).round());
         let border = if self.focus.is_focused(window) {
             rgba((theme.accent << 8) | 0x20)
         } else {
@@ -815,24 +869,6 @@ impl Render for Pane {
                         !self.history.blocks.is_empty(),
                         cx,
                     ))
-                    .children(self.takes_image_paths().then(|| {
-                        div()
-                            .id("attach-image")
-                            .absolute()
-                            .right(px(8.))
-                            .bottom(px(8.))
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .bg(rgb(theme.raised))
-                            .text_sm()
-                            .text_color(rgb(theme.text))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick_image(window, cx)),
-                            )
-                            .child("Attach image")
-                    }))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.scroll_remainder += event.delta.pixel_delta(this.line).y / this.line;
                         let lines = this.scroll_remainder.trunc() as i32;
@@ -866,6 +902,8 @@ impl Render for Pane {
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             this.focus.focus(window, cx);
+                            // The live grid takes the arrows back from the blocks.
+                            this.history.clear_selection();
                             if !this.report(event.position, Mouse::Press(0), event.modifiers) {
                                 this.click(event, cx);
                             }
@@ -1018,8 +1056,7 @@ impl Render for Pane {
                     .children(blocks)
                     .children(self.render_timeline(cx)),
             )
-            .children(self.render_filter(cx))
-            .children(self.render_history(cx))
+            .children(self.render_history(window, cx))
             .children(self.render_picker(cx))
             .children(self.render_menu(cx))
             .children((!self.shell_mode && !composer_hidden).then(|| {
@@ -1027,7 +1064,7 @@ impl Render for Pane {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(10.))
                     .px(px(14.))
                     .pt(px(10.))
                     .pb(px(8.))
@@ -1039,44 +1076,37 @@ impl Render for Pane {
                         div()
                             .relative()
                             // Line the text up with the chips despite the input's own padding.
-                            .mx(px(-10.))
+                            .mx(px(-4.))
+                            .py(px(3.))
+                            .min_h(px(30.))
                             .font_family(composer_font)
+                            .font_weight(composer_weight)
                             .text_size(font_size)
+                            .line_height(composer_line)
                             .capture_action(cx.listener(Self::composer_up))
                             .capture_action(cx.listener(Self::composer_down))
                             .capture_action(cx.listener(Self::composer_escape))
                             .capture_action(cx.listener(Self::completion_tab))
+                            .capture_action(cx.listener(Self::completion_back_tab))
                             .capture_action(cx.listener(Self::completion_enter))
                             .capture_action(cx.listener(Self::accept_suggestion))
+                            .capture_action(cx.listener(Self::accept_at_end))
+                            .capture_action(cx.listener(Self::accept_word))
                             .capture_action(cx.listener(Self::composer_top))
-                            .capture_key_down(cx.listener(
-                                |this, event: &KeyDownEvent, window, cx| {
-                                    this.completion_key(event, window, cx);
-                                    let key = &event.keystroke;
-                                    if this.pair_key(event, window, cx) {
-                                        cx.stop_propagation();
-                                    }
-                                    if key.modifiers.control
-                                        && this.composer_control(&key.key, window, cx)
-                                    {
-                                        cx.stop_propagation();
-                                    }
-                                    if key.modifiers.control && key.key == "r" {
-                                        cx.stop_propagation();
-                                        this.open_search(window, cx);
-                                    }
-                                },
-                            ))
+                            .capture_key_down(cx.listener(Self::composer_key))
                             .child(
                                 Textarea::new(&self.composer)
+                                    .xsmall()
                                     .text_size(font_size)
+                                    .line_height(composer_line)
                                     .appearance(false)
                                     .disabled(shell.busy)
                                     .aria_label("Terminal command"),
                             )
-                            .children(self.render_ghost(ghost_font, font_size, cx)),
+                            .child(self.render_overlay(ghost_font, cx)),
                     )
             }))
+            .children(self.render_agent_bar(shell.cwd.as_deref(), theme, cx))
             .children(message.filter(|_| self.shell_mode).map(|message| {
                 div()
                     .px(px(14.))

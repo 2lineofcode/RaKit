@@ -1,23 +1,27 @@
 //! RaKit's Settings dialog. Changes apply at once and are saved in isolated profiles.
 
+mod pickers;
+mod shortcuts;
+
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    input::{Escape, Input, InputEvent, InputState},
+    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
     slider::{Slider, SliderEvent, SliderState},
 };
 use rakit_core::{
     DataDir,
-    settings::{self, FONTS},
-    theme::{self, Theme},
+    settings::{self, FONTS, Settings},
+    theme::Theme,
 };
 use serde_json::{Value, json};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// RaKit's settings that exist here, searched here and in the palette.
-pub const SETTINGS: [(&str, &str, &[&str]); 5] = [
+pub const SETTINGS: [(&str, &str, &[&str]); 6] = [
     (
         "General",
         "Appearance",
@@ -48,7 +52,19 @@ pub const SETTINGS: [(&str, &str, &[&str]); 5] = [
             "Scrollback",
         ],
     ),
-    ("Terminal", "Input", &["Option as Meta"]),
+    (
+        "Terminal",
+        "Input",
+        &[
+            "Pair quotes and brackets",
+            "Option as Meta",
+            "Autosuggestions",
+            "Tab key behavior",
+            "Completions while typing",
+            "Smart Select",
+            "Word characters",
+        ],
+    ),
     (
         "Terminal",
         "Quake",
@@ -69,120 +85,173 @@ pub const SETTINGS: [(&str, &str, &[&str]); 5] = [
             "Minimum command duration",
         ],
     ),
+    ("Keyboard Shortcuts", "", &["Keyboard Shortcuts"]),
 ];
+
+const READ_ONLY: &str = "The RaKit profile is read-only until the port is validated.";
 
 pub enum Event {
     Changed,
     Close,
 }
 
-/// A setting's value, its options, and its pointer.
-type Found = (Value, Vec<(Value, String)>, &'static str);
-
-pub struct SettingsPanel {
-    data: Option<DataDir>,
-    error: Option<&'static str>,
-    /// Whether Codex already has the relay; unknown until checked.
-    codex: Option<bool>,
-    focus: FocusHandle,
-    destination: &'static str,
-    tab: &'static str,
-    search: Entity<InputState>,
-    opacity: Entity<SliderState>,
-    /// The open select and where it was opened.
-    open: Option<(&'static str, Point<Pixels>)>,
-    _events: [Subscription; 2],
+/// A numeric field: pointer, unit, range and whether it takes tenths.
+struct Number {
+    pointer: &'static str,
+    unit: &'static str,
+    min: f64,
+    max: f64,
+    tenths: bool,
 }
 
-impl EventEmitter<Event> for SettingsPanel {}
+const NUMBERS: [Number; 6] = [
+    number("/terminal/scrollback", "lines", 100., 20_000.),
+    number("/terminal/fontSize", "px", 10., 24.),
+    Number {
+        tenths: true,
+        ..number("/terminal/lineHeight", "×", 1., 2.)
+    },
+    number("/terminal/quake/widthPercent", "%", 1., 100.),
+    number("/terminal/quake/heightPercent", "%", 1., 100.),
+    number(
+        "/terminal/notifications/longCommandSeconds",
+        "seconds",
+        5.,
+        3600.,
+    ),
+];
 
-/// A setting with its current value and the values the arrows step through.
+const fn number(pointer: &'static str, unit: &'static str, min: f64, max: f64) -> Number {
+    Number {
+        pointer,
+        unit,
+        min,
+        max,
+        tenths: false,
+    }
+}
+
+impl Number {
+    fn text(&self, settings: &Settings) -> String {
+        match self.pointer {
+            "/terminal/scrollback" => settings.scrollback.to_string(),
+            "/terminal/fontSize" => settings.font_size.to_string(),
+            "/terminal/lineHeight" => {
+                let height = (f64::from(settings.line_height) * 10.).round() / 10.;
+                height.to_string()
+            }
+            "/terminal/quake/widthPercent" => settings.quake_width.to_string(),
+            "/terminal/quake/heightPercent" => settings.quake_height.to_string(),
+            _ => settings.long_command_seconds.to_string(),
+        }
+    }
+
+    fn parse(&self, text: &str) -> Option<Value> {
+        let value: f64 = text.trim().parse().ok()?;
+        if !(self.min..=self.max).contains(&value) {
+            return None;
+        }
+        if self.tenths {
+            let tenths = value * 10.;
+            ((tenths - tenths.round()).abs() < 1e-6).then(|| json!(tenths.round() / 10.))
+        } else {
+            (value.fract() == 0.).then(|| json!(value as u64))
+        }
+    }
+
+    fn error(&self) -> String {
+        if self.tenths {
+            format!(
+                "Enter a number from {} to {} in increments of 0.1.",
+                self.min, self.max
+            )
+        } else {
+            format!("Enter a whole number from {} to {}.", self.min, self.max)
+        }
+    }
+}
+
+/// A setting with its current value and the values it can take.
 struct Choice {
+    /// Names the control; two controls may share a pointer.
+    id: &'static str,
     pointer: &'static str,
     value: Value,
     options: Vec<(Value, String)>,
 }
 
-fn options<const N: usize>(values: [(Value, &str); N]) -> Vec<(Value, String)> {
-    values
-        .into_iter()
-        .map(|(value, name)| (value, name.to_owned()))
-        .collect()
+fn choice<const N: usize>(
+    pointer: &'static str,
+    value: impl Into<Value>,
+    options: [(Value, &str); N],
+) -> Choice {
+    Choice {
+        id: pointer,
+        pointer,
+        value: value.into(),
+        options: options
+            .into_iter()
+            .map(|(value, name)| (value, name.to_owned()))
+            .collect(),
+    }
 }
 
 fn switch(pointer: &'static str, value: bool) -> Choice {
-    Choice {
-        pointer,
-        value: value.into(),
-        options: options([(json!(false), "Off"), (json!(true), "On")]),
-    }
+    choice(pointer, value, [(json!(false), "Off"), (json!(true), "On")])
 }
 
-fn numbers(pointer: &'static str, value: u64, steps: impl IntoIterator<Item = u64>) -> Choice {
-    Choice {
-        pointer,
-        value: value.into(),
-        options: steps
-            .into_iter()
-            .map(|step| (step.into(), step.to_string()))
-            .collect(),
-    }
+const MODIFIERS: [(&str, &str); 4] = [
+    ("Ctrl+Alt", "⌃⌥"),
+    ("Ctrl+Alt+Shift", "⌃⌥⇧"),
+    ("Ctrl+Super", "⌃⌘"),
+    ("Super+Shift", "⌘⇧"),
+];
+const HOTKEY: &str = "/terminal/quake/shortcut";
+
+fn quake_keys() -> impl Iterator<Item = String> {
+    std::iter::once("Backquote".to_owned())
+        .chain(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                .chars()
+                .map(String::from),
+        )
+        .chain((1..=12).map(|index| format!("F{index}")))
 }
 
 fn choices(cx: &App) -> Vec<Choice> {
     let prefs = Prefs::get(cx);
     let s = &prefs.settings;
-    let presets = |dark: bool| {
-        let custom = if dark {
-            &s.custom_dark
-        } else {
-            &s.custom_light
-        };
-        let custom = custom.as_ref().map(|theme| {
-            let name = theme.get("name").and_then(Value::as_str);
-            ("custom".to_owned(), name.unwrap_or("Custom").to_owned())
-        });
-        theme::presets(dark)
-            .into_iter()
-            .chain(custom)
-            .map(|(id, name)| (Value::from(id), name))
-            .collect::<Vec<_>>()
-    };
-    let mut list = vec![
-        Choice {
-            pointer: "/general/theme",
-            value: s.theme.clone().into(),
-            options: options([
+    let quake = s
+        .quake_enabled
+        .unwrap_or_else(|| DataDir::from_env().is_ok_and(|data| !data.is_isolated()));
+    let (modifier, key) = s
+        .quake_shortcut
+        .rsplit_once('+')
+        .unwrap_or(("Super+Shift", "X"));
+    vec![
+        choice(
+            "/general/theme",
+            s.theme.clone(),
+            [
                 (json!("system"), "System"),
                 (json!("dark"), "Dark"),
                 (json!("light"), "Light"),
-            ]),
-        },
-        Choice {
-            pointer: "/general/appearance/dark",
-            value: s.appearance_dark.clone().into(),
-            options: presets(true),
-        },
-        Choice {
-            pointer: "/general/appearance/light",
-            value: s.appearance_light.clone().into(),
-            options: presets(false),
-        },
-        Choice {
-            pointer: "/general/accentColor",
-            value: s.accent.clone().into(),
-            options: ["orange", "blue", "purple", "pink", "green", "teal"]
-                .iter()
-                .map(|name| (json!(name), (*name).to_owned()))
-                .collect(),
-        },
-        numbers(
-            "/general/windowOpacity",
-            s.window_opacity,
-            (70..=100).step_by(5),
+            ],
         ),
-        switch("/general/windowBlurRadius", s.window_blur),
+        choice(
+            "/general/accentColor",
+            s.accent.clone(),
+            [
+                (json!("blue"), "Blue"),
+                (json!("purple"), "Purple"),
+                (json!("pink"), "Pink"),
+                (json!("orange"), "Orange"),
+                (json!("green"), "Green"),
+                (json!("teal"), "Teal"),
+            ],
+        ),
         Choice {
+            id: "/terminal/fontFamily",
             pointer: "/terminal/fontFamily",
             value: s.font_family.clone().into(),
             options: FONTS
@@ -190,149 +259,158 @@ fn choices(cx: &App) -> Vec<Choice> {
                 .map(|name| (json!(name), (*name).to_owned()))
                 .collect(),
         },
-        numbers("/terminal/fontSize", u64::from(s.font_size), 10..=24),
-        Choice {
-            pointer: "/terminal/fontWeight",
-            value: u64::from(s.font_weight).into(),
-            options: options([
+        choice(
+            "/terminal/fontWeight",
+            u64::from(s.font_weight),
+            [
                 (json!(400), "Normal"),
                 (json!(500), "Medium"),
                 (json!(700), "Bold"),
-            ]),
-        },
-        Choice {
-            pointer: "/terminal/lineHeight",
-            value: json!((f64::from(s.line_height) * 10.).round() / 10.),
-            options: (10..=20)
-                .map(|tenth| {
-                    let height = f64::from(tenth) / 10.;
-                    (json!(height), format!("{height:.1}"))
-                })
-                .collect(),
-        },
-        Choice {
-            pointer: "/terminal/thinStrokes",
-            value: s.thin_strokes.clone().into(),
-            options: options([
+            ],
+        ),
+        choice(
+            "/terminal/thinStrokes",
+            s.thin_strokes.clone(),
+            [
                 (json!("off"), "Off"),
-                (json!("highDpi"), "High-DPI"),
+                (json!("highDpi"), "On high-DPI displays"),
                 (json!("always"), "Always"),
-            ]),
-        },
+            ],
+        ),
         switch("/terminal/notifications/codex", s.notify_codex),
         switch("/terminal/fontLigatures", s.ligatures),
-        Choice {
-            pointer: "/terminal/cursorStyle",
-            value: json!(match s.cursor {
+        choice(
+            "/terminal/cursorStyle",
+            match s.cursor {
                 settings::Cursor::Bar => "bar",
                 settings::Cursor::Block => "block",
                 settings::Cursor::Underline => "underline",
-            }),
-            options: options([
-                (json!("block"), "Block"),
+            },
+            [
                 (json!("bar"), "Bar"),
+                (json!("block"), "Block"),
                 (json!("underline"), "Underline"),
-            ]),
-        },
-        switch("/terminal/cursorBlink", s.cursor_blink),
-        numbers(
-            "/terminal/scrollback",
-            s.scrollback as u64,
-            [1_000, 5_000, 10_000, 20_000],
+            ],
         ),
-        Choice {
-            pointer: "/terminal/inputType",
-            value: json!(if s.shell_input { "shell" } else { "rakit" }),
-            options: options([(json!("rakit"), "RaKit"), (json!("shell"), "Shell (PS1)")]),
-        },
-        Choice {
-            pointer: "/terminal/tabLayout",
-            value: json!(if s.vertical_tabs {
+        switch("/terminal/cursorBlink", s.cursor_blink),
+        choice(
+            "/terminal/inputType",
+            if s.shell_input { "shell" } else { "rakit" },
+            [(json!("rakit"), "RaKit"), (json!("shell"), "Shell (PS1)")],
+        ),
+        choice(
+            "/terminal/tabLayout",
+            if s.vertical_tabs {
                 "vertical"
             } else {
                 "horizontal"
-            }),
-            options: options([
+            },
+            [
                 (json!("horizontal"), "Horizontal"),
                 (json!("vertical"), "Vertical"),
-            ]),
-        },
-        Choice {
-            pointer: "/terminal/optionAsMeta",
-            value: json!(if s.option_as_meta { "both" } else { "none" }),
-            options: options([(json!("none"), "Off"), (json!("both"), "On")]),
-        },
+            ],
+        ),
+        choice(
+            "/terminal/optionAsMeta",
+            s.option_as_meta_mode.clone(),
+            [
+                (json!("none"), "None"),
+                (json!("left"), "Left Option"),
+                (json!("right"), "Right Option"),
+                (json!("both"), "Both Option keys"),
+            ],
+        ),
         switch("/terminal/stickyHeaders", s.sticky_headers),
+        switch("/terminal/pairBrackets", s.pair_brackets),
+        switch("/terminal/autosuggestions", s.autosuggestions),
+        choice(
+            "/terminal/tabBehavior",
+            s.tab_behavior.clone(),
+            [
+                (json!("completions"), "Open completions menu"),
+                (json!("autosuggestions"), "Accept autosuggestion"),
+            ],
+        ),
+        switch(
+            "/terminal/completionsWhileTyping",
+            s.completions_while_typing,
+        ),
+        switch("/terminal/smartSelect", s.smart_select),
         switch(
             "/terminal/notifications/longCommands",
             s.notify_long_commands,
         ),
-        numbers(
-            "/terminal/notifications/longCommandSeconds",
-            s.long_command_seconds,
-            [5, 10, 30, 60, 300],
-        ),
-    ];
-    list.extend([
-        switch(
-            "/terminal/quake/enabled",
-            s.quake_enabled
-                .unwrap_or_else(|| DataDir::from_env().is_ok_and(|data| !data.is_isolated())),
-        ),
+        switch("/terminal/quake/enabled", quake),
         Choice {
-            pointer: "/terminal/quake/shortcut",
+            id: "quake-modifiers",
+            pointer: HOTKEY,
             value: s.quake_shortcut.clone().into(),
-            options: [
-                "Super+Shift+X",
-                "Ctrl+Alt+Backquote",
-                "Ctrl+Super+Backquote",
-                "Ctrl+Alt+F12",
-            ]
-            .iter()
-            .map(|name| (json!(name), (*name).to_owned()))
-            .collect(),
-        },
-        numbers(
-            "/terminal/quake/widthPercent",
-            s.quake_width,
-            (40..=100).step_by(10),
-        ),
-        numbers(
-            "/terminal/quake/heightPercent",
-            s.quake_height,
-            (40..=100).step_by(10),
-        ),
-        Choice {
-            pointer: "/terminal/quake/animation",
-            value: json!(if s.quake_animate { "slide" } else { "off" }),
-            options: options([(json!("off"), "Off"), (json!("slide"), "Slide")]),
-        },
-    ]);
-    list.extend([
-        Choice {
-            pointer: "/terminal/backgroundAnimation",
-            value: s.background.clone().into(),
-            options: crate::background::choices()
-                .into_iter()
-                .map(|(key, name)| (Value::from(key), name))
+            options: MODIFIERS
+                .iter()
+                .map(|(value, name)| (json!(format!("{value}+{key}")), (*name).to_owned()))
                 .collect(),
         },
-        numbers(
-            "/terminal/backgroundOpacity",
-            s.background_opacity,
-            [0, 5, 9, 15, 25, 45, 70, 100],
+        Choice {
+            id: "quake-key",
+            pointer: HOTKEY,
+            value: s.quake_shortcut.clone().into(),
+            options: quake_keys()
+                .map(|next| {
+                    let name = if next == "Backquote" { "`" } else { &next };
+                    (json!(format!("{modifier}+{next}")), name.to_owned())
+                })
+                .collect(),
+        },
+        choice(
+            "/terminal/quake/animation",
+            s.quake_animation.clone(),
+            [
+                (json!("off"), "Off"),
+                (json!("slide"), "Slide"),
+                (json!("fade"), "Fade"),
+                (json!("genie"), "Genie"),
+            ],
         ),
-    ]);
-    // Blur is stored as a radius; the switch writes a representative one.
-    if let Some(blur) = list
-        .iter_mut()
-        .find(|c| c.pointer == "/general/windowBlurRadius")
-    {
-        blur.value = json!(if s.window_blur { 20 } else { 0 });
-        blur.options = options([(json!(0), "Off"), (json!(20), "On")]);
-    }
-    list
+    ]
 }
+
+/// The open list of a select.
+struct Menu {
+    id: &'static str,
+    highlighted: usize,
+    scroll: ScrollHandle,
+}
+
+pub struct SettingsPanel {
+    data: Option<DataDir>,
+    error: Option<SharedString>,
+    /// Whether Codex already has the relay; unknown until checked.
+    codex: Option<bool>,
+    focus: FocusHandle,
+    destination: &'static str,
+    tab: &'static str,
+    search: Entity<InputState>,
+    /// The highlighted search result.
+    result: usize,
+    /// The row a search result points at, and whether it still has to scroll there.
+    reveal: Option<(&'static str, bool)>,
+    scroll: ScrollHandle,
+    opacity: Entity<SliderState>,
+    blur: Entity<SliderState>,
+    numbers: Vec<Entity<InputState>>,
+    words: Entity<InputState>,
+    menu: Option<Menu>,
+    /// Where each select was last painted, to anchor its list.
+    bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    confirm_restore: bool,
+    picker: Option<pickers::Picker>,
+    /// Opened from the palette for a picker alone.
+    picker_only: bool,
+    shortcuts: shortcuts::Shortcuts,
+    _events: Vec<Subscription>,
+}
+
+impl EventEmitter<Event> for SettingsPanel {}
 
 impl SettingsPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -347,27 +425,103 @@ impl SettingsPanel {
             });
         })
         .detach();
+        let settings = Prefs::get(cx).settings.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        let current = Prefs::get(cx).settings.window_opacity as f32;
-        let opacity = cx.new(|_| {
-            SliderState::new()
-                .min(70.)
-                .max(100.)
-                .step(1.)
-                .default_value(current)
+        let slider = |min: f32, max: f32, value: f32, cx: &mut Context<Self>| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(min)
+                    .max(max)
+                    .step(1.)
+                    .default_value(value)
+            })
+        };
+        let opacity = slider(70., 100., settings.window_opacity as f32, cx);
+        let blur = slider(0., 100., settings.window_blur_radius as f32, cx);
+        let numbers: Vec<_> = NUMBERS
+            .iter()
+            .map(|field| {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                let text = field.text(&settings);
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+                input
+            })
+            .collect();
+        let words = cx.new(|cx| InputState::new(window, cx));
+        words.update(cx, |input, cx| {
+            input.set_value(settings.word_chars.clone(), window, cx)
         });
-        let events = [
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
+        // A panel replaced while a drawer previews must not keep the preview.
+        cx.on_release(|this, cx| this.drop_preview(cx)).detach();
+        let mut events = vec![
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.result = 0;
+                    this.scroll.set_offset(Point::default());
                     cx.notify();
                 }
+                InputEvent::PressEnter { .. } => this.open_result(this.result, cx),
+                _ => {}
             }),
-            cx.subscribe(&opacity, |this, _, event: &SliderEvent, cx| {
-                if let SliderEvent::Release(value) = event {
+            cx.subscribe(&opacity, |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(value) => {
                     this.set("/general/windowOpacity", (value.start() as u64).into(), cx);
                 }
             }),
+            cx.subscribe(&blur, |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(value) => {
+                    this.set(
+                        "/general/windowBlurRadius",
+                        (value.start() as u64).into(),
+                        cx,
+                    );
+                }
+            }),
+            cx.subscribe_in(&words, window, |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let text = input.read(cx).value().to_string();
+                    if text == Prefs::get(cx).settings.word_chars {
+                        return;
+                    }
+                    let valid = text.len() <= 256
+                        && !text.chars().any(|c| c.is_control() && !c.is_whitespace());
+                    if valid {
+                        this.set("/terminal/wordCharAllowlist", text.into(), cx);
+                    } else {
+                        this.error = Some("Invalid terminal word characters.".into());
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.observe_global_in::<Prefs>(window, |this, window, cx| this.sync(window, cx)),
         ];
+        for (at, input) in numbers.iter().enumerate() {
+            events.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                        return;
+                    }
+                    let field = &NUMBERS[at];
+                    let text = input.read(cx).value().to_string();
+                    let current = field.text(&Prefs::get(cx).settings);
+                    if text == current {
+                        return;
+                    }
+                    match field.parse(&text) {
+                        Some(value) => this.set(field.pointer, value, cx),
+                        None => {
+                            input.update(cx, |input, cx| input.set_value(current, window, cx));
+                            this.error = Some(field.error().into());
+                            cx.notify();
+                        }
+                    }
+                },
+            ));
+        }
         Self {
             data: DataDir::from_env().ok(),
             error: None,
@@ -376,30 +530,111 @@ impl SettingsPanel {
             destination: "General",
             tab: "Appearance",
             search,
+            result: 0,
+            reveal: None,
+            scroll: ScrollHandle::new(),
             opacity,
-            open: None,
+            blur,
+            numbers,
+            words,
+            menu: None,
+            bounds: Rc::default(),
+            confirm_restore: false,
+            picker: None,
+            picker_only: false,
+            shortcuts: shortcuts::Shortcuts::new(window, cx),
             _events: events,
         }
     }
 
-    /// Go to one destination and tab, as the palette does.
-    pub fn show(&mut self, destination: &str, tab: &str, cx: &mut Context<Self>) {
-        if let Some((destination, tab, _)) = SETTINGS
+    /// Bring the fields back in step with preferences changed elsewhere.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = Prefs::get(cx).settings.clone();
+        let fields = NUMBERS
+            .iter()
+            .zip(&self.numbers)
+            .map(|(field, input)| (input, field.text(&settings)))
+            .chain([(&self.words, settings.word_chars.clone())]);
+        for (input, text) in fields.collect::<Vec<_>>() {
+            if input.read(cx).value() != text.as_str() && !input.focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Go to one destination and tab, and to a row when one is named.
+    pub fn show(
+        &mut self,
+        destination: &str,
+        tab: &str,
+        label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&(destination, tab, labels)) = SETTINGS
             .iter()
             .find(|(known, name, _)| *known == destination && *name == tab)
-        {
-            (self.destination, self.tab) = (destination, tab);
-            cx.notify();
+        else {
+            return;
+        };
+        (self.destination, self.tab) = (destination, tab);
+        self.reveal = labels
+            .iter()
+            .find(|known| Some(**known) == label)
+            .map(|label| (*label, true));
+        self.menu = None;
+        self.scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    fn set(&mut self, pointer: &str, value: Value, cx: &mut Context<Self>) {
+        self.write(vec![(pointer, value)], cx);
+    }
+
+    /// Save changes and apply them; false leaves the preferences as they were.
+    fn write(&mut self, changes: Vec<(&str, Value)>, cx: &mut Context<Self>) -> bool {
+        // shortcut: one small file written on the main thread on each change; move it
+        // to the store thread if settings grow continuous controls.
+        let written = match &self.data {
+            Some(data) if data.is_isolated() => settings::update_many(data, changes),
+            _ => Err(READ_ONLY),
+        };
+        self.applied(written, cx)
+    }
+
+    fn applied(&mut self, written: Result<Settings, &'static str>, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        match written {
+            Ok(updated) => {
+                self.error = None;
+                cx.global_mut::<Prefs>().settings = updated;
+                cx.emit(Event::Changed);
+                true
+            }
+            Err(error) => {
+                self.error = Some(error.into());
+                false
+            }
         }
     }
 
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        self.confirm_restore = false;
+        let written = match &self.data {
+            Some(data) if data.is_isolated() => settings::restore(data),
+            _ => Err(READ_ONLY),
+        };
+        self.applied(written, cx);
+    }
+
     fn setup_codex(&mut self, cx: &mut Context<Self>) {
-        if self.codex == Some(true) {
+        if self.codex != Some(false) {
             return;
         }
         // docs/data.md: a development profile never edits the user's Codex setup.
         if self.data.as_ref().is_none_or(DataDir::is_isolated) {
-            self.error = Some("Codex setup is disabled in development profiles.");
+            self.error = Some("Codex setup is disabled in development profiles.".into());
             cx.notify();
             return;
         }
@@ -410,7 +645,7 @@ impl SettingsPanel {
                 match done {
                     Ok(()) => this.codex = Some(true),
                     Err(_) => {
-                        this.error = Some("Unable to update the Codex configuration.");
+                        this.error = Some("Unable to update the Codex configuration.".into());
                     }
                 }
                 cx.notify();
@@ -419,155 +654,300 @@ impl SettingsPanel {
         .detach();
     }
 
-    fn import_theme(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import theme".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else {
-                return;
-            };
-            let read = cx
-                .background_spawn(async move {
-                    // A FIFO or a large file is refused before reading.
-                    let small = std::fs::metadata(&path)
-                        .is_ok_and(|file| file.is_file() && file.len() <= 8192);
-                    let text = small.then(|| std::fs::read_to_string(path).ok()).flatten();
-                    theme::parse_file(&text.ok_or("Unable to read theme file.")?)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| match read {
-                Ok((value, dark)) => {
-                    let (custom, selected) = if dark {
-                        ("/general/appearance/customDark", "/general/appearance/dark")
-                    } else {
-                        (
-                            "/general/appearance/customLight",
-                            "/general/appearance/light",
-                        )
-                    };
-                    this.set(custom, value, cx);
-                    if this.error.is_none() {
-                        this.set(selected, "custom".into(), cx);
-                    }
-                }
-                Err(error) => {
-                    this.error = Some(error);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+    /// Close whatever is on top; the dialog itself last.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.menu.take().is_some() {
+        } else if self.confirm_restore {
+            self.confirm_restore = false;
+        } else if self.shortcuts.editing() {
+            self.shortcuts.stop_editing();
+        } else if self.picker.is_some() {
+            self.cancel_picker(window, cx);
+            return;
+        } else if !self.search.read(cx).value().is_empty() {
+            self.search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+            self.search.focus_handle(cx).focus(window, cx);
+            return;
+        } else {
+            cx.emit(Event::Close);
+        }
+        self.focus.focus(window, cx);
     }
 
-    fn export_theme(&mut self, cx: &mut Context<Self>) {
-        let prefs = Prefs::get(cx);
-        let value = theme::export(&prefs.settings, prefs.theme.dark);
-        let home = std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from);
-        let picked = cx.prompt_for_new_path(&home, Some("rakit-theme.json"));
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
-            };
-            let written = cx
-                .background_spawn(async move {
-                    let text = serde_json::to_string_pretty(&value).ok()?;
-                    std::fs::write(path, text).ok()
-                })
-                .await;
-            if written.is_none() {
-                let _ = this.update(cx, |this, cx| {
-                    this.error = Some("Unable to export the theme.");
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn pick_photo(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use as background".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else {
-                return;
-            };
-            let imported = cx
-                .background_spawn(async move { crate::background::import(path) })
-                .await;
-            let _ = this.update(cx, |this, cx| match imported {
-                Ok(id) => {
-                    this.set("/terminal/backgroundImageId", id.into(), cx);
-                    this.set("/terminal/backgroundAnimation", "custom".into(), cx);
-                }
-                Err(error) => {
-                    this.error = Some(error);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn set(&mut self, pointer: &'static str, value: Value, cx: &mut Context<Self>) {
-        let Some(data) = &self.data else {
+    fn open_menu(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = choices(cx);
+        let Some(choice) = choices.iter().find(|choice| choice.id == id) else {
             return;
         };
-        if !data.is_isolated() {
-            self.error = Some("The RaKit profile is read-only until the port is validated.");
+        let highlighted = choice
+            .options
+            .iter()
+            .position(|(value, _)| *value == choice.value)
+            .unwrap_or(0);
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(highlighted);
+        self.menu = Some(Menu {
+            id,
+            highlighted,
+            scroll,
+        });
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn pick(&mut self, id: &'static str, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+        let choices = choices(cx);
+        if let Some(choice) = choices.iter().find(|choice| choice.id == id)
+            && let Some((value, _)) = choice.options.get(index)
+            && *value != choice.value
+        {
+            self.set(choice.pointer, value.clone(), cx);
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if key == "escape" {
+            self.dismiss(window, cx);
+            return;
+        }
+        if let Some(menu) = &mut self.menu {
+            let (id, at) = (menu.id, menu.highlighted);
+            let count = choices(cx)
+                .iter()
+                .find(|choice| choice.id == id)
+                .map_or(0, |choice| choice.options.len());
+            match key {
+                "up" => menu.highlighted = at.saturating_sub(1),
+                "down" => menu.highlighted = (at + 1).min(count.saturating_sub(1)),
+                "home" => menu.highlighted = 0,
+                "end" => menu.highlighted = count.saturating_sub(1),
+                "enter" | "space" => return self.pick(id, at, cx),
+                _ => return,
+            }
+            menu.scroll.scroll_to_item(menu.highlighted);
             cx.notify();
             return;
         }
-        // shortcut: one small file written on the main thread on each click; move it
-        // to the store thread if settings grow continuous controls.
-        match settings::update(data, pointer, value) {
-            Ok(updated) => {
-                self.error = None;
-                cx.global_mut::<Prefs>().settings = updated;
-                cx.emit(Event::Changed);
-            }
-            Err(error) => self.error = Some(error),
+        // The arrows move through the sidebar and tabs while no field has focus.
+        if !self.focus.is_focused(window) || self.picker.is_some() {
+            return;
         }
-        cx.notify();
+        let mut destinations: Vec<&'static str> = SETTINGS.iter().map(|entry| entry.0).collect();
+        destinations.dedup();
+        let tabs: Vec<&'static str> = SETTINGS
+            .iter()
+            .filter(|entry| entry.0 == self.destination && !entry.1.is_empty())
+            .map(|entry| entry.1)
+            .collect();
+        let step = |list: &[&'static str], current: &str, key: &str| {
+            let at = list.iter().position(|item| *item == current)?;
+            let next = match key {
+                "up" | "left" => (at + list.len() - 1) % list.len(),
+                "down" | "right" => (at + 1) % list.len(),
+                "home" => 0,
+                "end" => list.len() - 1,
+                _ => return None,
+            };
+            list.get(next).copied()
+        };
+        match key {
+            "up" | "down" | "home" | "end" => {
+                if let Some(next) = step(&destinations, self.destination, key) {
+                    let tab = first_tab(next);
+                    self.show(next, tab, None, cx);
+                }
+            }
+            "left" | "right" => {
+                if let Some(next) = step(&tabs, self.tab, key) {
+                    self.show(self.destination, next, None, cx);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
-impl SettingsPanel {
-    fn choice(choices: &[Choice], pointer: &str) -> Option<Found> {
-        choices
-            .iter()
-            .find(|choice| choice.pointer == pointer)
-            .map(|choice| (choice.value.clone(), choice.options.clone(), choice.pointer))
-    }
+fn first_tab(destination: &str) -> &'static str {
+    SETTINGS
+        .iter()
+        .find(|entry| entry.0 == destination)
+        .map_or("", |entry| entry.1)
+}
 
+/// Destination, tab, and the matching rows with their rank.
+type Matches = (&'static str, &'static str, Vec<(&'static str, u8)>);
+
+/// Settings matching `query`, grouped by tab and ordered by how well they match.
+fn matches(query: &str) -> Vec<Matches> {
+    let query = query.trim().to_lowercase();
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let mut groups: Vec<_> = SETTINGS
+        .iter()
+        .filter_map(|&(destination, tab, labels)| {
+            let category = format!("{destination} {tab} {destination} › {tab}").to_lowercase();
+            let mut found: Vec<_> = labels
+                .iter()
+                .filter_map(|&label| {
+                    let name = label.to_lowercase();
+                    let hit = terms
+                        .iter()
+                        .all(|term| category.contains(term) || name.contains(term));
+                    hit.then(|| {
+                        let rank = if name == query {
+                            0
+                        } else if name.starts_with(&query) {
+                            1
+                        } else if terms.iter().any(|term| name.contains(term)) {
+                            2
+                        } else {
+                            3
+                        };
+                        (label, rank)
+                    })
+                })
+                .collect();
+            found.sort_by_key(|(_, rank)| *rank);
+            (!found.is_empty()).then_some((destination, tab, found))
+        })
+        .collect();
+    groups.sort_by_key(|(.., found)| found[0].1);
+    groups
+}
+
+/// A bordered button of the dialog.
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(11.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.control))
+        .text_color(rgb(theme.secondary))
+        .cursor_pointer()
+        .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.heading)))
+        .child(label.into())
+}
+
+fn primary(id: &'static str, label: &'static str, enabled: bool, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .px(px(12.))
+        .rounded(px(5.))
+        .bg(rgb(theme.accent))
+        .text_color(rgb(theme.accent_contrast))
+        .font_weight(FontWeight::MEDIUM)
+        .map(|button| {
+            if enabled {
+                button.cursor_pointer()
+            } else {
+                button.opacity(0.35)
+            }
+        })
+        .child(label)
+}
+
+/// A text field drawn like RaKit's inputs.
+fn field(
+    input: &Entity<InputState>,
+    label: &'static str,
+    theme: Theme,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focused = input.focus_handle(cx).is_focused(window);
+    div()
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(if focused {
+            theme.accent
+        } else {
+            theme.control_border
+        }))
+        .bg(rgb(theme.control))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(input).appearance(false).aria_label(label)),
+        )
+}
+
+/// The rows of one dialog group.
+fn section(theme: Theme, glyph: &'static str, title: &'static str, rows: Vec<AnyElement>) -> Div {
+    div()
+        .flex_none()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.control))
+        .child(
+            div()
+                .rounded_t(px(5.))
+                .bg(rgba((theme.accent << 8) | 0x14))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .px(px(12.))
+                .py(px(8.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.heading))
+                .child(icon(glyph, 15., theme.accent))
+                .child(title),
+        )
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div()
+                .when(index > 0, |line| {
+                    line.border_t_1().border_color(rgb(theme.line))
+                })
+                .child(row)
+        }))
+}
+
+impl SettingsPanel {
     fn row(
+        &mut self,
         theme: Theme,
         label: &'static str,
-        note: &'static str,
+        note: impl Into<SharedString>,
         control: AnyElement,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let note: SharedString = note.into();
+        let revealed = self.reveal.is_some_and(|(name, _)| name == label);
+        let pending = self
+            .reveal
+            .is_some_and(|(name, pending)| pending && name == label);
+        let panel = cx.entity().downgrade();
+        let scroll = self.scroll.clone();
         div()
+            .relative()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(20.))
             .px(px(12.))
             .py(px(8.))
-            .border_t_1()
-            .border_color(rgb(theme.line))
+            .when(revealed, |row| row.bg(rgb(theme.accent_soft)))
             .child(
                 div()
                     .min_w_0()
@@ -575,67 +955,71 @@ impl SettingsPanel {
                     .when(!note.is_empty(), |text| {
                         text.child(
                             div()
-                                .mt(px(3.))
+                                .mt(px(5.))
+                                .max_w(px(440.))
                                 .text_size(px(11.))
+                                .line_height(px(16.))
                                 .text_color(rgb(theme.muted))
                                 .child(note),
                         )
                     }),
             )
             .child(control)
+            .when(pending, |row| {
+                // Scroll the row into the middle once its place is known.
+                row.child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let view = scroll.bounds();
+                            let mut offset = scroll.offset();
+                            let below = bounds.bottom() - view.bottom();
+                            if below > px(0.) {
+                                offset.y -= below + view.size.height / 3.;
+                                offset.y = offset.y.max(-scroll.max_offset().y);
+                                scroll.set_offset(offset);
+                            }
+                            window.on_next_frame(move |_, cx| {
+                                let _ = panel.update(cx, |this, cx| {
+                                    if let Some(reveal) = &mut this.reveal {
+                                        reveal.1 = false;
+                                    }
+                                    cx.notify();
+                                });
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .into_any_element()
-    }
-
-    fn section(
-        theme: Theme,
-        glyph: &'static str,
-        title: &'static str,
-        rows: Vec<AnyElement>,
-    ) -> Div {
-        let tint = rgba((theme.accent << 8) | 0x14);
-        div()
-            .flex_none()
-            .overflow_hidden()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.control))
-            .child(
-                div().bg(tint).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.heading))
-                        .child(icon(glyph, 15., theme.accent))
-                        .child(title),
-                ),
-            )
-            .children(rows)
     }
 
     /// A box showing the current option; clicking lists the others.
     fn select(
         &self,
         choices: &[Choice],
-        pointer: &str,
+        id: &'static str,
+        width: f32,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((value, options, pointer)) = Self::choice(choices, pointer) else {
+        let Some(choice) = choices.iter().find(|choice| choice.id == id) else {
             return div().into_any_element();
         };
-        let name = options
+        let name = choice
+            .options
             .iter()
-            .find(|(option, _)| *option == value)
-            .map_or_else(|| value.to_string(), |(_, name)| name.clone());
+            .find(|(option, _)| *option == choice.value)
+            .map_or_else(|| choice.value.to_string(), |(_, name)| name.clone());
+        let open = self.menu.as_ref().is_some_and(|menu| menu.id == id);
+        let bounds = self.bounds.clone();
         div()
-            .id(pointer)
+            .id(id)
+            .relative()
             .flex_none()
-            .w(px(166.))
+            .w(px(width))
             .h(px(30.))
             .flex()
             .items_center()
@@ -644,15 +1028,26 @@ impl SettingsPanel {
             .px(px(7.))
             .rounded(px(4.))
             .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
+            .border_color(rgb(if open {
+                theme.accent
+            } else {
+                theme.control_border
+            }))
+            .bg(rgb(theme.control))
             .cursor_pointer()
             .child(div().min_w_0().truncate().child(name))
             .child(icon("chevron-down", 12., theme.muted))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.open = Some((pointer, event.position()));
-                cx.notify();
-            }))
+            .child(
+                canvas(
+                    move |painted, _, _| {
+                        bounds.borrow_mut().insert(id, painted);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.open_menu(id, window, cx)))
             .into_any_element()
     }
 
@@ -662,130 +1057,151 @@ impl SettingsPanel {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (pointer, position) = self.open?;
-        let (value, options, pointer) = Self::choice(choices, pointer)?;
-        let rows = options
-            .into_iter()
+        let menu = self.menu.as_ref()?;
+        let id = menu.id;
+        let choice = choices.iter().find(|choice| choice.id == id)?;
+        let anchor = *self.bounds.borrow().get(id)?;
+        let rows = choice
+            .options
+            .iter()
             .enumerate()
             .map(|(index, (option, name))| {
-                let chosen = option == value;
+                let chosen = *option == choice.value;
                 div()
                     .id(("option", index))
                     .flex_none()
-                    .px(px(8.))
-                    .py(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .py(px(4.))
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .when(chosen, |row| row.bg(rgb(theme.accent_soft)))
-                    .hover(move |row| row.bg(rgb(theme.raised)))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open = None;
-                        this.set(pointer, option.clone(), cx);
+                    .when(index == menu.highlighted, |row| {
+                        row.bg(rgb(theme.accent))
+                            .text_color(rgb(theme.accent_contrast))
+                    })
+                    .child(div().w(px(12.)).flex_none().children(chosen.then_some("✓")))
+                    .child(name.clone())
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if let Some(menu) = &mut this.menu
+                            && menu.highlighted != index
+                        {
+                            menu.highlighted = index;
+                            cx.notify();
+                        }
                     }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(id, index, cx)))
             });
-        let menu = div()
+        let list = div()
             .id("options")
             .occlude()
             .flex()
             .flex_col()
-            .w(px(200.))
+            .min_w(anchor.size.width)
             .max_h(px(280.))
             .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
             .p(px(5.))
             .rounded(px(7.))
             .border_1()
             .border_color(rgb(theme.control_border))
             .bg(rgb(theme.panel))
             .shadow_lg()
+            .font_family(".SystemUIFont")
             .text_size(px(12.))
+            .line_height(px(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.open = None;
+                this.menu = None;
                 cx.notify();
             }))
             .children(rows);
         Some(
             deferred(
                 anchored()
-                    .position(position)
+                    .position(anchor.bottom_left() + point(px(0.), px(3.)))
                     .snap_to_window_with_margin(px(8.))
-                    .child(menu),
+                    .child(list),
             )
             .with_priority(2)
             .into_any_element(),
         )
     }
 
-    /// Step through a numeric setting.
-    fn stepper(
+    fn number(
         &self,
-        choices: &[Choice],
         pointer: &str,
-        unit: &'static str,
+        label: &'static str,
         theme: Theme,
-        cx: &mut Context<Self>,
+        window: &Window,
+        cx: &App,
     ) -> AnyElement {
-        let Some((value, options, pointer)) = Self::choice(choices, pointer) else {
+        let Some(at) = NUMBERS.iter().position(|field| field.pointer == pointer) else {
             return div().into_any_element();
         };
-        let at = options.iter().position(|(option, _)| *option == value);
-        let name = at.map_or_else(|| value.to_string(), |at| options[at].1.clone());
-        let side =
-            |id: &'static str, label: &'static str, next: Option<Value>, cx: &mut Context<Self>| {
-                div()
-                    .id((
-                        id,
-                        pointer.len() * 31 + pointer.bytes().map(usize::from).sum::<usize>(),
-                    ))
-                    .w(px(22.))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(theme.secondary))
-                    .when(next.is_none(), |button| button.opacity(0.4))
-                    .when_some(next, |button, next| {
-                        button
-                            .cursor_pointer()
-                            .hover(move |button| button.bg(rgb(theme.raised)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set(pointer, next.clone(), cx)
-                            }))
-                    })
-                    .child(label)
-            };
-        let step = |offset: isize| {
-            at.and_then(|at| at.checked_add_signed(offset))
-                .and_then(|at| options.get(at))
-                .map(|(value, _)| value.clone())
-        };
-        let down = side("down", "−", step(-1), cx);
-        let up = side("up", "+", step(1), cx);
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(6.))
             .child(
-                div()
-                    .h(px(30.))
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.panel))
-                    .child(down)
-                    .child(div().w(px(56.)).flex().justify_center().child(name))
-                    .child(up),
+                field(&self.numbers[at], label, theme, window, cx)
+                    .w(px(76.))
+                    .on_mouse_down_out(self.blur_on_press(&self.numbers[at])),
             )
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme.muted))
-                    .child(unit),
+                    .child(NUMBERS[at].unit),
+            )
+            .into_any_element()
+    }
+
+    /// GPUI keeps a field focused on an outside press; RaKit commits it then.
+    fn blur_on_press(
+        &self,
+        input: &Entity<InputState>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        let input = input.clone();
+        let focus = self.focus.clone();
+        move |_, window, cx| {
+            if input.focus_handle(cx).is_focused(window) {
+                focus.focus(window, cx);
+            }
+        }
+    }
+
+    fn range(
+        &self,
+        slider: &Entity<SliderState>,
+        unit: &'static str,
+        theme: Theme,
+        cx: &App,
+    ) -> AnyElement {
+        let value = slider.read(cx).value().start().round();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .w(px(166.))
+            .child(
+                div().flex_1().child(
+                    Slider::new(slider)
+                        .bg(rgb(theme.accent))
+                        .text_color(rgb(theme.panel)),
+                ),
+            )
+            .child(
+                div()
+                    .min_w(px(36.))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.muted))
+                    .child(format!("{value}{unit}")),
             )
             .into_any_element()
     }
@@ -793,20 +1209,16 @@ impl SettingsPanel {
     fn check(
         &self,
         choices: &[Choice],
-        pointer: &str,
+        id: &'static str,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((value, options, pointer)) = Self::choice(choices, pointer) else {
+        let Some(choice) = choices.iter().find(|choice| choice.id == id) else {
             return div().into_any_element();
         };
-        // Both switches and the "Off/On" choices list off first.
-        let on = options.first().is_some_and(|(off, _)| *off != value);
-        let next = options
-            .get(usize::from(!on))
-            .map(|(value, _)| value.clone());
+        let on = choice.value == Value::Bool(true);
         div()
-            .id(pointer)
+            .id(id)
             .flex_none()
             .size(px(15.))
             .flex()
@@ -822,16 +1234,12 @@ impl SettingsPanel {
             .bg(rgb(if on { theme.accent } else { theme.panel }))
             .cursor_pointer()
             .children(on.then(|| icon("check", 12., theme.accent_contrast)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(next) = next.clone() {
-                    this.set(pointer, next, cx);
-                }
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.set(id, (!on).into(), cx)))
             .into_any_element()
     }
 
-    fn swatches(&self, choices: &[Choice], theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let current = Self::choice(choices, "/general/accentColor").map(|(value, ..)| value);
+    fn swatches(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let current = Prefs::get(cx).settings.accent.clone();
         let colors: [(&'static str, u32, u32); 6] = [
             ("blue", 0x79a9ff, 0x315caa),
             ("purple", 0xbd96ff, 0x7546ac),
@@ -842,26 +1250,35 @@ impl SettingsPanel {
         ];
         div()
             .flex()
-            .gap(px(8.))
+            .gap(px(6.))
             .children(colors.into_iter().map(|(name, dark, light)| {
-                let chosen = current.as_ref().and_then(Value::as_str) == Some(name);
+                let chosen = current == name;
                 div()
                     .id(name)
-                    .size(px(24.))
+                    .w(px(25.))
+                    .h(px(28.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgba(if chosen { (theme.text << 8) | 0xff } else { 0 }))
                     .cursor_pointer()
                     .child(
                         div()
-                            .size(px(18.))
+                            .size(px(26.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
                             .rounded_full()
-                            .border_1()
-                            .border_color(rgb(theme.control_border))
-                            .bg(rgb(if theme.dark { dark } else { light })),
+                            .border_2()
+                            .border_color(rgba(if chosen { (theme.text << 8) | 0xff } else { 0 }))
+                            .child(
+                                div()
+                                    .size(px(18.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(rgb(theme.control_border))
+                                    .bg(rgb(if theme.dark { dark } else { light })),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set("/general/accentColor", name.into(), cx)
@@ -873,22 +1290,24 @@ impl SettingsPanel {
     fn radios(
         &self,
         choices: &[Choice],
-        pointer: &str,
+        id: &'static str,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((value, options, pointer)) = Self::choice(choices, pointer) else {
+        let Some(choice) = choices.iter().find(|choice| choice.id == id) else {
             return div().into_any_element();
         };
         div()
             .flex()
             .gap(px(14.))
             .children(
-                options
-                    .into_iter()
+                choice
+                    .options
+                    .iter()
                     .enumerate()
                     .map(|(index, (option, name))| {
-                        let chosen = option == value;
+                        let chosen = *option == choice.value;
+                        let option = option.clone();
                         div()
                             .id(("radio", index))
                             .flex()
@@ -912,357 +1331,502 @@ impl SettingsPanel {
                                         div().size(px(7.)).rounded_full().bg(rgb(theme.accent))
                                     })),
                             )
-                            .child(name)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set(pointer, option.clone(), cx)
-                            }))
+                            .child(name.clone())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set(id, option.clone(), cx)),
+                            )
                     }),
             )
             .into_any_element()
     }
 
-    fn link(id: &'static str, label: &'static str, theme: Theme) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex_none()
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .px(px(10.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .cursor_pointer()
-            .hover(move |button| button.bg(rgb(theme.raised)))
-            .child(label)
-    }
-
-    /// The sections of the selected tab.
-    fn page(&self, choices: &[Choice], theme: Theme, cx: &mut Context<Self>) -> Vec<Div> {
-        let row = |label, note, control| Self::row(theme, label, note, control);
-        match (self.destination, self.tab) {
-            ("General", _) => {
-                let palette = if theme.dark {
-                    "/general/appearance/dark"
-                } else {
-                    "/general/appearance/light"
-                };
-                let preset = Self::choice(choices, palette).map(|(value, ..)| value);
-                let accent = preset
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| id.starts_with("rakit-"));
-                let mut rows = vec![
-                    row(
-                        "Appearance mode",
-                        "",
-                        self.select(choices, "/general/theme", theme, cx),
-                    ),
-                    row("Color theme", "", self.select(choices, palette, theme, cx)),
-                ];
-                if accent {
-                    rows.push(row("Accent color", "", self.swatches(choices, theme, cx)));
-                }
-                let opacity = Self::choice(choices, "/general/windowOpacity")
-                    .map(|(value, ..)| format!("{value}%"))
-                    .unwrap_or_default();
-                rows.push(row(
-                    "Window opacity",
-                    "",
+    /// RaKit's sample of the composer below the input type.
+    fn input_example(&self, theme: Theme, cx: &App) -> Option<AnyElement> {
+        let settings = &Prefs::get(cx).settings;
+        // shortcut: the shell mode sample needs the user's rendered PS1.
+        if settings.shell_input {
+            return None;
+        }
+        let chip = |glyph: &'static str, text: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .px(px(7.))
+                .h(px(22.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.control_border))
+                .bg(rgb(theme.control))
+                .text_size(px(11.))
+                .text_color(rgb(theme.secondary))
+                .child(icon(glyph, 12., theme.secondary))
+                .child(text)
+        };
+        Some(
+            div()
+                .px(px(12.))
+                .pb(px(12.))
+                .pt(px(8.))
+                .child(
+                    div()
+                        .mb(px(5.))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.muted))
+                        .child("Input example"),
+                )
+                .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .w(px(166.))
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(9.))
+                        .min_h(px(66.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.panel))
                         .child(
-                            div().flex_1().child(
-                                Slider::new(&self.opacity)
-                                    .bg(rgb(theme.accent))
-                                    .text_color(rgb(theme.panel)),
-                            ),
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .child(chip("folder", "~/Projects/RaKit"))
+                                .child(chip("git-branch", "main"))
+                                .child(chip("file", "3 · +24 −6")),
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .font_family(SharedString::from(settings.font_family.clone()))
+                                .text_size(px(f32::from(settings.font_size)))
                                 .text_color(rgb(theme.muted))
-                                .child(opacity),
-                        )
-                        .into_any_element(),
-                ));
-                rows.push(row(
-                    "Window blur",
-                    "",
-                    self.check(choices, "/general/windowBlurRadius", theme, cx),
-                ));
-                rows.push(row(
-                    "Theme file",
-                    "",
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(
-                            Self::link("theme-import", "Import…", theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.import_theme(cx))),
-                        )
-                        .child(
-                            Self::link("theme-export", "Export…", theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.export_theme(cx))),
-                        )
-                        .into_any_element(),
-                ));
-                vec![Self::section(theme, "color-mode", "Appearance", rows)]
+                                .child("Enter a command…"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The sections of the selected tab.
+    fn page(
+        &mut self,
+        choices: &[Choice],
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let settings = Prefs::get(cx).settings.clone();
+        match (self.destination, self.tab) {
+            ("General", _) => {
+                let preset = if theme.dark {
+                    &settings.appearance_dark
+                } else {
+                    &settings.appearance_light
+                };
+                let name = self.theme_name(theme.dark, cx);
+                let mode = self.select(choices, "/general/theme", 166., theme, cx);
+                let picker = button("color-theme", name, theme)
+                    .w(px(166.))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_themes(window, cx)))
+                    .into_any_element();
+                let mut rows = vec![
+                    self.row(theme, "Appearance mode", "", mode, cx),
+                    self.row(theme, "Color theme", "", picker, cx),
+                ];
+                // RaKit's accent applies to its own two palettes only.
+                if preset.starts_with("rakit-") {
+                    let swatches = self.swatches(theme, cx);
+                    rows.push(self.row(theme, "Accent color", "", swatches, cx));
+                }
+                let opacity = self.range(&self.opacity, "%", theme, cx);
+                rows.push(self.row(theme, "Window opacity", "", opacity, cx));
+                let blur = self.range(&self.blur, " px", theme, cx);
+                rows.push(self.row(theme, "Window Blur Radius", "", blur, cx));
+                vec![section(theme, "color-mode", "Appearance", rows)]
             }
-            (_, "Appearance") => {
+            ("Terminal", "Appearance") => {
+                let layout = self.select(choices, "/terminal/tabLayout", 166., theme, cx);
+                let background = button("background", background_name(&settings), theme)
+                    .w(px(166.))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_background(window, cx)))
+                    .into_any_element();
+                let sticky = self.check(choices, "/terminal/stickyHeaders", theme, cx);
+                let scrollback =
+                    self.number("/terminal/scrollback", "Scrollback", theme, window, cx);
                 let appearance = vec![
-                    row(
-                        "Terminal tab layout",
-                        "",
-                        self.select(choices, "/terminal/tabLayout", theme, cx),
-                    ),
-                    row(
-                        "Terminal Background",
-                        "",
-                        self.select(choices, "/terminal/backgroundAnimation", theme, cx),
-                    ),
-                    row(
-                        "Background opacity",
-                        "",
-                        self.stepper(choices, "/terminal/backgroundOpacity", "%", theme, cx),
-                    ),
-                    row(
-                        "Background image",
-                        "",
-                        Self::link("background-photo", "Choose…", theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_photo(cx)))
-                            .into_any_element(),
-                    ),
-                    row(
-                        "Show sticky command headers",
-                        "",
-                        self.check(choices, "/terminal/stickyHeaders", theme, cx),
-                    ),
-                    row(
+                    self.row(theme, "Terminal tab layout", "", layout, cx),
+                    self.row(theme, "Terminal Background", "", background, cx),
+                    self.row(theme, "Show sticky command headers", "", sticky, cx),
+                    self.row(
+                        theme,
                         "Scrollback",
                         "Reducing this discards older lines.",
-                        self.stepper(choices, "/terminal/scrollback", "lines", theme, cx),
+                        scrollback,
+                        cx,
                     ),
                 ];
+                let font = self.select(choices, "/terminal/fontFamily", 166., theme, cx);
+                let weight = self.select(choices, "/terminal/fontWeight", 166., theme, cx);
+                let size = self.number("/terminal/fontSize", "Font size", theme, window, cx);
+                let height = self.number("/terminal/lineHeight", "Line height", theme, window, cx);
+                let strokes = self.select(choices, "/terminal/thinStrokes", 166., theme, cx);
+                let ligatures = self.check(choices, "/terminal/fontLigatures", theme, cx);
                 let typography = vec![
-                    row(
+                    self.row(
+                        theme,
                         "Terminal font",
                         "Fira Code and JetBrains Mono must be installed on this Mac.",
-                        self.select(choices, "/terminal/fontFamily", theme, cx),
+                        font,
+                        cx,
                     ),
-                    row(
-                        "Font weight",
-                        "",
-                        self.select(choices, "/terminal/fontWeight", theme, cx),
-                    ),
-                    row(
-                        "Font size",
-                        "",
-                        self.stepper(choices, "/terminal/fontSize", "px", theme, cx),
-                    ),
-                    row(
-                        "Line height",
-                        "",
-                        self.stepper(choices, "/terminal/lineHeight", "×", theme, cx),
-                    ),
-                    row(
+                    self.row(theme, "Font weight", "", weight, cx),
+                    self.row(theme, "Font size", "", size, cx),
+                    self.row(theme, "Line height", "", height, cx),
+                    self.row(
+                        theme,
                         "Thin strokes",
                         "Uses a lighter font weight when available.",
-                        self.select(choices, "/terminal/thinStrokes", theme, cx),
+                        strokes,
+                        cx,
                     ),
-                    row(
+                    self.row(
+                        theme,
                         "Show ligatures in terminal",
                         "Requires a font with ligatures.",
-                        self.check(choices, "/terminal/fontLigatures", theme, cx),
+                        ligatures,
+                        cx,
                     ),
                 ];
+                let style = self.radios(choices, "/terminal/cursorStyle", theme, cx);
+                let blink = self.check(choices, "/terminal/cursorBlink", theme, cx);
                 let cursor = vec![
-                    row(
-                        "Cursor type",
-                        "",
-                        self.radios(choices, "/terminal/cursorStyle", theme, cx),
-                    ),
-                    row(
-                        "Blinking cursor",
-                        "",
-                        self.check(choices, "/terminal/cursorBlink", theme, cx),
-                    ),
+                    self.row(theme, "Cursor type", "", style, cx),
+                    self.row(theme, "Blinking cursor", "", blink, cx),
                 ];
-                let input = vec![row(
+                let kind = self.select(choices, "/terminal/inputType", 166., theme, cx);
+                let mut input = vec![self.row(
+                    theme,
                     "Input type",
-                    "Applies to new terminal tabs.",
-                    self.select(choices, "/terminal/inputType", theme, cx),
+                    "Applies to new terminal tabs and SSH connections.",
+                    kind,
+                    cx,
                 )];
+                input.extend(self.input_example(theme, cx));
                 vec![
-                    Self::section(theme, "color-mode", "Appearance", appearance),
-                    Self::section(theme, "hierarchy", "Typography", typography),
-                    Self::section(theme, "cursor", "Cursor", cursor),
-                    Self::section(theme, "pencil", "Input", input),
+                    section(theme, "color-mode", "Appearance", appearance),
+                    section(theme, "hierarchy", "Typography", typography),
+                    section(theme, "cursor", "Cursor", cursor),
+                    section(theme, "pencil", "Input", input),
                 ]
             }
-            (_, "Input") => vec![Self::section(
-                theme,
-                "pencil",
-                "Editing",
-                vec![row(
-                    "Option as Meta",
-                    "Option keys send Meta shortcuts.",
-                    self.select(choices, "/terminal/optionAsMeta", theme, cx),
-                )],
-            )],
-            (_, "Quake") => vec![Self::section(
-                theme,
-                "dock",
-                "Quake",
+            ("Terminal", "Input") => {
+                let pair = self.check(choices, "/terminal/pairBrackets", theme, cx);
+                let meta = self.select(choices, "/terminal/optionAsMeta", 166., theme, cx);
+                let editing = vec![
+                    self.row(theme, "Pair quotes and brackets", "", pair, cx),
+                    self.row(
+                        theme,
+                        "Option as Meta",
+                        "Option keys send Meta shortcuts.",
+                        meta,
+                        cx,
+                    ),
+                ];
+                let suggestions = self.check(choices, "/terminal/autosuggestions", theme, cx);
+                let tab = self.select(choices, "/terminal/tabBehavior", 166., theme, cx);
+                let typing = self.check(choices, "/terminal/completionsWhileTyping", theme, cx);
+                let completions = self.shortcuts.label("terminal:completions");
+                let note = if completions.is_empty() {
+                    String::new()
+                } else {
+                    format!("Open completions with {completions}.")
+                };
+                let suggestions = vec![
+                    self.row(theme, "Autosuggestions", "", suggestions, cx),
+                    self.row(theme, "Tab key behavior", note, tab, cx),
+                    self.row(theme, "Completions while typing", "", typing, cx),
+                ];
+                let smart = self.check(choices, "/terminal/smartSelect", theme, cx);
+                let words = field(&self.words, "Word characters", theme, window, cx)
+                    .flex_none()
+                    .w(px(166.))
+                    .on_mouse_down_out(self.blur_on_press(&self.words))
+                    .when(settings.smart_select, |words| words.opacity(0.55).occlude())
+                    .into_any_element();
+                let selection = vec![
+                    self.row(
+                        theme,
+                        "Smart Select",
+                        "Double-click selects whole URLs and paths.",
+                        smart,
+                        cx,
+                    ),
+                    self.row(
+                        theme,
+                        "Word characters",
+                        "Used when Smart Select is off.",
+                        words,
+                        cx,
+                    ),
+                ];
                 vec![
-                    row(
-                        "Quake mode",
-                        "",
-                        self.check(choices, "/terminal/quake/enabled", theme, cx),
-                    ),
-                    row(
-                        "Global hotkey",
-                        "",
-                        self.select(choices, "/terminal/quake/shortcut", theme, cx),
-                    ),
-                    row(
-                        "Quake animation",
-                        "",
-                        self.select(choices, "/terminal/quake/animation", theme, cx),
-                    ),
-                    row(
-                        "Quake width",
-                        "",
-                        self.stepper(choices, "/terminal/quake/widthPercent", "%", theme, cx),
-                    ),
-                    row(
-                        "Quake height",
-                        "",
-                        self.stepper(choices, "/terminal/quake/heightPercent", "%", theme, cx),
-                    ),
-                ],
-            )],
+                    section(theme, "pencil", "Editing", editing),
+                    section(theme, "lightbulb", "Suggestions", suggestions),
+                    section(theme, "case-sensitive", "Selection", selection),
+                ]
+            }
+            ("Terminal", "Quake") => {
+                let enabled = self.check(choices, "/terminal/quake/enabled", theme, cx);
+                let hotkey = div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(self.select(choices, "quake-modifiers", 72., theme, cx))
+                    .child(self.select(choices, "quake-key", 66., theme, cx))
+                    .into_any_element();
+                let animation = self.select(choices, "/terminal/quake/animation", 166., theme, cx);
+                let width = self.number(
+                    "/terminal/quake/widthPercent",
+                    "Quake width",
+                    theme,
+                    window,
+                    cx,
+                );
+                let height = self.number(
+                    "/terminal/quake/heightPercent",
+                    "Quake height",
+                    theme,
+                    window,
+                    cx,
+                );
+                let rows = vec![
+                    self.row(theme, "Quake mode", "", enabled, cx),
+                    self.row(theme, "Global hotkey", "", hotkey, cx),
+                    self.row(theme, "Quake animation", "", animation, cx),
+                    self.row(theme, "Quake width", "", width, cx),
+                    self.row(theme, "Quake height", "", height, cx),
+                ];
+                vec![section(theme, "dock", "Quake", rows)]
+            }
             _ => {
                 let setup = match self.codex {
                     None => "Checking…",
                     Some(true) => "Configured",
                     Some(false) => "Set up locally",
                 };
-                vec![Self::section(
+                let codex = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(settings.notify_codex, |controls| {
+                        controls.child(
+                            button("codex-setup", setup, theme)
+                                .when(self.codex != Some(false), |button| button.opacity(0.55))
+                                .on_click(cx.listener(|this, _, _, cx| this.setup_codex(cx))),
+                        )
+                    })
+                    .child(self.check(choices, "/terminal/notifications/codex", theme, cx))
+                    .into_any_element();
+                let note = if settings.notify_codex && self.codex == Some(true) {
+                    "Restart Codex. Trust the approval hook in /hooks."
+                } else {
+                    ""
+                };
+                let long = self.check(choices, "/terminal/notifications/longCommands", theme, cx);
+                let seconds = self.number(
+                    "/terminal/notifications/longCommandSeconds",
+                    "Minimum command duration",
                     theme,
-                    "bell",
-                    "Notifications",
-                    vec![
-                        row(
-                            "Codex notifications",
-                            if self.codex == Some(true) {
-                                "Restart Codex. Trust the approval hook in /hooks."
-                            } else {
-                                ""
-                            },
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    Self::link("codex-setup", setup, theme).on_click(
-                                        cx.listener(|this, _, _, cx| this.setup_codex(cx)),
-                                    ),
-                                )
-                                .child(self.check(
-                                    choices,
-                                    "/terminal/notifications/codex",
-                                    theme,
-                                    cx,
-                                ))
-                                .into_any_element(),
-                        ),
-                        row(
-                            "Long command notifications",
-                            "",
-                            self.check(choices, "/terminal/notifications/longCommands", theme, cx),
-                        ),
-                        row(
-                            "Minimum command duration",
-                            "",
-                            self.stepper(
-                                choices,
-                                "/terminal/notifications/longCommandSeconds",
-                                "seconds",
-                                theme,
-                                cx,
-                            ),
-                        ),
-                    ],
-                )]
+                    window,
+                    cx,
+                );
+                let rows = vec![
+                    self.row(theme, "Codex notifications", note, codex, cx),
+                    self.row(theme, "Long command notifications", "", long, cx),
+                    self.row(theme, "Minimum command duration", "", seconds, cx),
+                ];
+                vec![section(theme, "bell", "Notifications", rows)]
             }
+        }
+    }
+
+    fn open_result(&mut self, index: usize, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value();
+        if query.trim().is_empty() {
+            return;
+        }
+        let found = matches(&query)
+            .into_iter()
+            .flat_map(|(destination, tab, labels)| {
+                labels
+                    .into_iter()
+                    .map(move |(label, _)| (destination, tab, label))
+            })
+            .nth(index);
+        if let Some((destination, tab, label)) = found {
+            // Cleared on the next frame, where a window is at hand.
+            self.show(destination, tab, Some(label), cx);
+            self.result = usize::MAX;
         }
     }
 
     /// Settings whose name matches, linking to their tab.
     fn results(&self, query: &str, theme: Theme, cx: &mut Context<Self>) -> Vec<Div> {
-        let terms: Vec<_> = query.split_whitespace().collect();
         let mut at = 0usize;
-        SETTINGS
-            .iter()
-            .filter_map(|&(destination, tab, labels)| {
-                let category = format!("{destination} › {tab}");
-                let lower = category.to_lowercase();
-                let rows: Vec<_> = labels
-                    .iter()
-                    .filter(|label| {
-                        let name = label.to_lowercase();
-                        terms
-                            .iter()
-                            .all(|term| lower.contains(term) || name.contains(term))
-                    })
-                    .map(|&label| {
+        matches(query)
+            .into_iter()
+            .map(|(destination, tab, found)| {
+                let rows: Vec<_> = found
+                    .into_iter()
+                    .map(|(label, _)| {
+                        let index = at;
                         at += 1;
                         div()
-                            .id(("setting-result", at))
+                            .id(("setting-result", index))
                             .flex()
                             .items_center()
                             .justify_between()
                             .min_h(px(29.))
                             .px(px(12.))
+                            .py(px(5.))
                             .border_t_1()
                             .border_color(rgb(theme.line))
                             .cursor_pointer()
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(index == self.result, |row| row.bg(rgb(theme.accent_soft)))
                             .hover(move |row| row.bg(rgb(theme.raised)))
                             .child(label)
                             .child(icon("chevron-right", 13., theme.muted))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.search
-                                    .update(cx, |search, cx| search.set_value("", window, cx));
-                                this.show(destination, tab, cx);
-                            }))
-                            .into_any_element()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.open_result(index, cx)),
+                            )
                     })
                     .collect();
-                (!rows.is_empty()).then(|| {
-                    div()
-                        .flex_none()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(rgb(theme.control_border))
-                        .bg(rgb(theme.control))
-                        .child(
+                div()
+                    .flex_none()
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(theme.control_border))
+                    .bg(rgb(theme.control))
+                    .when(!tab.is_empty(), |group| {
+                        group.child(
                             div()
                                 .px(px(12.))
                                 .py(px(6.))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(category),
+                                .text_color(rgb(theme.heading))
+                                .bg(rgba((theme.accent << 8) | 0x14))
+                                .child(format!("{destination} › {tab}")),
                         )
-                        .children(rows)
-                })
+                    })
+                    .children(rows)
             })
             .collect()
     }
+
+    fn move_result(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value();
+        let count: usize = matches(&query).iter().map(|group| group.2.len()).sum();
+        if query.trim().is_empty() || count == 0 {
+            return;
+        }
+        cx.stop_propagation();
+        let at = self.result.min(count - 1);
+        self.result = if forward {
+            (at + 1).min(count - 1)
+        } else {
+            at.saturating_sub(1)
+        };
+        cx.notify();
+    }
+
+    /// The confirmation before every preference returns to its default.
+    fn confirm(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.confirm_restore {
+            return None;
+        }
+        let dialog = modal(theme)
+            .child(heading("Restore default settings?", theme))
+            .child(
+                div().mt(px(14.)).line_height(px(20.)).child(
+                    "Resets all app preferences. Keeps custom shortcuts, hosts, and history.",
+                ),
+            )
+            .child(
+                div()
+                    .mt(px(22.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        button("restore-cancel", "Cancel", theme)
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                    )
+                    .child(
+                        button("restore-confirm", "Restore defaults", theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                    ),
+            );
+        Some(overlay("restore-backdrop", dialog, cx))
+    }
+}
+
+/// A small dialog box above the settings dialog.
+fn modal(theme: Theme) -> Div {
+    div()
+        .occlude()
+        .w(px(410.))
+        .p(px(18.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.frame))
+        .shadow_lg()
+        .font_family(".SystemUIFont")
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(rgb(theme.text))
+}
+
+fn heading(title: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .text_size(px(15.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(theme.heading))
+        .child(title.into())
+}
+
+/// Dim everything behind `dialog`; a click outside dismisses it.
+fn overlay(id: &'static str, dialog: Div, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .justify_center()
+        .items_center()
+        .bg(rgba(0x0000_0066))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
+        )
+        .child(dialog.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+        .into_any_element()
+}
+
+fn background_name(settings: &Settings) -> String {
+    if settings.background == "custom" {
+        return "Custom Image".into();
+    }
+    crate::background::choices()
+        .into_iter()
+        .find(|(key, _)| *key == settings.background)
+        .map_or_else(|| settings.background.clone(), |(_, name)| name)
 }
 
 impl Render for SettingsPanel {
@@ -1270,7 +1834,41 @@ impl Render for SettingsPanel {
         let theme = Prefs::get(cx).theme;
         let viewport = window.viewport_size();
         let choices = choices(cx);
+        // A chosen search result clears the search once a window is at hand.
+        if self.result == usize::MAX {
+            self.result = 0;
+            self.search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+            self.focus.focus(window, cx);
+        }
+        let root = div()
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.dismiss(window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_result(false, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_result(true, cx)))
+            .capture_action(
+                cx.listener(|this, _: &crate::workspace::FindTerminal, window, cx| {
+                    cx.stop_propagation();
+                    let input = if this.destination == "Keyboard Shortcuts" {
+                        this.shortcuts.search()
+                    } else {
+                        this.search.clone()
+                    };
+                    input.focus_handle(cx).focus(window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(Self::key_down));
+        if self.picker_only {
+            return root.children(self.picker(theme, window, cx));
+        }
+        let shortcuts = self.destination == "Keyboard Shortcuts";
         let query = self.search.read(cx).value().trim().to_lowercase();
+        let searching = !query.is_empty() && !shortcuts;
         let segment = |name: &'static str, cx: &mut Context<Self>| {
             let chosen = self.destination == name;
             div()
@@ -1280,30 +1878,34 @@ impl Render for SettingsPanel {
                 .cursor_pointer()
                 .map(|item| {
                     if chosen {
-                        item.bg(rgb(theme.accent_soft))
+                        item.bg(rgba((theme.accent << 8) | 0x12))
                             .text_color(rgb(theme.accent))
                     } else {
-                        item.text_color(rgb(theme.secondary))
-                            .hover(move |item| item.bg(rgb(theme.raised)))
+                        item.text_color(rgb(theme.secondary)).hover(move |item| {
+                            item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
+                        })
                     }
                 })
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.search
                         .update(cx, |search, cx| search.set_value("", window, cx));
-                    this.show(name, "Appearance", cx);
+                    this.show(name, first_tab(name), None, cx);
+                    this.focus.focus(window, cx);
                 }))
         };
-        let segments = [segment("General", cx), segment("Terminal", cx)];
+        let general = segment("General", cx);
+        let terminal = segment("Terminal", cx);
+        let keyboard = segment("Keyboard Shortcuts", cx);
         let tabs: Vec<_> = SETTINGS
             .iter()
-            .filter(|(destination, ..)| *destination == self.destination)
+            .filter(|(destination, tab, _)| *destination == self.destination && !tab.is_empty())
             .map(|&(destination, tab, _)| {
                 let chosen = self.tab == tab;
                 div()
                     .id(tab)
                     .px(px(13.))
-                    .py(px(8.))
+                    .py(px(9.))
                     .rounded_t(px(7.))
                     .border_1()
                     .border_b_0()
@@ -1316,57 +1918,48 @@ impl Render for SettingsPanel {
                         } else {
                             item.border_color(rgba(0))
                                 .text_color(rgb(theme.muted))
-                                .hover(move |item| item.bg(rgb(theme.raised)))
+                                .hover(move |item| {
+                                    item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
+                                })
                         }
                     })
                     .child(tab)
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(destination, tab, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show(destination, tab, None, cx);
+                        this.focus.focus(window, cx);
+                    }))
             })
             .collect();
-        let body = if query.is_empty() {
-            self.page(&choices, theme, cx)
+        let has_tabs = !tabs.is_empty() && !searching;
+        let body: Vec<AnyElement> = if searching {
+            let results = self.results(&query, theme, cx);
+            results
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect()
+        } else if shortcuts {
+            vec![self.shortcuts_page(theme, window, cx)]
         } else {
-            self.results(&query, theme, cx)
+            let page = self.page(&choices, theme, window, cx);
+            page.into_iter()
+                .map(IntoElement::into_any_element)
+                .collect()
         };
         let empty = body.is_empty();
         let menu = self.options_menu(&choices, theme, cx);
-        let dialog = div()
-            .w(px(960.).min(viewport.width - px(48.)))
-            .h(px(760.).min(viewport.height - px(96.)))
+        let search_focused = self.search.focus_handle(cx).is_focused(window);
+        let header = div()
+            .flex_none()
             .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .shadow_lg()
-            .font_family(".SystemUIFont")
-            .text_size(px(12.))
-            .line_height(px(17.))
-            .text_color(rgb(theme.text))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if this.open.is_none() {
-                    cx.emit(Event::Close);
-                }
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .p(px(12.))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme.heading))
-                            .child("Settings"),
-                    )
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(14.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .child(div().flex_1().child(heading("Settings", theme)))
+            .when(!shortcuts, |header| {
+                header
                     .child(
                         div()
                             .w(px(264.))
@@ -1376,10 +1969,15 @@ impl Render for SettingsPanel {
                             .pl(px(8.))
                             .rounded(px(4.))
                             .border_1()
-                            .border_color(rgb(theme.control_border))
+                            .border_color(rgb(if search_focused {
+                                theme.accent
+                            } else {
+                                theme.control_border
+                            }))
+                            .bg(rgb(theme.panel))
                             .child(icon("search", 13., theme.secondary))
                             .child(
-                                div().flex_1().child(
+                                div().flex_1().text_size(px(11.)).child(
                                     Input::new(&self.search)
                                         .appearance(false)
                                         .aria_label("Search settings"),
@@ -1387,99 +1985,140 @@ impl Render for SettingsPanel {
                             ),
                     )
                     .child(
-                        icon_button("settings-close", "x", "Close", theme)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-                    ),
+                        icon_button("settings-restore", "discard", "Restore defaults", theme)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_restore = true;
+                                this.focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+            })
+            .child(
+                icon_button("settings-close", "x", "Close", theme)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+            );
+        let sidebar = div()
+            .flex_none()
+            .w(px(156.))
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(12.))
+                    .child(general)
+                    .child(div().my(px(4.)).h(px(1.)).bg(rgb(theme.line)))
+                    .child(terminal)
+                    .child(keyboard),
             )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px(px(17.))
+                    .pt(px(10.))
+                    .pb(px(12.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.muted))
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            );
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .when(has_tabs, |content| {
+                content.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .gap(px(4.))
+                        .px(px(12.))
+                        .pt(px(7.))
+                        .border_b_1()
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.frame))
+                        .children(tabs),
+                )
+            })
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .px(px(12.))
+                    .pt(px(16.))
+                    .pb(px(20.))
+                    .children(self.error.clone().map(|error| {
+                        div()
+                            .flex_none()
+                            .px(px(10.))
+                            .py(px(7.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(rgb(theme.warning))
+                            .text_color(rgb(theme.warning))
+                            .child(error)
+                    }))
+                    .children(body)
+                    .when(empty, |list| {
+                        list.child(div().text_color(rgb(theme.muted)).child("No results."))
+                    }),
+            );
+        let dialog = div()
+            .occlude()
+            .w(px(960.).min(viewport.width - px(48.)))
+            .h(px(760.).min(viewport.height - px(96.)))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(rgb(theme.control_border))
+            .bg(rgb(theme.panel))
+            .shadow_lg()
+            .font_family(".SystemUIFont")
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(rgb(theme.text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(156.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .px(px(8.))
-                            .py(px(12.))
-                            .border_r_1()
-                            .border_color(rgb(theme.line))
-                            .children(segments)
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .px(px(9.))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .when(query.is_empty(), |content| {
-                                content.child(
-                                    div()
-                                        .flex_none()
-                                        .flex()
-                                        .gap(px(4.))
-                                        .px(px(12.))
-                                        .pt(px(7.))
-                                        .border_b_1()
-                                        .border_color(rgb(theme.line))
-                                        .bg(rgb(theme.frame))
-                                        .children(tabs),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("settings-scroll")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(16.))
-                                    .px(px(12.))
-                                    .pt(px(16.))
-                                    .pb(px(20.))
-                                    .children(body)
-                                    .when(empty, |list| {
-                                        list.child(
-                                            div().text_color(rgb(theme.muted)).child("No results."),
-                                        )
-                                    })
-                                    .children(self.error.map(|error| {
-                                        div().text_color(rgb(theme.warning)).child(error)
-                                    })),
-                            ),
-                    ),
+                    .child(sidebar)
+                    .child(content),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .justify_center()
-            .items_center()
-            .bg(rgba(0x0000_0044))
-            .track_focus(&self.focus)
-            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
-                cx.stop_propagation();
-                cx.emit(Event::Close);
-            }))
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.emit(Event::Close);
-                }
-            }))
-            .child(dialog)
-            .children(menu)
+        root.child(
+            div()
+                .id("settings-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(rgba(0x0000_0066))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.emit(Event::Close)),
+                )
+                .child(dialog),
+        )
+        .children(menu)
+        .children(self.confirm(theme, cx))
+        .children(self.picker(theme, window, cx))
+        .children(self.shortcut_editor(theme, cx))
     }
 }

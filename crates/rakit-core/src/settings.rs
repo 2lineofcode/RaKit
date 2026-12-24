@@ -1,8 +1,11 @@
-//! Read-only view of the RaKit `settings.json`. The Settings UI is not ported yet,
-//! so this crate never writes the file. Invalid fields fall back to RaKit defaults.
+//! RaKit's `settings.json`. Invalid fields fall back to RaKit defaults. Callers
+//! write only for profiles they are allowed to change, and only fields RaKit knows.
 
 use crate::DataDir;
 use serde_json::Value;
+
+/// RaKit's own defaults; a new file starts from these so RaKit can still read it.
+const DEFAULTS: &str = include_str!("../assets/settings-defaults.json");
 
 pub const FONTS: [&str; 7] = [
     "Menlo",
@@ -39,12 +42,14 @@ pub struct Settings {
     pub word_chars: String,
     pub sticky_headers: bool,
     pub vertical_tabs: bool,
+    pub vertical_tabs_collapsed: bool,
     pub explorer_show_hidden: bool,
     /// Type straight into the shell's own prompt instead of the composer.
     pub shell_input: bool,
     pub notify_long_commands: bool,
     pub window_opacity: u64,
     pub window_blur: bool,
+    pub window_blur_radius: u64,
     pub ligatures: bool,
     pub notify_codex: bool,
     pub thin_strokes: String,
@@ -59,6 +64,16 @@ pub struct Settings {
     pub quake_height: u64,
     pub quake_animate: bool,
     pub long_command_seconds: u64,
+    /// `none`, `left`, `right` or `both`; `option_as_meta` is true unless `none`.
+    pub option_as_meta_mode: String,
+    pub pair_brackets: bool,
+    pub smart_select: bool,
+    pub autosuggestions: bool,
+    pub completions_while_typing: bool,
+    /// `completions` or `autosuggestions`.
+    pub tab_behavior: String,
+    /// `off`, `slide`, `fade` or `genie`.
+    pub quake_animation: String,
 }
 
 impl Default for Settings {
@@ -80,11 +95,13 @@ impl Default for Settings {
             word_chars: "-.~/\\".into(),
             sticky_headers: true,
             vertical_tabs: false,
+            vertical_tabs_collapsed: false,
             explorer_show_hidden: false,
             shell_input: false,
             notify_long_commands: true,
             window_opacity: 100,
             window_blur: false,
+            window_blur_radius: 0,
             ligatures: true,
             notify_codex: true,
             thin_strokes: "off".into(),
@@ -98,6 +115,13 @@ impl Default for Settings {
             quake_height: 60,
             quake_animate: true,
             long_command_seconds: 10,
+            option_as_meta_mode: "none".into(),
+            pair_brackets: true,
+            smart_select: true,
+            autosuggestions: true,
+            completions_while_typing: false,
+            tab_behavior: "completions".into(),
+            quake_animation: "slide".into(),
         }
     }
 }
@@ -171,6 +195,10 @@ impl Settings {
             settings.sticky_headers = sticky;
         }
         settings.vertical_tabs = string("/terminal/tabLayout") == Some("vertical");
+        settings.vertical_tabs_collapsed = value
+            .pointer("/terminal/verticalTabsCollapsed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if let Some(shown) = value
             .pointer("/terminal/explorerShowHidden")
             .and_then(Value::as_bool)
@@ -180,7 +208,10 @@ impl Settings {
         if let Some(opacity @ 70..=100) = number("/general/windowOpacity") {
             settings.window_opacity = opacity;
         }
-        settings.window_blur = number("/general/windowBlurRadius").is_some_and(|radius| radius > 0);
+        if let Some(radius @ 0..=100) = number("/general/windowBlurRadius") {
+            settings.window_blur_radius = radius;
+        }
+        settings.window_blur = settings.window_blur_radius > 0;
         if let Some(ligatures) = value
             .pointer("/terminal/fontLigatures")
             .and_then(Value::as_bool)
@@ -221,10 +252,10 @@ impl Settings {
         {
             settings.quake_shortcut = shortcut.into();
         }
-        if let Some(width @ 25..=100) = number("/terminal/quake/widthPercent") {
+        if let Some(width @ 1..=100) = number("/terminal/quake/widthPercent") {
             settings.quake_width = width;
         }
-        if let Some(height @ 25..=100) = number("/terminal/quake/heightPercent") {
+        if let Some(height @ 1..=100) = number("/terminal/quake/heightPercent") {
             settings.quake_height = height;
         }
         settings.quake_animate = value
@@ -241,6 +272,34 @@ impl Settings {
         if let Some(seconds @ 1..=86_400) = number("/terminal/notifications/longCommandSeconds") {
             settings.long_command_seconds = seconds;
         }
+        let flag = |pointer: &str| value.pointer(pointer).and_then(Value::as_bool);
+        if let Some(mode @ ("none" | "left" | "right" | "both")) = string("/terminal/optionAsMeta")
+        {
+            settings.option_as_meta_mode = mode.into();
+        }
+        for (pointer, field) in [
+            ("/terminal/pairBrackets", &mut settings.pair_brackets),
+            ("/terminal/smartSelect", &mut settings.smart_select),
+            ("/terminal/autosuggestions", &mut settings.autosuggestions),
+            (
+                "/terminal/completionsWhileTyping",
+                &mut settings.completions_while_typing,
+            ),
+        ] {
+            if let Some(on) = flag(pointer) {
+                *field = on;
+            }
+        }
+        if let Some(behavior @ ("completions" | "autosuggestions")) =
+            string("/terminal/tabBehavior")
+        {
+            settings.tab_behavior = behavior.into();
+        }
+        if let Some(animation @ ("off" | "slide" | "fade" | "genie")) =
+            string("/terminal/quake/animation")
+        {
+            settings.quake_animation = animation.into();
+        }
         settings
     }
 }
@@ -248,6 +307,11 @@ impl Settings {
 /// Change one value of `settings.json`, keeping every other key, then return the
 /// parsed result. Only for profiles the caller is allowed to write.
 pub fn update(data: &DataDir, pointer: &str, value: Value) -> Result<Settings, &'static str> {
+    update_many(data, vec![(pointer, value)])
+}
+
+/// Like [`update`], with every change written together.
+pub fn update_many(data: &DataDir, changes: Vec<(&str, Value)>) -> Result<Settings, &'static str> {
     const FAILED: &str = "Unable to save settings.";
     let path = data.root().join("settings.json");
     let mut root: Value = match data.read_small("settings.json", 8192) {
@@ -255,27 +319,40 @@ pub fn update(data: &DataDir, pointer: &str, value: Value) -> Result<Settings, &
             serde_json::from_str(&text).map_err(|_| "settings.json is not valid JSON.")?
         }
         None if path.exists() => return Err("settings.json could not be read."),
-        None => Value::Object(Default::default()),
+        None => serde_json::from_str(DEFAULTS).map_err(|_| FAILED)?,
     };
-    let mut target = &mut root;
-    for key in pointer.split('/').skip(1) {
-        if !target.is_object() {
-            *target = Value::Object(Default::default());
+    for (pointer, value) in changes {
+        let mut target = &mut root;
+        for key in pointer.split('/').skip(1) {
+            if !target.is_object() {
+                *target = Value::Object(Default::default());
+            }
+            target = target
+                .as_object_mut()
+                .ok_or(FAILED)?
+                .entry(key)
+                .or_insert(Value::Null);
         }
-        target = target
-            .as_object_mut()
-            .ok_or(FAILED)?
-            .entry(key)
-            .or_insert(Value::Null);
+        *target = value;
     }
-    *target = value;
-    let text = serde_json::to_string_pretty(&root).map_err(|_| FAILED)?;
+    write(data, &root)
+}
+
+/// Replace every preference with RaKit's defaults.
+pub fn restore(data: &DataDir) -> Result<Settings, &'static str> {
+    let root = serde_json::from_str(DEFAULTS).map_err(|_| "Unable to save settings.")?;
+    write(data, &root)
+}
+
+fn write(data: &DataDir, root: &Value) -> Result<Settings, &'static str> {
+    const FAILED: &str = "Unable to save settings.";
+    let text = serde_json::to_string_pretty(root).map_err(|_| FAILED)?;
     if text.len() > 8192 {
         return Err(FAILED);
     }
     std::fs::create_dir_all(data.root()).map_err(|_| FAILED)?;
     let temporary = data.root().join(".settings.json.tmp");
     std::fs::write(&temporary, &text).map_err(|_| FAILED)?;
-    std::fs::rename(&temporary, path).map_err(|_| FAILED)?;
+    std::fs::rename(&temporary, data.root().join("settings.json")).map_err(|_| FAILED)?;
     Ok(Settings::parse(&text))
 }

@@ -23,6 +23,8 @@ pub struct Span {
     pub bg: Option<u32>,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub dim: bool,
 }
 
 #[derive(Clone, Default)]
@@ -154,14 +156,17 @@ pub(crate) fn capture<T: EventListener>(term: &mut Term<T>, palette: &Colors) ->
             if cell.c != ' ' || bg.is_some() || output.wrapped {
                 used = output.text.len();
             }
-            if fg.is_none() && bg.is_none() && !bold && !italic {
+            let underline = cell.flags.intersects(Flags::ALL_UNDERLINES);
+            let dim = cell.flags.contains(Flags::DIM);
+            if fg.is_none() && bg.is_none() && !bold && !italic && !underline && !dim {
                 continue;
             }
             let full = output.spans.len() >= MAX_SPANS;
             match output.spans.last_mut() {
                 Some(span)
                     if span.range.end == start
-                        && (span.fg, span.bg, span.bold, span.italic) == (fg, bg, bold, italic) =>
+                        && (span.fg, span.bg, span.bold, span.italic) == (fg, bg, bold, italic)
+                        && (span.underline, span.dim) == (underline, dim) =>
                 {
                     span.range.end = output.text.len();
                 }
@@ -171,6 +176,8 @@ pub(crate) fn capture<T: EventListener>(term: &mut Term<T>, palette: &Colors) ->
                     bg,
                     bold,
                     italic,
+                    underline,
+                    dim,
                 }),
                 _ => {}
             }
@@ -242,6 +249,8 @@ mod tests {
                 bg: None,
                 bold: true,
                 italic: false,
+                underline: false,
+                dim: false,
             }],
             wrapped,
         };

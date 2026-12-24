@@ -49,19 +49,18 @@ Status 🟨 berarti kode sudah ada dan lolos kompilasi, tetapi UI belum diverifi
 - Bahasa Indonesia: seluruh UI native masih berbahasa Inggris. Dikerjakan untuk seluruh aplikasi sekaligus.
 - Quake: window yang sama dipindah dan diubah ukurannya, belum menutupi fullscreen Space aplikasi lain; animasi hanya Off dan Slide.
 - Terminal Background: motif digambar diam, belum beranimasi.
-- History hanya mencatat command dari composer saat selesai, tanpa impor `HISTFILE`; panel history belum punya tombol simpan command, detail entri, dan ubah lebar.
-- Block: filter output masih baris terpisah di atas composer (bukan di header), dan menu block belum punya "Save command" dan "Copy selection".
+- History hanya mencatat command dari composer saat selesai, tanpa impor `HISTFILE`; pencarian masih substring (bukan fuzzy), satu baris per entri, tanpa popup detail (exit code, durasi, direktori).
+- Block: filter hanya aktif di satu block; jarak di dalam block mendekati saja karena daftar memakai tinggi baris seragam; Command Timeline masih overlay di pane, bukan di sidebar Explorer.
 - Find: di command yang sedang berjalan hanya bisa melompat antar hasil, tanpa hitungan.
-- Settings: baris RaKit yang belum berfungsi di native tidak ditampilkan (UI font size, bahasa, menu bar, autosuggestion, Tab behavior, completion saat mengetik, Smart Select, pair brackets, font Notes); belum ada Restore defaults.
+- Settings: picker tema belum punya Customize; Fade dan Genie tersimpan tetapi Quake menganimasikannya sebagai Slide; Smart Select dan pilihan Option kiri/kanan tersimpan tetapi belum dibaca pane; UI font size, bahasa, menu bar/Dock, font Notes, Network Tools, dan AI belum ada.
 - Git memakai toolbar ringkas dari RaKit lama. History memiliki pilihan kolom pencarian dalam satu dropdown; Pull Requests memakai dropdown status dan tampilan penuh saat daftar kosong. Changes memakai tampilan pohon secara default dan file baru tampil dengan nomor baris. Tab dapat diganti dengan tombol panah saat bilah tab fokus. Daftar commit di History, Branches, dan Stashes meminta halaman berikutnya saat digulir mendekati akhir. Menu commit masih memakai satu commit; pemilihan banyak commit atau branch, navigasi keyboard dalam daftar, rebase, squash, fixup, dan compare masih terbuka.
-- Command Palette: form saved command belum punya default dan required per argumen.
+- Command Palette: skor fuzzy lebih sederhana; grup SSH, Notes, dan Database belum ada.
 - Output block: seleksi belum bisa lintas pane, teks output tidak di-reflow melebar lebih dari baris logis 8 KiB; command yang sedang berjalan masih memakai grid terminal.
-- Tanda kurung dan kutip selalu dipasangkan; setting untuk mematikannya belum ada.
+- Composer: shortcut Ctrl+R dan Ctrl+Space belum membaca override; saran inline hanya baris pertama; mode Ask AI, saran AI, Alt+., dan animasi composer muncul lagi belum ada.
 - Explorer: drop dari Finder ke folder menyalin file ke situ (tambahan native, tidak ada di RaKit lama); preview belum bisa dibuka dengan Enter dari hasil ⌘F.
 - Completion: lexer lebih sederhana dari RaKit (tanpa heredoc), tanpa host SSH.
 - Preview file: tanpa lipat kode (fold shell) dan dimensi gambar; warna sintaks memakai tema bawaan komponen, bukan warna `--preview-*` RaKit; Markdown tanpa KaTeX dan diagram.
-- Tab: belum ada tukar pane lewat keyboard.
-- Command Palette: tanpa pencarian pengaturan.
+- Tab: yang bergerak saat drag hanya label bayangan, tanpa auto-scroll; tab belum bisa difokus lewat keyboard; menutup preview dengan perubahan lewat tutup tab belum ditanyakan.
 
 ## Fase 3: SSH
 
