@@ -67,11 +67,13 @@ Status 🟨 berarti kode sudah ada dan lolos kompilasi, tetapi UI belum diverifi
 
 | Fitur | Acuan | Status |
 | --- | --- | --- |
-| Vault host, Keychain, askpass, urutan host | ssh/README | ⬜ |
-| Terminal SSH, integrasi Bash/Zsh, SSH manual, reconnect | ssh/README | ⬜ |
+| Vault host, Keychain, askpass, urutan host | ssh/README | 🟨 |
+| Terminal SSH, integrasi Bash/Zsh, SSH manual, reconnect | ssh/README | 🟨 |
 | History, completion, Explorer, Git, dan lampiran gambar lewat SSH | ssh/README, terminal/README | ⬜ |
 | Port forwarding loopback | ssh/README | ⬜ |
 | SFTP dua panel, antrean, remote ke remote | ssh/sftp | ⬜ |
+
+- Vault SSH dibuka lewat ⌥3, menu workspace, atau Command Palette. Daftar host dibaca sesuai urutan tersimpan dari SQLite RaKit. Memilih host membuka tab OpenSSH interaktif; split membuka sesi terpisah ke endpoint yang sama. Autentikasi memakai agen atau kunci OpenSSH, atau prompt interaktif. Form host, pengurutan ulang, Keychain, askpass, reconnect, dan integrasi composer SSH belum dipindahkan. Layout lokal terakhir dipertahankan selama pane SSH terbuka.
 
 ## Fase 4: Network Tools, System Monitor, menu bar
 

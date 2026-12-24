@@ -108,8 +108,13 @@ impl Pane {
         self.terminal.shell_context()
     }
 
+    pub fn session_busy(&self) -> bool {
+        self.terminal.shell_context().busy
+            || self.terminal.is_ssh() && self.terminal.status().is_none()
+    }
+
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
-        if Prefs::get(cx).settings.shell_input {
+        if self.terminal.is_ssh() || Prefs::get(cx).settings.shell_input {
             return self.focus.clone();
         }
         self.composer.focus_handle(cx)
@@ -230,6 +235,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let shell_mode = terminal.is_ssh() || Prefs::get(cx).settings.shell_input;
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 5)
@@ -323,7 +329,7 @@ impl Pane {
             composer_error: None,
             history: BlockList::default(),
             raw: false,
-            shell_mode: Prefs::get(cx).settings.shell_input,
+            shell_mode,
             prompt_revision: 0,
             return_to_composer: false,
             live_rows: 0,

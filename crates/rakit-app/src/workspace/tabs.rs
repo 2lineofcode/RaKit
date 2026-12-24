@@ -310,7 +310,7 @@ impl Workspace {
             .layout
             .panes()
             .iter()
-            .any(|pane| self.views[pane].pane.read(cx).shell_context().busy);
+            .any(|pane| self.views[pane].pane.read(cx).session_busy());
         let ghost = SharedString::from(title.clone());
         let active = index == self.active_tab;
         let group = SharedString::from(format!("tab-{id}"));
@@ -341,7 +341,13 @@ impl Workspace {
             .cwd
             .map(|cwd| short_path(&cwd))
             .filter(|full| tab.name.is_none() && *full != title);
-        let glyph = if folder { "folder" } else { "terminal" };
+        let glyph = if self.views[&tab.active].ssh.is_some() {
+            "server"
+        } else if folder {
+            "folder"
+        } else {
+            "terminal"
+        };
         let badge = if active && folder {
             (theme.accent_soft, theme.accent)
         } else {
@@ -634,6 +640,12 @@ impl Workspace {
                         },
                     )),
                 )
+                .child(item("menu-ssh", "SSH", "⌥3").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.app_menu = false;
+                        this.open_ssh(window, cx);
+                    },
+                )))
                 .child(item("menu-git", "Git Changes", "⌘⇧+").on_click(cx.listener(
                     |this, _, window, cx| {
                         this.app_menu = false;

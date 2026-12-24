@@ -77,6 +77,7 @@ impl Workspace {
                 "maximize" => self.toggle_maximize(cx),
                 "explorer" => self.toggle_explorer(window, cx),
                 "git-changes" => self.toggle_git(window, cx),
+                "ssh" => self.open_ssh(window, cx),
                 "find" => {
                     if let Some(pane) = pane {
                         pane.update(cx, |pane, cx| pane.toggle_find(window, cx));

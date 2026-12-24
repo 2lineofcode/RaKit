@@ -1,4 +1,5 @@
 mod palette;
+mod ssh;
 mod tabs;
 
 use crate::{
@@ -47,6 +48,7 @@ actions!(
         FocusComposer,
         ToggleExplorer,
         ToggleGit,
+        OpenSsh,
         FindTerminal,
         Maximize,
         FontIncrease,
@@ -151,6 +153,7 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 };
             }
             match action.as_str() {
+                "workspace:ssh" => bind!(OpenSsh),
                 "workspace:palette" => bind!(OpenPalette),
                 "workspace:palette-saved" => bind!(OpenSavedCommands),
                 "workspace:palette-files" => bind!(OpenFiles),
@@ -339,6 +342,7 @@ struct Tab {
 struct View {
     id: u32,
     pane: Entity<Pane>,
+    ssh: Option<rakit_core::ssh::Host>,
     _focus: Subscription,
     _output: Task<()>,
     _cwd: Subscription,
@@ -392,6 +396,7 @@ pub struct Workspace {
     _explorer: Subscription,
     /// Present only while visible; dropping it cancels Git work.
     git: Option<Entity<GitPanel>>,
+    ssh: Option<Entity<ssh::Vault>>,
     next_id: u32,
     saved: String,
     /// Tab context menu: tab id and where it was opened.
@@ -458,6 +463,7 @@ impl Workspace {
             _explorer: inserted,
             explorer_visible: false,
             git: None,
+            ssh: None,
             next_id: 1,
             saved: String::new(),
             menu: None,
@@ -576,6 +582,10 @@ impl Workspace {
 
     /// Queue the layout for writing when it differs from the last queued one.
     fn persist(&mut self, cx: &App) {
+        // shortcut: leave the last local layout intact while SSH panes are open, until disconnected SSH layouts can restore.
+        if self.views.values().any(|view| view.ssh.is_some()) {
+            return;
+        }
         let sessions = self.sessions.borrow();
         let Some(store) = &sessions.store else {
             return;
@@ -610,15 +620,34 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<EntityId> {
+        self.spawn_session(cwd, None, window, cx)
+    }
+
+    fn spawn_session(
+        &mut self,
+        cwd: Option<PathBuf>,
+        ssh: Option<rakit_core::ssh::Host>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<EntityId> {
         let mut sessions = self.sessions.borrow_mut();
         sessions.retired.retain(|task| !task.is_ready());
         if sessions.active.len() + sessions.retired.len() >= MAX_PANES {
             return None;
         }
-        let Ok((terminal, changes, worker)) =
-            Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ()))
-        else {
-            self.error = Some("Unable to start a terminal.");
+        let session = match &ssh {
+            Some(host) => {
+                rakit_terminal::ssh::Target::new(&host.address, &host.username, host.port)
+                    .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target))
+            }
+            None => Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ())),
+        };
+        let Ok((terminal, changes, worker)) = session else {
+            self.error = Some(if ssh.is_some() {
+                "Unable to start SSH. Check the saved host."
+            } else {
+                "Unable to start a terminal."
+            });
             cx.notify();
             return None;
         };
@@ -683,6 +712,7 @@ impl Workspace {
             View {
                 id: node,
                 pane,
+                ssh,
                 _focus: focus,
                 _output: output,
                 _cwd: cwd,
@@ -837,19 +867,29 @@ impl Workspace {
 
     fn open_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.spawn_pane(cwd, window, cx) {
-            let tab = self.id();
-            self.tabs.push(Tab {
-                id: tab,
-                name: None,
-                pinned: false,
-                color: None,
-                layout: Layout::Pane(id),
-                active: id,
-                maximized: false,
-            });
-            self.active_tab = self.tabs.len() - 1;
-            self.focus(id, window, cx);
+            self.show_new_tab(id, None, window, cx);
         }
+    }
+
+    fn show_new_tab(
+        &mut self,
+        id: EntityId,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.id();
+        self.tabs.push(Tab {
+            id: tab,
+            name,
+            pinned: false,
+            color: None,
+            layout: Layout::Pane(id),
+            active: id,
+            maximized: false,
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.focus(id, window, cx);
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -876,7 +916,8 @@ impl Workspace {
         if tab.layout.panes().len() >= MAX_PER_TAB {
             return;
         }
-        if let Some(id) = self.spawn_pane(self.current_cwd(cx), window, cx) {
+        let ssh = self.views[&tab.active].ssh.clone();
+        if let Some(id) = self.spawn_session(self.current_cwd(cx), ssh, window, cx) {
             let node = self.id();
             let tab = &mut self.tabs[self.active_tab];
             let state = cx.new(|_| ResizableState::default());
@@ -965,7 +1006,7 @@ impl Workspace {
         };
         let busy = ids
             .iter()
-            .any(|id| self.views[id].pane.read(cx).shell_context().busy);
+            .any(|id| self.views[id].pane.read(cx).session_busy());
         if !busy {
             self.close(&ids, whole_tab, window, cx);
             return;
@@ -973,8 +1014,8 @@ impl Workspace {
         self.closing = true;
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Close terminal?",
-            Some("A command is still running in this terminal."),
+            "Close running terminal session?",
+            Some("Stops the running command or SSH connection."),
             &["Cancel", "Close Terminal"],
             cx,
         );
@@ -1108,6 +1149,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenSsh, window, cx| this.open_ssh(window, cx)))
             .on_action(cx.listener(|this, _: &SaveCommand, window, cx| {
                 let command = this
                     .tabs
@@ -1253,6 +1295,7 @@ impl Render for Workspace {
             .children(menu)
             .children(self.app_menu(cx))
             .children(self.git.clone())
+            .children(self.ssh.clone())
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
             .children(self.error.map(|error| {

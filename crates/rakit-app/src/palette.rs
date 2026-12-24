@@ -343,6 +343,10 @@ impl Palette {
                             Choice::Action("settings"),
                         )
                     },
+                    Item {
+                        shortcut: Some("⌥3"),
+                        ..page("page:ssh", "SSH", "server", Choice::Action("ssh"))
+                    },
                     action("git-changes", "Open Git Changes", "terminal"),
                 ],
             });
