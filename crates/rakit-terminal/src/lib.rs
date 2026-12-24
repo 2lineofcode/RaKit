@@ -13,7 +13,7 @@ use alacritty_terminal::{
         cell::Flags,
         search::{Match, RegexSearch},
     },
-    vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb},
+    vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb},
 };
 use async_channel::{Receiver, Sender};
 use polling::{Events, PollMode, Poller};
@@ -28,15 +28,30 @@ use std::{
 };
 
 const CHUNK: usize = 8192;
-const FG: u32 = 0xdce2ea;
-const BG: u32 = 0x171b23;
-const ANSI: [u32; 16] = [
-    0x151921, 0xeb7886, 0x9bc38d, 0xe7c384, 0x87abe8, 0xc99dde, 0x81c9ce, 0xd9dfe7, 0x666f80,
-    0xff9aa3, 0xb6dfa8, 0xffda9c, 0xa4c6ff, 0xe6b8f9, 0x9ee5e9, 0xf7f9fc,
-];
+/// Colors used to resolve cells and to answer OSC color queries.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub foreground: u32,
+    pub background: u32,
+    pub selection: u32,
+    pub highlight: u32,
+    pub ansi: [u32; 16],
+}
 
-pub const BACKGROUND: u32 = BG;
-pub const FOREGROUND: u32 = FG;
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            foreground: 0xdce2ea,
+            background: 0x171b23,
+            selection: 0x334d70,
+            highlight: 0x72562e,
+            ansi: [
+                0x151921, 0xeb7886, 0x9bc38d, 0xe7c384, 0x87abe8, 0xc99dde, 0x81c9ce, 0xd9dfe7,
+                0x666f80, 0xff9aa3, 0xb6dfa8, 0xffda9c, 0xa4c6ff, 0xe6b8f9, 0x9ee5e9, 0xf7f9fc,
+            ],
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -70,18 +85,18 @@ impl Dimensions for Size {
     }
 }
 
-struct Replies(Arc<Mutex<Vec<u8>>>);
+struct Replies(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Colors>>);
 
 impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         let text = match event {
             Event::PtyWrite(text) => text,
             Event::ColorRequest(index, format) => {
+                let colors = *self.1.lock().unwrap();
                 let color = match index {
-                    256 => FG,
-                    257 => BG,
-                    258 => FG,
-                    _ => indexed_color(index as u8),
+                    256 | 258 => colors.foreground,
+                    257 => colors.background,
+                    _ => indexed_color(index as u8, &colors),
                 };
                 format(Rgb {
                     r: (color >> 16) as u8,
@@ -103,6 +118,7 @@ struct Shared {
     status: Mutex<Option<&'static str>>,
     shell_context: Mutex<ShellContext>,
     search: Mutex<Option<(String, Match)>>,
+    colors: Arc<Mutex<Colors>>,
 }
 
 #[derive(Clone)]
@@ -167,6 +183,7 @@ impl Terminal {
         let (input, commands) = async_channel::bounded(64);
         let (changed, changes) = async_channel::bounded(1);
         let replies = Arc::new(Mutex::new(Vec::new()));
+        let colors = Arc::new(Mutex::new(Colors::default()));
         let shared = Arc::new(Shared {
             grid: Mutex::new(Term::new(
                 Config {
@@ -174,7 +191,7 @@ impl Terminal {
                     ..Config::default()
                 },
                 &size,
-                Replies(replies.clone()),
+                Replies(replies.clone(), colors.clone()),
             )),
             size: Mutex::new(None),
             poller: Poller::new()?,
@@ -182,6 +199,7 @@ impl Terminal {
             status: Mutex::new(None),
             shell_context: Mutex::new(ShellContext::default()),
             search: Mutex::new(None),
+            colors,
         });
         let terminal = Self {
             shared: shared.clone(),
@@ -209,6 +227,47 @@ impl Terminal {
                 terminal,
             },
         ))
+    }
+
+    /// Apply user appearance and history preferences.
+    pub fn configure(&self, colors: Colors, scrollback: usize, cursor: Caret, word_chars: &str) {
+        // Semantic selection stops at these, except for characters the user counts as part of a word.
+        let separators = ",│`|:\"' ()[]{}<>\t=;&!@#$%^*+?-./\\~"
+            .chars()
+            .filter(|c| !word_chars.contains(*c))
+            .collect();
+        *self.shared.colors.lock().unwrap() = colors;
+        let shape = match cursor {
+            Caret::Block => CursorShape::Block,
+            Caret::Underline => CursorShape::Underline,
+            Caret::Beam => CursorShape::Beam,
+        };
+        self.shared.grid.lock().unwrap().set_options(Config {
+            scrolling_history: scrollback.clamp(100, 20_000),
+            default_cursor_style: CursorStyle {
+                shape,
+                blinking: false,
+            },
+            semantic_escape_chars: separators,
+            ..Config::default()
+        });
+    }
+
+    /// Drop screen and scrollback, keeping the cursor line and terminal modes.
+    pub fn clear(&self) -> bool {
+        let mut term = self.shared.grid.lock().unwrap();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        self.shared.search.lock().unwrap().take();
+        let buffer = term.grid_mut();
+        let current = buffer[buffer.cursor.point.line].clone();
+        buffer.reset_region(..);
+        buffer.clear_history();
+        buffer[Line(0)] = current;
+        buffer.cursor.point.line = Line(0);
+        term.selection = None;
+        true
     }
 
     pub fn stop(&self) {
@@ -343,6 +402,61 @@ impl Terminal {
         }
     }
 
+    /// Select the word, or the whole logical line, under a visible cell.
+    pub fn select_unit(&self, row: usize, col: usize, line: bool) {
+        let mut term = self.shared.grid.lock().unwrap();
+        let point = visible_point(&term, row, col);
+        let kind = if line {
+            SelectionType::Lines
+        } else {
+            SelectionType::Semantic
+        };
+        term.selection = Some(Selection::new(kind, point, Side::Left));
+    }
+
+    /// The `http` or `https` URL under a visible cell, following soft wraps.
+    pub fn url_at(&self, row: usize, col: usize) -> Option<String> {
+        const LIMIT: usize = 2048;
+        let term = self.shared.grid.lock().unwrap();
+        let point = visible_point(&term, row, col);
+        let start = term.line_search_left(point);
+        let end = term.line_search_right(point);
+        let columns = term.columns();
+        let mut chars = Vec::new();
+        let mut clicked = None;
+        let mut line = start.line;
+        while line <= end.line && chars.len() < columns * 32 {
+            for column in 0..columns {
+                let cell = &term.grid()[line][Column(column)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                if line == point.line && column == point.column.0 {
+                    clicked = Some(chars.len());
+                }
+                chars.push(cell.c);
+            }
+            line += 1;
+        }
+        let clicked = clicked?;
+        let boundary = |c: &char| c.is_whitespace() || c.is_control() || "\"'<>`".contains(*c);
+        if chars.get(clicked).is_none_or(boundary) {
+            return None;
+        }
+        let from = chars[..clicked]
+            .iter()
+            .rposition(boundary)
+            .map_or(0, |i| i + 1);
+        let to = chars[clicked..]
+            .iter()
+            .position(boundary)
+            .map_or(chars.len(), |i| clicked + i);
+        let word: String = chars[from..to].iter().collect();
+        let at = word.find("https://").or_else(|| word.find("http://"))?;
+        let url = word[at..].trim_end_matches(['.', ',', ';', ':', ')', ']', '}']);
+        (url.len() <= LIMIT && !url.ends_with("//")).then(|| url.to_owned())
+    }
+
     pub fn clear_search(&self) {
         self.shared.search.lock().unwrap().take();
     }
@@ -402,6 +516,7 @@ impl Terminal {
 
     pub fn frame(&self) -> Frame {
         let mut term = self.shared.grid.lock().unwrap();
+        let palette = *self.shared.colors.lock().unwrap();
         let visible = term.renderable_content();
         let highlight = self.shared.search.lock().unwrap();
         let highlight = highlight.as_ref().map(|(_, range)| range);
@@ -425,8 +540,8 @@ impl Terminal {
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let mut fg = color(cell.fg, visible.colors);
-            let mut bg = color(cell.bg, visible.colors);
+            let mut fg = color(cell.fg, visible.colors, &palette);
+            let mut bg = color(cell.bg, visible.colors, &palette);
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -434,9 +549,9 @@ impl Terminal {
                 .selection
                 .is_some_and(|range| range.contains(cell.point))
             {
-                bg = 0x334d70;
+                bg = palette.selection;
             } else if highlight.is_some_and(|range| range.contains(&cell.point)) {
-                bg = 0x72562e;
+                bg = palette.highlight;
             }
             let width = if flags.contains(Flags::WIDE_CHAR) {
                 2
@@ -448,7 +563,7 @@ impl Terminal {
             } else {
                 cell.c
             };
-            if c == ' ' && bg == BG {
+            if c == ' ' && bg == palette.background {
                 continue;
             }
             let bold = flags.contains(Flags::BOLD);
@@ -492,9 +607,17 @@ impl Terminal {
     }
 }
 
-fn indexed_color(index: u8) -> u32 {
+fn visible_point<T>(term: &Term<T>, row: usize, col: usize) -> Point {
+    let row = row.min(term.screen_lines() - 1) as i32;
+    Point::new(
+        Line(row - term.grid().display_offset() as i32),
+        Column(col.min(term.columns() - 1)),
+    )
+}
+
+fn indexed_color(index: u8, palette: &Colors) -> u32 {
     match index {
-        0..=15 => ANSI[index as usize],
+        0..=15 => palette.ansi[index as usize],
         16..=231 => {
             let item = index as u32 - 16;
             let shade = |n| if n == 0 { 0 } else { 55 + n * 40 };
@@ -504,7 +627,11 @@ fn indexed_color(index: u8) -> u32 {
     }
 }
 
-fn color(color: Color, overrides: &alacritty_terminal::term::color::Colors) -> u32 {
+fn color(
+    color: Color,
+    overrides: &alacritty_terminal::term::color::Colors,
+    palette: &Colors,
+) -> u32 {
     let rgb = match color {
         Color::Spec(rgb) => Some(rgb),
         Color::Indexed(index) => overrides[index as usize],
@@ -514,10 +641,10 @@ fn color(color: Color, overrides: &alacritty_terminal::term::color::Colors) -> u
         return u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b);
     }
     match color {
-        Color::Indexed(index) => indexed_color(index),
-        Color::Named(NamedColor::Background) => BG,
-        Color::Named(name) if (name as usize) < ANSI.len() => ANSI[name as usize],
-        _ => FG,
+        Color::Indexed(index) => indexed_color(index, palette),
+        Color::Named(NamedColor::Background) => palette.background,
+        Color::Named(name) if (name as usize) < palette.ansi.len() => palette.ansi[name as usize],
+        _ => palette.foreground,
     }
 }
 

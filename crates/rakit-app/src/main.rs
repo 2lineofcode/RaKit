@@ -1,20 +1,53 @@
 mod explorer;
 mod pane;
+mod prefs;
+mod store;
 mod workspace;
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
     size,
 };
+use prefs::Prefs;
+use rakit_core::{DataDir, keybindings, layout, settings::Settings};
 use std::{cell::RefCell, rc::Rc};
+use store::LayoutStore;
 use workspace::{Sessions, Workspace};
 
 actions!(rakit, [Quit]);
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
+    // Small local reads happen before the event loop starts.
+    let data = match DataDir::from_env() {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("RaKit data directory is unavailable: {error}");
+            std::process::exit(1);
+        }
+    };
+    let settings = Settings::load(&data);
+    let keys = keybindings::load(&data);
+    let (restored, mut notice) = match layout::load(&data) {
+        // Saving would drop the SSH mapping while SSH panes are not ported.
+        Ok(Some(saved)) if !saved.ssh_hosts.is_empty() => (
+            None,
+            Some("Saved SSH tabs are kept unchanged until SSH is ported."),
+        ),
+        Ok(saved) => (saved, None),
+        Err(error) => (None, Some(error)),
+    };
+    // RaKit's own profile stays read-only until layout compatibility is verified.
+    let store = match notice {
+        Some(_) => None,
+        None if !data.is_isolated() => None,
+        None => LayoutStore::start(data)
+            .map_err(|_| notice = Some("Terminal layout will not be saved."))
+            .ok(),
+    };
+    gpui_platform::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
-        let sessions = Rc::new(RefCell::new(Sessions::default()));
+        cx.set_global(Prefs::new(settings));
+        let sessions = Rc::new(RefCell::new(Sessions::with_store(store)));
         {
             let sessions = sessions.clone();
             cx.on_app_quit(move |cx| sessions.borrow_mut().shutdown(cx))
@@ -23,7 +56,7 @@ fn main() {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys(
-            workspace::bindings()
+            workspace::bindings(&keys, cx)
                 .into_iter()
                 .chain([KeyBinding::new("cmd-q", Quit, None)]),
         );
@@ -45,7 +78,8 @@ fn main() {
                         ..Default::default()
                     },
                     move |window, cx| {
-                        let workspace = cx.new(|cx| Workspace::new(sessions, window, cx));
+                        let workspace =
+                            cx.new(|cx| Workspace::new(sessions, restored, notice, window, cx));
                         cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
                     },
                 )

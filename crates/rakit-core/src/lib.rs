@@ -1,9 +1,15 @@
+pub mod keybindings;
+pub mod layout;
+pub mod settings;
+pub mod theme;
+
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-pub struct DataDir(PathBuf);
+#[derive(Clone)]
+pub struct DataDir(PathBuf, bool);
 
 impl DataDir {
     pub fn from_env() -> io::Result<Self> {
@@ -21,11 +27,32 @@ impl DataDir {
         let documents = home.join("Documents");
         let legacy = documents.join("RaKit");
         let Some(root) = override_root else {
-            return Ok(Self(legacy));
+            return Ok(Self(legacy, false));
         };
         let physical_documents = resolve(&documents, std::slice::from_ref(&legacy))?;
         let forbidden = [legacy, physical_documents.join("RaKit")];
-        resolve(root, &forbidden).map(Self)
+        resolve(root, &forbidden).map(|root| Self(root, true))
+    }
+
+    /// Read a small user-owned config file. Missing, oversized, or irregular files yield `None`.
+    pub fn read_small(&self, name: &str, limit: u64) -> Option<String> {
+        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(self.0.join(name))
+            .ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        file.take(limit + 1).read_to_string(&mut text).ok()?;
+        (text.len() as u64 <= limit).then_some(text)
+    }
+
+    /// Whether `RAKIT_DATA_DIR` selected a profile separate from RaKit's own.
+    pub fn is_isolated(&self) -> bool {
+        self.1
     }
 
     pub fn root(&self) -> &Path {

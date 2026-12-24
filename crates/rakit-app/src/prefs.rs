@@ -1,0 +1,85 @@
+//! Preferences loaded once at startup and shared by every view.
+
+use gpui::{App, Global, Pixels, Window, WindowAppearance, px};
+use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
+use rakit_core::{
+    settings::{Cursor, Settings},
+    theme::{self, Theme},
+};
+use rakit_terminal::{Caret, Colors, Terminal};
+
+pub struct Prefs {
+    pub settings: Settings,
+    pub theme: Theme,
+}
+
+impl Global for Prefs {}
+
+impl Prefs {
+    pub fn new(settings: Settings) -> Self {
+        let theme = theme::resolve(&settings, true);
+        Self { settings, theme }
+    }
+
+    pub fn get(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+
+    pub fn font_size(&self) -> Pixels {
+        px(f32::from(self.settings.font_size))
+    }
+
+    pub fn line_height(&self) -> Pixels {
+        px((f32::from(self.settings.font_size) * 1.35 * self.settings.line_height).round())
+    }
+
+    pub fn configure(&self, terminal: &Terminal) {
+        let colors = &self.theme.terminal;
+        terminal.configure(
+            Colors {
+                foreground: colors.foreground,
+                background: colors.background,
+                selection: self.theme.accent_soft,
+                highlight: mix(colors.background, self.theme.warning),
+                ansi: colors.ansi,
+            },
+            self.settings.scrollback,
+            match self.settings.cursor {
+                Cursor::Bar => Caret::Beam,
+                Cursor::Block => Caret::Block,
+                Cursor::Underline => Caret::Underline,
+            },
+            &self.settings.word_chars,
+        );
+    }
+}
+
+fn mix(a: u32, b: u32) -> u32 {
+    ((a >> 1) & 0x7f7f7f) + ((b >> 1) & 0x7f7f7f)
+}
+
+/// Resolve the `system` theme against the window and keep GPUI Kit controls in step.
+pub fn apply_appearance(window: &Window, cx: &mut App) {
+    let system_dark = matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    );
+    let theme = theme::resolve(&Prefs::get(cx).settings, system_dark);
+    cx.global_mut::<Prefs>().theme = theme;
+    let mode = if theme.dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    KitTheme::change(mode, None, cx);
+}
+
+/// Change the terminal font size for this run; `settings.json` is left untouched.
+pub fn step_font_size(delta: i16, cx: &mut App) {
+    let settings = &mut cx.global_mut::<Prefs>().settings;
+    settings.font_size = settings
+        .font_size
+        .saturating_add_signed(delta)
+        .clamp(10, 24);
+    cx.refresh_windows();
+}

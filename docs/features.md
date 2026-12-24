@@ -20,9 +20,9 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 | Command block: cwd, durasi, exit, salin, lipat, sticky header | terminal/README | 🟨 |
 | Seleksi, salin, tempel, Smart Select, tautan | terminal/README | 🟨 |
 | Tab dan split: maks. 4 pane per tab, 16 total, fokus arah, maximize, konfirmasi tutup | terminal/workspace-warp-parity | 🟨 |
-| Simpan dan pulihkan layout | terminal/README | ⬜ |
+| Simpan dan pulihkan layout | terminal/README | 🟨 |
 | Shortcut default dan `keybindings.json` | settings | 🟨 |
-| Tema gelap/terang, font, ukuran, kursor | settings | ⬜ |
+| Tema gelap/terang, font, ukuran, kursor | settings | 🟨 |
 
 ## Fase 2: Terminal lengkap
 

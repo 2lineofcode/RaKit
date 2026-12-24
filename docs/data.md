@@ -36,3 +36,12 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 ## Cutover
 
 Penggantian aplikasi di akhir roadmap memerlukan paritas fitur, cadangan otomatis sebelum penulisan yang mengubah format, serta alur kembali ke RaKit lama yang sudah diuji.
+
+## Status porting saat ini
+
+| File | Akses RaKit Native |
+| --- | --- |
+| `settings.json`, `keybindings.json` | Hanya dibaca, di profil mana pun |
+| `rakit.sqlite3` (`terminal_workspace`) | Profil RaKit hanya dibaca; layout ditulis hanya bila `RAKIT_DATA_DIR` diisi |
+
+Penulisan layout ke profil RaKit diaktifkan setelah kompatibilitas dua arah diuji pada tahap validasi. Layout yang berisi tab SSH tidak dipulihkan dan tidak ditimpa sampai SSH dipindahkan.

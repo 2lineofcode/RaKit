@@ -1,10 +1,9 @@
+use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use rakit_terminal::{BACKGROUND, Caret, FOREGROUND, Size, Terminal};
+use rakit_terminal::{Caret, Size, Terminal};
 use std::{collections::VecDeque, ops::Range, time::Instant};
 
-const LINE: Pixels = px(18.);
-const FONT: Pixels = px(13.);
 const PAD: Pixels = px(8.);
 const MAX_BLOCKS: usize = 64;
 
@@ -21,6 +20,7 @@ pub struct Pane {
     terminal: Terminal,
     size: Size,
     cell: Pixels,
+    line: Pixels,
     origin: Point<Pixels>,
     cursor: Option<(usize, usize, Caret)>,
     scroll_remainder: f32,
@@ -46,6 +46,16 @@ impl Pane {
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
+    }
+
+    pub fn configure(&self, cx: &App) {
+        Prefs::get(cx).configure(&self.terminal);
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.terminal.clear() {
+            cx.notify();
+        }
     }
 
     pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -150,6 +160,7 @@ impl Pane {
             terminal,
             size,
             cell: px(8.),
+            line: Prefs::get(cx).line_height(),
             origin: point(px(0.), px(0.)),
             cursor: None,
             scroll_remainder: 0.,
@@ -178,15 +189,53 @@ impl Pane {
         }
     }
 
-    fn select(&self, position: Point<Pixels>, extend: bool) {
+    fn cell_at(&self, position: Point<Pixels>) -> (usize, f32) {
         let x = ((position.x - self.origin.x) / self.cell).max(0.);
-        let row = ((position.y - self.origin.y) / LINE).max(0.) as usize;
+        let row = ((position.y - self.origin.y) / self.line).max(0.) as usize;
+        (row, x)
+    }
+
+    fn click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let (row, x) = self.cell_at(event.position);
+        if event.modifiers.platform
+            && let Some(url) = self.terminal.url_at(row, x as usize)
+        {
+            cx.open_url(&url);
+        } else if event.click_count > 1 {
+            self.terminal
+                .select_unit(row, x as usize, event.click_count > 2);
+        } else {
+            self.select(event.position, event.modifiers.shift);
+        }
+        cx.notify();
+    }
+
+    fn select(&self, position: Point<Pixels>, extend: bool) {
+        let (row, x) = self.cell_at(position);
         self.terminal
             .select(row, x as usize, x.fract() >= 0.5, extend);
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        // shortcut: GPUI does not report which Option key is held, so left/right act as both.
+        if Prefs::get(cx).settings.option_as_meta
+            && key.modifiers.alt
+            && !key.modifiers.platform
+            && !key.modifiers.control
+            && key.key.chars().count() == 1
+            && self.marked.is_empty()
+        {
+            let mut bytes = vec![0x1b];
+            if key.modifiers.shift {
+                bytes.extend(key.key.to_uppercase().as_bytes());
+            } else {
+                bytes.extend(key.key.as_bytes());
+            }
+            self.input(&bytes, cx);
+            cx.stop_propagation();
+            return;
+        }
         if key.modifiers.platform {
             match key.key.as_str() {
                 "c" => {
@@ -244,10 +293,21 @@ impl Pane {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = cx.entity();
+        let prefs = Prefs::get(cx);
+        let theme = prefs.theme;
+        let line_height = prefs.line_height();
+        let font_size = prefs.font_size();
+        let base_font = Font {
+            weight: FontWeight(f32::from(prefs.settings.font_weight)),
+            ..font(prefs.settings.font_family.clone())
+        };
+        let background = theme.terminal.background;
+        let foreground = theme.terminal.foreground;
+        self.line = line_height;
         let border = if self.focus.is_focused(window) {
-            0x6386bb
+            theme.accent
         } else {
-            0x394554
+            theme.line
         };
         let message = self
             .terminal
@@ -264,48 +324,51 @@ impl Render for Pane {
                 .flatten();
             block.result = Some((status, block.submitted_at.elapsed().as_secs_f64()));
         }
-        let blocks =
-            self.show_blocks.then(|| {
-                div()
-                    .id("command-blocks")
-                    .max_h(px(152.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .children(self.blocks.iter().enumerate().rev().map(|(index, block)| {
-                        let command = block.command.clone();
-                        let status = match block.result {
-                            Some((Some(code), seconds)) => format!("Exit {code} · {seconds:.2}s"),
-                            Some((None, seconds)) => format!("Ended · {seconds:.2}s"),
-                            None => "Running".into(),
-                        };
-                        div()
-                            .id(("command-block", index))
-                            .cursor_pointer()
-                            .rounded(px(6.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .text_sm()
-                            .text_color(rgb(0xdce2ea))
-                            .hover(|row| row.bg(rgb(0x303d50)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.composer.update(cx, |editor, cx| {
-                                    editor.replace_all(command.clone(), window, cx)
-                                });
-                                this.composer_focus(cx).focus(window, cx);
-                            }))
-                            .child(div().truncate().child(block.command.clone()))
-                            .child(div().truncate().text_xs().text_color(rgb(0xb4bdcb)).child(
-                                block.cwd.as_ref().map_or_else(
+        let blocks = self.show_blocks.then(|| {
+            div()
+                .id("command-blocks")
+                .max_h(px(152.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(self.blocks.iter().enumerate().rev().map(|(index, block)| {
+                    let command = block.command.clone();
+                    let status = match block.result {
+                        Some((Some(code), seconds)) => format!("Exit {code} · {seconds:.2}s"),
+                        Some((None, seconds)) => format!("Ended · {seconds:.2}s"),
+                        None => "Running".into(),
+                    };
+                    div()
+                        .id(("command-block", index))
+                        .cursor_pointer()
+                        .rounded(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_sm()
+                        .text_color(rgb(theme.text))
+                        .hover(move |row| row.bg(rgb(theme.raised)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.composer.update(cx, |editor, cx| {
+                                editor.replace_all(command.clone(), window, cx)
+                            });
+                            this.composer_focus(cx).focus(window, cx);
+                        }))
+                        .child(div().truncate().child(block.command.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(theme.muted))
+                                .child(block.cwd.as_ref().map_or_else(
                                     || status.clone(),
                                     |cwd| format!("{cwd} · {status}"),
-                                ),
-                            ))
-                    }))
-            });
+                                )),
+                        )
+                }))
+        });
         div()
             .size_full()
-            .bg(rgb(0x202630))
+            .bg(rgb(theme.frame))
             .p(px(3.))
             .flex()
             .flex_col()
@@ -325,17 +388,18 @@ impl Render for Pane {
                                 .min_w_0()
                                 .child(Input::new(&self.find).aria_label("Find in Terminal")),
                         )
-                        .children(
-                            self.found.filter(|found| !found).map(|_| {
-                                div().text_sm().text_color(rgb(0xe7c384)).child("No match")
-                            }),
-                        )
+                        .children(self.found.filter(|found| !found).map(|_| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme.warning))
+                                .child("No match")
+                        }))
                         .child(
                             div()
                                 .id("find-previous")
                                 .cursor_pointer()
                                 .px_1()
-                                .text_color(rgb(0xdce2ea))
+                                .text_color(rgb(theme.text))
                                 .on_click(cx.listener(|this, _, _, cx| this.run_find(true, cx)))
                                 .child("↑"),
                         )
@@ -344,7 +408,7 @@ impl Render for Pane {
                                 .id("find-next")
                                 .cursor_pointer()
                                 .px_1()
-                                .text_color(rgb(0xdce2ea))
+                                .text_color(rgb(theme.text))
                                 .on_click(cx.listener(|this, _, _, cx| this.run_find(false, cx)))
                                 .child("↓"),
                         )
@@ -353,7 +417,7 @@ impl Render for Pane {
                                 .id("close-find")
                                 .cursor_pointer()
                                 .px_1()
-                                .text_color(rgb(0xdce2ea))
+                                .text_color(rgb(theme.text))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.toggle_find(window, cx)),
                                 )
@@ -370,9 +434,9 @@ impl Render for Pane {
                     .border_1()
                     .border_color(rgb(border))
                     .overflow_hidden()
-                    .bg(rgb(BACKGROUND))
+                    .bg(rgb(background))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                        this.scroll_remainder += event.delta.pixel_delta(LINE).y / LINE;
+                        this.scroll_remainder += event.delta.pixel_delta(this.line).y / this.line;
                         let lines = this.scroll_remainder.trunc() as i32;
                         if lines != 0 {
                             this.scroll_remainder -= lines as f32;
@@ -384,8 +448,7 @@ impl Render for Pane {
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             this.focus.focus(window, cx);
-                            this.select(event.position, event.modifiers.shift);
-                            cx.notify();
+                            this.click(event, cx);
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -398,24 +461,24 @@ impl Render for Pane {
                         canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
-                                let font = font("Menlo");
+                                let font = base_font.clone();
                                 let probe = TextRun {
                                     len: 1,
                                     font: font.clone(),
-                                    color: rgb(FOREGROUND).into(),
+                                    color: rgb(foreground).into(),
                                     background_color: None,
                                     underline: None,
                                     strikethrough: None,
                                 };
                                 let cell = window
                                     .text_system()
-                                    .shape_line("M".into(), FONT, &[probe], None)
+                                    .shape_line("M".into(), font_size, &[probe], None)
                                     .width();
                                 let origin = bounds.origin + point(PAD, PAD);
                                 let available = bounds.size - size(PAD * 2., PAD * 2.);
                                 let size = Size {
                                     cols: (available.width / cell).clamp(2., 500.) as u16,
-                                    rows: (available.height / LINE).clamp(2., 300.) as u16,
+                                    rows: (available.height / line_height).clamp(2., 300.) as u16,
                                 };
                                 let (frame, marked, focus) = pane.update(cx, |pane, _| {
                                     pane.origin = origin;
@@ -435,12 +498,15 @@ impl Render for Pane {
                                 );
                                 for run in frame.runs {
                                     let start = origin
-                                        + point(cell * run.col as f32, LINE * run.row as f32);
-                                    if run.bg != BACKGROUND {
+                                        + point(
+                                            cell * run.col as f32,
+                                            line_height * run.row as f32,
+                                        );
+                                    if run.bg != background {
                                         window.paint_quad(fill(
                                             Bounds::new(
                                                 start,
-                                                gpui::size(cell * run.width as f32, LINE),
+                                                gpui::size(cell * run.width as f32, line_height),
                                             ),
                                             rgb(run.bg),
                                         ));
@@ -453,32 +519,36 @@ impl Render for Pane {
                                         font.style = FontStyle::Italic;
                                     }
                                     let cell = run.text.is_ascii().then_some(cell);
-                                    paint_text(run.text, font, run.fg, cell, start, window, cx);
+                                    let metrics = (font_size, line_height);
+                                    paint_text(
+                                        run.text, font, run.fg, cell, metrics, start, window, cx,
+                                    );
                                 }
                                 if let Some((row, col, caret)) = frame.cursor {
                                     let start =
-                                        origin + point(cell * col as f32, LINE * row as f32);
+                                        origin + point(cell * col as f32, line_height * row as f32);
                                     let (offset, dimensions) = match caret {
                                         Caret::Block => {
-                                            (point(px(0.), px(0.)), gpui::size(cell, LINE))
+                                            (point(px(0.), px(0.)), gpui::size(cell, line_height))
                                         }
                                         Caret::Beam => {
-                                            (point(px(0.), px(0.)), gpui::size(px(2.), LINE))
+                                            (point(px(0.), px(0.)), gpui::size(px(2.), line_height))
                                         }
-                                        Caret::Underline => {
-                                            (point(px(0.), LINE - px(2.)), gpui::size(cell, px(2.)))
-                                        }
+                                        Caret::Underline => (
+                                            point(px(0.), line_height - px(2.)),
+                                            gpui::size(cell, px(2.)),
+                                        ),
                                     };
                                     window.paint_quad(fill(
                                         Bounds::new(start + offset, dimensions),
-                                        rgba(0x9dc0ee70),
+                                        rgba((theme.cursor << 8) | 0x70),
                                     ));
                                     if !marked.is_empty() {
                                         let run = TextRun {
                                             len: marked.len(),
                                             font,
-                                            color: rgb(FOREGROUND).into(),
-                                            background_color: Some(rgb(0x334d70).into()),
+                                            color: rgb(foreground).into(),
+                                            background_color: Some(rgb(theme.accent_soft).into()),
                                             underline: Some(UnderlineStyle {
                                                 thickness: px(1.),
                                                 ..Default::default()
@@ -487,13 +557,13 @@ impl Render for Pane {
                                         };
                                         let line = window.text_system().shape_line(
                                             marked.into(),
-                                            FONT,
+                                            font_size,
                                             &[run],
                                             None,
                                         );
                                         let _ = line.paint(
                                             start,
-                                            LINE,
+                                            line_height,
                                             TextAlign::Left,
                                             None,
                                             window,
@@ -522,9 +592,9 @@ impl Render for Pane {
                     .px_2()
                     .text_sm()
                     .text_color(rgb(if message.is_some() {
-                        0xe7c384
+                        theme.warning
                     } else {
-                        0xb4bdcb
+                        theme.muted
                     }))
                     .truncate()
                     .child(
@@ -551,11 +621,13 @@ impl Render for Pane {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_text(
     text: String,
     font: Font,
     color: u32,
     cell: Option<Pixels>,
+    (font_size, line_height): (Pixels, Pixels),
     start: Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -570,8 +642,8 @@ fn paint_text(
     };
     let line = window
         .text_system()
-        .shape_line(text.into(), FONT, &[run], cell);
-    let _ = line.paint(start, LINE, TextAlign::Left, None, window, cx);
+        .shape_line(text.into(), font_size, &[run], cell);
+    let _ = line.paint(start, line_height, TextAlign::Left, None, window, cx);
 }
 
 impl EntityInputHandler for Pane {
@@ -650,8 +722,8 @@ impl EntityInputHandler for Pane {
     ) -> Option<Bounds<Pixels>> {
         let (row, col, _) = self.cursor?;
         Some(Bounds::new(
-            self.origin + point(self.cell * col as f32, LINE * row as f32),
-            size(self.cell, LINE),
+            self.origin + point(self.cell * col as f32, self.line * row as f32),
+            size(self.cell, self.line),
         ))
     }
 
