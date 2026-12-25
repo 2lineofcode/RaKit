@@ -21,6 +21,19 @@ fn item(id: i64, kind: Kind) -> Item {
 }
 
 #[test]
+fn tray_folders_counts_notes_without_reading_markdown() {
+    let tree = Tree::new();
+    let mut vault = tree.vault();
+    std::fs::create_dir(tree.0.join("notes/Work")).unwrap();
+    std::fs::write(tree.0.join("notes/Work/Not yet valid.md"), [0xff]).unwrap();
+    std::fs::write(tree.0.join("notes/Inbox.md"), "Draft").unwrap();
+    assert_eq!(
+        vault.tray_folders().unwrap(),
+        [(None, 1), (Some("Work".into()), 1)]
+    );
+    assert!(vault.workspace().is_err());
+}
+#[test]
 fn markdown_crud_rename_move_reopen_and_trash_preserve_source() {
     let tree = Tree::new();
     let mut vault = tree.vault();

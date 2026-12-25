@@ -37,7 +37,7 @@ struct Saved {
     behavior: NSWindowCollectionBehavior,
 }
 
-fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+pub(crate) fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
     else {
         return None;

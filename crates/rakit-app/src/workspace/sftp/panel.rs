@@ -397,7 +397,7 @@ impl SftpView {
             .flex()
             .items_center()
             .h(px(ROW))
-            .bg(rgb(theme.panel))
+            .bg(rgb(theme.card))
             .font_weight(FontWeight::MEDIUM)
             .border_b_1()
             .border_color(rgb(theme.line))

@@ -11,6 +11,8 @@ const DEFAULTS: &str = include_str!("../assets/settings-defaults.json");
 const NATIVE_FILE: &str = "native-settings.json";
 const NATIVE_KEYS: [&str; 2] = ["/terminal/agentBar", "/terminal/agentCommands"];
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+pub(crate) static SETTINGS_WRITE_TEST: Mutex<()> = Mutex::new(());
 
 pub const FONTS: [&str; 7] = [
     "Menlo",
@@ -29,8 +31,46 @@ pub enum Cursor {
     Underline,
 }
 
+pub const POPUP_SECTIONS: [(&str, &str); 5] = [
+    ("/systray/popupSections/processes", "Top Processes"),
+    ("/systray/popupSections/ping", "Ping Workspaces"),
+    ("/systray/popupSections/ssh", "SSH Workspaces"),
+    ("/systray/popupSections/notes", "Notes Workspaces"),
+    ("/systray/popupSections/database", "Database Workspaces"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuBar {
+    pub show_icon: bool,
+    pub latency_host: Option<i64>,
+    pub latency_dot: bool,
+    pub network_speed: bool,
+    pub speed_seconds: u64,
+    pub font_size: Option<u64>,
+    pub sections: [bool; 5],
+    pub close_to_tray: bool,
+    pub hide_from_dock: bool,
+}
+
+impl Default for MenuBar {
+    fn default() -> Self {
+        Self {
+            show_icon: false,
+            latency_host: None,
+            latency_dot: true,
+            network_speed: true,
+            speed_seconds: 2,
+            font_size: None,
+            sections: [true, false, false, false, false],
+            close_to_tray: true,
+            hide_from_dock: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub menu_bar: MenuBar,
     pub theme: String,
     pub accent: String,
     /// `en` or `id`, as in RaKit's Settings → General → App.
@@ -113,6 +153,7 @@ pub struct AiSettings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            menu_bar: MenuBar::default(),
             ping_interval_seconds: 1,
             ping_notifications: true,
             ping_notification_misses: 10,
@@ -360,6 +401,28 @@ impl Settings {
             settings.long_command_seconds = seconds;
         }
         let flag = |pointer: &str| value.pointer(pointer).and_then(Value::as_bool);
+        let menu = &mut settings.menu_bar;
+        menu.show_icon = flag("/systray/showIcon").unwrap_or(menu.show_icon);
+        menu.latency_host = value
+            .pointer("/systray/latencyHostId")
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0);
+        if value.pointer("/systray").is_some_and(Value::is_object) {
+            // Older RaKit files use the serde defaults for omitted optional fields.
+            menu.latency_dot = string("/systray/latencyDisplay") == Some("dot");
+            menu.network_speed = flag("/systray/networkSpeed").unwrap_or(false);
+            menu.sections = [true; 5];
+        }
+        menu.speed_seconds = number("/systray/networkSpeedUpdateSeconds")
+            .filter(|n| (1..=5).contains(n))
+            .unwrap_or(menu.speed_seconds);
+        menu.font_size = number("/systray/fontSize").filter(|n| (10..=16).contains(n));
+        menu.close_to_tray = flag("/general/closeToTray").unwrap_or(menu.close_to_tray);
+        menu.hide_from_dock = flag("/general/hideFromDock").unwrap_or(menu.hide_from_dock);
+        for ((path, _), enabled) in POPUP_SECTIONS.into_iter().zip(&mut menu.sections) {
+            *enabled = flag(path).unwrap_or(*enabled);
+        }
+
         for (path, field, range) in [
             (
                 "/ping/intervalSeconds",
@@ -562,7 +625,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn menu_bar_reads_and_preserves_legacy_settings() {
+        let _test = SETTINGS_WRITE_TEST.lock().unwrap();
+        assert_eq!(Settings::parse(DEFAULTS).menu_bar, MenuBar::default());
+        let old =
+            Settings::parse(r#"{"systray":{"showIcon":true,"latencyHostId":5,"fontSize":null}}"#)
+                .menu_bar;
+        assert_eq!(old.latency_host, Some(5));
+        assert!(!old.latency_dot);
+        assert!(!old.network_speed);
+        assert_eq!(old.sections, [true; 5]);
+
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        let path = profile.path().join("settings.json");
+        std::fs::write(&path, DEFAULTS).unwrap();
+        update_many(
+            &data,
+            vec![
+                ("/systray/latencyHostId", Value::from(21)),
+                ("/systray/networkSpeedUpdateSeconds", Value::from(5)),
+                ("/systray/fontSize", Value::from(16)),
+                ("/systray/popupSections/notes", Value::from(true)),
+            ],
+        )
+        .unwrap();
+        let saved = Settings::load(&data).menu_bar;
+        assert_eq!(saved.latency_host, Some(21));
+        assert_eq!(saved.speed_seconds, 5);
+        assert_eq!(saved.font_size, Some(16));
+        assert_eq!(saved.sections, [true, false, false, true, false]);
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let defaults: Value = serde_json::from_str(DEFAULTS).unwrap();
+        assert_eq!(json["terminal"], defaults["terminal"]);
+        assert_eq!(json["systray"]["latencyDisplay"], "dot");
+    }
+
+    #[test]
     fn ui_font_scale_round_trips_with_legacy_settings() {
+        let _test = SETTINGS_WRITE_TEST.lock().unwrap();
         let profile = tempfile::tempdir().unwrap();
         let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
         let path = profile.path().join("settings.json");

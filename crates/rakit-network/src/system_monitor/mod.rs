@@ -29,3 +29,5 @@ pub fn icon_bytes(icon: &str) -> Option<Vec<u8>> {
         .decode(icon.strip_prefix("data:image/png;base64,")?)
         .ok()
 }
+
+pub mod menu_bar;

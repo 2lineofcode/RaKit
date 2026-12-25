@@ -1,0 +1,11 @@
+[package]
+name = "rakit-platform"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-channel = "2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSAttributedString", "NSData", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibilityProtocols", "NSApplication", "NSAttributedString", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow"] }

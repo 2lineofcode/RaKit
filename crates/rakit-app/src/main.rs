@@ -5,6 +5,7 @@ mod explorer;
 mod git;
 mod history;
 mod icons;
+mod menu_bar;
 mod motion;
 mod network;
 mod notes;
@@ -67,7 +68,9 @@ fn main() {
             .map_err(|_| notice = Some("Terminal layout will not be saved."))
             .ok(),
     };
-    gpui_platform::application()
+    let native_application = gpui_platform::application();
+    native_application.on_reopen(menu_bar::reopen);
+    native_application
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             cx.set_app_identity("dev.rakit.native.dev", "RaKit Native");
@@ -98,7 +101,6 @@ fn main() {
                 cx.on_app_quit(move |cx| sessions.borrow_mut().shutdown(cx))
                     .detach();
             }
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.bind_keys(workspace::bindings(&keys, cx).into_iter().chain([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new(
@@ -165,10 +167,26 @@ fn main() {
                                     cx,
                                 )
                             });
+                            let main = window.window_handle();
+                            let main_id = main.window_id();
+                            cx.on_window_closed(move |cx, id| {
+                                if id == main_id {
+                                    cx.quit();
+                                }
+                            })
+                            .detach();
+                            let ping = workspace.read(cx).menu_bar_ping(cx);
+                            let data = workspace.read(cx).menu_bar_data();
+                            menu_bar::start(main, workspace.downgrade(), ping, data, cx);
                             let weak = workspace.downgrade();
                             window.on_window_should_close(cx, move |window, cx| {
-                                let _ = weak
-                                    .update(cx, |workspace, cx| workspace.request_quit(window, cx));
+                                if menu_bar::can_hide(cx) {
+                                    menu_bar::hide_main(window, cx);
+                                } else {
+                                    let _ = weak.update(cx, |workspace, cx| {
+                                        workspace.request_quit(window, cx)
+                                    });
+                                }
                                 false
                             });
                             let weak = workspace.downgrade();

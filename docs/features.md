@@ -54,6 +54,8 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 - Block: daftar virtual memakai tinggi baris yang mengikuti jarak pembatas dan header RaKit. Command Timeline ada di sidebar Explorer dengan pencarian, filter status, dan lompatan ke blok. Seleksi dan penyalinan teks dibatasi ke pane asal, sesuai panduan Terminal lama.
 - Find: menghitung dan menavigasi hasil dari grid command yang sedang berjalan.
 - Settings: Customize mengubah nama, warna tema, dan 16 warna ANSI di slot Light/Dark dengan preview sebelum Apply. Option as Meta memakai sisi tombol dari event AppKit. Kedua jalur masih perlu diuji di jendela native. Contoh input Shell (PS1) memuat teks prompt dari PTY Zsh terpisah dengan waktu tunggu terbatas. General → Appearance memuat UI font size 90–120% dengan key `general.uiFontScale` dari RaKit lama. Composer dan grid tetap memakai ukuran font Terminal. Penulisan pengaturan tersedia di profil terisolasi. Menu bar/Dock, font Notes, dan Network Tools mengikuti fase masing-masing.
+
+- Warna tema komunitas mengikuti RaKit lama (D26). Peran warna ke-98 tema cocok dengan keluaran `themes.ts` pada 25 Desember 2026. Rupa jendela utama belum dibandingkan berdampingan.
 - Git memakai toolbar ringkas dari RaKit lama. History memiliki pilihan kolom pencarian dalam satu dropdown; Pull Requests memakai dropdown status dan tampilan penuh saat daftar kosong. Changes memakai tampilan pohon secara default dan file baru tampil dengan nomor baris. Tab dapat diganti dengan tombol panah saat bilah tab fokus. Daftar commit di History, Branches, dan Stashes meminta halaman berikutnya saat digulir mendekati akhir. Daftar commit dan branch mendukung multi-select dan navigasi keyboard. Aksi Rebase Onto, Squash/Fixup, dan Compare sudah tersambung ke backend Git.
 - Command Palette: fallback fuzzy memakai skor Skim. Grup SSH menampilkan host tersimpan beserta endpoint dan mendukung koneksi serta Recent. Profil terisolasi juga menyediakan aksi New SSH host. Grup Notes dan Database menunggu porting fitur masing-masing.
 - Output block: baris logis panjang mengikuti lebar pane hingga batas retensi blok. Find menuju baris visual yang memuat hasil. Command yang sedang berjalan memakai grid terminal. Tautan HTTP(S) teks dan OSC 8 dapat dibuka dari klik atau menu konteks.
@@ -94,11 +96,13 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | Ping dan riwayat insiden | network-tools/ping-history | 🟨 |
 | Traceroute, Port Scan, IP Scanner, Local Ports | network-tools/ | 🟨 |
 | System Monitor: metrik, pohon proses, aksi proses | system-monitor | 🟨 |
-| Menu bar: popup, latency, network speed | settings | ⬜ |
+| Menu bar: popup, latency, network speed | settings | 🟨 |
 
 Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat sudah dipindahkan beserta kirim host antar-alat, dari dan ke halaman SSH, riwayat host bersama di SQLite, serta Settings → Network Tools. Menulis host, riwayat, dan pengaturan hanya berjalan di profil terisolasi. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Selisih dari RaKit lama: resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit dan profil bisa ditulis.
 
 System Monitor dibuka lewat menu workspace, Command Palette, atau `⌥5`. Dashboard native memakai kolektor macOS dari RaKit lama untuk delapan kartu KPI, pohon proses, dan detail PID. Urutan kartu, lebar, dan visibilitas memakai tabel SQLite yang sama. Tes dengan profil terisolasi memeriksa layout lama yang masih memuat kolom GPU, pembacaan metrik, detail PID, dan penghentian child uji. Pemeriksaan visual berdampingan masih menunggu tahap validasi.
+
+Settings → General → Menu Bar memakai key `systray` RaKit lama. Klik kiri membuka popup System Monitor di bawah item. Klik kanan menampilkan Open RaKit dan Exit. Latensi mengambil hasil dari Ping yang sudah berjalan. Kecepatan menjumlahkan unduh dan unggah dari adaptor `en*`. Popup membaca CPU, GPU, RAM, jaringan, dan latensi saat terbuka, dengan grafik delapan sampel dan bagian yang bisa dibuka sesuai preferensi. Ping, SSH, dan Notes bisa dibuka langsung dari bagian masing-masing. Database menampilkan ringkasan profil lama. Membuka workspace Database menunggu porting fase 6. Popup sudah dibandingkan berdampingan dengan RaKit lama yang terpasang (tema gelap Aura, bahasa Inggris, profil terisolasi): tampilan tertutup, Top Processes terbuka, popover CPU dan RAM, menu klik kanan, serta buka dan tutup lewat klik. Popup dan jendela utama memakai turunan warna yang sama (D26). Tema terang, bahasa Indonesia, bagian Ping, SSH, Notes, dan Database dalam keadaan terbuka, VoiceOver, serta beberapa layar belum dibandingkan.
 
 ## Fase 5: Notes
 
@@ -116,7 +120,7 @@ Selisih dari RaKit lama:
 - HTML terfilter diproses di Reading view dan Live Preview. Tampilan tag format mengikuti perender native, misalnya `kbd` tampil dengan gaya kode.
 - Explorer menggulung selama drag di tepi daftar. Pembatalan drag dan gulir ketika pointer diam di tepi masih perlu diuji di jendela native.
 - Komposisi IME, batas ukuran, dan undo tercakup dalam tes editor. Input melalui metode CJK macOS dan AI dengan provider aktif masih perlu diuji di jendela native.
-- Daftar catatan di popup menu bar menunggu porting menu bar.
+- Popup menu bar menampilkan folder dan jumlah catatan langsung tanpa membaca isi Markdown.
 
 ## Fase 6: Database
 

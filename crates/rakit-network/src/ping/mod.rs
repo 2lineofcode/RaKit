@@ -4,7 +4,7 @@ mod notifications;
 mod probe;
 mod session;
 mod storage;
-pub use model::{HostSnapshot, Incident, Probe, Snapshot};
+pub use model::{HostSnapshot, Incident, Probe, Snapshot, TrayHost};
 pub use notifications::{Alert, AlertDelivery};
 use rakit_core::DataDir;
 use session::Session;
@@ -91,6 +91,51 @@ pub struct Ping {
     hosts: Mutex<Option<Hosts>>,
 }
 impl Ping {
+    pub fn tray_status(
+        &self,
+        selected: Option<i64>,
+        include_hosts: bool,
+    ) -> Result<(Option<f64>, Vec<TrayHost>), String> {
+        self.with_hosts(|hosts| {
+            let mut latency = None;
+            let mut rows = Vec::new();
+            for &id in &hosts.order {
+                if selected.is_some_and(|selected| selected != id) && !include_hosts {
+                    continue;
+                }
+                let session = hosts.sessions.get(&id).ok_or("Ping host not found.")?;
+                let data = session.data.lock().map_err(|_| "Ping state lock failed.")?;
+                let reply = data.running_latency();
+                if selected == Some(id) || (selected.is_none() && latency.is_none()) {
+                    latency = reply;
+                }
+                if include_hosts {
+                    let status = match data.status.as_str() {
+                        _ if data.probe_error.is_some() => "Unavailable",
+                        "running" if data.completed == 0 => "Probing…",
+                        "running" if reply.is_none() => "No reply",
+                        "running" => "Reply received",
+                        "stopped" => "Paused",
+                        "error" => "Unavailable",
+                        _ => "Idle",
+                    };
+                    rows.push(TrayHost {
+                        name: if session.alias.is_empty() {
+                            data.host.clone()
+                        } else {
+                            session.alias.clone()
+                        },
+                        status,
+                        latency: reply,
+                    });
+                } else if selected.is_some() || latency.is_some() {
+                    break;
+                }
+            }
+            Ok((latency, rows))
+        })
+    }
+
     pub fn set_notifications(&self, enabled: bool, misses: u16, delivery: AlertDelivery) {
         self.notifications.configure(enabled, misses, delivery);
     }

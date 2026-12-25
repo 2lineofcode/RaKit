@@ -13,6 +13,7 @@ security-framework = "3"
 fuzzy-matcher = "=0.3.7"
 regex = "1"
 async-channel = "2"
+futures-lite = "2"
 uuid = { version = "1", features = ["v4"] }
 global-hotkey = "0.8"
 raw-window-handle = "0.6"
@@ -40,5 +41,6 @@ resvg = { version = "0.49", default-features = false, features = ["text", "syste
 rakit-core = { path = "../rakit-core" }
 rakit-ssh = { path = "../rakit-ssh" }
 rakit-network = { path = "../rakit-network" }
+rakit-platform = { path = "../rakit-platform" }
 rakit-terminal = { path = "../rakit-terminal" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }

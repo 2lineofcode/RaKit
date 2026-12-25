@@ -502,7 +502,7 @@ impl TraceroutePane {
             );
         div().flex_none().child(row).when(open, |wrapper| {
             wrapper.child(
-                div().px(px(12.)).pb(px(10.)).bg(rgb(theme.panel)).child(
+                div().px(px(12.)).pb(px(10.)).bg(rgb(theme.card)).child(
                     div()
                         .flex()
                         .gap(px(12.))

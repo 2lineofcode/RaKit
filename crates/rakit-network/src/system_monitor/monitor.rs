@@ -63,6 +63,12 @@ pub struct Process {
     pub is_app: bool,
 }
 
+pub(super) enum ProcessList {
+    Hidden,
+    Tray,
+    Dashboard,
+}
+
 #[derive(Default)]
 pub(super) struct Sampler {
     generation: u64,
@@ -82,9 +88,6 @@ impl Sampler {
         generation: u64,
         (cpu, cpu_history, traffic): (Option<f64>, Vec<f64>, Option<traffic::Rate>),
     ) -> Snapshot {
-        static CHIP: OnceLock<Option<String>> = OnceLock::new();
-        static MACOS_VERSION: OnceLock<Option<String>> = OnceLock::new();
-
         let now = Instant::now();
         if self.generation != generation
             || self
@@ -97,13 +100,33 @@ impl Sampler {
             };
         }
         self.at = Some(now);
+        self.summary(cpu, cpu_history, traffic, ProcessList::Dashboard)
+    }
+
+    pub(super) fn summary(
+        &mut self,
+        cpu: Option<f64>,
+        cpu_history: Vec<f64>,
+        traffic: Option<traffic::Rate>,
+        processes: ProcessList,
+    ) -> Snapshot {
+        static CHIP: OnceLock<Option<String>> = OnceLock::new();
+        static MACOS_VERSION: OnceLock<Option<String>> = OnceLock::new();
         let (ram_used, ram_total) = memory();
 
-        let (processes, process_rates_pending, omitted_process_pids) =
-            self.sample_processes(now).map_or_else(
-                || (None, false, Vec::new()),
-                |(rows, pending, omitted)| (Some(rows), pending, omitted),
-            );
+        let (processes, process_rates_pending, omitted_process_pids) = match processes {
+            ProcessList::Hidden => {
+                self.processes = None;
+                self.icons.clear();
+                (None, false, Vec::new())
+            }
+            list => self
+                .sample_processes(Instant::now(), matches!(list, ProcessList::Dashboard))
+                .map_or_else(
+                    || (None, false, Vec::new()),
+                    |(rows, pending, omitted)| (Some(rows), pending, omitted),
+                ),
+        };
         Snapshot {
             chip: CHIP
                 .get_or_init(|| sysctl_text(c"machdep.cpu.brand_string"))
@@ -123,12 +146,16 @@ impl Sampler {
         }
     }
 
-    fn sample_processes(&mut self, now: Instant) -> Option<(Vec<Process>, bool, Vec<i32>)> {
+    fn sample_processes(
+        &mut self,
+        now: Instant,
+        dashboard: bool,
+    ) -> Option<(Vec<Process>, bool, Vec<i32>)> {
         let previous = self.processes.take();
         let pids = process_pids()?;
         let current = pids
             .iter()
-            .filter_map(|&pid| usage(pid, true).map(|usage| (pid, usage)))
+            .filter_map(|&pid| usage(pid, dashboard).map(|usage| (pid, usage)))
             .collect();
         let baseline = previous.filter(|(at, _)| {
             let elapsed = now.duration_since(*at);
@@ -136,9 +163,9 @@ impl Sampler {
         });
         let (at, before) = baseline.unwrap_or_else(|| (now, HashMap::new()));
         let elapsed = now.duration_since(at);
-        let rows = process_deltas(&before, &current, elapsed);
+        let mut rows = process_deltas(&before, &current, elapsed);
         let mut icons = HashMap::new();
-        let icon_for = |pid, start| {
+        let mut icon_for = |pid, start| {
             let key = (pid, start);
             let icon = self.icons.get(&key).cloned().unwrap_or_else(|| {
                 let icon = process_icon(pid)?;
@@ -147,7 +174,48 @@ impl Sampler {
             icons.insert(key, icon.clone());
             icon
         };
-        let (result, omitted) = process_inventory::collect(&pids, rows, elapsed, icon_for);
+        let (result, omitted) = if dashboard {
+            process_inventory::collect(&pids, rows, elapsed, icon_for)
+        } else {
+            let pending = elapsed.is_zero();
+            rows.sort_unstable_by_key(|row| {
+                let rank = if pending {
+                    Some(row.usage.footprint)
+                } else {
+                    row.cpu
+                };
+                (std::cmp::Reverse(rank), row.pid)
+            });
+            let result = rows
+                .into_iter()
+                .filter_map(
+                    |ProcessDelta {
+                         pid, usage, cpu, ..
+                     }| {
+                        if !pending && cpu.is_none() {
+                            return None;
+                        }
+                        let name = process_name(pid, usage.start)?;
+                        Some(Process {
+                            pid,
+                            identity: format!("{pid}:{}", usage.start),
+                            can_signal: false,
+                            name,
+                            cpu: cpu.map(|cpu| process_cpu_percent(cpu, elapsed)),
+                            memory_bytes: Some(usage.footprint),
+                            power: None,
+                            energy_impact: None,
+                            status: None,
+                            icon: icon_for(pid, usage.start),
+                            parent_pid: None,
+                            is_app: false,
+                        })
+                    },
+                )
+                .take(8)
+                .collect();
+            (result, Vec::new())
+        };
         self.icons = icons;
         self.processes = Some((now, current));
         Some((result, elapsed.is_zero(), omitted))
@@ -156,6 +224,24 @@ impl Sampler {
 
 fn process_cpu_percent(cpu: u64, elapsed: Duration) -> f64 {
     cpu as f64 / elapsed.as_nanos() as f64 * 100.
+}
+
+fn process_name(pid: i32, start: u64) -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: proc_name receives a live writable buffer of the advertised size.
+    if unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) } <= 0 {
+        return None;
+    }
+    // Recheck the identity after reading the display name. PIDs can be reused during sampling.
+    if process_start(pid) != Some(start) {
+        return None;
+    }
+    Some(
+        CStr::from_bytes_until_nul(&name)
+            .ok()?
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 fn sysctl_text(name: &CStr) -> Option<String> {

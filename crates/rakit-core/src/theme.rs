@@ -8,6 +8,8 @@ pub struct Theme {
     pub dark: bool,
     pub frame: u32,
     pub surface: u32,
+    /// Cards, one step above `surface`.
+    pub card: u32,
     pub raised: u32,
     pub line: u32,
     pub text: u32,
@@ -50,10 +52,11 @@ fn hex(value: Option<&Value>) -> Option<u32> {
         .flatten()
 }
 
-fn mix(a: u32, b: u32, amount: f32) -> u32 {
+/// The same arithmetic as RaKit's `mix`, so both round alike.
+fn mix(a: u32, b: u32, amount: f64) -> u32 {
     let channel = |shift: u32| {
-        let (a, b) = (((a >> shift) & 255) as f32, ((b >> shift) & 255) as f32);
-        ((a + (b - a) * amount).round() as u32) << shift
+        let (a, b) = (f64::from((a >> shift) & 255), f64::from((b >> shift) & 255));
+        ((a * (1. - amount) + b * amount).round() as u32) << shift
     };
     channel(16) | channel(8) | channel(0)
 }
@@ -91,6 +94,7 @@ fn full(entry: &Value, dark: bool) -> Option<Theme> {
         dark,
         frame: color("toolbar")?,
         surface: background,
+        card: color("card")?,
         raised: color("hover")?,
         line: color("line")?,
         text,
@@ -121,30 +125,40 @@ fn full(entry: &Value, dark: bool) -> Option<Theme> {
 }
 
 /// A compact community theme: background, foreground, accent and ANSI only.
+/// The mixes and contrast passes are RaKit's `preset` in `themes.ts`.
 fn compact(entry: &Value, dark: bool) -> Option<Theme> {
     let background = hex(entry.get("background"))?;
-    let text = hex(entry.get("foreground"))?;
-    let accent = hex(entry.get("accent"))?;
+    let foreground = hex(entry.get("foreground"))?;
     let ansi = ansi(entry.get("ansi"))?;
+    let tone = |amount| mix(background, foreground, amount);
+    let accent = readable(hex(entry.get("accent"))?, background);
+    let selection = mix(background, accent, 0.22);
+    // Text also has to stay readable on the selection color.
+    let legible = |color| readable(readable(color, background), selection);
+    let status = |normal: usize, bright: usize| {
+        readable(ansi[if dark { bright } else { normal }], background)
+    };
+    let text = legible(foreground);
     Some(Theme {
         dark,
-        frame: mix(background, text, 0.07),
+        frame: tone(0.045),
         surface: background,
-        raised: mix(background, text, 0.12),
-        line: mix(background, text, 0.16),
+        card: tone(0.035),
+        raised: tone(0.1),
+        line: tone(0.13),
         text,
-        muted: mix(background, text, 0.66),
+        muted: legible(tone(0.66)),
         accent,
-        accent_soft: mix(background, accent, if dark { 0.15 } else { 0.09 }),
-        warning: ansi[3],
+        accent_soft: selection,
+        warning: status(3, 11),
         cursor: accent,
-        panel: mix(background, text, 0.04),
-        control: mix(background, text, 0.08),
-        success: ansi[2],
-        error: ansi[1],
-        secondary: mix(background, text, 0.8),
+        panel: tone(0.025),
+        control: tone(0.065),
+        success: status(2, 10),
+        error: status(1, 9),
+        secondary: legible(tone(0.8)),
         heading: text,
-        control_border: mix(background, text, 0.25),
+        control_border: tone(0.25),
         syntax_keyword: readable(ansi[5], background),
         syntax_type: readable(ansi[6], background),
         syntax_function: readable(ansi[4], background),
@@ -226,7 +240,7 @@ fn readable(color: u32, background: u32) -> u32 {
     let target = contrast(background);
     let background_luminance = luminance(background);
     (0..=100)
-        .map(|step| mix(color, target, step as f32 / 100.))
+        .map(|step| mix(color, target, f64::from(step) / 100.))
         .find(|&candidate| {
             let value = luminance(candidate);
             (value.max(background_luminance) + 0.05) / (value.min(background_luminance) + 0.05)
@@ -413,7 +427,7 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
             let color = match role {
                 "canvas" => theme.terminal.background,
                 "panel" => theme.panel,
-                "card" => theme.surface,
+                "card" => theme.card,
                 "toolbar" => theme.frame,
                 "control" => theme.control,
                 "hover" => theme.raised,

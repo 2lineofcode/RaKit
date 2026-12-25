@@ -69,6 +69,10 @@ impl NetworkTools {
         }
     }
 
+    pub fn ping(&self, cx: &App) -> std::sync::Arc<rakit_network::ping::Ping> {
+        self.ping.read(cx).service()
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.tab_focus[self.tab].focus(window, cx);
         match self.tab {

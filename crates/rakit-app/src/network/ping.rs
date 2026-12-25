@@ -205,7 +205,7 @@ impl PingPane {
         });
     }
 
-    fn service(&self) -> Arc<Ping> {
+    pub(super) fn service(&self) -> Arc<Ping> {
         self.ping.as_ref().expect("live Ping pane").clone()
     }
 
@@ -654,7 +654,7 @@ impl PingPane {
                 .min_w_0()
                 .px(px(10.))
                 .py(px(8.))
-                .bg(rgb(theme.panel))
+                .bg(rgb(theme.card))
                 .child(
                     div()
                         .mb(px(3.))
@@ -898,7 +898,7 @@ impl PingPane {
             .rounded(px(5.))
             .border_1()
             .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
+            .bg(rgb(theme.card))
             .child(
                 div()
                     .px(px(10.))
@@ -1306,7 +1306,7 @@ fn chart(state: &Snapshot, theme: Theme) -> Div {
         .rounded(px(5.))
         .border_1()
         .border_color(rgb(theme.line))
-        .bg(rgb(theme.panel));
+        .bg(rgb(theme.card));
     let samples: Vec<_> = state
         .samples
         .iter()

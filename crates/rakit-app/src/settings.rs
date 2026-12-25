@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use rakit_core::i18n::{self, t, tf};
 use rakit_core::{
     DataDir,
-    settings::{self, FONTS, Settings},
+    settings::{self, FONTS, POPUP_SECTIONS, Settings},
     theme::Theme,
 };
 use rakit_terminal::agent::hooks;
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// RaKit's settings that exist here, searched here and in the palette.
-pub const SETTINGS: [(&str, &str, &[&str]); 10] = [
+pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
     (
         "General",
         "Appearance",
@@ -35,9 +35,28 @@ pub const SETTINGS: [(&str, &str, &[&str]); 10] = [
             "Color theme",
             "Accent color",
             "Language",
+            "Close to menu bar",
+            "Hide from Dock",
             "Window opacity",
             "Window Blur Radius",
             "UI font size",
+        ],
+    ),
+    (
+        "General",
+        "Menu Bar",
+        &[
+            "Show menu bar icon",
+            "Menu bar latency",
+            "Latency display",
+            "Network speed",
+            "Network speed update interval",
+            "Menu bar font size",
+            "Top Processes",
+            "Ping Workspaces",
+            "SSH Workspaces",
+            "Notes Workspaces",
+            "Database Workspaces",
         ],
     ),
     (
@@ -313,7 +332,17 @@ fn choices(cx: &App) -> Vec<Choice> {
         .quake_shortcut
         .rsplit_once('+')
         .unwrap_or(("Super+Shift", "X"));
+    let menu = s.menu_bar;
     let mut choices = vec![
+        switch("/general/closeToTray", menu.close_to_tray),
+        switch("/general/hideFromDock", menu.hide_from_dock),
+        switch("/systray/showIcon", menu.show_icon),
+        switch("/systray/networkSpeed", menu.network_speed),
+        choice(
+            "/systray/latencyDisplay",
+            if menu.latency_dot { "dot" } else { "text" },
+            [(json!("text"), t("Text")), (json!("dot"), t("Colored dot"))],
+        ),
         switch("/ping/notifications", s.ping_notifications),
         switch("/ping/resumeOnStartup", s.ping_resume_on_startup),
         switch("/traceroute/saveHistory", s.trace_save_history),
@@ -474,6 +503,49 @@ fn choices(cx: &App) -> Vec<Choice> {
         ),
     ];
     ai::append_choices(&mut choices, &s.ai);
+    let hosts = if cx.has_global::<crate::menu_bar::MenuBarState>() {
+        &cx.global::<crate::menu_bar::MenuBarState>().hosts[..]
+    } else {
+        &[]
+    };
+    let mut host = choice(
+        "/systray/latencyHostId",
+        json!(menu.latency_host),
+        [(Value::Null, t("Off"))],
+    );
+    if let Some(id) = menu
+        .latency_host
+        .filter(|id| !hosts.iter().any(|(host, _)| host == id))
+    {
+        host.options
+            .push((json!(id), t("Selected host unavailable").into()));
+    }
+    host.options
+        .extend(hosts.iter().map(|(id, name)| (json!(id), name.clone())));
+    choices.push(host);
+    choices.push(Choice {
+        id: "/systray/networkSpeedUpdateSeconds",
+        pointer: "/systray/networkSpeedUpdateSeconds",
+        value: json!(menu.speed_seconds),
+        options: (1..=5)
+            .map(|seconds| (json!(seconds), format!("{seconds} s")))
+            .collect(),
+    });
+    let mut size = choice(
+        "/systray/fontSize",
+        json!(menu.font_size),
+        [(Value::Null, t("Default"))],
+    );
+    size.options
+        .extend((10..=16).map(|size| (json!(size), format!("{size} pt"))));
+    choices.push(size);
+    choices.extend(
+        POPUP_SECTIONS
+            .into_iter()
+            .zip(menu.sections)
+            .map(|((path, _), enabled)| switch(path, enabled)),
+    );
+
     choices
 }
 
@@ -566,6 +638,7 @@ impl EventEmitter<Event> for SettingsPanel {}
 
 impl SettingsPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::menu_bar::refresh_hosts(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let checked = cx.background_spawn(async move { rakit_terminal::codex::is_configured() });
@@ -1801,6 +1874,69 @@ impl SettingsPanel {
                 vec![section(theme, "server", t(tab), rows)]
             }
             ("AI", _) => self.ai_page(choices, theme, window, cx),
+            ("General", "Menu Bar") => {
+                let rows = [
+                    ("Show menu bar icon", "/systray/showIcon", "", true),
+                    (
+                        "Menu bar latency",
+                        "/systray/latencyHostId",
+                        "Show the latest reply for one Ping host beside the menu bar icon.",
+                        false,
+                    ),
+                    ("Latency display", "/systray/latencyDisplay", "", false),
+                    (
+                        "Network speed",
+                        "/systray/networkSpeed",
+                        "Show the combined download and upload rate in the macOS menu bar.",
+                        true,
+                    ),
+                    (
+                        "Network speed update interval",
+                        "/systray/networkSpeedUpdateSeconds",
+                        "",
+                        false,
+                    ),
+                    (
+                        "Menu bar font size",
+                        "/systray/fontSize",
+                        "Change the size of the text shown in the macOS menu bar.",
+                        false,
+                    ),
+                ]
+                .into_iter()
+                .map(|(label, path, description, toggle)| {
+                    let control = if toggle {
+                        self.check(choices, path, theme, cx)
+                    } else {
+                        self.select(choices, path, 166., theme, cx)
+                    };
+                    self.row(theme, t(label), t(description), control, cx)
+                })
+                .collect::<Vec<_>>();
+                let sections = POPUP_SECTIONS
+                    .into_iter()
+                    .map(|(path, label)| {
+                        let toggle = self.check(choices, path, theme, cx);
+                        self.row(theme, t(label), "", toggle, cx)
+                    })
+                    .collect();
+                let mut menu = section(theme, "dock", t("Menu Bar"), rows);
+                if cx.has_global::<crate::menu_bar::MenuBarState>()
+                    && cx.global::<crate::menu_bar::MenuBarState>().failed
+                {
+                    let retry = button("retry-menu-bar", t("Retry"), theme)
+                        .on_click(|_, _, cx| crate::menu_bar::refresh(cx))
+                        .into_any_element();
+                    menu = menu.child(self.row(
+                        theme,
+                        t("Settings are saved. Dock or menu bar changes could not be applied."),
+                        "",
+                        retry,
+                        cx,
+                    ));
+                }
+                vec![menu, section(theme, "list", t("Popup sections"), sections)]
+            }
             ("General", _) => {
                 let preset = if theme.dark {
                     &settings.appearance_dark
@@ -1829,7 +1965,25 @@ impl SettingsPanel {
                 let scale = self.number(UI_FONT_SCALE, t("UI font size"), theme, window, cx);
                 rows.push(self.row(theme, t("UI font size"), "", scale, cx));
                 let language = self.select(choices, "/general/language", 166., theme, cx);
-                let app = vec![self.row(theme, t("Language"), "", language, cx)];
+                let close = self.check(choices, "/general/closeToTray", theme, cx);
+                let dock = self.check(choices, "/general/hideFromDock", theme, cx);
+                let app = vec![
+                    self.row(theme, t("Language"), "", language, cx),
+                    self.row(
+                        theme,
+                        t("Close to menu bar"),
+                        t("Keep running when the window closes."),
+                        close,
+                        cx,
+                    ),
+                    self.row(
+                        theme,
+                        t("Hide from Dock"),
+                        t("Open RaKit from the menu bar."),
+                        dock,
+                        cx,
+                    ),
+                ];
                 vec![
                     section(theme, "color-mode", t("Appearance"), rows),
                     section(theme, "window", t("App"), app),

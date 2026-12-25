@@ -61,6 +61,7 @@ mod tests {
         assert_eq!(fs::read_to_string(copy.join("settings.json")).unwrap(), old);
         assert!(copy.join("rakit.sqlite3").is_file());
 
+        let _test = settings::SETTINGS_WRITE_TEST.lock().unwrap();
         let loaded = settings::update_many(
             &data,
             vec![

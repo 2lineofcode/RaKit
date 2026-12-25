@@ -72,3 +72,8 @@ Patch Alacritty memakai sumber `alacritty_terminal` 0.26.0 dari crates.io, denga
 ## System Monitor
 
 Kolektor dari `src-tauri/src/desktop/tray/` dan format layout dari `src-tauri/src/core/storage/system_monitor.rs` diadaptasi dari RaKit `3cab6227`. Dashboard memakai worker GPUI dan mengakses SQLite lewat `DataDir`. Port TCP detail PID memakai parser Local Ports dengan kueri yang dibatasi ke PID terpilih. Tes sensor, delta, identitas proses, dan format layout lama ikut dipindahkan.
+
+
+## Menu bar
+
+Status item AppKit di `rakit-platform` membawa format angka, warna titik, dan padding tetap dari `src-tauri/src/desktop/tray/mod.rs` RaKit. Popup GPUI mengikuti susunan `src/app/tray/MonitorPopup.tsx` dan `monitor.css`. Daftar Ping memakai probe yang sama dengan Network Tools. Ringkasan proses dan delta counter jaringan memakai kolektor System Monitor. Tes Notes membawa kasus RaKit yang menghitung catatan dari metadata walaupun isi Markdown tidak valid.

@@ -168,3 +168,7 @@ Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-rend
 - Blok kode, math, tabel, dan paragraf bertautan dirender dengan perender Markdown yang sudah ada.
 - Penyimpanan (`rakit-core/src/notes`) disalin dari `src-tauri/src/notes` pada `3cab6227` beserta tesnya.
 - Semua baris digambar tanpa virtualisasi; batas 64 KiB per catatan menjadi batas atasnya. Ukur pada benchmark, tambahkan virtualisasi bila perlu.
+
+## D26. Warna tema komunitas mengikuti RaKit lama
+
+**25 Desember 2026, atas permintaan pemilik proyek.** Warna tema komunitas di seluruh aplikasi, bukan hanya popup menu bar, diturunkan dengan rumus `preset` di `themes.ts` RaKit lama, termasuk penyesuaian kontras teks dan aksen. Untuk warna, ini menggantikan acuan Winc di [desain](design.md); susunan dan kontrol tidak berubah. Peran `card` ditambahkan untuk blok yang di RaKit lama memakai `--card`.

@@ -872,7 +872,7 @@ impl Monitor {
                     .child(
                         ui::search_box(&self.search, "Search processes", theme, window, cx)
                             .w(px(210.))
-                            .bg(rgb(theme.surface)),
+                            .bg(rgb(theme.panel)),
                     ),
             )
             .child(

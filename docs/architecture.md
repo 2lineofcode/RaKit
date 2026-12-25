@@ -95,7 +95,8 @@ Output terminal, secret, dan prompt agent tidak pernah masuk log atau disk. Path
 | Kebutuhan | Cara |
 | --- | --- |
 | Quake | `WindowKind::PopUp` (NSPanel non-activating); IME-nya perlu diuji, lihat risiko di [riset](research.md) |
-| Hotkey global, menu bar | Tidak ada di GPUI; adapter `objc2`/Carbon di `rakit-platform` |
+| Hotkey global | Adapter macOS dengan `global-hotkey` |
+| Menu bar | `NSStatusItem` dan menu klik kanan di `rakit-platform`; popup GPUI dirender dari snapshot `rakit-network` |
 | Blur, menu native, notifikasi | API GPUI |
 | Askpass SSH | Binary yang sama dengan mode helper, diperiksa di `main` sebelum GPUI dimulai |
 | Rumus dan Mermaid di preview Terminal | RaTeX dengan font KaTeX dan mermaid-rs-renderer di worker, gambar di memori |

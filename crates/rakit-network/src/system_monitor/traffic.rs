@@ -13,6 +13,7 @@ struct Counters {
 
 type Interfaces = BTreeMap<u16, Counters>;
 
+#[derive(Clone)]
 pub(super) struct Sample(Instant, Interfaces);
 
 #[derive(Clone, Copy, Serialize)]

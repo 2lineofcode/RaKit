@@ -75,6 +75,13 @@ fn runs_and_stops_on_loopback_with_saved_run_intent() {
         assert!(Instant::now() < deadline, "loopback did not respond");
         thread::sleep(Duration::from_millis(20));
     }
+    let (latency, rows) = ping.tray_status(Some(id), true).unwrap();
+    assert!(latency.is_some());
+    assert_eq!(rows[0].status, "Reply received");
+    assert_eq!(rows[0].latency, latency);
+    assert_eq!(ping.tray_status(None, false).unwrap().0, latency);
+    assert!(ping.tray_status(Some(i64::MAX), false).unwrap().0.is_none());
+
     ping.close();
     let db = rakit_core::layout::open_read(&data).unwrap().unwrap();
     let resume = || {

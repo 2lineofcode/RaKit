@@ -171,6 +171,24 @@ impl Vault {
     pub fn workspace(&mut self) -> Result<Workspace, String> {
         self.scan_workspace(true)
     }
+    pub fn tray_folders(&mut self) -> Result<Vec<(Option<String>, usize)>, String> {
+        let workspace = self.scan_workspace(false)?;
+        let mut counts = HashMap::<Option<i64>, usize>::new();
+        for note in workspace.notes {
+            *counts.entry(note.folder_id).or_default() += 1;
+        }
+        let mut rows = Vec::new();
+        if let Some(count) = counts.get(&None) {
+            rows.push((None, *count));
+        }
+        rows.extend(workspace.folders.into_iter().map(|folder| {
+            (
+                Some(folder.name),
+                counts.get(&Some(folder.id)).copied().unwrap_or(0),
+            )
+        }));
+        Ok(rows)
+    }
     fn scan_workspace(&mut self, include_body: bool) -> Result<Workspace, String> {
         let dir = self.open_root()?;
         let revision = if include_body {

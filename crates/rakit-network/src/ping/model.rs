@@ -47,3 +47,9 @@ pub struct Incident {
     pub duration_ms: Option<i64>,
     pub outcome: String,
 }
+
+pub struct TrayHost {
+    pub name: String,
+    pub status: &'static str,
+    pub latency: Option<f64>,
+}

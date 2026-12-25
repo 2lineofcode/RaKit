@@ -1353,7 +1353,39 @@ impl Workspace {
         .detach();
     }
 
+    pub fn menu_bar_data(&self) -> DataDir {
+        self.data_dir.clone()
+    }
+
+    pub fn menu_bar_ping(&self, cx: &App) -> std::sync::Arc<rakit_network::ping::Ping> {
+        self.network.0.read(cx).ping(cx)
+    }
+
+    pub fn open_menu_bar_workspace(
+        &mut self,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index.is_some() {
+            self.settings = None;
+            self.palette = None;
+        }
+        match index {
+            Some(1) => {
+                self.open_network(window, cx);
+                self.network
+                    .0
+                    .update(cx, |tools, cx| tools.show_tab(0, window, cx));
+            }
+            Some(2) => self.open_ssh(window, cx),
+            Some(3) => self.open_notes(window, cx),
+            _ => {}
+        }
+    }
+
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::menu_bar::refresh(cx);
         prefs::apply_appearance(window, cx);
         if let Some(error) = crate::quake::apply(cx) {
             eprintln!("{error}");

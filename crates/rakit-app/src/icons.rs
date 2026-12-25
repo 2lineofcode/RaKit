@@ -137,6 +137,12 @@ assets![
     "clock",
     "pulse",
     "circuit-board",
+    "radio-tower",
+    "notebook",
+    "link-external",
+    "warning",
+    "error",
+    "info",
     "plug",
     "globe",
     "debug-restart",
@@ -150,7 +156,11 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(bundled(path).map(Cow::Borrowed))
+        Ok(if path == "app-icon.png" {
+            Some(Cow::Borrowed(include_bytes!("../assets/app-icon.png")))
+        } else {
+            bundled(path).map(Cow::Borrowed)
+        })
     }
 
     fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
