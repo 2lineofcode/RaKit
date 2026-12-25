@@ -3,13 +3,16 @@ mod explorer;
 mod git;
 mod history;
 mod icons;
+mod motion;
 mod palette;
 mod pane;
 mod prefs;
 mod preview;
 mod quake;
 mod settings;
+mod ssh_keychain;
 mod store;
+mod window_frame;
 mod workspace;
 
 use gpui::{
@@ -26,6 +29,10 @@ use workspace::{Sessions, Workspace};
 actions!(rakit, [Quit]);
 
 fn main() {
+    if let Some(status) = rakit_terminal::ssh::askpass::run() {
+        std::process::exit(status);
+    }
+
     // Small local reads happen before the event loop starts.
     let data = match DataDir::from_env() {
         Ok(data) => data,
@@ -35,6 +42,7 @@ fn main() {
         }
     };
     let settings = Settings::load(&data);
+    let frame_data = data.clone();
     let keys = keybindings::load(&data);
     let (restored, mut notice) = match layout::load(&data) {
         // Saving would drop the SSH mapping while SSH panes are not ported.
@@ -58,7 +66,12 @@ fn main() {
     gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
+            cx.set_reduce_motion(
+                objc2_app_kit::NSWorkspace::sharedWorkspace()
+                    .accessibilityDisplayShouldReduceMotion(),
+            );
             gpui_kit::init(cx);
+            pane::bind_composer(cx);
             cx.set_global(Prefs::new(settings));
             cx.set_global(History::default());
             let stored =
@@ -75,7 +88,6 @@ fn main() {
                     .detach();
             }
             cx.on_window_closed(|cx, _| cx.quit()).detach();
-            cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys(workspace::bindings(&keys, cx).into_iter().chain([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new(
@@ -89,23 +101,59 @@ fn main() {
                 disabled: false,
                 items: vec![MenuItem::action("Quit RaKit Native", Quit)],
             }]);
-            let bounds = Bounds::centered(None, size(px(1040.), px(738.)), cx);
+            let load_frame = {
+                let data = frame_data.clone();
+                cx.background_spawn(async move { window_frame::load(&data) })
+            };
             cx.spawn(async move |cx| {
+                let frame = load_frame.await;
+                let (display_id, bounds) = cx.update(|cx| {
+                    frame
+                        .and_then(|frame| window_frame::fit(frame, cx))
+                        .unwrap_or_else(|| {
+                            (None, Bounds::centered(None, size(px(1040.), px(738.)), cx))
+                        })
+                });
                 if cx
                     .open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            window_min_size: Some(window_frame::minimum_size()),
+                            display_id,
                             titlebar: Some(gpui::TitlebarOptions {
                                 title: Some("RaKit Native".into()),
                                 appears_transparent: true,
-                                traffic_light_position: Some(gpui::point(px(14.), px(13.))),
+                                traffic_light_position: Some(gpui::point(px(12.5), px(11.))),
                             }),
+                            // Let GPUI hit-test tabs before AppKit can start a window drag.
+                            app_owns_titlebar_drag: true,
                             ..Default::default()
                         },
                         move |window, cx| {
+                            let frames = window_frame::writer(frame_data, cx);
                             quake::start(quake_default, window, cx);
-                            let workspace =
-                                cx.new(|cx| Workspace::new(sessions, restored, notice, window, cx));
+                            let workspace = cx.new(|cx| {
+                                cx.observe_window_bounds(window, move |_, window, cx| {
+                                    window_frame::remember(window, &frames, cx);
+                                })
+                                .detach();
+                                Workspace::new(sessions, restored, notice, window, cx)
+                            });
+                            let weak = workspace.downgrade();
+                            window.on_window_should_close(cx, move |window, cx| {
+                                let _ = weak
+                                    .update(cx, |workspace, cx| workspace.request_quit(window, cx));
+                                false
+                            });
+                            let weak = workspace.downgrade();
+                            let handle = window.window_handle();
+                            cx.on_action(move |_: &Quit, cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    let _ = weak.update(cx, |workspace, cx| {
+                                        workspace.request_quit(window, cx)
+                                    });
+                                });
+                            });
                             cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
                         },
                     )

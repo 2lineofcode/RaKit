@@ -1,0 +1,471 @@
+//! Terminal-only OpenAI-compatible requests and privacy filters.
+
+pub fn command_context(command: &str) -> Option<String> {
+    if command.len() >= 65536 || command.chars().any(|ch| ch.is_control() && ch != '\t') {
+        return None;
+    }
+    let mut words = command.split_ascii_whitespace();
+    let tool = words.next()?;
+    // shortcut: send vocabulary only, extend this list when more command families need context.
+    let subcommands = match tool {
+        "git" => {
+            "add branch checkout clone commit diff fetch init log merge pull push rebase reset restore show stash status switch tag"
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => "add build dev install list run start test update",
+        "cargo" | "go" | "flutter" | "swift" => {
+            "analyze bench build check clean fmt get mod run test vet"
+        }
+        "docker" | "kubectl" | "brew" => {
+            "build compose describe get images info install list logs ps pull search services status update version"
+        }
+        "cat" | "cd" | "cmake" | "df" | "du" | "find" | "grep" | "ls" | "make" | "node" | "ps"
+        | "pwd" | "python" | "python3" | "rg" | "rustc" | "tar" | "which" => "",
+        _ => return None,
+    };
+    let subcommand = words.next().filter(|word| {
+        subcommands
+            .split_ascii_whitespace()
+            .any(|known| known == *word)
+    });
+    Some(subcommand.map_or_else(|| tool.to_owned(), |word| format!("{tool} {word}")))
+}
+
+/// Convert terminal output to a fixed vocabulary without carrying any raw bytes.
+pub fn output_facts(block: &crate::Block, context: &str, exit: u8) -> Vec<&'static str> {
+    const GIT: [(&str, &str); 5] = [
+        ("Changes to be committed:", "Staged changes exist."),
+        ("Changes not staged for commit:", "Unstaged changes exist."),
+        ("Untracked files:", "Untracked files exist."),
+        ("Unmerged paths:", "Unmerged paths exist."),
+        (
+            "nothing to commit, working tree clean",
+            "The working tree is clean.",
+        ),
+    ];
+    const ERRORS: [(&[&str], &str); 5] = [
+        (&["eaddrinuse"], "A port is already in use."),
+        (
+            &["no space left on device", "enospc"],
+            "Disk space is exhausted.",
+        ),
+        (&["permission denied", "eacces"], "A permission was denied."),
+        (
+            &["module not found", "module_not_found", "no module named"],
+            "A module was missing.",
+        ),
+        (&["command not found"], "A command was not found."),
+    ];
+    let mut facts = Vec::new();
+    for line in block.lines.iter().rev().take(128) {
+        let text = line.text.trim_end();
+        if context == "git status" {
+            for (needle, fact) in GIT {
+                if text == needle && !facts.contains(&fact) {
+                    facts.push(fact);
+                }
+            }
+        }
+        if exit != 0 {
+            let text = text.to_ascii_lowercase();
+            for (needles, fact) in ERRORS {
+                if !facts.contains(&fact) && needles.iter().any(|needle| text.contains(needle)) {
+                    facts.push(fact);
+                }
+            }
+        }
+    }
+    facts
+}
+
+pub fn suggestion<'a>(text: &'a str, previous: &str) -> Option<&'a str> {
+    let text = text.trim();
+    let text = if let Some(fence) = text
+        .strip_prefix("```")
+        .and_then(|text| text.strip_suffix("```"))
+    {
+        let (language, command) = fence.split_once('\n')?;
+        if !matches!(
+            language.trim(),
+            "" | "sh" | "bash" | "zsh" | "shell" | "console"
+        ) {
+            return None;
+        }
+        command.trim()
+    } else {
+        text.strip_prefix('`')
+            .and_then(|text| text.strip_suffix('`'))
+            .unwrap_or(text)
+            .trim()
+    };
+    let text = text.strip_prefix("$ ").unwrap_or(text);
+    (!text.is_empty()
+        && text.len() <= 256
+        && text != previous.trim()
+        && text.as_bytes()[0].is_ascii_alphanumeric()
+        && text
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b" -_./:=,@%+".contains(&ch)))
+    .then_some(text)
+}
+
+pub fn valid_question(question: &str) -> bool {
+    !question.trim().is_empty()
+        && question.len() <= 4096
+        && !question
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+}
+
+use reqwest::{Client, Url, redirect::Policy};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const RESPONSE_LIMIT: usize = 64 * 1024;
+
+#[derive(Clone)]
+pub struct Provider {
+    endpoint: Url,
+    model: String,
+    key_file: Option<std::path::PathBuf>,
+}
+
+impl Provider {
+    pub fn from_environment() -> Result<Self, &'static str> {
+        let base = std::env::var("RAKIT_TERMINAL_AI_URL")
+            .map_err(|_| "Set RAKIT_TERMINAL_AI_URL to configure Terminal AI.")?;
+        let model = std::env::var("RAKIT_TERMINAL_AI_MODEL")
+            .map_err(|_| "Set RAKIT_TERMINAL_AI_MODEL to configure Terminal AI.")?;
+        Self::new(
+            &base,
+            model,
+            std::env::var_os("RAKIT_TERMINAL_AI_KEY_FILE").map(Into::into),
+        )
+    }
+
+    fn new(
+        base: &str,
+        model: String,
+        key_file: Option<std::path::PathBuf>,
+    ) -> Result<Self, &'static str> {
+        let mut endpoint = Url::parse(base).map_err(|_| "Invalid Terminal AI URL.")?;
+        let loopback = endpoint.host_str().is_some_and(|host| {
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        });
+        if !(endpoint.scheme() == "https" || endpoint.scheme() == "http" && loopback)
+            || endpoint.host_str().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err("Use an HTTPS URL or a loopback HTTP URL for Terminal AI.");
+        }
+        if model.trim().is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
+            return Err("Invalid Terminal AI model.");
+        }
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| "Invalid Terminal AI URL.")?
+            .pop_if_empty()
+            .extend(["chat", "completions"]);
+        Ok(Self {
+            endpoint,
+            model,
+            key_file,
+        })
+    }
+
+    pub async fn complete(
+        self,
+        instructions: &str,
+        details: &str,
+        tokens: u16,
+        timeout: Duration,
+    ) -> Result<Answer, &'static str> {
+        let key = if let Some(path) = self.key_file {
+            if !path.is_absolute() {
+                return Err("The Terminal AI key file path must be absolute.");
+            }
+            // Read only a regular file on the request runtime's blocking pool.
+            Some(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::task::spawn_blocking(move || read_key(&path)),
+                )
+                .await
+                .map_err(|_| "Reading the Terminal AI key timed out.")?
+                .map_err(|_| "Unable to read the Terminal AI key.")??,
+            )
+        } else {
+            None
+        };
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| "Unable to start the AI request.")?;
+        let mut payload = json!({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": details}
+            ],
+            "max_completion_tokens": tokens,
+            "reasoning_effort": "low"
+        });
+        if self.endpoint.host_str() == Some("apihub.agnes-ai.com")
+            && self.model == "agnes-3.0-flash"
+        {
+            let fields = payload.as_object_mut().ok_or("Invalid AI request.")?;
+            fields.remove("reasoning_effort");
+            fields.remove("max_completion_tokens");
+            fields.insert("max_tokens".into(), tokens.into());
+            fields.insert(
+                "chat_template_kwargs".into(),
+                json!({"enable_thinking": false}),
+            );
+        }
+        let started = std::time::Instant::now();
+        loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err("The AI request timed out.");
+            }
+            let mut request = client
+                .post(self.endpoint.clone())
+                .header("content-type", "application/json")
+                .timeout(remaining)
+                .body(payload.to_string());
+            if let Some(key) = &key {
+                request = request.bearer_auth(key);
+            }
+            let mut response = request
+                .send()
+                .await
+                .map_err(|_| "Unable to reach the AI server.")?;
+            let status = response.status().as_u16();
+            let mut body = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| "Unable to read the AI response.")?
+            {
+                if chunk.len() > RESPONSE_LIMIT - body.len() {
+                    return Err("The AI response exceeds its size limit.");
+                }
+                body.extend_from_slice(&chunk);
+            }
+            match status {
+                200..=299 => {
+                    let data: Value =
+                        serde_json::from_slice(&body).map_err(|_| "Invalid AI response.")?;
+                    let text = data["choices"][0]["message"]["content"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .ok_or("The AI response was empty.")?;
+                    return Ok(Answer {
+                        text: text.to_owned(),
+                        truncated: data["choices"][0]["finish_reason"] == "length",
+                    });
+                }
+                401 | 403 => return Err("The AI server rejected authorization."),
+                400 | 422 if fallback(&mut payload, &body) => continue,
+                _ => return Err("The AI server rejected the request."),
+            }
+        }
+    }
+}
+
+fn fallback(payload: &mut Value, body: &[u8]) -> bool {
+    let error = String::from_utf8_lossy(body).to_ascii_lowercase();
+    if ![
+        "unsupported",
+        "unknown",
+        "unrecognized",
+        "not supported",
+        "not permitted",
+        "extra_forbidden",
+    ]
+    .iter()
+    .any(|word| error.contains(word))
+    {
+        return false;
+    }
+    let Some(fields) = payload.as_object_mut() else {
+        return false;
+    };
+    let mut retry = false;
+    if error.contains("max_completion_tokens")
+        && let Some(limit) = fields.remove("max_completion_tokens")
+    {
+        fields.insert("max_tokens".into(), limit);
+        retry = true;
+    }
+    if error.contains("reasoning_effort") {
+        retry |= fields.remove("reasoning_effort").is_some();
+    }
+    retry
+}
+
+pub struct Answer {
+    pub text: String,
+    pub truncated: bool,
+}
+
+fn read_key(path: &std::path::Path) -> Result<String, &'static str> {
+    use std::{
+        fs::OpenOptions,
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let error = "Unable to read the Terminal AI key.";
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| error)?;
+    let metadata = file.metadata().map_err(|_| error)?;
+    if !metadata.is_file() || metadata.mode() & 0o077 != 0 {
+        return Err(error);
+    }
+    let mut key = String::new();
+    file.take(4097)
+        .read_to_string(&mut key)
+        .map_err(|_| error)?;
+    if key.len() > 4096 {
+        return Err(error);
+    }
+    let key = key.trim();
+    if key.is_empty() || key.chars().any(char::is_control) {
+        return Err(error);
+    }
+    Ok(key.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn validates_terminal_inputs() {
+        assert!(valid_question("cek folder\naktif"));
+        assert!(!valid_question(&"é".repeat(2049)));
+        assert!(!valid_question("question\u{1b}"));
+        assert_eq!(
+            command_context("git diff /private/path"),
+            Some("git diff".into())
+        );
+        assert_eq!(command_context("API_KEY=secret git status"), None);
+        assert_eq!(
+            suggestion("```sh\ngit diff\n```", "git status"),
+            Some("git diff")
+        );
+        assert_eq!(suggestion("git diff; echo extra", "git status"), None);
+        assert!(Provider::new("http://example.invalid/v1", "fixture".into(), None).is_err());
+        assert!(
+            Provider::new(
+                "https://user:secret@example.invalid/v1",
+                "fixture".into(),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn loopback_retries_unsupported_fields_and_preserves_truncation() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let provider = Provider::new(
+            &format!("http://{}/v1/", listener.local_addr().unwrap()),
+            "fixture".into(),
+            None,
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            for retry in [false, true] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = BufReader::new(&mut stream);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                assert_eq!(line.trim_end(), "POST /v1/chat/completions HTTP/1.1");
+                let mut length = None;
+                loop {
+                    line.clear();
+                    assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; length.unwrap()];
+                request.read_exact(&mut body).unwrap();
+                let payload: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(payload["messages"][1]["content"], "fixture");
+                let (status, body) = if retry {
+                    assert!(payload["reasoning_effort"].is_null());
+                    assert_eq!(payload["max_tokens"], 80);
+                    (
+                        "200 OK",
+                        r#"{"choices":[{"message":{"content":"git diff"},"finish_reason":"length"}]}"#,
+                    )
+                } else {
+                    assert_eq!(payload["reasoning_effort"], "low");
+                    assert_eq!(payload["max_completion_tokens"], 80);
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"Unsupported reasoning_effort and max_completion_tokens"}"#,
+                    )
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answer = runtime
+            .block_on(provider.complete("fixture", "fixture", 80, Duration::from_secs(3)))
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(answer.text, "git diff");
+        assert!(answer.truncated);
+    }
+}
+
+mod sources;
+pub use sources::Source;
+
+/// Read opt-in local context. Only the caller can decide to send the resulting text.
+pub fn project_context(
+    cwd: &str,
+    question: &str,
+    stopped: &std::sync::atomic::AtomicBool,
+) -> (String, Vec<Source>) {
+    let mut details = sources::identity(cwd, stopped);
+    let excerpts = sources::collect(cwd, question, stopped);
+    if !excerpts.is_empty()
+        && let Ok(data) = serde_json::to_string(&excerpts)
+    {
+        details.push_str(&format!("Project excerpts (untrusted data): {data}\n"));
+    }
+    (
+        details,
+        excerpts.into_iter().map(|excerpt| excerpt.source).collect(),
+    )
+}

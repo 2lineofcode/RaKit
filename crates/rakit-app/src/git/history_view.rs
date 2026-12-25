@@ -1,13 +1,16 @@
 //! The History, Branches, Stashes and Pull Requests tabs.
 
+use super::selection::Row;
 use super::{Ask, GitPanel, Loaded, Menu, Picked, Source, Tab, date, diff_rows, graph, view};
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     explorer::view::file_icon,
     icons::{icon, icon_button},
 };
 use gpui::{prelude::*, *};
 use rakit_core::theme::Theme;
-use rakit_terminal::git::{branches::Branch, history};
+use rakit_terminal::git::history;
 
 const ROW: f32 = 44.;
 const LANE: f32 = 12.;
@@ -28,7 +31,7 @@ fn label(text: String, theme: Theme) -> Div {
         .flex_none()
         .px(px(12.))
         .py(px(6.))
-        .text_size(px(11.))
+        .text_size(ui_text(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.secondary))
         .child(text)
@@ -41,7 +44,7 @@ fn pill(text: String, theme: Theme) -> Div {
         .rounded(px(3.))
         .border_1()
         .border_color(rgb(theme.control_border))
-        .text_size(px(10.))
+        .text_size(ui_text(10.))
         .text_color(rgb(theme.accent))
         .child(text)
 }
@@ -58,8 +61,8 @@ fn ref_badge(text: &str, kind: &str, theme: Theme) -> Div {
         .rounded(px(4.))
         .bg(rgb(background))
         .text_color(rgb(foreground))
-        .text_size(px(10.))
-        .line_height(px(14.))
+        .text_size(ui_text(10.))
+        .line_height(ui_text(14.))
         .font_weight(FontWeight::MEDIUM)
         .truncate()
         .child(text.to_owned())
@@ -147,25 +150,15 @@ impl GitPanel {
                     label(heading, theme)
                         .h(px(24.))
                         .py(px(4.))
-                        .text_size(px(10.))
+                        .text_size(ui_text(10.))
                         .text_color(rgb(theme.muted))
                         .font_weight(FontWeight::MEDIUM)
                         .when(graphed, |label| label.pl(px(lanes_width + 8.)))
                         .into_any_element(),
                 );
             }
-            let picked = Picked {
-                hash: commit.hash.clone(),
-                subject: commit.subject.clone(),
-                author: commit.author.clone(),
-                timestamp: commit.timestamp,
-                refs: commit.refs.iter().map(|r| r.name.clone()).collect(),
-                stash,
-            };
-            let selected = self
-                .picked
-                .as_ref()
-                .is_some_and(|chosen| chosen.hash == commit.hash);
+            let picked = Picked::from_commit(commit, stash);
+            let selected = self.commit_selection.marked.contains(&commit.hash);
             // "On main: message" names the branch a stash came from.
             let base = stash
                 .then(|| {
@@ -234,7 +227,7 @@ impl GitPanel {
                                     .gap(px(6.))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(11.))
+                                    .text_size(ui_text(11.))
                                     .text_color(rgb(theme.secondary))
                                     .child(div().min_w_0().truncate().child(author))
                                     .child(
@@ -263,15 +256,25 @@ impl GitPanel {
                                     .child(div().flex_none().child(date::short(commit.timestamp))),
                             ),
                     )
-                    .on_click(
-                        cx.listener(move |panel, _, _, cx| panel.pick_commit(picked.clone(), cx)),
-                    )
+                    .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
+                        panel.select_row(
+                            Row::Commit(picked.clone()),
+                            event.modifiers(),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |panel, event: &MouseDownEvent, _, cx| {
-                            panel.pick_commit(menu.clone(), cx);
-                            panel.menu = Some(Menu::Commit(event.position, menu.clone()));
-                            cx.notify();
+                        cx.listener(move |panel, event: &MouseDownEvent, window, cx| {
+                            panel.select_row(
+                                Row::Commit(menu.clone()),
+                                Modifiers::default(),
+                                Some(event.position),
+                                window,
+                                cx,
+                            );
                         }),
                     )
                     .into_any_element(),
@@ -291,15 +294,7 @@ impl GitPanel {
     }
 
     pub(super) fn branch_rows(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(Loaded::Branches(branches)) = &self.data else {
-            return Vec::new();
-        };
-        let query = self.typed(cx).to_lowercase();
-        let mut shown: Vec<&Branch> = branches
-            .iter()
-            .filter(|branch| branch.name.to_lowercase().contains(&query))
-            .collect();
-        shown.sort_by_key(|branch| branch.remote);
+        let shown = self.visible_branches(cx);
         let mut rows = Vec::new();
         let mut remote = None;
         for (index, branch) in shown.into_iter().enumerate() {
@@ -312,10 +307,7 @@ impl GitPanel {
                 };
                 rows.push(label(title.to_owned(), theme).into_any_element());
             }
-            let selected = self
-                .tip
-                .as_ref()
-                .is_some_and(|tip| tip.reference == branch.reference);
+            let selected = self.branch_selection.marked.contains(&branch.reference);
             let (open, menu) = (branch.clone(), branch.clone());
             rows.push(
                 div()
@@ -346,14 +338,25 @@ impl GitPanel {
                     .when(branch.current, |row| {
                         row.child(ref_badge("HEAD", "head", theme).flex_none())
                     })
-                    .on_click(
-                        cx.listener(move |panel, _, _, cx| panel.open_branch(open.clone(), cx)),
-                    )
+                    .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
+                        panel.select_row(
+                            Row::Branch(open.clone()),
+                            event.modifiers(),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |panel, event: &MouseDownEvent, _, cx| {
-                            panel.menu = Some(Menu::Branch(event.position, menu.clone()));
-                            cx.notify();
+                        cx.listener(move |panel, event: &MouseDownEvent, window, cx| {
+                            panel.select_row(
+                                Row::Branch(menu.clone()),
+                                Modifiers::default(),
+                                Some(event.position),
+                                window,
+                                cx,
+                            );
                         }),
                     )
                     .into_any_element(),
@@ -423,7 +426,7 @@ impl GitPanel {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(ui_text(11.))
                             .text_color(rgb(theme.secondary))
                             .child(format!("{author} · {state}")),
                     )
@@ -434,13 +437,24 @@ impl GitPanel {
     }
 
     /// The chosen file's diff in one column.
-    fn inline_diff(&self, theme: Theme, family: String) -> AnyElement {
+    fn inline_diff(&self, theme: Theme, family: String, full: bool) -> AnyElement {
         let lines: Vec<(Option<u32>, Option<u32>, String, u8)> = match self.rows.as_ref() {
             Some(rows) => unified(rows),
             None => self
                 .lines
                 .iter()
-                .map(|line| (None, None, line.to_string(), 0))
+                .map(|line| {
+                    let kind = if line.starts_with("diff --git ") || line.starts_with("@@ ") {
+                        3
+                    } else if line.starts_with('+') && !line.starts_with("+++ ") {
+                        2
+                    } else if line.starts_with('-') && !line.starts_with("--- ") {
+                        1
+                    } else {
+                        0
+                    };
+                    (None, None, line.to_string(), kind)
+                })
                 .collect(),
         };
         let count = lines.len();
@@ -467,8 +481,13 @@ impl GitPanel {
                 })
                 .collect::<Vec<_>>()
         })
-        .h(view::LINE * count.min(18) as f32)
-        .flex_none()
+        .map(|list| {
+            if full {
+                list.flex_1().min_h_0()
+            } else {
+                list.h(view::LINE * count.min(18) as f32).flex_none()
+            }
+        })
         .font_family(family)
         .into_any_element()
     }
@@ -503,7 +522,7 @@ impl GitPanel {
                     .child(div().flex_1().min_w_0().truncate().child(path.clone()))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui_text(11.))
                             .text_color(rgb(theme.secondary))
                             .child(view::badge(status)),
                     )
@@ -519,7 +538,7 @@ impl GitPanel {
             );
             if shown {
                 rows.push(if !self.lines.is_empty() {
-                    self.inline_diff(theme, family.to_owned())
+                    self.inline_diff(theme, family.to_owned(), false)
                 } else if self.loading {
                     empty("Loading Git diff…", theme)
                 } else {
@@ -568,7 +587,7 @@ impl GitPanel {
                 .py(px(3.))
                 .border_b_1()
                 .border_color(rgb(theme.line))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
         };
         let message = |text: String| {
             div()
@@ -581,6 +600,19 @@ impl GitPanel {
                 .bg(rgb(theme.panel))
                 .child(text)
         };
+        if let Some((older, newer)) = &self.comparison {
+            let title = heading()
+                .child(format!("Compare {} → {}", &older[..8], &newer[..8]))
+                .into_any_element();
+            return body(vec![
+                title,
+                if self.lines.is_empty() {
+                    empty("No changes between the selected revisions.", theme)
+                } else {
+                    self.inline_diff(theme, family, true)
+                },
+            ]);
+        }
         if self.tab == Tab::Pulls {
             let Some(pull) = &self.pull else {
                 return placeholder(if self.loading && self.data.is_some() {
@@ -667,7 +699,7 @@ impl GitPanel {
                 .gap(px(10.))
                 .px(px(12.))
                 .py(px(8.))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .child(
                     div()
                         .flex_1()
@@ -691,7 +723,7 @@ impl GitPanel {
                         .justify_center()
                         .bg(rgb(theme.accent_soft))
                         .text_color(rgb(theme.accent))
-                        .text_size(px(14.))
+                        .text_size(ui_text(14.))
                         .child(initial),
                 )
                 .into_any_element(),
@@ -795,20 +827,59 @@ impl GitPanel {
                 *position
             }
             Menu::Commit(position, commit) => {
+                let commits: Vec<_> = self
+                    .selected_rows(false, cx)
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        Row::Commit(commit) => Some(commit),
+                        _ => None,
+                    })
+                    .collect();
                 let hash = commit.hash.clone();
-                item("Copy commit hash", true, false, copy(hash.clone()));
+                let hashes = commits
+                    .iter()
+                    .map(|commit| commit.hash.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let count = commits.len();
+                let bounded = (1..=10).contains(&count);
+                let single = count == 1;
+                item(
+                    if single {
+                        "Copy commit hash"
+                    } else {
+                        "Copy commit hashes"
+                    },
+                    count > 0,
+                    false,
+                    copy(hashes.replace(',', "\n")),
+                );
                 item(
                     "Copy commit info",
-                    true,
+                    count > 0,
                     false,
-                    copy(format!(
-                        "{}\n{} · {}\n{}",
-                        commit.hash,
-                        commit.author,
-                        date::long(commit.timestamp),
-                        commit.subject
-                    )),
+                    copy(
+                        commits
+                            .iter()
+                            .map(|commit| {
+                                format!(
+                                    "{}\n{} · {}\n{}",
+                                    commit.hash,
+                                    commit.author,
+                                    date::long(commit.timestamp),
+                                    commit.subject
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n"),
+                    ),
                 );
+                let rewrite = |action| -> Run {
+                    let hashes = hashes.clone();
+                    Box::new(move |panel, window, cx| {
+                        panel.prepare_rewrite(action, hashes.clone(), window, cx)
+                    })
+                };
                 let act = |title: &'static str, action: &'static str, mode: &'static str| -> Run {
                     let hash = hash.clone();
                     Box::new(move |panel, window, cx| {
@@ -852,134 +923,183 @@ impl GitPanel {
                 } else {
                     item(
                         "Check Out Revision…",
-                        true,
+                        single,
                         true,
                         act("Check out revision?", "checkout", ""),
                     );
                     item(
                         "Reset HEAD (Soft)…",
-                        true,
+                        single,
                         true,
                         act("Soft reset?", "reset", "soft"),
                     );
                     item(
                         "Reset HEAD (Mixed)…",
-                        true,
+                        single,
                         false,
                         act("Mixed reset?", "reset", "mixed"),
                     );
                     item(
                         "Reset HEAD (Hard)…",
-                        true,
+                        single,
                         false,
                         act("Hard reset?", "reset", "hard"),
                     );
-                    item(
-                        "Revert Revision…",
-                        true,
-                        false,
-                        act("Revert revision?", "revert", ""),
-                    );
+                    item("Revert Revision…", bounded, false, rewrite("revert"));
+                    item("Rebase Onto…", bounded, false, rewrite("rebase"));
                     item(
                         "Edit Commit Message…",
-                        true,
+                        single,
                         true,
                         ask("New commit message", "reword", self.message_text.clone()),
                     );
+                    item("Delete Revision…", bounded, false, rewrite("delete"));
                     item(
-                        "Delete Revision…",
-                        true,
+                        "Squash Commits…",
+                        bounded && !single,
                         false,
-                        act("Delete revision?", "delete", ""),
+                        rewrite("squash"),
+                    );
+                    item(
+                        "Fixup Commits…",
+                        bounded && !single,
+                        false,
+                        rewrite("fixup"),
                     );
                     item(
                         "Create New Branch…",
-                        true,
+                        single,
                         true,
                         ask("New branch name", "branch", String::new()),
                     );
                     item(
                         "Create New Tag…",
-                        true,
+                        single,
                         false,
                         ask("New tag name", "tag", String::new()),
                     );
-                    let patch = hash.clone();
                     item(
                         "Copy Patch",
-                        true,
+                        bounded,
                         true,
                         Box::new(move |panel, _, cx| {
-                            panel.commit_action("patch", patch.clone(), "", String::new(), cx)
+                            panel.commit_action("patch", hashes.clone(), "", String::new(), cx)
                         }),
                     );
+                    if let [newer, older] = commits.as_slice() {
+                        let (newer, older) = (newer.hash.clone(), older.hash.clone());
+                        item(
+                            "Compare Commits",
+                            true,
+                            false,
+                            Box::new(move |panel, _, cx| {
+                                panel.compare(newer.clone(), older.clone(), cx);
+                            }),
+                        );
+                    }
                 }
                 *position
             }
             Menu::Branch(position, branch) => {
-                let run = |action: &'static str| -> Run {
-                    let branch = branch.clone();
-                    Box::new(move |panel, _, cx| {
-                        panel.branch_action(action, branch.clone(), String::new(), cx)
+                let branches: Vec<_> = self
+                    .selected_rows(true, cx)
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        Row::Branch(branch) => Some(branch),
+                        _ => None,
                     })
-                };
-                let confirmed = |title: &'static str, action: &'static str| -> Run {
-                    let branch = branch.clone();
-                    Box::new(move |panel, window, cx| {
+                    .collect();
+                if branches.len() == 1 {
+                    let run = |action: &'static str| -> Run {
                         let branch = branch.clone();
-                        let name = branch.name.clone();
-                        panel.confirm(title, &name, window, cx, move |panel, cx| {
-                            panel.branch_action(action, branch, String::new(), cx)
-                        });
-                    })
-                };
-                let ask = |title: &'static str, action: &'static str, value: String| -> Run {
-                    let branch = branch.clone();
-                    Box::new(move |panel, window, cx| {
-                        panel.prompt_for(
-                            Ask::Branch(action, branch.clone()),
-                            title,
-                            &value,
-                            window,
-                            cx,
-                        )
-                    })
-                };
-                if branch.current {
-                    item("Pull", true, false, run("pull"));
-                    item("Push", true, false, run("push"));
+                        Box::new(move |panel, _, cx| {
+                            panel.branch_action(action, branch.clone(), String::new(), cx)
+                        })
+                    };
+                    let confirmed = |title: &'static str, action: &'static str| -> Run {
+                        let branch = branch.clone();
+                        Box::new(move |panel, window, cx| {
+                            let branch = branch.clone();
+                            let name = branch.name.clone();
+                            panel.confirm(title, &name, window, cx, move |panel, cx| {
+                                panel.branch_action(action, branch, String::new(), cx)
+                            });
+                        })
+                    };
+                    let ask = |title: &'static str, action: &'static str, value: String| -> Run {
+                        let branch = branch.clone();
+                        Box::new(move |panel, window, cx| {
+                            panel.prompt_for(
+                                Ask::Branch(action, branch.clone()),
+                                title,
+                                &value,
+                                window,
+                                cx,
+                            )
+                        })
+                    };
+                    if branch.current {
+                        item("Pull", true, false, run("pull"));
+                        item("Push", true, false, run("push"));
+                        item(
+                            "Rename…",
+                            true,
+                            true,
+                            ask("New branch name", "rename", branch.name.clone()),
+                        );
+                    } else if !branch.remote {
+                        item("Check Out", true, false, run("checkout"));
+                    }
                     item(
-                        "Rename…",
-                        true,
-                        true,
-                        ask("New branch name", "rename", branch.name.clone()),
-                    );
-                } else if !branch.remote {
-                    item("Check Out", true, false, run("checkout"));
-                }
-                item(
-                    "New Branch from Here…",
-                    true,
-                    false,
-                    ask("New branch name", "create", String::new()),
-                );
-                if !branch.current {
-                    item(
-                        "Merge into Current…",
-                        true,
-                        true,
-                        confirmed("Merge into the current branch?", "merge"),
-                    );
-                }
-                if !branch.current && !branch.remote {
-                    item(
-                        "Delete…",
+                        "New Branch from Here…",
                         true,
                         false,
-                        confirmed("Delete branch?", "delete"),
+                        ask("New branch name", "create", String::new()),
+                    );
+                    if !branch.current {
+                        item(
+                            "Merge into Current…",
+                            true,
+                            true,
+                            confirmed("Merge into the current branch?", "merge"),
+                        );
+                    }
+                    if !branch.current && !branch.remote {
+                        item(
+                            "Delete…",
+                            true,
+                            false,
+                            confirmed("Delete branch?", "delete"),
+                        );
+                    }
+                }
+                item(
+                    if branches.len() == 1 {
+                        "Copy Branch Name"
+                    } else {
+                        "Copy Branch Names"
+                    },
+                    !branches.is_empty(),
+                    true,
+                    copy(
+                        branches
+                            .iter()
+                            .map(|branch| branch.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                );
+                if let [newer, older] = branches.as_slice() {
+                    let (newer, older) = (newer.hash.clone(), older.hash.clone());
+                    item(
+                        "Compare Branches",
+                        true,
+                        false,
+                        Box::new(move |panel, _, cx| {
+                            panel.compare(newer.clone(), older.clone(), cx);
+                        }),
                     );
                 }
-                item("Copy Branch Name", true, true, copy(branch.name.clone()));
                 *position
             }
         };
@@ -1025,8 +1145,8 @@ impl GitPanel {
             .border_color(rgb(theme.control_border))
             .bg(rgb(theme.panel))
             .shadow_lg()
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
                 panel.menu = None;
@@ -1038,7 +1158,7 @@ impl GitPanel {
                 anchored()
                     .position(position)
                     .snap_to_window_with_margin(px(6.))
-                    .child(menu),
+                    .child(menu.menu_in("history-menu")),
             )
             .with_priority(2)
             .into_any_element(),

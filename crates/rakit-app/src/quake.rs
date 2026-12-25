@@ -1,15 +1,15 @@
 //! Quake mode: a global hotkey that drops the window from the top of the screen.
 //!
-//! shortcut: the one window is moved and resized in place. RaKit uses a
-//! non-activating panel to also cover other apps' fullscreen Spaces.
+//! shortcut: Quake activates the normal window and may switch Spaces.
+//! Use a non-activating panel when GPUI supports transferring the workspace and IME.
 
 use crate::prefs::Prefs;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use gpui::{App, Global, Window};
 use objc2::{MainThreadMarker, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowLevel, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -41,6 +41,10 @@ fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
+pub(crate) fn is_presented(window: &Window) -> bool {
+    native_window(window).is_some_and(|window| window.level() == NSStatusWindowLevel)
+}
+
 pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
     let (Some(native), Ok(manager)) = (native_window(window), GlobalHotKeyManager::new()) else {
         eprintln!("Quake mode is unavailable.");
@@ -50,7 +54,7 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Released {
             // A toggle already waiting is enough.
-            let _ = sender.try_send(());
+            let _ = sender.try_send(event.id());
         }
     }));
     cx.set_global(Quake {
@@ -63,19 +67,22 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         let mut saved = None;
-        while receiver.recv().await.is_ok() {
-            let (size, animate) = cx.update(|cx| {
+        while let Ok(id) = receiver.recv().await {
+            let Some((size, animate)) = cx.update(|cx| {
+                if cx.global::<Quake>().registered.map(|key| key.id()) != Some(id) {
+                    return None;
+                }
                 let settings = &Prefs::get(cx).settings;
-                (
+                Some((
                     (settings.quake_width, settings.quake_height),
                     settings.quake_animate,
-                )
-            });
+                ))
+            }) else {
+                continue;
+            };
             // AppKit resizes call back into GPUI, so no app state is borrowed here.
             if toggle(&native, &mut saved, size, animate) {
                 cx.update(|cx| cx.activate(true));
-            } else {
-                cx.update(|cx| cx.hide());
             }
         }
     })
@@ -109,7 +116,7 @@ pub fn apply(cx: &mut App) -> Option<&'static str> {
     None
 }
 
-/// Present or dismiss the window; true means it is now presented.
+/// Present or dismiss the window; true requests app activation for keyboard input.
 fn toggle(
     window: &NSWindow,
     saved: &mut Option<Saved>,
@@ -119,15 +126,20 @@ fn toggle(
     let Some(main_thread) = MainThreadMarker::new() else {
         return false;
     };
-    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        return true;
+    if window.attachedSheet().is_some()
+        || window.styleMask().contains(NSWindowStyleMask::FullScreen)
+    {
+        return false;
     }
-    if saved.is_some() && window.isVisible() && window.isKeyWindow() {
-        if let Some(previous) = saved.take() {
-            window.setLevel(previous.level);
-            window.setCollectionBehavior(previous.behavior);
-            window.setFrame_display(previous.frame, true);
-        }
+    if window.isVisible()
+        && let Some(previous) = saved.take()
+    {
+        // Hide before restoring the regular geometry and Space association.
+        // AppKit can then return focus to the previous application.
+        NSApplication::sharedApplication(main_thread).hide(None);
+        window.setLevel(previous.level);
+        window.setCollectionBehavior(previous.behavior);
+        window.setFrame_display(previous.frame, false);
         return false;
     }
     let pointer = NSEvent::mouseLocation();
@@ -142,7 +154,7 @@ fn toggle(
         })
         .or_else(|| NSScreen::mainScreen(main_thread));
     let Some(screen) = screen else {
-        return saved.is_some();
+        return false;
     };
     let area = screen.visibleFrame();
     let size = NSSize::new(
@@ -164,7 +176,8 @@ fn toggle(
     window.setLevel(NSStatusWindowLevel);
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::CanJoinAllApplications,
     );
     let animate =
         animate && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();

@@ -88,6 +88,10 @@ pub fn inspect(cwd: &str, path: &str, group: &str, stopped: &AtomicBool) -> Resu
     if stopped.load(Ordering::Acquire) {
         return Err("Unable to read the Git file preview.".into());
     }
+    validate_preview(text)
+}
+
+pub(crate) fn validate_preview(text: String) -> Result<String, String> {
     if text
         .chars()
         .any(|c| c.is_control() && !['\n', '\r', '\t'].contains(&c))

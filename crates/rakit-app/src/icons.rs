@@ -56,6 +56,7 @@ assets![
     "git-pull-request",
     "gripper",
     "hierarchy",
+    "loader",
     "lang-c",
     "lang-cpp",
     "lang-css",

@@ -1,3 +1,5 @@
+pub mod ai;
+
 mod blocks;
 mod child;
 pub mod codex;
@@ -5,10 +7,13 @@ pub mod completion;
 pub mod explorer;
 pub mod git;
 mod process_wait;
+mod remote_history;
+mod remote_tools;
 mod shell;
 pub mod ssh;
 pub use blocks::{Block, OutputLine, Span};
-pub use shell::ShellContext;
+pub use remote_tools::RemoteTarget;
+pub use shell::{ShellContext, SshStage, SshStartup};
 
 use alacritty_terminal::{
     event::{Event, EventListener},
@@ -18,7 +23,7 @@ use alacritty_terminal::{
     term::{
         Config, Term, TermMode,
         cell::Flags,
-        search::{Match, RegexSearch},
+        search::{Match, RegexIter, RegexSearch},
     },
     vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb},
 };
@@ -126,6 +131,9 @@ struct Shared {
     replies: Arc<Mutex<Vec<u8>>>,
     status: Mutex<Option<&'static str>>,
     shell_context: Mutex<ShellContext>,
+    id: uuid::Uuid,
+    remote_sockets: Mutex<Option<PathBuf>>,
+    remote_git_write: Mutex<()>,
     search: Mutex<Option<(String, Match)>>,
     colors: Arc<Mutex<Colors>>,
     blocks: Mutex<blocks::Blocks>,
@@ -196,17 +204,44 @@ pub struct Frame {
     pub cursor: Option<(usize, usize, Caret)>,
 }
 
+enum SshLaunch {
+    Saved(ssh::Target),
+    #[cfg(test)]
+    Raw(CommandBuilder),
+}
+
 impl Terminal {
     pub fn start(
         size: Size,
         cwd: Option<PathBuf>,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
-        Self::start_process(size, cwd, None, prepare)
+        Self::start_process(size, cwd, None, blocks::Blocks::default(), prepare)
     }
 
     pub fn start_ssh(size: Size, target: ssh::Target) -> io::Result<(Self, Receiver<()>, Worker)> {
-        Self::start_process(size, None, Some(target.command()), || Ok(()))
+        Self::start_process(
+            size,
+            None,
+            Some(SshLaunch::Saved(target)),
+            blocks::Blocks::default(),
+            || Ok(()),
+        )
+    }
+
+    pub fn restart_ssh(
+        &self,
+        size: Size,
+        target: ssh::Target,
+    ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        let blocks = self.shared.blocks.lock().unwrap().clone();
+        Self::start_process(
+            size,
+            None,
+            Some(SshLaunch::Saved(target)),
+            blocks,
+            || Ok(()),
+        )
     }
 
     pub fn is_ssh(&self) -> bool {
@@ -216,7 +251,8 @@ impl Terminal {
     fn start_process(
         size: Size,
         cwd: Option<PathBuf>,
-        remote: Option<CommandBuilder>,
+        remote: Option<SshLaunch>,
+        blocks: blocks::Blocks,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
         let ssh = remote.is_some();
@@ -224,6 +260,11 @@ impl Terminal {
         let (changed, changes) = async_channel::bounded(1);
         let replies = Arc::new(Mutex::new(Vec::new()));
         let colors = Arc::new(Mutex::new(Colors::default()));
+        let mut context = ShellContext::default();
+        if ssh {
+            context.busy = true;
+            context.ssh_stage(SshStage::PreparingTerminal);
+        }
         let shared = Arc::new(Shared {
             shell_mode: AtomicBool::new(ssh),
             grid: Mutex::new(Term::new(
@@ -238,10 +279,13 @@ impl Terminal {
             poller: Poller::new()?,
             replies,
             status: Mutex::new(None),
-            shell_context: Mutex::new(ShellContext::default()),
+            shell_context: Mutex::new(context),
+            id: uuid::Uuid::new_v4(),
+            remote_sockets: Mutex::new(None),
+            remote_git_write: Mutex::new(()),
             search: Mutex::new(None),
             colors,
-            blocks: Mutex::default(),
+            blocks: Mutex::new(blocks),
             command: Mutex::new(None),
         });
         let terminal = Self {
@@ -264,6 +308,7 @@ impl Terminal {
                 } else {
                     "Shell exited."
                 };
+                shared.shell_context.lock().unwrap().ssh_startup = None;
                 *shared.status.lock().unwrap() = Some(result.err().unwrap_or(exited));
                 commands.close();
                 let _ = changed.try_send(());
@@ -307,6 +352,10 @@ impl Terminal {
         self.shared.blocks.lock().unwrap().revision
     }
 
+    pub fn next_block_id(&self) -> u64 {
+        self.shared.blocks.lock().unwrap().next_id()
+    }
+
     pub fn blocks(&self) -> Vec<Arc<Block>> {
         self.shared.blocks.lock().unwrap().snapshot()
     }
@@ -345,6 +394,28 @@ impl Terminal {
 
     pub fn shell_context(&self) -> ShellContext {
         self.shared.shell_context.lock().unwrap().clone()
+    }
+
+    pub fn cancel_ssh_startup(&self, started: Instant) -> bool {
+        let context = self.shared.shell_context.lock().unwrap();
+        if context
+            .ssh_startup
+            .is_none_or(|progress| progress.started != started)
+        {
+            return false;
+        }
+        let cancelled = if self.ssh {
+            self.input.close()
+        } else {
+            self.input.try_send(vec![0x03]).is_ok()
+        };
+        drop(context);
+        let _ = self.shared.poller.notify();
+        cancelled
+    }
+
+    pub fn remote_target(&self) -> Option<RemoteTarget> {
+        RemoteTarget::new(self.clone())
     }
 
     pub fn status(&self) -> Option<&'static str> {
@@ -395,7 +466,7 @@ impl Terminal {
         }
         {
             let mut context = self.shared.shell_context.lock().unwrap();
-            if context.cwd.is_none() || context.busy {
+            if context.cwd.is_none() && context.remote_cwd.is_none() || context.busy {
                 return Err("Wait for the shell prompt before submitting.");
             }
             context.busy = true;
@@ -488,9 +559,7 @@ impl Terminal {
 
     /// In Shell input mode the prompt and command output stay in the live grid.
     pub fn set_shell_mode(&self, enabled: bool) {
-        self.shared
-            .shell_mode
-            .store(enabled || self.ssh, Ordering::Release);
+        self.shared.shell_mode.store(enabled, Ordering::Release);
     }
 
     pub fn application_cursor(&self) -> bool {
@@ -604,10 +673,17 @@ impl Terminal {
         self.shared.search.lock().unwrap().take();
     }
 
-    pub fn find(&self, needle: &str, backwards: bool, regex: bool, sensitive: bool) -> bool {
+    /// Count grid matches and optionally move the active match.
+    pub fn find(
+        &self,
+        needle: &str,
+        navigate: Option<bool>,
+        regex: bool,
+        sensitive: bool,
+        limit: usize,
+    ) -> Option<(usize, Option<usize>)> {
         if needle.is_empty() || needle.len() > 256 || needle.chars().any(char::is_control) {
-            self.clear_search();
-            return false;
+            return None;
         }
         // The inline flag overrides alacritty's smart case.
         let mut pattern = String::from(if sensitive { "(?-i)" } else { "(?i)" });
@@ -617,34 +693,49 @@ impl Terminal {
             }
             pattern.push(character);
         }
-        let Ok(mut regex) = RegexSearch::new(&pattern) else {
-            return false;
-        };
+        let mut regex = RegexSearch::new(&pattern).ok()?;
         let mut term = self.shared.grid.lock().unwrap();
         let mut search = self.shared.search.lock().unwrap();
-        let direction = if backwards {
-            Direction::Left
-        } else {
-            Direction::Right
-        };
         let top = term.topmost_line();
         let bottom = term.bottommost_line();
+        let first = Point::new(top, Column(0));
+        let last = Point::new(bottom, term.last_column());
         let previous = search.as_ref().filter(|(query, _)| *query == pattern);
-        let origin = match previous {
-            Some((_, range)) if backwards => range.start().sub(&*term, Boundary::None, 1),
-            Some((_, range)) => range.end().add(&*term, Boundary::None, 1),
-            None if backwards => Point::new(bottom, term.last_column()),
-            None => Point::new(top, Column(0)),
+        let active = if let Some(backwards) = navigate {
+            let direction = if backwards {
+                Direction::Left
+            } else {
+                Direction::Right
+            };
+            let origin = match previous {
+                Some((_, range)) if backwards => range.start().sub(&*term, Boundary::None, 1),
+                Some((_, range)) => range.end().add(&*term, Boundary::None, 1),
+                None if backwards => last,
+                None => first,
+            };
+            term.search_next(&mut regex, origin, direction, direction.opposite(), None)
+        } else {
+            previous.map(|(_, range)| range.clone())
         };
-        let found = term.search_next(&mut regex, origin, direction, direction.opposite(), None);
-        term.grid_mut().release_cached_rows(top.0, bottom.0 + 1);
-        if let Some(range) = &found {
-            let delta = -range.start().line.0 - term.grid().display_offset() as i32;
-            term.scroll_display(Scroll::Delta(delta));
+        let mut count = 0;
+        let mut current = None;
+        for matched in
+            RegexIter::new(last, first, Direction::Left, &*term, &mut regex).take(limit + 1)
+        {
+            count += 1;
+            if active.as_ref() == Some(&matched) && count <= limit {
+                current = Some(count);
+            }
         }
-        let matched = found.is_some();
-        *search = found.map(|range| (pattern, range));
-        matched
+        term.grid_mut().release_cached_rows(top.0, bottom.0 + 1);
+        if navigate.is_some() {
+            if let Some(range) = &active {
+                let delta = -range.start().line.0 - term.grid().display_offset() as i32;
+                term.scroll_display(Scroll::Delta(delta));
+            }
+            *search = active.map(|range| (pattern, range));
+        }
+        Some((count, current))
     }
 
     pub fn copy(&self) -> Option<String> {
@@ -816,7 +907,7 @@ fn run_shell(
     shared: &Shared,
     size: Size,
     cwd: Option<&Path>,
-    remote: Option<CommandBuilder>,
+    remote: Option<SshLaunch>,
     commands: &Receiver<Vec<u8>>,
     changed: &Sender<()>,
 ) -> Result<(), &'static str> {
@@ -844,31 +935,52 @@ fn run_shell(
         return Err("The shell working directory is invalid.");
     }
     let ssh = remote.is_some();
-    let mut shell = remote.unwrap_or_else(|| {
-        let mut shell = CommandBuilder::new("/bin/zsh");
-        shell.args(["-l", "-i"]);
-        shell.env("SHELL", "/bin/zsh");
-        shell.env_remove("HISTFILE");
-        shell
-    });
+    let (mut shell, mut integration) = match remote {
+        Some(SshLaunch::Saved(target)) => {
+            let (shell, integration) = shell::Integration::for_ssh(target)
+                .map_err(|_| "Failed to prepare SSH integration.")?;
+            let mut context = shared.shell_context.lock().unwrap();
+            context.remote = true;
+            static NEXT_SSH_SESSION: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            context.remote_session = NEXT_SSH_SESSION.fetch_add(1, Ordering::Relaxed);
+            (shell, Some(integration))
+        }
+        #[cfg(test)]
+        Some(SshLaunch::Raw(command)) => (command, None),
+        None => {
+            let mut shell = CommandBuilder::new("/bin/zsh");
+            shell.args(["-l", "-i"]);
+            shell.env("SHELL", "/bin/zsh");
+            #[cfg(test)]
+            {
+                shell.env_remove("HISTFILE");
+                shell.env("RAKIT_NATIVE_ISOLATED_HISTORY", "1");
+            }
+            #[cfg(test)]
+            let test_dotdir = tempfile::tempdir().map_err(|_| failed)?;
+            #[cfg(test)]
+            let user_dotdir = Some(test_dotdir.path().as_os_str().to_owned());
+            #[cfg(not(test))]
+            let user_dotdir = std::env::var_os("ZDOTDIR");
+            let integration = shell::Integration::install(&mut shell, user_dotdir.as_deref())
+                .map_err(|_| "Failed to prepare zsh integration.")?;
+            (shell, Some(integration))
+        }
+    };
     shell.cwd(cwd);
     shell.env("TERM", "xterm-256color");
     shell.env("COLORTERM", "truecolor");
     shell.env("TERM_PROGRAM", "RaKit");
-    #[cfg(test)]
-    let test_dotdir = tempfile::tempdir().map_err(|_| failed)?;
-    #[cfg(test)]
-    let user_dotdir = Some(test_dotdir.path().as_os_str().to_owned());
-    #[cfg(not(test))]
-    let user_dotdir = std::env::var_os("ZDOTDIR");
-    let mut integration = if ssh {
-        None
-    } else {
-        Some(
-            shell::Integration::install(&mut shell, user_dotdir.as_deref())
-                .map_err(|_| "Failed to prepare zsh integration.")?,
-        )
-    };
+    if let Some(sockets) = integration
+        .as_ref()
+        .and_then(|integration| integration.sockets.as_ref())
+    {
+        *shared.remote_sockets.lock().unwrap() = Some(sockets.path().to_owned());
+    }
+    if commands.is_closed() {
+        return Ok(());
+    }
     let mut process = pair.slave.spawn_command(shell).map_err(|_| {
         if ssh {
             "Failed to start OpenSSH."
@@ -876,12 +988,26 @@ fn run_shell(
             "Failed to start zsh."
         }
     })?;
+    if ssh {
+        shared
+            .shell_context
+            .lock()
+            .unwrap()
+            .ssh_stage(SshStage::OpeningConnection);
+        let _ = changed.try_send(());
+    }
     let Some(pid) = process.process_id() else {
         let _ = process.kill();
         let _ = process.wait();
         return Err(failed);
     };
     let mut child = child::ChildGuard::new(process, pid);
+    if let Some(broker) = integration
+        .as_ref()
+        .and_then(|integration| integration.askpass.as_ref())
+    {
+        let _ = broker.set_client(pid);
+    }
     drop(pair.slave);
 
     let fd = unsafe { BorrowedFd::borrow_raw(fd) };
@@ -905,6 +1031,7 @@ fn run_shell(
         let mut running: Option<Instant> = None;
         let mut first_prompt = true;
         let mut cwd: Option<String> = None;
+        let mut remote_session = shared.shell_context.lock().unwrap().remote_session;
         while !commands.is_closed() {
             if let Some(size) = shared.size.lock().unwrap().take() {
                 pair.master
@@ -942,7 +1069,13 @@ fn run_shell(
                         let mut grid = shared.grid.lock().unwrap();
                         let Some(integration) = &mut integration else {
                             shared.search.lock().unwrap().take();
+                            let cursor = grid.grid().cursor.point;
                             parser.advance(&mut *grid, &bytes[..count]);
+                            if grid.grid().cursor.point != cursor || bytes[..count].contains(&b'\n')
+                            {
+                                // Without prompt hooks, only the first PTY output is observable.
+                                shared.shell_context.lock().unwrap().ssh_startup = None;
+                            }
                             replies = std::mem::take(&mut *shared.replies.lock().unwrap());
                             drop(grid);
                             if parser.sync_bytes_count() < count {
@@ -952,6 +1085,10 @@ fn run_shell(
                         };
                         let mut current = shared.shell_context.lock().unwrap();
                         let mut context = current.clone();
+                        let mut observing_startup = context
+                            .ssh_startup
+                            .is_some_and(|progress| !progress.has_output);
+                        let mut startup_output = false;
                         let mut boundaries = Vec::new();
                         integration.decoder.feed(
                             &bytes[..count],
@@ -959,10 +1096,19 @@ fn run_shell(
                                 shell::Chunk::Output([]) => {}
                                 shell::Chunk::Output(output) => {
                                     shared.search.lock().unwrap().take();
+                                    let cursor = grid.grid().cursor.point;
                                     parser.advance(&mut *grid, output);
+                                    startup_output |= observing_startup
+                                        && (grid.grid().cursor.point != cursor
+                                            || output.contains(&b'\n'));
                                 }
                                 shell::Chunk::Busy | shell::Chunk::Ready
                                     if shared.shell_mode.load(Ordering::Acquire) => {}
+                                shell::Chunk::SshStart => observing_startup = true,
+                                shell::Chunk::SshEnter(session) => {
+                                    remote_session = session;
+                                    observing_startup = true;
+                                }
                                 shell::Chunk::Busy => {
                                     running = Some(Instant::now());
                                     boundaries.push(false);
@@ -992,6 +1138,7 @@ fn run_shell(
                                             id: 0,
                                             command: command.unwrap_or_default(),
                                             cwd: cwd.clone(),
+                                            remote_session,
                                             exit_status: None,
                                             seconds: started.map(|at| at.elapsed().as_secs_f64()),
                                             lines,
@@ -1002,10 +1149,24 @@ fn run_shell(
                             },
                             &mut context,
                         );
+                        if startup_output
+                            && !context.remote
+                            && context
+                                .ssh_startup
+                                .is_some_and(|state| state.stage == SshStage::OpeningConnection)
+                        {
+                            // A raw fallback has no remote prompt hook.
+                            context.ssh_startup = None;
+                        } else if let Some(progress) = &mut context.ssh_startup {
+                            progress.has_output |= startup_output;
+                        }
                         if boundaries.last() == Some(&true) {
                             shared.blocks.lock().unwrap().finish(context.exit_status);
                         }
-                        cwd = context.cwd.clone();
+                        if boundaries.last() == Some(&true) {
+                            cwd = context.remote_cwd.clone().or_else(|| context.cwd.clone());
+                            remote_session = context.remote_session;
+                        }
                         *current = context;
                         drop(current);
                         replies = std::mem::take(&mut *shared.replies.lock().unwrap());
@@ -1081,15 +1242,179 @@ fn write_pending(write: &mut impl Write, bytes: &[u8], offset: &mut usize) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::{os::unix::fs::PermissionsExt, time::Instant};
+
+    #[test]
+    fn manual_ssh_restores_the_local_prompt_after_remote_commands() {
+        let fixture = tempfile::tempdir().unwrap();
+        let client = fixture.path().join("ssh");
+        std::fs::write(
+            &client,
+            r#"#!/bin/sh
+case "$1" in
+  -G) printf 'sessiontype default\nrequesttty auto\n'; exit ;;
+  -tt) ;;
+  *) printf 'RAW-SSH-FIXTURE\n'; exit ;;
+esac
+for arg do
+  if [ "$arg" = rejected ]; then
+    printf 'FAILED-SSH-FIXTURE\n'
+    exit 255
+  fi
+  remote=$arg
+done
+export HOME=$RAKIT_FIXTURE_HOME ZDOTDIR=$RAKIT_FIXTURE_HOME SHELL=/bin/zsh
+cd "$HOME" || exit
+stty -echo
+printf 'AUTH-FIXTURE\n'
+IFS= read -r auth || exit
+stty echo
+[ "$auth" = PTY-INPUT-FIXTURE ] || exit 255
+printf 'REMOTE-LOGIN-FIXTURE\n'
+exec /bin/sh -c "$remote"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(client, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let remote_home = fixture.path().join("remote");
+        std::fs::create_dir(&remote_home).unwrap();
+        std::fs::write(remote_home.join(".zshrc"), "PROMPT='fixture> '\n").unwrap();
+        let (terminal, _, worker) = Terminal::start(
+            Size {
+                cols: 100,
+                rows: 24,
+            },
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        let wait = |predicate: &dyn Fn(&ShellContext) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(7);
+            loop {
+                let context = terminal.shell_context();
+                if predicate(&context) {
+                    break context;
+                }
+                assert!(terminal.status().is_none(), "PTY terminated unexpectedly");
+                assert!(
+                    Instant::now() < deadline,
+                    "SSH fixture did not reach its next prompt"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let local = wait(&|shell| shell.cwd.is_some());
+        terminal
+            .submit(&format!(
+                "export RAKIT_FIXTURE_HOME='{}' PATH='{}':\"$PATH\"",
+                remote_home.display(),
+                fixture.path().display(),
+            ))
+            .unwrap();
+        wait(&|shell| !shell.busy && shell.prompt_revision > local.prompt_revision);
+        terminal.submit("ssh -p 2222 fixture").unwrap();
+        let authenticating = wait(&|shell| {
+            shell.remote
+                && shell.busy
+                && shell.ssh_startup.is_some_and(|startup| startup.has_output)
+                && terminal
+                    .frame()
+                    .runs
+                    .iter()
+                    .any(|run| run.text.contains("AUTH-FIXTURE"))
+        });
+        assert_eq!(authenticating.remote_cwd, None);
+        let progress = authenticating.ssh_startup.unwrap();
+        assert_eq!(progress.stage, SshStage::OpeningConnection);
+        assert!(
+            progress.has_output,
+            "authentication output must reveal the PTY"
+        );
+        assert!(terminal.submit("unexpected composer input").is_err());
+        assert!(terminal.send(b"PTY-INPUT-FIXTURE\r"));
+        let connected = wait(&|shell| shell.remote && !shell.busy);
+        assert!(connected.ssh_startup.is_none());
+        assert!(!terminal.cancel_ssh_startup(progress.started));
+        assert_eq!(connected.remote_cwd.as_deref(), remote_home.to_str());
+        assert_eq!(connected.cwd, None);
+        let (shell, user, hostname) = connected.remote_history_host.as_ref().unwrap();
+        assert_eq!(shell, "zsh");
+        assert!(!user.is_empty() && !hostname.is_empty());
+        assert_eq!(connected.exit_status, None);
+
+        terminal
+            .submit("printf 'REMOTE-COMMAND-FIXTURE\\n'")
+            .unwrap();
+        let remote_prompt =
+            wait(&|shell| !shell.busy && shell.prompt_revision > connected.prompt_revision);
+        assert!(remote_prompt.remote);
+        assert_eq!(remote_prompt.exit_status, Some(0));
+        terminal.submit("exit").unwrap();
+        let restored = wait(&|shell| {
+            !shell.busy && !shell.remote && shell.prompt_revision > remote_prompt.prompt_revision
+        });
+        assert_eq!(restored.cwd, local.cwd);
+        assert_eq!(restored.remote_cwd, None);
+        assert_eq!(restored.remote_history_host, None);
+
+        terminal.submit("ssh fixture uptime").unwrap();
+        let raw = wait(&|shell| !shell.busy && shell.prompt_revision > restored.prompt_revision);
+        assert!(!raw.remote);
+        terminal.submit("ssh rejected").unwrap();
+        let failed = wait(&|shell| !shell.busy && shell.prompt_revision > raw.prompt_revision);
+        assert!(!failed.remote);
+        assert_eq!(failed.cwd, local.cwd);
+        assert_eq!(failed.exit_status, Some(255));
+        let blocks = terminal.blocks();
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.command == "ssh -p 2222 fixture")
+        );
+        for marker in [
+            "REMOTE-LOGIN-FIXTURE",
+            "REMOTE-COMMAND-FIXTURE",
+            "RAW-SSH-FIXTURE",
+            "FAILED-SSH-FIXTURE",
+        ] {
+            assert!(
+                blocks
+                    .iter()
+                    .flat_map(|block| &block.lines)
+                    .any(|line| line.text.contains(marker)),
+                "missing {marker}"
+            );
+        }
+        assert!(
+            blocks
+                .iter()
+                .flat_map(|block| &block.lines)
+                .all(|line| !line.text.contains("PTY-INPUT-FIXTURE"))
+        );
+        terminal.submit("ssh fixture").unwrap();
+        let retry = wait(&|shell| {
+            shell.remote && shell.ssh_startup.is_some_and(|startup| startup.has_output)
+        });
+        assert!(terminal.cancel_ssh_startup(retry.ssh_startup.unwrap().started));
+        let cancelled = wait(&|shell| {
+            !shell.busy && !shell.remote && shell.prompt_revision > failed.prompt_revision
+        });
+        assert!(cancelled.ssh_startup.is_none());
+        worker.join();
+    }
 
     #[test]
     fn remote_pty_keeps_output_in_the_grid() {
         let mut command = CommandBuilder::new("/bin/echo");
         command.arg("RAKIT-RAW-FIXTURE");
-        let (terminal, _, worker) =
-            Terminal::start_process(Size { cols: 80, rows: 24 }, None, Some(command), || Ok(()))
-                .unwrap();
+        let (terminal, _, worker) = Terminal::start_process(
+            Size { cols: 80, rows: 24 },
+            None,
+            Some(SshLaunch::Raw(command)),
+            blocks::Blocks::default(),
+            || Ok(()),
+        )
+        .unwrap();
         terminal.set_shell_mode(false);
         let deadline = Instant::now() + Duration::from_secs(5);
         while terminal.status().is_none() {
@@ -1108,6 +1433,48 @@ mod tests {
         assert!(terminal.shell_context().cwd.is_none());
         assert!(terminal.blocks().is_empty());
         worker.join();
+    }
+
+    #[test]
+    fn live_find_counts_grid_matches_and_tracks_navigation() {
+        let mut command = CommandBuilder::new("/usr/bin/printf");
+        command.arg("needle NEEDLE\nother\n");
+        let (terminal, _, worker) = Terminal::start_process(
+            Size { cols: 80, rows: 24 },
+            None,
+            Some(SshLaunch::Raw(command)),
+            blocks::Blocks::default(),
+            || Ok(()),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminal.status().is_none() {
+            assert!(Instant::now() < deadline, "PTY fixture did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        worker.join();
+
+        assert_eq!(
+            terminal.find("needle", None, false, false, 10),
+            Some((2, None))
+        );
+        assert_eq!(
+            terminal.find("needle", Some(true), false, false, 10),
+            Some((2, Some(1)))
+        );
+        assert_eq!(
+            terminal.find("needle", Some(true), false, false, 10),
+            Some((2, Some(2)))
+        );
+        assert_eq!(
+            terminal.find("needle", None, false, true, 10),
+            Some((1, None))
+        );
+        assert_eq!(
+            terminal.find("needle", None, false, false, 1),
+            Some((2, None))
+        );
+        assert_eq!(terminal.find("(", None, true, false, 10), None);
     }
 
     #[test]

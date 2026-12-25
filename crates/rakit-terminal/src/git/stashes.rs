@@ -1,4 +1,4 @@
-use super::{history, run};
+use super::{Repository, history};
 use std::{
     hash::{Hash, Hasher},
     sync::atomic::AtomicBool,
@@ -48,13 +48,13 @@ pub fn page(text: &str, query: &history::Request) -> Result<history::Page, Strin
     })
 }
 pub fn list(
-    cwd: &str,
+    repo: Repository,
     query: &history::Request,
     stopped: &AtomicBool,
 ) -> Result<history::Page, String> {
     page(
-        &run(
-            cwd,
+        &repo.run(
+            None,
             &[
                 "log",
                 "-g",
@@ -72,9 +72,12 @@ pub fn list(
         query,
     )
 }
-pub fn files(cwd: &str, hash: &str, stopped: &AtomicBool) -> Result<String, String> {
-    run(
-        cwd,
+pub fn files(repo: Repository, hash: &str, stopped: &AtomicBool) -> Result<String, String> {
+    if !history::valid_hash(hash) {
+        return Err("Invalid Git stash.".into());
+    }
+    repo.run(
+        None,
         &[
             "stash",
             "show",
@@ -90,22 +93,27 @@ pub fn files(cwd: &str, hash: &str, stopped: &AtomicBool) -> Result<String, Stri
         stopped,
     )
 }
-pub fn diff(cwd: &str, hash: &str, path: &str, stopped: &AtomicBool) -> Result<String, String> {
-    if !history::parse_files(&files(cwd, hash, stopped)?)?
+pub fn diff(
+    repo: Repository,
+    hash: &str,
+    path: &str,
+    stopped: &AtomicBool,
+) -> Result<String, String> {
+    if !history::parse_files(&files(repo, hash, stopped)?)?
         .iter()
         .any(|file| file.path == path)
     {
         return Err("File is not part of this stash.".into());
     }
-    if history::parse_files(&history::files(cwd, hash, stopped)?)?
+    if history::parse_files(&history::files(repo, hash, stopped)?)?
         .iter()
         .any(|file| file.path == path)
     {
-        return history::diff(cwd, hash, path, stopped);
+        return history::diff(repo, hash, path, stopped);
     }
-    let root = run(cwd, &["rev-parse", "--show-toplevel"], stopped)?;
-    run(
-        root.trim_end_matches('\n'),
+    let root = repo.run(None, &["rev-parse", "--show-toplevel"], stopped)?;
+    repo.run(
+        Some(root.trim_end_matches('\n')),
         &[
             "show",
             "--root",

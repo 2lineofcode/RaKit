@@ -111,7 +111,7 @@ pub const MERGE_FAILED: &str = "Merge failed or did not finish normally. Refresh
 pub fn apply(cwd: &str, request: &Request, stopped: &AtomicBool) -> Result<(), String> {
     request.validate()?;
     let started = Instant::now();
-    let branch = branches::list(cwd, stopped)?
+    let branch = branches::list(super::Repository::Local(cwd), stopped)?
         .into_iter()
         .find(|branch| branch.reference == request.reference && branch.hash == request.hash)
         .ok_or("Branch changed. Refresh branches before trying again.")?;

@@ -3,7 +3,7 @@
 use super::Pane;
 use crate::explorer::DraggedPath;
 use gpui::{Context, ExternalPaths, Window};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::atomic::Ordering};
 
 /// A path as one shell word, left bare when nothing in it is special.
 fn word(path: &str) -> String {
@@ -49,12 +49,18 @@ fn dropped_text(paths: &[PathBuf], prefix: &str) -> Option<String> {
 
 impl Pane {
     fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer_ready();
         let draft = self.composer.read(cx).value().to_string();
         let cursor = self.composer.read(cx).cursor();
-        let Some(text) = dropped_text(paths, draft.get(..cursor).unwrap_or_default()) else {
+        let prefix = if composer {
+            draft.get(..cursor).unwrap_or_default()
+        } else {
+            ""
+        };
+        let Some(text) = dropped_text(paths, prefix) else {
             return;
         };
-        if self.composer_ready() {
+        if composer {
             self.compose(&text, window, cx);
         } else {
             // A running program or the shell's own prompt gets it as a paste.
@@ -81,6 +87,19 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.stop_propagation();
+        if dragged.scope.load(Ordering::Acquire) {
+            return;
+        }
+        match &dragged.remote {
+            Some(source)
+                if source.is_current()
+                    && self.remote_tools().as_ref() == Some(source)
+                    && !self.terminal.shell_context().busy
+                    && !self.terminal.alternate_screen() => {}
+            None if !self.in_ssh() => {}
+            _ => return,
+        }
         self.drop_paths(&[PathBuf::from(&dragged.path)], window, cx);
     }
 }

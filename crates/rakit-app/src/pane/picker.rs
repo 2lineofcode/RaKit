@@ -1,6 +1,8 @@
 //! The folder and branch pickers behind the composer chips.
 
 use super::Pane;
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{icons::icon, prefs::Prefs};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -29,6 +31,7 @@ struct Choice {
 pub(super) struct Picker {
     kind: Kind,
     cwd: String,
+    remote: Option<rakit_terminal::RemoteTarget>,
     position: Point<Pixels>,
     query: Entity<InputState>,
     _query: Subscription,
@@ -57,7 +60,13 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         let shell = self.terminal.shell_context();
-        let Some(cwd) = shell.cwd.filter(|_| !shell.busy) else {
+        let remote = self.remote_tools();
+        let Some(cwd) = remote
+            .as_ref()
+            .map(|target| target.cwd().to_owned())
+            .or(shell.cwd)
+            .filter(|_| !shell.busy)
+        else {
             return;
         };
         let placeholder = match kind {
@@ -83,6 +92,7 @@ impl Pane {
         self.picker = Some(Picker {
             kind,
             cwd,
+            remote,
             position,
             query,
             _query: events,
@@ -97,11 +107,11 @@ impl Pane {
     }
 
     fn load_choices(&mut self, cx: &mut Context<Self>) {
-        let catalog = self.terminal.shell_context().catalog;
+        let shell = self.terminal.shell_context();
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let (kind, cwd) = (picker.kind, picker.cwd.clone());
+        let (kind, cwd, remote) = (picker.kind, picker.cwd.clone(), picker.remote.clone());
         let query: String = picker
             .query
             .read(cx)
@@ -122,8 +132,21 @@ impl Pane {
             let found = cx
                 .background_spawn(async move {
                     match kind {
-                        Kind::Folder => folders(&cwd, &query, &catalog, &flag),
-                        Kind::Branch => branches(&cwd, &query, &flag),
+                        Kind::Folder => {
+                            let catalog = if remote.is_some() {
+                                &shell.remote_catalog
+                            } else {
+                                &shell.catalog
+                            };
+                            folders(&cwd, &query, catalog, remote.as_ref(), &flag)
+                        }
+                        Kind::Branch => branches(
+                            remote
+                                .as_ref()
+                                .map_or(git::Repository::Local(&cwd), git::Repository::Remote),
+                            &query,
+                            &flag,
+                        ),
                     }
                 })
                 .await;
@@ -170,6 +193,10 @@ impl Pane {
         let Some(picker) = &self.picker else {
             return;
         };
+        if picker.remote.is_some() && picker.remote != self.remote_tools() {
+            self.close_picker(window, cx);
+            return;
+        }
         let Some(choice) = picker.choices.get(index) else {
             return;
         };
@@ -178,7 +205,7 @@ impl Pane {
             // The current branch is already checked out.
             Kind::Branch => (choice.glyph != "check").then(|| {
                 format!(
-                    "git switch --no-overwrite-ignore -- {}",
+                    "git switch --no-guess --no-recurse-submodules --no-overwrite-ignore -- {}",
                     quoted(&choice.value)
                 )
             }),
@@ -193,6 +220,9 @@ impl Pane {
     pub fn change_directory(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer_ready() {
             self.run_command(&format!("builtin cd -- {}", quoted(path)), window, cx);
+        } else if self.shell_mode && self.remote_tools().is_some_and(|remote| remote.idle()) {
+            self.focus.focus(window, cx);
+            self.input(format!("builtin cd -- {}\r", quoted(path)).as_bytes(), cx);
         }
     }
 
@@ -272,8 +302,8 @@ impl Pane {
                 inset: false,
             }])
             .font_family(".SystemUIFont")
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_picker(false, cx)))
@@ -300,17 +330,16 @@ impl Pane {
                     .children(rows),
             )
             .children(status.map(note))
-            .children(
-                (found >= RESULTS)
-                    .then(|| note("80 results; refine your search.".to_owned()).text_size(px(10.))),
-            );
+            .children((found >= RESULTS).then(|| {
+                note("80 results; refine your search.".to_owned()).text_size(ui_text(10.))
+            }));
         Some(
             deferred(
                 anchored()
                     .anchor(Anchor::BottomLeft)
                     .position(picker.position)
                     .snap_to_window_with_margin(px(4.))
-                    .child(popup),
+                    .child(popup.menu_in("chip-picker")),
             )
             .with_priority(1)
             .into_any_element(),
@@ -327,6 +356,7 @@ fn folders(
     cwd: &str,
     query: &str,
     catalog: &completion::ShellCatalog,
+    remote: Option<&rakit_terminal::RemoteTarget>,
     stopped: &AtomicBool,
 ) -> Result<Vec<Choice>, String> {
     let mut choices = Vec::new();
@@ -346,7 +376,10 @@ fn folders(
     } else {
         draft
     };
-    let found = completion::complete(&draft, cursor, catalog, stopped)?;
+    let found = match remote {
+        Some(remote) => completion::complete_remote_on(&draft, cursor, catalog, remote, stopped),
+        None => completion::complete(&draft, cursor, catalog, stopped, &Vec::new),
+    }?;
     choices.extend(
         found
             .items
@@ -366,9 +399,13 @@ fn folders(
 }
 
 /// Local branches, the current one ticked.
-fn branches(cwd: &str, query: &str, stopped: &AtomicBool) -> Result<Vec<Choice>, String> {
+fn branches(
+    repo: git::Repository<'_>,
+    query: &str,
+    stopped: &AtomicBool,
+) -> Result<Vec<Choice>, String> {
     let query = query.to_lowercase();
-    Ok(git::branches::list(cwd, stopped)?
+    Ok(git::branches::list(repo, stopped)?
         .into_iter()
         .filter(|branch| !branch.remote && branch.name.to_lowercase().contains(&query))
         .take(RESULTS)

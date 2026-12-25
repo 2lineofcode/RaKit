@@ -1,6 +1,8 @@
 //! The theme and Terminal Background drawers: a live preview with Apply and Cancel.
 
 use super::{Event, SettingsPanel, button, field, heading, primary};
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -35,6 +37,12 @@ pub(super) struct Picker {
     scroll: ScrollHandle,
     kind: Kind,
     _query: Subscription,
+    custom: Option<CustomTheme>,
+}
+
+struct CustomTheme {
+    value: Value,
+    fields: Vec<(String, String, Entity<InputState>, Subscription)>,
 }
 
 fn system_dark(window: &Window) -> bool {
@@ -115,6 +123,7 @@ impl SettingsPanel {
                 presets: theme::previews(&settings, dark),
             },
             saved: settings,
+            custom: None,
         });
         self.reveal_choice(cx);
         cx.notify();
@@ -146,6 +155,7 @@ impl SettingsPanel {
                 _opacity: slid,
             },
             saved: settings,
+            custom: None,
         });
         self.reveal_choice(cx);
         cx.notify();
@@ -183,6 +193,15 @@ impl SettingsPanel {
     }
 
     fn apply_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.custom.is_some())
+            && !self.preview_custom_theme(cx)
+        {
+            cx.notify();
+            return;
+        }
         let Some(picker) = &self.picker else {
             return;
         };
@@ -278,6 +297,13 @@ impl SettingsPanel {
     }
 
     fn step_choice(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.custom.is_some())
+        {
+            return;
+        }
         cx.stop_propagation();
         let list = self.filtered(cx);
         if list.is_empty() {
@@ -314,6 +340,106 @@ impl SettingsPanel {
         }
         self.reveal_choice(cx);
         self.preview(cx);
+    }
+
+    fn customize_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = &Prefs::get(cx).settings;
+        let dark = resolve_dark(&settings.theme, window);
+        let mut value = theme::export(settings, dark);
+        if self.selected(cx) != "custom"
+            && let Some(name) = value["name"].as_str()
+        {
+            value["name"] = format!("{name} Custom")
+                .chars()
+                .take(60)
+                .collect::<String>()
+                .into();
+        }
+        let mut labels = vec![("/name".to_owned(), "Name".to_owned())];
+        if let Some(colors) = value["colors"].as_object() {
+            labels.extend(
+                colors
+                    .keys()
+                    .map(|key| (format!("/colors/{key}"), key.replace('-', " "))),
+            );
+        }
+        labels.extend((0..16).map(|index| (format!("/ansi/{index}"), format!("ANSI {index}"))));
+        let fields = labels
+            .into_iter()
+            .filter_map(|(path, label)| {
+                let initial = value.pointer(&path)?.as_str()?.to_owned();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+                let sub =
+                    cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::Change => {
+                                this.preview_custom_theme(cx);
+                                cx.notify();
+                            }
+                            InputEvent::PressEnter { .. } => this.apply_picker(window, cx),
+                            _ => {}
+                        }
+                    });
+                Some((path, label, input, sub))
+            })
+            .collect::<Vec<_>>();
+        if let Some((_, _, input, _)) = fields.first() {
+            input.focus_handle(cx).focus(window, cx);
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.custom = Some(CustomTheme { value, fields });
+        }
+        self.preview_custom_theme(cx);
+        cx.notify();
+    }
+
+    fn preview_custom_theme(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(custom) = self
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.custom.as_ref())
+        else {
+            return false;
+        };
+        let mut value = custom.value.clone();
+        for (path, _, input, _) in &custom.fields {
+            if let Some(entry) = value.pointer_mut(path) {
+                *entry = input.read(cx).value().trim().into();
+            }
+        }
+        let Ok((value, dark)) = theme::parse_file(&value.to_string()) else {
+            self.error = Some("Enter a theme name and use #RRGGBB for each color.".into());
+            return false;
+        };
+        let settings = &mut cx.global_mut::<Prefs>().settings;
+        if dark {
+            settings.custom_dark = Some(value);
+            settings.appearance_dark = "custom".into();
+        } else {
+            settings.custom_light = Some(value);
+            settings.appearance_light = "custom".into();
+        }
+        self.error = None;
+        self.preview(cx);
+        true
+    }
+
+    fn back_to_presets(&mut self, cx: &mut Context<Self>) {
+        if !self.preview_custom_theme(cx) {
+            cx.notify();
+            return;
+        }
+        if let Some(Picker {
+            custom,
+            kind: Kind::Themes { dark, presets },
+            ..
+        }) = &mut self.picker
+        {
+            *custom = None;
+            *presets = theme::previews(&Prefs::get(cx).settings, *dark);
+        }
+        self.reveal_choice(cx);
+        cx.notify();
     }
 
     /// Put an imported theme in its mode's custom slot and select it.
@@ -437,12 +563,46 @@ impl SettingsPanel {
         .detach();
     }
 
-    fn theme_body(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn theme_body(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(picker) = &self.picker else {
-            return div();
+            return div().into_any_element();
         };
+        if let Some(custom) = &picker.custom {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div().flex_none().pb(px(8.)).child(
+                        button("theme-presets", "Presets", theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.back_to_presets(cx))),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("theme-custom-fields")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(custom.fields.iter().map(|(_, label, input, _)| {
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(label.clone())
+                                .child(field(input, label.clone(), theme, window, cx).w(px(120.)))
+                        })),
+                )
+                .into_any_element();
+        }
         let Kind::Themes { presets, .. } = &picker.kind else {
-            return div();
+            return div().into_any_element();
         };
         let mode = Prefs::get(cx).settings.theme.clone();
         let modes =
@@ -491,7 +651,7 @@ impl SettingsPanel {
                             .bg(rgb(preset.background))
                             .text_color(rgb(preset.foreground))
                             .font_family("Menlo")
-                            .text_size(px(10.))
+                            .text_size(ui_text(10.))
                             .child("Aa")
                             .child(div().flex().gap(px(3.)).children(swatches)),
                     ),
@@ -527,6 +687,9 @@ impl SettingsPanel {
                     .flex()
                     .gap(px(6.))
                     .my(px(10.))
+                    .child(button("theme-customize", "Customize", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.customize_theme(window, cx)),
+                    ))
                     .child(
                         button("theme-import", "Import", theme).on_click(
                             cx.listener(|this, _, window, cx| this.import_theme(window, cx)),
@@ -536,6 +699,7 @@ impl SettingsPanel {
                         cx.listener(|this, _, window, cx| this.export_theme(window, cx)),
                     )),
             )
+            .into_any_element()
     }
 
     fn background_body(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -655,7 +819,7 @@ impl SettingsPanel {
         } else {
             (
                 "Terminal Background",
-                self.background_body(theme, window, cx),
+                self.background_body(theme, window, cx).into_any_element(),
             )
         };
         let width = px(300.).min(window.viewport_size().width - px(56.));
@@ -672,8 +836,8 @@ impl SettingsPanel {
             .bg(rgb(theme.frame))
             .shadow_lg()
             .font_family(".SystemUIFont")
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_choice(false, cx)))
@@ -723,7 +887,7 @@ impl SettingsPanel {
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
                 )
-                .child(drawer)
+                .child(drawer.drawer_in("picker-drawer"))
                 .into_any_element(),
         )
     }

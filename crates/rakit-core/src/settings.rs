@@ -3,9 +3,11 @@
 
 use crate::DataDir;
 use serde_json::Value;
+use std::sync::Mutex;
 
 /// RaKit's own defaults; a new file starts from these so RaKit can still read it.
 const DEFAULTS: &str = include_str!("../assets/settings-defaults.json");
+static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 
 pub const FONTS: [&str; 7] = [
     "Menlo",
@@ -48,6 +50,7 @@ pub struct Settings {
     pub shell_input: bool,
     pub notify_long_commands: bool,
     pub window_opacity: u64,
+    pub ui_font_scale: u64,
     pub window_blur: bool,
     pub window_blur_radius: u64,
     pub ligatures: bool,
@@ -100,6 +103,7 @@ impl Default for Settings {
             shell_input: false,
             notify_long_commands: true,
             window_opacity: 100,
+            ui_font_scale: 100,
             window_blur: false,
             window_blur_radius: 0,
             ligatures: true,
@@ -208,6 +212,9 @@ impl Settings {
         if let Some(opacity @ 70..=100) = number("/general/windowOpacity") {
             settings.window_opacity = opacity;
         }
+        if let Some(scale @ 90..=120) = number("/general/uiFontScale") {
+            settings.ui_font_scale = scale;
+        }
         if let Some(radius @ 0..=100) = number("/general/windowBlurRadius") {
             settings.window_blur_radius = radius;
         }
@@ -313,6 +320,9 @@ pub fn update(data: &DataDir, pointer: &str, value: Value) -> Result<Settings, &
 /// Like [`update`], with every change written together.
 pub fn update_many(data: &DataDir, changes: Vec<(&str, Value)>) -> Result<Settings, &'static str> {
     const FAILED: &str = "Unable to save settings.";
+    let _write = SETTINGS_WRITE
+        .try_lock()
+        .map_err(|_| "Settings are already being saved.")?;
     let path = data.root().join("settings.json");
     let mut root: Value = match data.read_small("settings.json", 8192) {
         Some(text) => {
@@ -340,6 +350,9 @@ pub fn update_many(data: &DataDir, changes: Vec<(&str, Value)>) -> Result<Settin
 
 /// Replace every preference with RaKit's defaults.
 pub fn restore(data: &DataDir) -> Result<Settings, &'static str> {
+    let _write = SETTINGS_WRITE
+        .try_lock()
+        .map_err(|_| "Settings are already being saved.")?;
     let root = serde_json::from_str(DEFAULTS).map_err(|_| "Unable to save settings.")?;
     write(data, &root)
 }
@@ -355,4 +368,37 @@ fn write(data: &DataDir, root: &Value) -> Result<Settings, &'static str> {
     std::fs::write(&temporary, &text).map_err(|_| FAILED)?;
     std::fs::rename(&temporary, data.root().join("settings.json")).map_err(|_| FAILED)?;
     Ok(Settings::parse(&text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_font_scale_round_trips_with_legacy_settings() {
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        let path = profile.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"general":{"uiFontScale":90,"language":"id"},"terminal":{"fontSize":18}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(Settings::load(&data).ui_font_scale, 90);
+        update(&data, "/general/uiFontScale", Value::from(120)).unwrap();
+
+        let saved = Settings::load(&data);
+        assert_eq!(saved.ui_font_scale, 120);
+        assert_eq!(saved.font_size, 18);
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(json["general"]["language"], "id");
+        for invalid in [89, 121] {
+            assert_eq!(
+                Settings::parse(&format!(r#"{{"general":{{"uiFontScale":{invalid}}}}}"#))
+                    .ui_font_scale,
+                100
+            );
+        }
+    }
 }

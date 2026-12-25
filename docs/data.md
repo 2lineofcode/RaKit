@@ -44,6 +44,7 @@ Penggantian aplikasi di akhir roadmap memerlukan paritas fitur, cadangan otomati
 | `keybindings.json` | Hanya dibaca, di profil mana pun |
 | `settings.json` | Profil RaKit hanya dibaca; panel Settings menulis hanya bila `RAKIT_DATA_DIR` diisi, key lain dipertahankan |
 | `terminal-background-<uuid>.jpg` | Dibuat hanya bila `RAKIT_DATA_DIR` diisi |
+| `native-window-frame.json` | Ukuran, posisi, dan layar jendela normal ditulis di profil aktif. File ini khusus RaKit Native. |
 | `rakit.sqlite3` (`saved_commands`, `palette_recents`) | Profil RaKit hanya dibaca; ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 | `rakit.sqlite3` (`terminal_workspace`) | Profil RaKit hanya dibaca; layout ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 | `rakit.sqlite3` (`terminal_history`) | Profil RaKit hanya dibaca; history lokal ditulis hanya bila `RAKIT_DATA_DIR` diisi |

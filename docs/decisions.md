@@ -94,3 +94,11 @@ Ukuran, warna, dan jarak diambil dari CSS RaKit lama. Ikonnya sama dengan RaKit 
 **24 Desember 2026, atas permintaan pemilik proyek.** RaKit Native dipakai sendiri, jadi kode Warp boleh dibaca dan diadaptasi agar perilaku terminalnya matang. RaKit lama tetap menentukan fitur apa yang ada.
 
 `warpui` dan `warpui_core` berlisensi MIT, sisanya AGPL v3. Kewajiban AGPL berlaku saat aplikasi dibagikan: sebelum itu, proyek harus dilepas sebagai AGPL v3 beserta source-nya, atau bagian hasil adaptasi ditulis ulang. Karena itu tiap berkas hasil adaptasi diberi penanda asal dan lisensi.
+
+## D16. Gerak hanya berupa slide
+
+**24 Desember 2026, atas permintaan pemilik proyek.** Modal, menu, drawer, panel, dan bar muncul dengan geser 140–200 ms, tanpa fade. Latar gelap modal tampil langsung. Isi grid Terminal tetap tanpa animasi, dan Reduce Motion mematikan semua gerak. Kodenya ada di `crates/rakit-app/src/motion.rs`.
+
+## D17. Binary dicap SDK macOS 15
+
+**24 Desember 2026, atas permintaan pemilik proyek.** Tombol window harus seukuran RaKit lama (12pt, jarak 20pt). macOS 26 memilih ukuran itu dari versi SDK di binary, jadi `crates/rakit-app/build.rs` mencapnya 15.0. Akibatnya kontrol AppKit lain, termasuk dialog konfirmasi native, juga memakai rupa sebelum macOS 26.

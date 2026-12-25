@@ -50,8 +50,46 @@ pub fn valid_path(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+#[derive(Clone, Copy)]
+pub enum Repository<'a> {
+    Local(&'a str),
+    Remote(&'a crate::RemoteTarget),
+}
+
+impl Repository<'_> {
+    pub fn commit_action(
+        self,
+        action: &str,
+        selection: &str,
+        name: &str,
+        mode: &str,
+        message: &str,
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
+        match self {
+            Self::Local(cwd) => commit_action(cwd, action, selection, name, mode, message, stop),
+            Self::Remote(remote) => {
+                remote.commit_action(action, selection, name, mode, message, stop)
+            }
+        }
+    }
+
+    pub(crate) fn run(
+        self,
+        cwd: Option<&str>,
+        args: &[&str],
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
+        match self {
+            Self::Local(path) => run(cwd.unwrap_or(path), args, stop),
+            Self::Remote(target) => target.git_read(cwd, args, stop),
+        }
+    }
+}
+
 pub mod branch_actions;
 pub mod branches;
+pub(crate) mod changes;
 pub mod commit;
 pub mod commit_actions;
 pub mod diff;
@@ -98,20 +136,53 @@ pub fn commit_action(
     message: &str,
     stopped: &AtomicBool,
 ) -> Result<String, String> {
+    commit_action_with(action, hash, name, mode, message, |payload, message| {
+        commit_actions::local(cwd, payload, message, stopped)
+    })
+}
+
+pub(crate) fn commit_action_with(
+    action: &str,
+    hash: &str,
+    name: &str,
+    mode: &str,
+    message: &str,
+    run: impl Fn(&str, &str) -> Result<String, String>,
+) -> Result<String, String> {
     let send = |request: serde_json::Value, message: &str| {
         let request: commit_actions::Request =
             serde_json::from_value(request).map_err(|_| "Invalid Git action.")?;
         let payload = request.payload()?;
-        commit_actions::local(cwd, &payload, message, stopped)
+        run(&payload, message)
+    };
+    if action == "context" {
+        return send(serde_json::json!({"action": action, "hashes": []}), "");
+    }
+    // A captured selection uses the same HEAD:ref:hashes fields as the action payload.
+    let (captured, hashes) = match hash.split_once(':') {
+        Some((head, tail)) => {
+            let (reference, hashes) = tail.split_once(':').ok_or("Invalid Git selection.")?;
+            (Some((head.to_owned(), reference.to_owned())), hashes)
+        }
+        None => (None, hash),
     };
     let mut request = serde_json::json!({
-        "action": action, "hashes": [hash], "name": name, "mode": mode, "message": message,
+        "action": action, "hashes": hashes.split(',').collect::<Vec<_>>(),
+        "name": if action == "rebase" { "" } else { name },
+        "destination": if action == "rebase" { name } else { "" },
+        "mode": mode, "message": message,
     });
     if !matches!(action, "compare" | "patch" | "message" | "info") {
-        let text = send(serde_json::json!({"action": "context", "hashes": []}), "")?;
-        let context = commit_actions::context(&text)?;
-        request["head"] = context.head.into();
-        request["reference"] = context.reference.into();
+        let (head, reference) = match captured {
+            Some(context) => context,
+            None => {
+                let text = send(serde_json::json!({"action": "context", "hashes": []}), "")?;
+                let context = commit_actions::context(&text)?;
+                (context.head, context.reference)
+            }
+        };
+        request["head"] = head.into();
+        request["reference"] = reference.into();
     }
     commit_actions::result(send(request, message)?, action)
 }
@@ -128,9 +199,11 @@ pub fn branch_action(
 }
 
 /// The GitHub repository the pull requests belong to.
-pub fn github_repository(cwd: &str, stopped: &AtomicBool) -> Result<String, String> {
-    directory(cwd)?;
-    pulls::remote_repository(&run(cwd, &["remote", "-v"], stopped)?)
+pub fn github_repository(repo: Repository, stopped: &AtomicBool) -> Result<String, String> {
+    if let Repository::Local(cwd) = repo {
+        directory(cwd)?;
+    }
+    pulls::remote_repository(&repo.run(None, &["remote", "-v"], stopped)?)
 }
 
 pub fn branch_name(cwd: &str, stopped: &AtomicBool) -> String {
@@ -142,34 +215,57 @@ pub fn branch_name(cwd: &str, stopped: &AtomicBool) -> String {
 /// Changed files as absolute paths, for marking them in a file tree.
 pub fn changed_paths(cwd: &str, stopped: &AtomicBool) -> Result<Vec<(String, Change)>, String> {
     directory(cwd)?;
-    let root = run(cwd, &["rev-parse", "--show-toplevel"], stopped)?;
-    let root = root.trim_end_matches('\n');
-    let ignored = run(
-        cwd,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-        ],
-        stopped,
-    )
-    .unwrap_or_default();
-    let ignored = ignored.split_terminator('\0').map(|path| Change {
-        path: path.into(),
-        group: "ignored".into(),
-        status: "Ignored".into(),
-        original: None,
-    });
-    Ok(snapshot(cwd, stopped)?
-        .changes
+    changed_paths_in(Repository::Local(cwd), stopped)
+}
+
+pub fn changed_paths_in(
+    repo: Repository<'_>,
+    stopped: &AtomicBool,
+) -> Result<Vec<(String, Change)>, String> {
+    let root = repo.run(None, &["rev-parse", "--show-toplevel"], stopped)?;
+    let root = root
+        .strip_suffix('\n')
+        .ok_or("Working directory is unavailable.")?;
+    if !Path::new(root).is_absolute() || root.chars().any(char::is_control) {
+        return Err("Working directory is unavailable.".into());
+    }
+    let ignored = repo
+        .run(
+            Some(root),
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+            stopped,
+        )
+        .unwrap_or_default();
+    let ignored = ignored
+        .split_terminator('\0')
+        .filter(|path| valid_path(path.trim_end_matches('/')))
+        .map(|path| Change {
+            path: path.into(),
+            group: "ignored".into(),
+            status: "Ignored".into(),
+            original: None,
+        });
+    let changes = match repo {
+        Repository::Local(_) => snapshot(root, stopped)?.changes,
+        Repository::Remote(target) => target.git_changes(stopped)?,
+    };
+    Ok(changes
         .into_iter()
         .chain(ignored)
         .map(|change| {
             (
-                format!("{root}/{}", change.path.trim_end_matches('/')),
+                format!(
+                    "{}/{}",
+                    root.trim_end_matches('/'),
+                    change.path.trim_end_matches('/')
+                ),
                 change,
             )
         })

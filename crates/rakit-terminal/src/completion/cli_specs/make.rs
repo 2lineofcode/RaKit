@@ -43,6 +43,18 @@ pub(super) fn record(source: &mut Option<Source>, names: &[String], value: &str)
     }
 }
 
+/// The files `make` would read, relative to the working folder, best first.
+pub(in crate::completion) fn paths(source: &Source) -> Vec<String> {
+    let names: Vec<PathBuf> = match &source.file {
+        Some(file) => vec![file.clone()],
+        None => DEFAULT_FILES.iter().map(PathBuf::from).collect(),
+    };
+    names
+        .into_iter()
+        .map(|name| source.directory.join(name).to_string_lossy().into_owned())
+        .collect()
+}
+
 pub(in crate::completion) fn local(cwd: &str, source: &Source) -> Vec<u8> {
     let Ok(root) = Path::new(cwd).canonicalize() else {
         return Vec::new();

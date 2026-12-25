@@ -3,6 +3,8 @@
 mod pickers;
 mod shortcuts;
 
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -31,6 +33,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 6] = [
             "Accent color",
             "Window opacity",
             "Window Blur Radius",
+            "UI font size",
         ],
     ),
     (
@@ -104,7 +107,10 @@ struct Number {
     tenths: bool,
 }
 
-const NUMBERS: [Number; 6] = [
+const UI_FONT_SCALE: &str = "/general/uiFontScale";
+
+const NUMBERS: [Number; 7] = [
+    number(UI_FONT_SCALE, "%", 90., 120.),
     number("/terminal/scrollback", "lines", 100., 20_000.),
     number("/terminal/fontSize", "px", 10., 24.),
     Number {
@@ -134,6 +140,7 @@ const fn number(pointer: &'static str, unit: &'static str, min: f64, max: f64) -
 impl Number {
     fn text(&self, settings: &Settings) -> String {
         match self.pointer {
+            UI_FONT_SCALE => settings.ui_font_scale.to_string(),
             "/terminal/scrollback" => settings.scrollback.to_string(),
             "/terminal/fontSize" => settings.font_size.to_string(),
             "/terminal/lineHeight" => {
@@ -512,6 +519,9 @@ impl SettingsPanel {
                         return;
                     }
                     match field.parse(&text) {
+                        Some(value) if field.pointer == UI_FONT_SCALE => {
+                            this.set_ui_scale(value, window, cx)
+                        }
                         Some(value) => this.set(field.pointer, value, cx),
                         None => {
                             input.update(cx, |input, cx| input.set_value(current, window, cx));
@@ -592,8 +602,45 @@ impl SettingsPanel {
         self.write(vec![(pointer, value)], cx);
     }
 
+    fn set_ui_scale(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if Prefs::get(cx).saving_ui_scale {
+            return;
+        }
+        let Some(data) = self.data.clone().filter(DataDir::is_isolated) else {
+            self.error = Some(READ_ONLY.into());
+            self.sync(window, cx);
+            return;
+        };
+        cx.global_mut::<Prefs>().saving_ui_scale = true;
+        let write =
+            cx.background_spawn(async move { settings::update(&data, UI_FONT_SCALE, value) });
+        let panel = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let result = write.await;
+            let _ = cx.update(|window, cx| {
+                cx.global_mut::<Prefs>().saving_ui_scale = false;
+                panel.update(cx, |this, cx| {
+                    match result {
+                        Ok(updated) => {
+                            cx.global_mut::<Prefs>().settings.ui_font_scale = updated.ui_font_scale;
+                            crate::prefs::apply_appearance(window, cx);
+                            this.error = None;
+                            cx.refresh_windows();
+                        }
+                        Err(error) => this.error = Some(error.into()),
+                    }
+                    this.sync(window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
     /// Save changes and apply them; false leaves the preferences as they were.
     fn write(&mut self, changes: Vec<(&str, Value)>, cx: &mut Context<Self>) -> bool {
+        if Prefs::get(cx).saving_ui_scale {
+            return false;
+        }
         // shortcut: one small file written on the main thread on each change; move it
         // to the store thread if settings grow continuous controls.
         let written = match &self.data {
@@ -620,6 +667,9 @@ impl SettingsPanel {
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
+        if Prefs::get(cx).saving_ui_scale {
+            return;
+        }
         self.confirm_restore = false;
         let written = match &self.data {
             Some(data) if data.is_isolated() => settings::restore(data),
@@ -864,7 +914,7 @@ fn primary(id: &'static str, label: &'static str, enabled: bool, theme: Theme) -
 /// A text field drawn like RaKit's inputs.
 fn field(
     input: &Entity<InputState>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     theme: Theme,
     window: &Window,
     cx: &App,
@@ -886,7 +936,7 @@ fn field(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(input).appearance(false).aria_label(label)),
+                .child(Input::new(input).appearance(false).aria_label(label.into())),
         )
 }
 
@@ -957,8 +1007,8 @@ impl SettingsPanel {
                             div()
                                 .mt(px(5.))
                                 .max_w(px(440.))
-                                .text_size(px(11.))
-                                .line_height(px(16.))
+                                .text_size(ui_text(11.))
+                                .line_height(ui_text(16.))
                                 .text_color(rgb(theme.muted))
                                 .child(note),
                         )
@@ -1109,8 +1159,8 @@ impl SettingsPanel {
             .bg(rgb(theme.panel))
             .shadow_lg()
             .font_family(".SystemUIFont")
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
@@ -1122,7 +1172,7 @@ impl SettingsPanel {
                 anchored()
                     .position(anchor.bottom_left() + point(px(0.), px(3.)))
                     .snap_to_window_with_margin(px(8.))
-                    .child(list),
+                    .child(list.menu_in("settings-options")),
             )
             .with_priority(2)
             .into_any_element(),
@@ -1152,7 +1202,7 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
                     .child(NUMBERS[at].unit),
             )
@@ -1199,7 +1249,7 @@ impl SettingsPanel {
                     .min_w(px(36.))
                     .flex()
                     .justify_end()
-                    .text_size(px(11.))
+                    .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
                     .child(format!("{value}{unit}")),
             )
@@ -1358,7 +1408,7 @@ impl SettingsPanel {
                 .border_1()
                 .border_color(rgb(theme.control_border))
                 .bg(rgb(theme.control))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .text_color(rgb(theme.secondary))
                 .child(icon(glyph, 12., theme.secondary))
                 .child(text)
@@ -1371,7 +1421,7 @@ impl SettingsPanel {
                 .child(
                     div()
                         .mb(px(5.))
-                        .text_size(px(11.))
+                        .text_size(ui_text(11.))
                         .text_color(rgb(theme.muted))
                         .child("Input example"),
                 )
@@ -1443,6 +1493,8 @@ impl SettingsPanel {
                 rows.push(self.row(theme, "Window opacity", "", opacity, cx));
                 let blur = self.range(&self.blur, " px", theme, cx);
                 rows.push(self.row(theme, "Window Blur Radius", "", blur, cx));
+                let scale = self.number(UI_FONT_SCALE, "UI font size", theme, window, cx);
+                rows.push(self.row(theme, "UI font size", "", scale, cx));
                 vec![section(theme, "color-mode", "Appearance", rows)]
             }
             ("Terminal", "Appearance") => {
@@ -1716,7 +1768,7 @@ impl SettingsPanel {
                             div()
                                 .px(px(12.))
                                 .py(px(6.))
-                                .text_size(px(11.))
+                                .text_size(ui_text(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.heading))
                                 .bg(rgba((theme.accent << 8) | 0x14))
@@ -1752,7 +1804,7 @@ impl SettingsPanel {
         let dialog = modal(theme)
             .child(heading("Restore default settings?", theme))
             .child(
-                div().mt(px(14.)).line_height(px(20.)).child(
+                div().mt(px(14.)).line_height(ui_text(20.)).child(
                     "Resets all app preferences. Keeps custom shortcuts, hosts, and history.",
                 ),
             )
@@ -1787,14 +1839,14 @@ fn modal(theme: Theme) -> Div {
         .bg(rgb(theme.frame))
         .shadow_lg()
         .font_family(".SystemUIFont")
-        .text_size(px(12.))
-        .line_height(px(17.))
+        .text_size(ui_text(12.))
+        .line_height(ui_text(17.))
         .text_color(rgb(theme.text))
 }
 
 fn heading(title: impl Into<SharedString>, theme: Theme) -> Div {
     div()
-        .text_size(px(15.))
+        .text_size(ui_text(15.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(theme.heading))
         .child(title.into())
@@ -1815,7 +1867,11 @@ fn overlay(id: &'static str, dialog: Div, cx: &mut Context<SettingsPanel>) -> An
             MouseButton::Left,
             cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
         )
-        .child(dialog.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+        .child(
+            dialog
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .dialog_in("overlay-dialog"),
+        )
         .into_any_element()
 }
 
@@ -1977,7 +2033,7 @@ impl Render for SettingsPanel {
                             .bg(rgb(theme.panel))
                             .child(icon("search", 13., theme.secondary))
                             .child(
-                                div().flex_1().text_size(px(11.)).child(
+                                div().flex_1().text_size(ui_text(11.)).child(
                                     Input::new(&self.search)
                                         .appearance(false)
                                         .aria_label("Search settings"),
@@ -2022,7 +2078,7 @@ impl Render for SettingsPanel {
                     .px(px(17.))
                     .pt(px(10.))
                     .pb(px(12.))
-                    .text_size(px(11.))
+                    .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
                     .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
             );
@@ -2087,8 +2143,8 @@ impl Render for SettingsPanel {
             .bg(rgb(theme.panel))
             .shadow_lg()
             .font_family(".SystemUIFont")
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
@@ -2114,7 +2170,7 @@ impl Render for SettingsPanel {
                     MouseButton::Left,
                     cx.listener(|_, _, _, cx| cx.emit(Event::Close)),
                 )
-                .child(dialog),
+                .child(dialog.dialog_in("settings-window")),
         )
         .children(menu)
         .children(self.confirm(theme, cx))

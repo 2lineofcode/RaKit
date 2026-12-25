@@ -1,6 +1,8 @@
 //! The file preview docked right of the terminals, as in RaKit: rendered Markdown
 //! or an editor with line numbers, and images.
 
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     explorer::view::file_icon,
     icons::{icon, icon_button},
@@ -9,21 +11,36 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    input::{Editor, EditorState},
+    input::{Editor, EditorState, FoldRange},
     text::TextView,
 };
 use rakit_core::theme::Theme;
-use rakit_terminal::explorer;
+use rakit_terminal::{RemoteTarget, explorer};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 /// Width of the dock as a share of the row, and its limits.
 const SHARE: f32 = 0.45;
 const SHARES: (f32, f32) = (0.25, 0.75);
-const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
+fn image_format(extension: &str) -> Option<ImageFormat> {
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
+        "webp" => ImageFormat::Webp,
+        "bmp" => ImageFormat::Bmp,
+        "ico" => ImageFormat::Ico,
+        "svg" => ImageFormat::Svg,
+        _ => return None,
+    })
+}
 const CHANGED: &str = "File changed on disk. Reopen the preview before saving.";
 
 pub enum Event {
@@ -39,13 +56,38 @@ impl Render for Divider {
     }
 }
 
+#[derive(Clone)]
+enum Source {
+    Local(String),
+    Remote(RemoteTarget),
+}
+
+impl Source {
+    fn key(&self, path: &str) -> String {
+        match self {
+            Self::Local(_) => path.into(),
+            Self::Remote(target) => target.draft_key(path),
+        }
+    }
+
+    fn preview(&self, path: &str, stop: &AtomicBool) -> Result<explorer::Preview, String> {
+        match self {
+            Self::Local(root) => explorer::preview(root, path),
+            Self::Remote(target) if target.idle() => target.preview(path, stop),
+            Self::Remote(_) => Err("Wait for the SSH shell to return to its prompt.".into()),
+        }
+    }
+}
+
 struct Open {
-    root: String,
+    source: Source,
     path: String,
     /// The text on disk when it was read, used to detect outside changes.
     original: String,
     editable: bool,
     image: bool,
+    /// A picture's bytes, when it is not a file on this Mac.
+    picture: Option<Arc<Image>>,
     markdown: bool,
     /// Polls the file for changes made elsewhere.
     _watch: Task<()>,
@@ -54,17 +96,27 @@ struct Open {
 pub struct FilePreview {
     open: Option<Open>,
     editor: Option<Entity<EditorState>>,
+    active: bool,
+    hidden: bool,
     /// Unsaved edits of files that were left: path to the text they were made on, and theirs.
     drafts: HashMap<String, (String, String)>,
     rendered: bool,
     actual_size: bool,
-    pub expanded: bool,
+    expanded: bool,
     share: f32,
     saving: bool,
     error: Option<String>,
     focus: FocusHandle,
     /// Counts opens, so a slow read cannot replace a newer one.
     request: u64,
+    remote_read: Option<Arc<AtomicBool>>,
+    refresh_pending: bool,
+}
+
+impl Drop for FilePreview {
+    fn drop(&mut self) {
+        self.cancel_remote_read();
+    }
 }
 
 impl EventEmitter<Event> for FilePreview {}
@@ -105,6 +157,8 @@ impl FilePreview {
         Self {
             open: None,
             editor: None,
+            active: false,
+            hidden: false,
             drafts: HashMap::new(),
             rendered: true,
             actual_size: false,
@@ -114,6 +168,8 @@ impl FilePreview {
             error: None,
             focus: cx.focus_handle(),
             request: 0,
+            remote_read: None,
+            refresh_pending: false,
         }
     }
 
@@ -135,13 +191,35 @@ impl FilePreview {
     }
 
     /// Keep unsaved edits before another file takes the dock.
+    pub fn covers_terminal(&self) -> bool {
+        self.expanded && !self.hidden && self.open.is_some()
+    }
+
+    pub fn toggle_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open.is_none() {
+            return false;
+        }
+        self.hidden = !self.hidden;
+        self.focus_body(window, cx);
+        cx.notify();
+        !self.hidden
+    }
+
+    pub fn has_drafts(&self, cx: &App) -> bool {
+        !self.drafts.is_empty() || self.dirty(cx)
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
     fn stash(&mut self, cx: &App) {
         if self.dirty(cx)
             && let Some(open) = &self.open
             && let Some(text) = self.text(cx)
         {
             self.drafts
-                .insert(open.path.clone(), (open.original.clone(), text));
+                .insert(open.source.key(&open.path), (open.original.clone(), text));
         }
     }
 
@@ -152,28 +230,35 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.open.as_ref().is_some_and(|open| open.path == path) {
+        self.hidden = false;
+        cx.notify();
+        if self.open.as_ref().is_some_and(|open| {
+            matches!(&open.source, Source::Local(current) if current == &root) && open.path == path
+        }) {
             return self.focus_body(window, cx);
         }
+        self.cancel_remote_read();
         self.stash(cx);
+        self.release_picture(cx);
         self.request += 1;
         let request = self.request;
         let name = file_name(&path);
         let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-        if IMAGES.contains(&extension.to_ascii_lowercase().as_str()) {
+        if image_format(extension).is_some() {
             self.editor = None;
             self.error = None;
             self.actual_size = false;
             self.open = Some(Open {
-                root,
+                source: Source::Local(root),
                 path,
                 original: String::new(),
                 editable: false,
                 image: true,
+                picture: None,
                 markdown: false,
                 _watch: Task::ready(()),
             });
-            self.focus.focus(window, cx);
+            self.focus_body(window, cx);
             cx.notify();
             return;
         }
@@ -185,18 +270,20 @@ impl FilePreview {
                 if this.request != request {
                     return;
                 }
+                this.stash(cx);
                 match read {
-                    Ok(read) => this.show(root, path, read, window, cx),
+                    Ok(read) => this.show(Source::Local(root), path, read, window, cx),
                     Err(error) => {
                         // An unreadable file still says why, under its own name.
                         this.editor = None;
                         this.error = Some(error);
                         this.open = Some(Open {
-                            root,
+                            source: Source::Local(root),
                             path,
                             original: String::new(),
                             editable: false,
                             image: false,
+                            picture: None,
                             markdown: false,
                             _watch: Task::ready(()),
                         });
@@ -208,9 +295,182 @@ impl FilePreview {
         .detach();
     }
 
+    pub fn clear_scope(&mut self, cx: &mut Context<Self>) {
+        self.stash(cx);
+        self.discard(cx);
+    }
+
+    pub fn set_local_context(&mut self, cx: &mut Context<Self>) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| matches!(open.source, Source::Remote(_)))
+        {
+            self.clear_scope(cx);
+        }
+    }
+
+    pub fn matches_remote(&self, target: &RemoteTarget) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            matches!(&open.source, Source::Remote(previous) if previous.same_connection(target))
+                && Path::new(&open.path).starts_with(target.cwd())
+        })
+    }
+
+    pub fn update_remote(
+        &mut self,
+        target: RemoteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else { return };
+        if !matches!(&open.source, Source::Remote(previous) if previous.same_connection(&target)) {
+            return;
+        }
+        if self.remote_read.is_some()
+            && matches!(&open.source, Source::Remote(previous) if previous != &target)
+        {
+            let path = open.path.clone();
+            self.cancel_remote_read();
+            self.open = None;
+            let hidden = self.hidden;
+            self.open_remote(target, path, window, cx);
+            self.hidden = hidden;
+        } else {
+            open.source = Source::Remote(target);
+        }
+    }
+
+    pub fn open_remote(
+        &mut self,
+        remote: RemoteTarget,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hidden = false;
+        cx.notify();
+        if self.open.as_ref().is_some_and(|open| {
+            open.path == path
+                && matches!(&open.source, Source::Remote(target) if target == &remote)
+                && (self.editor.is_some() || self.remote_read.is_some() || open.picture.is_some())
+        }) {
+            return self.focus_body(window, cx);
+        }
+        self.stash(cx);
+        self.release_picture(cx);
+        self.cancel_remote_read();
+        self.request += 1;
+        let request = self.request;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.remote_read = Some(stop.clone());
+        self.editor = None;
+        self.error = None;
+        self.open = Some(Open {
+            source: Source::Remote(remote.clone()),
+            path: path.clone(),
+            original: String::new(),
+            editable: false,
+            image: false,
+            picture: None,
+            markdown: false,
+            _watch: Task::ready(()),
+        });
+        let name = file_name(&path);
+        let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+        if let Some(format) = image_format(extension) {
+            self.read_picture(remote, path, format, request, stop, window, cx);
+            return;
+        }
+        let source = Source::Remote(remote.clone());
+        let target = path.clone();
+        let read_source = source.clone();
+        let job = cx.background_spawn(async move { read_source.preview(&target, &stop) });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.request != request {
+                    return;
+                }
+                this.remote_read = None;
+                if !remote.is_current() {
+                    this.discard(cx);
+                    return;
+                }
+                match read {
+                    Ok(read) => this.show(source, path, read, window, cx),
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        self.focus_body(window, cx);
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_picture(
+        &mut self,
+        remote: RemoteTarget,
+        path: String,
+        format: ImageFormat,
+        request: u64,
+        stop: Arc<AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &mut self.open {
+            open.image = true;
+        }
+        self.actual_size = false;
+        let target = remote.clone();
+        let job = cx.background_spawn(async move { target.image(&path, &stop) });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.request != request {
+                    return;
+                }
+                this.remote_read = None;
+                if !remote.is_current() {
+                    this.discard(cx);
+                    return;
+                }
+                match (read, &mut this.open) {
+                    (Ok(bytes), Some(open)) => {
+                        open.picture = Some(Arc::new(Image::from_bytes(format, bytes)));
+                    }
+                    (Err(error), Some(open)) => {
+                        open.image = false;
+                        this.error = Some(error);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        self.focus_body(window, cx);
+        cx.notify();
+    }
+
+    /// Let GPUI forget a picture that is no longer shown.
+    fn release_picture(&mut self, cx: &mut App) {
+        if let Some(picture) = self.open.as_mut().and_then(|open| open.picture.take()) {
+            picture.remove_asset(cx);
+        }
+    }
+
+    fn cancel_remote_read(&mut self) {
+        if let Some(stop) = self.remote_read.take() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
     fn show(
         &mut self,
-        root: String,
+        source: Source,
         path: String,
         read: explorer::Preview,
         window: &mut Window,
@@ -218,22 +478,17 @@ impl FilePreview {
     ) {
         let name = file_name(&path);
         let language = language(&name);
-        let draft = self.drafts.remove(&path);
+        let draft = self.drafts.remove(&source.key(&path));
         self.error = draft
             .as_ref()
             .filter(|(base, _)| *base != read.text)
-            .map(|_| CHANGED.to_owned());
+            .map(|_| CHANGED.to_owned())
+            .or_else(|| {
+                read.truncated
+                    .then(|| "Showing partial file contents.".into())
+            });
         let (original, text) = draft.unwrap_or_else(|| (read.text.clone(), read.text));
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(language)
-                .line_number(true)
-                .searchable(true)
-                .soft_wrap(false)
-        });
-        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        self.editor = Some(editor);
+        self.show_editor(&path, text, window, cx);
         let watch = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -246,26 +501,52 @@ impl FilePreview {
             }
         });
         self.open = Some(Open {
-            root,
+            source,
             path,
             original,
             editable: !read.truncated,
             image: false,
+            picture: None,
             markdown: language == "markdown",
             _watch: watch,
         });
         self.rendered = true;
-        self.saving = false;
         self.focus_body(window, cx);
         cx.notify();
     }
 
-    fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match (&self.editor, &self.open) {
+    fn show_editor(
+        &mut self,
+        path: &str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language(&file_name(path)))
+                .line_number(true)
+                .folding(true)
+                .searchable(true)
+                .soft_wrap(false)
+        });
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        self.editor = Some(editor);
+    }
+
+    pub fn input_focus(&self, cx: &App) -> Option<FocusHandle> {
+        (self.active && !self.hidden).then(|| match (&self.editor, &self.open) {
             (Some(editor), Some(open)) if !(open.markdown && self.rendered) => {
-                editor.focus_handle(cx).focus(window, cx)
+                editor.focus_handle(cx)
             }
-            _ => self.focus.focus(window, cx),
+            _ => self.focus.clone(),
+        })
+    }
+
+    fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.input_focus(cx) {
+            focus.focus(window, cx);
         }
     }
 
@@ -274,18 +555,27 @@ impl FilePreview {
         let Some(open) = &self.open else {
             return;
         };
-        if self.saving || open.image {
+        if !self.active
+            || self.hidden
+            || self.saving
+            || self.refresh_pending
+            || open.image
+            || matches!(&open.source, Source::Remote(target) if !target.idle())
+        {
             return;
         }
-        let (root, path) = (open.root.clone(), open.path.clone());
+        let source = open.source.clone();
+        self.refresh_pending = true;
+        let path = open.path.clone();
         let request = self.request;
         let target = path.clone();
-        let job = cx.background_spawn(async move { explorer::preview(&root, &target) });
+        let job =
+            cx.background_spawn(async move { source.preview(&target, &AtomicBool::new(false)) });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(read) = job.await else {
-                return;
-            };
+            let read = job.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.refresh_pending = false;
+                let Ok(read) = read else { return };
                 let dirty = this.dirty(cx);
                 if this.request != request || this.saving {
                     return;
@@ -318,17 +608,33 @@ impl FilePreview {
         let (Some(open), Some(text)) = (&self.open, self.text(cx)) else {
             return;
         };
-        let (root, path, expected) = (open.root.clone(), open.path.clone(), open.original.clone());
+        let source = open.source.clone();
+        let key = source.key(&open.path);
+        let (path, expected) = (open.path.clone(), open.original.clone());
         self.saving = true;
         self.error = None;
         let saved = text.clone();
         let target = path.clone();
-        let job =
-            cx.background_spawn(async move { explorer::save(&root, &target, &expected, &text) });
+        let request = self.request;
+        let base = expected.clone();
+        let job = cx.background_spawn(async move {
+            match source {
+                Source::Local(root) => explorer::save(&root, &target, &base, &text),
+                Source::Remote(remote) => {
+                    remote.save_file(&target, &base, &text, &AtomicBool::new(false))
+                }
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
+                if this.request != request {
+                    if result.is_ok() {
+                        Self::acknowledge_draft_save(&mut this.drafts, &key, &expected, saved);
+                    }
+                    return;
+                }
                 match result {
                     Ok(()) => {
                         if let Some(open) = this.open.as_mut().filter(|open| open.path == path) {
@@ -343,6 +649,23 @@ impl FilePreview {
         })
         .detach();
         cx.notify();
+    }
+
+    fn acknowledge_draft_save(
+        drafts: &mut HashMap<String, (String, String)>,
+        path: &str,
+        expected: &str,
+        saved: String,
+    ) {
+        if let Some((base, text)) = drafts.get_mut(path)
+            && *base == expected
+        {
+            if *text == saved {
+                drafts.remove(path);
+            } else {
+                *base = saved;
+            }
+        }
     }
 
     /// Close, asking first when edits would be lost.
@@ -374,14 +697,30 @@ impl FilePreview {
     }
 
     /// Forget a file that was renamed or moved to the Trash, unless it has edits.
-    pub fn forget(&mut self, under: &str, cx: &mut Context<Self>) {
-        let inside = |open: &Open| Path::new(&open.path).starts_with(under);
-        if self.open.as_ref().is_some_and(inside) && !self.dirty(cx) {
+    pub fn has_edits_under(&self, remote: Option<&RemoteTarget>, under: &str, cx: &App) -> bool {
+        let key = remote.map_or_else(|| under.into(), |remote| remote.draft_key(under));
+        let matches = |path: &str| Path::new(path).starts_with(&key);
+        self.open.as_ref().is_some_and(|open| {
+            matches(&open.source.key(&open.path)) && (self.saving || self.dirty(cx))
+        }) || self.drafts.keys().any(|path| matches(path))
+    }
+
+    pub fn forget(&mut self, remote: Option<&RemoteTarget>, under: &str, cx: &mut Context<Self>) {
+        let key = remote.map_or_else(|| under.into(), |remote| remote.draft_key(under));
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| Path::new(&open.source.key(&open.path)).starts_with(&key))
+        {
             self.discard(cx);
         }
+        self.drafts
+            .retain(|path, _| !Path::new(path).starts_with(&key));
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
+        self.release_picture(cx);
+        self.cancel_remote_read();
         self.request += 1;
         self.open = None;
         self.editor = None;
@@ -410,7 +749,7 @@ impl FilePreview {
                 .id(id)
                 .px(px(9.))
                 .py(px(3.))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .cursor_pointer()
                 .text_color(rgb(if on {
                     theme.accent_contrast
@@ -442,9 +781,13 @@ impl FilePreview {
                 title.child(
                     div()
                         .flex_none()
-                        .text_size(px(10.))
+                        .text_size(ui_text(10.))
                         .text_color(rgb(theme.muted))
-                        .child("Read-only"),
+                        .child(if matches!(open.source, Source::Remote(_)) {
+                            "SSH · Read-only"
+                        } else {
+                            "Read-only"
+                        }),
                 )
             })
             .when(dirty, |title| title.child("•"));
@@ -522,14 +865,45 @@ impl FilePreview {
             )
     }
 
-    fn image(&self, open: &Open, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn image(
+        &self,
+        open: &Open,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (picture, decoded) = match (&open.picture, &open.source) {
+            (Some(picture), _) => (
+                img(picture.clone()),
+                picture.clone().use_render_image(window, cx),
+            ),
+            (None, Source::Local(_)) => {
+                let path = PathBuf::from(&open.path);
+                let decoded = window.use_asset::<ImgResourceLoader>(&path.clone().into(), cx);
+                if let Some(Err(_)) = decoded {
+                    return div()
+                        .p(px(12.))
+                        .child("Unsupported or invalid image.")
+                        .into_any_element();
+                }
+                (img(path), decoded.and_then(Result::ok))
+            }
+            (None, Source::Remote(_)) => {
+                return div()
+                    .flex_1()
+                    .p(px(12.))
+                    .text_color(rgb(theme.muted))
+                    .child("Loading…")
+                    .into_any_element();
+            }
+        };
         let view = |id: &'static str, label: &'static str, actual: bool| {
             let on = self.actual_size == actual;
             div()
                 .id(id)
                 .px(px(9.))
                 .py(px(3.))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .cursor_pointer()
                 .text_color(rgb(if on { theme.text } else { theme.muted }))
                 .when(on, |button| button.bg(rgb(theme.control)))
@@ -539,23 +913,40 @@ impl FilePreview {
                     cx.notify();
                 }))
         };
-        let picture = img(PathBuf::from(&open.path));
+        let dimensions = decoded.map(|image| image.size(0));
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(
-                div().flex_none().flex().justify_end().p(px(6.)).child(
-                    div()
-                        .flex()
-                        .border_1()
-                        .border_color(rgb(theme.control_border))
-                        .rounded(px(4.))
-                        .overflow_hidden()
-                        .child(view("fit-image", "Fit", false))
-                        .child(view("actual-image", "100%", true)),
-                ),
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .p(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(ui_text(11.))
+                            .text_color(rgb(theme.muted))
+                            .children(
+                                dimensions
+                                    .map(|size| format!("{} × {} px", size.width.0, size.height.0)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .border_1()
+                            .border_color(rgb(theme.control_border))
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .child(view("fit-image", "Fit", false))
+                            .child(view("actual-image", "100%", true)),
+                    ),
             )
             .child(
                 div()
@@ -565,7 +956,12 @@ impl FilePreview {
                     .p(px(8.))
                     .map(|body| {
                         if self.actual_size {
-                            body.overflow_scroll().child(picture)
+                            body.overflow_scroll().child(picture.when_some(
+                                dimensions,
+                                |image, size| {
+                                    image.w(px(size.width.0 as f32)).h(px(size.height.0 as f32))
+                                },
+                            ))
                         } else {
                             body.child(picture.size_full().object_fit(ObjectFit::ScaleDown))
                         }
@@ -574,12 +970,25 @@ impl FilePreview {
             .into_any_element()
     }
 
-    fn body(&self, open: &Open, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn body(
+        &self,
+        open: &Open,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if open.image {
-            return self.image(open, theme, cx);
+            return self.image(open, theme, window, cx);
         }
         let Some(editor) = &self.editor else {
-            return div().flex_1().into_any_element();
+            return div()
+                .flex_1()
+                .when(self.remote_read.is_some(), |body| {
+                    body.p(px(12.))
+                        .text_color(rgb(theme.muted))
+                        .child("Loading…")
+                })
+                .into_any_element();
         };
         if open.markdown && self.rendered {
             let text = self.text(cx).unwrap_or_default();
@@ -588,7 +997,7 @@ impl FilePreview {
                 .min_h_0()
                 .px(px(24.))
                 .py(px(18.))
-                .text_size(px(13.))
+                .text_size(ui_text(13.))
                 .line_height(relative(1.6))
                 .child(
                     TextView::markdown(("markdown-preview", self.request), text)
@@ -631,14 +1040,25 @@ fn file_name(path: &str) -> String {
         .unwrap_or_default()
 }
 
+fn enclosing_fold(folds: &[FoldRange], line: usize) -> Option<usize> {
+    folds
+        .iter()
+        .filter(|range| range.start_line <= line && line < range.end_line)
+        .map(|range| range.start_line)
+        .max()
+}
+
 impl Render for FilePreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.hidden {
+            return div().into_any_element();
+        }
         let theme = Prefs::get(cx).theme;
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
         let header = self.header(open, theme, cx);
-        let body = self.body(open, theme, cx);
+        let body = self.body(open, theme, window, cx);
         div()
             .id("file-preview")
             .relative()
@@ -657,7 +1077,7 @@ impl Render for FilePreview {
             .border_l_1()
             .border_color(rgb(theme.line))
             .text_color(rgb(theme.text))
-            .text_size(px(12.))
+            .text_size(ui_text(12.))
             .track_focus(&self.focus)
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Divider>, _, cx| {
                 let width = event.bounds.size.width;
@@ -670,6 +1090,26 @@ impl Render for FilePreview {
             .on_action(cx.listener(|this, _: &FocusComposer, _, cx| this.toggle_expanded(cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| this.close(window, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.platform
+                    && key.modifiers.alt
+                    && !key.modifiers.shift
+                    && !key.modifiers.control
+                    && matches!(key.key.as_str(), "[" | "]")
+                    && let Some(editor) = &this.editor
+                    && editor.focus_handle(cx).is_focused(window)
+                    && !editor.read(cx).is_composing()
+                {
+                    editor.update(cx, |editor, cx| {
+                        let line = editor.cursor_position().line as usize;
+                        let folded = key.key == "[";
+                        if let Some(start) = enclosing_fold(editor.fold_candidates(), line) {
+                            editor.set_folded(start, folded, cx);
+                        }
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key != "escape" {
                     return;
                 }
@@ -686,7 +1126,7 @@ impl Render for FilePreview {
                     .flex_none()
                     .px(px(12.))
                     .py(px(8.))
-                    .text_size(px(11.))
+                    .text_size(ui_text(11.))
                     .text_color(rgb(theme.warning))
                     .child(error)
             }))
@@ -711,6 +1151,33 @@ impl Render for FilePreview {
                         })),
                 )
             })
+            .slide_from_right("preview-dock")
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FilePreview, FoldRange, enclosing_fold};
+    use std::collections::HashMap;
+
+    #[test]
+    fn folds_the_inner_block_and_keeps_the_next_visible_row_outside_it() {
+        let folds = [FoldRange::new(1, 9), FoldRange::new(3, 6)];
+        assert_eq!(enclosing_fold(&folds, 4), Some(3));
+        assert_eq!(enclosing_fold(&folds, 6), Some(1));
+        assert_eq!(enclosing_fold(&folds, 9), None);
+    }
+
+    #[test]
+    fn late_save_keeps_newer_local_edits() {
+        let path = "/project/file.txt";
+        let mut drafts = HashMap::from([(path.into(), ("original".into(), "newer edit".into()))]);
+
+        FilePreview::acknowledge_draft_save(&mut drafts, path, "original", "saved".into());
+        assert_eq!(drafts[path], ("saved".into(), "newer edit".into()));
+
+        FilePreview::acknowledge_draft_save(&mut drafts, path, "saved", "newer edit".into());
+        assert!(drafts.is_empty());
     }
 }

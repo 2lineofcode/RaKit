@@ -1,6 +1,8 @@
 //! Block shortcuts, bookmarks, output filter, and the Command Timeline.
 
 use super::{Pane, blocks::duration};
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, short_path},
     prefs::Prefs,
@@ -28,18 +30,26 @@ pub enum BlockCommand {
 
 #[derive(Default, Clone)]
 pub(super) struct Filter {
-    pub block: u64,
     pub regex: bool,
     pub sensitive: bool,
     pub invert: bool,
     pub context: usize,
+    pub query: String,
+    pub enabled: bool,
+}
+
+/// The inputs of one open filter bar.
+pub(super) struct FilterFields {
+    query: Entity<InputState>,
+    context: Entity<InputState>,
+    _changes: [Subscription; 2],
 }
 
 impl Filter {
     /// Output lines to keep; an empty or invalid query keeps everything.
-    pub(super) fn lines(&self, block: &Block, query: &str) -> Vec<usize> {
+    pub(super) fn lines(&self, block: &Block) -> Vec<usize> {
         let all = || (0..block.lines.len()).collect();
-        let Ok(Some(pattern)) = self.pattern(query) else {
+        let Ok(Some(pattern)) = self.pattern() else {
             return all();
         };
         let mut keep = vec![false; block.lines.len()];
@@ -52,7 +62,8 @@ impl Filter {
         (0..keep.len()).filter(|&index| keep[index]).collect()
     }
 
-    fn pattern(&self, query: &str) -> Result<Option<Regex>, ()> {
+    fn pattern(&self) -> Result<Option<Regex>, ()> {
+        let query = self.query.as_str();
         if query.is_empty() {
             return Ok(None);
         }
@@ -113,6 +124,7 @@ impl Status {
 }
 
 struct Entry {
+    id: u64,
     /// None for the command that is still running.
     block: Option<u64>,
     command: String,
@@ -164,49 +176,47 @@ impl Pane {
                     self.toggle_filter(id, window, cx);
                 }
             }
-            BlockCommand::Timeline => {
-                self.timeline = !self.timeline;
-                self.history.timeline_cursor = None;
-                let focus = if self.timeline {
-                    self.timeline_query.focus_handle(cx)
-                } else {
-                    self.composer.focus_handle(cx)
-                };
-                focus.focus(window, cx);
-            }
+            BlockCommand::Timeline => self.timeline_query.focus_handle(cx).focus(window, cx),
             BlockCommand::Sticky => self.history.sticky_off = !self.history.sticky_off,
         }
         cx.notify();
     }
 
     fn open_filter(&mut self, block: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_filter(cx);
-        let (filter, query) = self.history.filters.get(&block).cloned().unwrap_or((
-            Filter {
-                block,
-                ..Filter::default()
-            },
-            String::new(),
-        ));
-        self.filter_query
-            .update(cx, |field, cx| field.set_value(query.clone(), window, cx));
-        let context = filter.context.to_string();
-        let field = cx.new(|cx| InputState::new(window, cx).default_value(context));
-        let changed = cx.subscribe_in(
-            &field,
+        let mut filter = self
+            .history
+            .filters
+            .get(&block)
+            .cloned()
+            .unwrap_or_default();
+        filter.enabled = true;
+        let query = Self::new_query("Filter block output", window, cx);
+        query.update(cx, |field, cx| {
+            field.set_value(filter.query.clone(), window, cx)
+        });
+        let lines = filter.context.to_string();
+        let context = cx.new(|cx| InputState::new(window, cx).default_value(lines));
+        let typed = cx.subscribe(&query, move |this, field, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = field.read(cx).value().to_string();
+                this.apply_filter(block, |f| f.query = value, cx);
+            }
+        });
+        let numbered = cx.subscribe_in(
+            &context,
             window,
-            |this, field, event: &InputEvent, window, cx| {
+            move |this, field, event: &InputEvent, window, cx| {
                 let text = field.read(cx).value();
                 let number = text.parse::<usize>().ok().filter(|n| *n <= 20);
                 match event {
                     InputEvent::Change => {
                         if let Some(number) = number {
-                            this.apply_filter(|f| f.context = number, cx);
+                            this.apply_filter(block, |f| f.context = number, cx);
                         }
                     }
                     // Anything else goes back to the number in use.
                     InputEvent::Blur | InputEvent::PressEnter { .. } if number.is_none() => {
-                        let current = this.history.filter.as_ref().map_or(0, |f| f.context);
+                        let current = this.history.filter(block).map_or(0, |f| f.context);
                         field.update(cx, |field, cx| {
                             field.set_value(current.to_string(), window, cx)
                         });
@@ -215,11 +225,18 @@ impl Pane {
                 }
             },
         );
-        self.history.context_field = Some((field, changed));
+        query.focus_handle(cx).focus(window, cx);
+        self.history.filter_fields.insert(
+            block,
+            FilterFields {
+                query,
+                context,
+                _changes: [typed, numbered],
+            },
+        );
         self.history.expand(block);
         self.history.pick(block);
-        self.history.set_filter(Some(filter), &query);
-        self.filter_query.focus_handle(cx).focus(window, cx);
+        self.history.set_filter(block, filter);
         cx.notify();
     }
 
@@ -229,45 +246,36 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .history
-            .filter
-            .as_ref()
-            .is_some_and(|f| f.block == block)
-        {
-            self.close_filter(window, cx);
+        if self.history.filter(block).is_some() {
+            self.close_filter(block, window, cx);
         } else {
             self.open_filter(block, window, cx);
         }
     }
 
-    /// Keep the options of the open filter for the next time.
-    fn save_filter(&mut self, cx: &mut Context<Self>) {
-        if let Some(filter) = self.history.filter.clone() {
-            let query = self.filter_query.read(cx).value().to_string();
-            self.history.filters.insert(filter.block, (filter, query));
-        }
-    }
-
-    fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_filter(cx);
-        self.history.context_field = None;
-        self.history.set_filter(None, "");
+    /// Show all output again, keeping the options for the next time.
+    fn close_filter(&mut self, block: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut filter) = self.history.filters.get(&block).cloned() else {
+            return;
+        };
+        filter.enabled = false;
+        self.history.filter_fields.remove(&block);
+        self.history.set_filter(block, filter);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn apply_filter(
         &mut self,
+        block: u64,
         change: impl FnOnce(&mut Filter),
         cx: &mut Context<Self>,
     ) {
-        let Some(mut filter) = self.history.filter.clone() else {
+        let Some(mut filter) = self.history.filter(block).cloned() else {
             return;
         };
         change(&mut filter);
-        let query = self.filter_query.read(cx).value();
-        self.history.set_filter(Some(filter), &query);
+        self.history.set_filter(block, filter);
         cx.notify();
     }
 
@@ -285,16 +293,16 @@ impl Pane {
     }
 
     /// The bar under a block's command, drawn over the rows kept for it.
-    pub(super) fn render_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let filter = self.history.filter.clone()?;
-        let block = self.history.blocks.iter().find(|b| b.id == filter.block)?;
+    pub(super) fn render_filter(&self, id: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let filter = self.history.filter(id)?.clone();
+        let fields = self.history.filter_fields.get(&id)?;
+        let block = self.history.blocks.iter().find(|b| b.id == id)?;
         let theme = Prefs::get(cx).theme;
-        let query = self.filter_query.read(cx).value();
-        let invalid = filter.pattern(&query).is_err();
+        let invalid = filter.pattern().is_err();
         let status = if invalid {
             "Invalid regular expression.".to_owned()
         } else {
-            let shown = filter.lines(block, &query).len();
+            let shown = filter.lines(block).len();
             format!("{shown}/{} lines", block.lines.len())
         };
         let field = |input: Input| {
@@ -308,14 +316,12 @@ impl Pane {
                 .bg(rgb(theme.control))
                 .child(input.appearance(false))
         };
-        let context = self.history.context_field.as_ref().map(|(input, _)| {
-            field(Input::new(input).aria_label("Context lines"))
-                .ml(px(3.))
-                .pl(px(5.))
-                .w(px(62.))
-                .child(glyph("list", false, theme))
-                .flex_row_reverse()
-        });
+        let context = field(Input::new(&fields.context).aria_label("Context lines"))
+            .ml(px(3.))
+            .pl(px(5.))
+            .w(px(62.))
+            .child(glyph("list", false, theme))
+            .flex_row_reverse();
         let controls = div()
             .flex()
             .items_center()
@@ -328,31 +334,31 @@ impl Pane {
                     theme,
                 )
                 .child(glyph("regex", filter.regex, theme))
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.apply_filter(|f| f.regex = !f.regex, cx)),
-                ),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_filter(id, |f| f.regex = !f.regex, cx)
+                })),
             )
             .child(
                 toggle("filter-case", "Match case", filter.sensitive, theme)
                     .child(glyph("case-sensitive", filter.sensitive, theme))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.apply_filter(|f| f.sensitive = !f.sensitive, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_filter(id, |f| f.sensitive = !f.sensitive, cx)
                     })),
             )
             .child(
                 toggle("filter-invert", "Invert filter", filter.invert, theme)
                     .child(glyph("exclude", filter.invert, theme))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.apply_filter(|f| f.invert = !f.invert, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_filter(id, |f| f.invert = !f.invert, cx)
                     })),
             )
-            .children(context)
+            .child(context)
             .child(
                 div()
                     .max_w(px(160.))
                     .mx(px(4.))
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
                     .child(status),
             )
@@ -361,19 +367,21 @@ impl Pane {
                     .when(invalid, |button| button.opacity(0.4))
                     .child(glyph("copy", false, theme))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !invalid && let Some(text) = this.history.filtered_text() {
-                            this.copy_block(filter.block, text, cx);
+                        if !invalid && let Some(text) = this.history.filtered_text(id) {
+                            this.copy_block(id, text, cx);
                         }
                     })),
             )
             .child(
                 toggle("filter-close", "Close filter", false, theme)
                     .child(glyph("x", false, theme))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_filter(window, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.close_filter(id, window, cx)),
+                    ),
             );
         Some(
             div()
-                .id("block-filter-bar")
+                .id(("block-filter-bar", id))
                 .w_full()
                 .mt(px(7.))
                 .pt(px(6.))
@@ -385,16 +393,16 @@ impl Pane {
                 .border_b_1()
                 .border_color(rgb(theme.line))
                 .font_family(".SystemUIFont")
-                .text_size(px(12.))
-                .line_height(px(17.))
+                .text_size(ui_text(12.))
+                .line_height(ui_text(17.))
                 .text_color(rgb(theme.text))
                 .cursor_default()
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                     cx.stop_propagation();
-                    this.close_filter(window, cx);
+                    this.close_filter(id, window, cx);
                 }))
                 .child(
-                    field(Input::new(&self.filter_query).aria_label("Filter block output"))
+                    field(Input::new(&fields.query).aria_label("Filter block output"))
                         .flex_1()
                         .min_w(px(180.)),
                 )
@@ -411,6 +419,7 @@ impl Pane {
             None => outcome,
         };
         let running = self.history.live.as_ref().map(|(command, _)| Entry {
+            id: self.terminal.next_block_id(),
             block: None,
             command: command.clone(),
             detail: detail(
@@ -435,6 +444,7 @@ impl Pane {
                     outcome = format!("{outcome} · {}", duration(seconds));
                 }
                 Entry {
+                    id: block.id,
                     block: Some(block.id),
                     command: block.command.replace('\n', " ⏎ "),
                     detail: detail(outcome, block.cwd.as_deref()),
@@ -472,13 +482,11 @@ impl Pane {
             None => 0,
         };
         self.history.timeline_cursor = Some(next);
+        self.timeline_scroll.scroll_to_item(next);
         cx.notify();
     }
 
-    pub(super) fn render_timeline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.timeline {
-            return None;
-        }
+    pub(crate) fn render_timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Prefs::get(cx).theme;
         let entries = self.timeline_entries(cx);
         let empty = entries.is_empty().then(|| {
@@ -505,7 +513,7 @@ impl Pane {
                     _ => div().child("·").into_any_element(),
                 };
                 div()
-                    .id(("timeline", index))
+                    .id(("timeline", entry.id))
                     .flex()
                     .gap(px(6.))
                     .p(px(6.))
@@ -531,7 +539,7 @@ impl Pane {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.))
+                                    .text_size(ui_text(11.))
                                     .text_color(rgb(theme.muted))
                                     .child(entry.detail),
                             ),
@@ -567,92 +575,88 @@ impl Pane {
                         }),
                 )
         });
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .w(px(260.))
-                .occlude()
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.surface))
-                .text_size(px(12.))
-                .text_color(rgb(theme.text))
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    // Escape empties the search before it closes the timeline.
-                    if this.timeline_query.read(cx).value().is_empty() {
-                        this.block_command(BlockCommand::Timeline, window, cx);
-                    } else {
-                        this.timeline_query
-                            .update(cx, |query, cx| query.set_value("", window, cx));
-                        cx.notify();
-                    }
-                }))
-                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                    cx.stop_propagation();
-                    this.step_timeline(true, cx);
-                }))
-                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                    cx.stop_propagation();
-                    this.step_timeline(false, cx);
-                }))
-                .capture_action(cx.listener(|this, _: &Enter, _, cx| {
-                    cx.stop_propagation();
-                    let at = this.history.timeline_cursor.unwrap_or(0);
-                    if let Some(entry) = this.timeline_entries(cx).get(at) {
-                        this.jump_to_entry(entry.block, cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.timeline_query).aria_label("Search commands"),
-                            ),
-                        )
-                        .child(
-                            toggle("timeline-filter", "Filter by status", filtered, theme)
-                                .h(px(26.))
-                                .child(glyph("filter", filtered, theme))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.history.status_menu = !this.history.status_menu;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .children(statuses)
-                .child(
-                    div()
-                        .id("timeline-rows")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px(px(6.))
-                        .pt(px(3.))
-                        .pb(px(8.))
-                        .children(empty.map(|message| {
-                            div()
-                                .px(px(6.))
-                                .py(px(5.))
-                                .text_color(rgb(theme.muted))
-                                .child(message)
-                        }))
-                        .children(rows),
-                )
-                .into_any_element(),
-        )
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.surface))
+            .text_size(ui_text(12.))
+            .text_color(rgb(theme.text))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                // Clear the query before returning focus to the terminal.
+                if this.timeline_query.read(cx).value().is_empty() {
+                    this.composer.focus_handle(cx).focus(window, cx);
+                } else {
+                    this.timeline_query
+                        .update(cx, |query, cx| query.set_value("", window, cx));
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                cx.stop_propagation();
+                this.step_timeline(true, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                cx.stop_propagation();
+                this.step_timeline(false, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &Enter, _, cx| {
+                cx.stop_propagation();
+                let at = this.history.timeline_cursor.unwrap_or(0);
+                if let Some(entry) = this.timeline_entries(cx).get(at) {
+                    this.jump_to_entry(entry.block, cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.timeline_query).aria_label("Search commands")),
+                    )
+                    .child(
+                        toggle("timeline-filter", "Filter by status", filtered, theme)
+                            .h(px(26.))
+                            .child(glyph("filter", filtered, theme))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history.status_menu = !this.history.status_menu;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(statuses.map(|list| list.menu_in("timeline-statuses")))
+            .child(
+                div()
+                    .id("timeline-rows")
+                    .track_scroll(&self.timeline_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(6.))
+                    .pt(px(3.))
+                    .pb(px(8.))
+                    .children(empty.map(|message| {
+                        div()
+                            .px(px(6.))
+                            .py(px(5.))
+                            .text_color(rgb(theme.muted))
+                            .child(message)
+                    }))
+                    .children(rows),
+            )
+            .into_any_element()
     }
 
     pub(super) fn new_query(

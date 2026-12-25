@@ -1,4 +1,4 @@
-use super::{history::valid_hash, run};
+use super::{Repository, history::valid_hash};
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 
@@ -59,9 +59,9 @@ pub fn parse(text: &str) -> Result<Vec<Branch>, String> {
     Ok(branches)
 }
 
-pub fn list(cwd: &str, stopped: &AtomicBool) -> Result<Vec<Branch>, String> {
-    parse(&run(
-        cwd,
+pub fn list(repo: Repository, stopped: &AtomicBool) -> Result<Vec<Branch>, String> {
+    parse(&repo.run(
+        None,
         &[
             "for-each-ref",
             "--count=501",

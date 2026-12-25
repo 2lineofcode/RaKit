@@ -1,4 +1,4 @@
-use super::{run, valid_path};
+use super::{Repository, valid_path};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
@@ -251,14 +251,14 @@ pub fn detail(message: String, file_text: &str) -> Result<Detail, String> {
         files: parse_files(file_text)?,
     })
 }
-pub fn list(cwd: &str, request: &Request, stopped: &AtomicBool) -> Result<Page, String> {
+pub fn list(repo: Repository, request: &Request, stopped: &AtomicBool) -> Result<Page, String> {
     request.validate()?;
-    run(cwd, &["rev-parse", "--git-dir"], stopped)?;
+    repo.run(None, &["rev-parse", "--git-dir"], stopped)?;
     let anchor = if !request.tip.is_empty() {
         request.tip.clone()
     } else if request.anchor.is_empty() {
-        snapshot(&run(
-            cwd,
+        snapshot(&repo.run(
+            None,
             &[
                 "rev-parse",
                 "--revs-only",
@@ -314,26 +314,30 @@ pub fn list(cwd: &str, request: &Request, stopped: &AtomicBool) -> Result<Page, 
             }
             SearchField::Path => path = Some(request.search.as_str()),
             SearchField::Hash => {
-                let revision = run(
-                    cwd,
-                    &[
-                        "rev-parse",
-                        &format!("--disambiguate={}", request.search.to_ascii_lowercase()),
-                    ],
-                    stopped,
-                )
-                .map_err(|_| "Unable to resolve this commit hash.")?
-                .trim_end_matches('\n')
-                .to_string();
+                let revision = repo
+                    .run(
+                        None,
+                        &[
+                            "rev-parse",
+                            &format!("--disambiguate={}", request.search.to_ascii_lowercase()),
+                        ],
+                        stopped,
+                    )
+                    .map_err(|_| "Unable to resolve this commit hash.")?
+                    .trim_end_matches('\n')
+                    .to_string();
                 if !valid_hash(&revision)
-                    || run(cwd, &["cat-file", "-t", &revision], stopped)?.trim_end() != "commit"
+                    || repo
+                        .run(None, &["cat-file", "-t", &revision], stopped)?
+                        .trim_end()
+                        != "commit"
                 {
                     return Err("Unable to resolve this commit hash.".into());
                 }
                 let mut reachability = vec!["rev-list", "--max-count=1", &revision, "--not"];
                 reachability.extend(tips.iter().copied());
                 reachability.push("--");
-                if !run(cwd, &reachability, stopped)?.is_empty() {
+                if !repo.run(None, &reachability, stopped)?.is_empty() {
                     return parse_page("", &anchor);
                 }
                 revisions = vec![revision];
@@ -345,14 +349,14 @@ pub fn list(cwd: &str, request: &Request, stopped: &AtomicBool) -> Result<Page, 
     args.push("--".into());
     let root;
     let directory = if let Some(path) = path {
-        root = run(cwd, &["rev-parse", "--show-toplevel"], stopped)?;
+        root = repo.run(None, &["rev-parse", "--show-toplevel"], stopped)?;
         args.push(path.into());
-        root.trim_end_matches('\n')
+        Some(root.trim_end_matches('\n'))
     } else {
-        cwd
+        None
     };
     parse_page(
-        &run(
+        &repo.run(
             directory,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             stopped,
@@ -360,12 +364,12 @@ pub fn list(cwd: &str, request: &Request, stopped: &AtomicBool) -> Result<Page, 
         &anchor,
     )
 }
-pub fn files(cwd: &str, hash: &str, stopped: &AtomicBool) -> Result<String, String> {
+pub fn files(repo: Repository, hash: &str, stopped: &AtomicBool) -> Result<String, String> {
     if !valid_hash(hash) {
         return Err("Invalid Git commit.".into());
     }
-    run(
-        cwd,
+    repo.run(
+        None,
         &[
             "show",
             "--no-show-signature",
@@ -384,12 +388,12 @@ pub fn files(cwd: &str, hash: &str, stopped: &AtomicBool) -> Result<String, Stri
         stopped,
     )
 }
-pub fn inspect(cwd: &str, hash: &str, stopped: &AtomicBool) -> Result<Detail, String> {
+pub fn inspect(repo: Repository, hash: &str, stopped: &AtomicBool) -> Result<Detail, String> {
     if !valid_hash(hash) {
         return Err("Invalid Git commit.".into());
     }
-    let message = run(
-        cwd,
+    let message = repo.run(
+        None,
         &[
             "show",
             "--no-show-signature",
@@ -401,22 +405,27 @@ pub fn inspect(cwd: &str, hash: &str, stopped: &AtomicBool) -> Result<Detail, St
         ],
         stopped,
     )?;
-    detail(message, &files(cwd, hash, stopped)?)
+    detail(message, &files(repo, hash, stopped)?)
 }
-pub fn diff(cwd: &str, hash: &str, path: &str, stopped: &AtomicBool) -> Result<String, String> {
+pub fn diff(
+    repo: Repository,
+    hash: &str,
+    path: &str,
+    stopped: &AtomicBool,
+) -> Result<String, String> {
     if !valid_hash(hash) || !valid_path(path) {
         return Err("Invalid Git history file.".into());
     }
-    if !parse_files(&files(cwd, hash, stopped)?)?
+    if !parse_files(&files(repo, hash, stopped)?)?
         .iter()
         .any(|file| file.path == path)
     {
         return Err("File is not part of this commit.".into());
     }
     // Scope porcelain paths to the repository root, even when the pane is in a subdirectory.
-    let root = run(cwd, &["rev-parse", "--show-toplevel"], stopped)?;
-    run(
-        root.trim_end_matches('\n'),
+    let root = repo.run(None, &["rev-parse", "--show-toplevel"], stopped)?;
+    repo.run(
+        Some(root.trim_end_matches('\n')),
         &[
             "show",
             "--no-show-signature",

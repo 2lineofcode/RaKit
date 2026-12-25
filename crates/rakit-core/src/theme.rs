@@ -372,8 +372,12 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
     } else {
         (&settings.appearance_light, &settings.custom_light)
     };
-    if let Some(custom) = custom.as_ref().filter(|_| id == "custom") {
-        return custom.clone();
+    if let Some((value, _)) = custom
+        .as_ref()
+        .filter(|_| id == "custom")
+        .and_then(|custom| parse_file(&custom.to_string()).ok())
+    {
+        return value;
     }
     let hex = |color: u32| Value::from(format!("#{color:06x}"));
     let ansi = theme.terminal.ansi;
@@ -382,19 +386,25 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
         .map(|&role| {
             let color = match role {
                 "canvas" => theme.terminal.background,
-                "panel" | "card" => theme.surface,
+                "panel" => theme.panel,
+                "card" => theme.surface,
                 "toolbar" => theme.frame,
-                "control" | "hover" => theme.raised,
-                "border" | "line" | "control-border" => theme.line,
-                "muted" | "secondary" => theme.muted,
-                "text" | "heading" => theme.text,
+                "control" => theme.control,
+                "hover" => theme.raised,
+                "border" | "line" => theme.line,
+                "control-border" => theme.control_border,
+                "muted" => theme.muted,
+                "secondary" => theme.secondary,
+                "text" => theme.text,
+                "heading" => theme.heading,
                 "accent" | "syntax-keyword" => theme.accent,
                 "selection" => theme.accent_soft,
                 "cursor" => theme.cursor,
-                "success" | "success-border" | "syntax-string" => ansi[2],
-                "error" | "danger-hover" | "danger-border" => ansi[1],
+                "success" | "success-border" => theme.success,
+                "syntax-string" => theme.syntax_string,
+                "error" | "danger-hover" | "danger-border" => theme.error,
                 "danger-bg" | "warning-bg" => theme.raised,
-                "syntax-number" => ansi[5],
+                "syntax-number" => theme.syntax_number,
                 "syntax-type" => ansi[6],
                 "syntax-function" => ansi[4],
                 _ => theme.warning,
@@ -412,4 +422,28 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
         "colors": colors,
         "ansi": ansi.map(hex),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exported_presets_are_valid_custom_themes_with_the_same_ui_colors() {
+        let mut settings = Settings::default();
+        for dark in [false, true] {
+            let original = resolve(&settings, dark);
+            let (value, mode) = parse_file(&export(&settings, dark).to_string()).unwrap();
+            assert_eq!(mode, dark);
+            if dark {
+                settings.appearance_dark = "custom".into();
+                settings.custom_dark = Some(value);
+            } else {
+                settings.appearance_light = "custom".into();
+                settings.custom_light = Some(value);
+            }
+            let custom = resolve(&settings, dark);
+            assert_eq!(format!("{original:?}"), format!("{custom:?}"));
+        }
+    }
 }

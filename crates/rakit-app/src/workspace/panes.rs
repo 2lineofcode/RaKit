@@ -1,6 +1,7 @@
 //! Split panes: the layout tree, dividers, pane headers and dragging panes around.
 
 use super::{Axis, Layout, MAX_PER_TAB, Tab, Workspace};
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
@@ -339,10 +340,13 @@ impl Workspace {
 
     /// Escape during a drag puts everything back.
     pub(super) fn cancel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !cx.has_active_drag() || self.pane_drag.is_none() && self.divider.is_none() {
+        if !cx.has_active_drag()
+            || self.pane_drag.is_none() && self.divider.is_none() && self.tab_drag.is_none()
+        {
             return false;
         }
         self.pane_drag = None;
+        self.tab_drag = None;
         if let Some((node, ratio)) = self.divider.take()
             && let Some(current) = self
                 .tabs
@@ -760,7 +764,7 @@ impl Workspace {
                 .h(px(27.))
                 .pl(px(12.))
                 .pr(px(7.))
-                .text_size(px(10.))
+                .text_size(ui_text(10.))
                 .font_family("Menlo")
                 .text_color(rgb(theme.muted))
                 .child(title)

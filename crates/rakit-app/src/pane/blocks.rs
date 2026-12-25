@@ -3,20 +3,21 @@
 
 use super::{
     Pane,
-    block_tools::{Filter, Status},
+    block_tools::{Filter, FilterFields, Status},
     find::Match,
     select::{Pos, Selection, links},
 };
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::InputState;
 use rakit_core::theme::Theme;
 use rakit_terminal::{Block, OutputLine};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -26,6 +27,7 @@ use std::{
 
 /// Find matches of one line, and which of them is current.
 type Marks = Vec<(Range<usize>, bool)>;
+type OutputLinks = HashMap<(u64, usize), Vec<Range<usize>>>;
 
 #[derive(Clone, Copy)]
 enum Row {
@@ -81,6 +83,7 @@ pub(super) struct BlockList {
     scroll: UniformListScrollHandle,
     /// Find matches by block, command or output, and line.
     marks: HashMap<(u64, bool, usize), Marks>,
+    links: RefCell<OutputLinks>,
     menu: Option<Menu>,
     /// Text selected across the finished blocks.
     pub(super) selection: Option<Selection>,
@@ -96,12 +99,10 @@ pub(super) struct BlockList {
     /// The block whose heading is under the pointer.
     heading: Option<u64>,
     bookmarks: HashSet<u64>,
-    pub(super) filter: Option<Filter>,
-    query: String,
-    /// Options and query of filters that were closed.
-    pub(super) filters: HashMap<u64, (Filter, String)>,
-    /// The "context lines" field of the filter bar.
-    pub(super) context_field: Option<(Entity<InputState>, Subscription)>,
+    /// Each block's filter; a closed one keeps its options and query.
+    pub(super) filters: HashMap<u64, Filter>,
+    /// The inputs of the filter bars that are open.
+    pub(super) filter_fields: HashMap<u64, FilterFields>,
     pub(super) sticky_off: bool,
     pub(super) status: Status,
     pub(super) status_menu: bool,
@@ -135,8 +136,9 @@ impl BlockList {
             self.picked.retain(kept);
             self.anchor = self.anchor.filter(kept);
             self.filters.retain(|id, _| kept(id));
-            self.filter = self.filter.take().filter(|filter| kept(&filter.block));
+            self.filter_fields.retain(|id, _| kept(id));
             self.marks.clear();
+            self.links.get_mut().clear();
             self.menu = None;
             self.rebuild();
             self.follow();
@@ -167,7 +169,7 @@ impl BlockList {
                 self.rows
                     .extend(breaks(text, cols).map(|start| Row::Command(index, line, start)));
             }
-            let filter = self.filter.as_ref().filter(|f| f.block == block.id);
+            let filter = self.filters.get(&block.id).filter(|filter| filter.enabled);
             if filter.is_some() {
                 // The bar is 50px, or 86px once a narrow pane wraps it.
                 let height = if cols > 0 && cols < 66 { 86. } else { 50. };
@@ -177,7 +179,7 @@ impl BlockList {
             }
             if !self.collapsed.contains(&block.id) {
                 let lines = match filter {
-                    Some(filter) => filter.lines(block, &self.query),
+                    Some(filter) => filter.lines(block),
                     None => (0..block.lines.len()).collect(),
                 };
                 let mut next = 0;
@@ -227,19 +229,24 @@ impl BlockList {
         handle.offset().y <= -handle.max_offset().y.abs() + px(1.)
     }
 
-    pub(super) fn set_filter(&mut self, filter: Option<Filter>, query: &str) {
-        self.filter = filter;
-        query.clone_into(&mut self.query);
+    /// The filter narrowing a block, if its bar is open.
+    pub(super) fn filter(&self, id: u64) -> Option<&Filter> {
+        self.filters.get(&id).filter(|filter| filter.enabled)
+    }
+
+    pub(super) fn set_filter(&mut self, id: u64, filter: Filter) {
+        let enabled = filter.enabled;
+        self.filters.insert(id, filter);
         self.rebuild();
-        if let Some(id) = self.filter.as_ref().map(|filter| filter.block) {
+        if enabled {
             self.scroll_to(id);
         }
     }
 
-    pub(super) fn filtered_text(&self) -> Option<String> {
-        let filter = self.filter.as_ref()?;
-        let block = self.blocks.iter().find(|b| b.id == filter.block)?;
-        let lines = filter.lines(block, &self.query);
+    pub(super) fn filtered_text(&self, id: u64) -> Option<String> {
+        let filter = self.filter(id)?;
+        let block = self.blocks.iter().find(|b| b.id == id)?;
+        let lines = filter.lines(block);
         Some(
             lines
                 .into_iter()
@@ -371,8 +378,8 @@ impl BlockList {
 
     /// Output lines on show, which a filter narrows.
     pub(super) fn visible_lines(&self, block: &Block) -> Vec<usize> {
-        match self.filter.as_ref().filter(|f| f.block == block.id) {
-            Some(filter) => filter.lines(block, &self.query),
+        match self.filter(block.id) {
+            Some(filter) => filter.lines(block),
             None => (0..block.lines.len()).collect(),
         }
     }
@@ -508,20 +515,24 @@ impl BlockList {
         if self.collapsed.remove(&found.block) {
             self.rebuild();
         }
-        let row = self.rows.iter().position(|row| match *row {
-            Row::Command(b, l, _) => {
-                found.command && l == found.line && self.blocks[b].id == found.block
-            }
-            Row::Output(b, l, _) => {
-                !found.command && l == found.line && self.blocks[b].id == found.block
-            }
-            _ => false,
-        });
+        let row = match_row(&self.rows, &self.blocks, found);
         if let Some(row) = row {
             self.away.set(true);
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
     }
+}
+
+fn match_row(rows: &[Row], blocks: &[Arc<Block>], found: &Match) -> Option<usize> {
+    rows.iter().rposition(|row| match *row {
+        Row::Command(b, l, start) if found.command => {
+            l == found.line && blocks[b].id == found.block && start <= found.range.start
+        }
+        Row::Output(b, l, start) if !found.command => {
+            l == found.line && blocks[b].id == found.block && start <= found.range.start
+        }
+        _ => false,
+    })
 }
 
 /// `0.055s` or `2s`: up to three decimals, without trailing zeros.
@@ -566,41 +577,56 @@ fn output_highlights(
     line: &OutputLine,
     marks: Option<&Marks>,
     chosen: Vec<(Range<usize>, HighlightStyle)>,
+    links: &[Range<usize>],
+    row: &Range<usize>,
     theme: Theme,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let spans = line.spans.iter().map(|span| {
-        (
-            span.range.clone(),
-            HighlightStyle {
-                color: span.fg.map(|c| rgb(c).into()),
-                background_color: span.bg.map(|c| rgb(c).into()),
-                font_weight: span.bold.then_some(FontWeight::BOLD),
-                font_style: span.italic.then_some(FontStyle::Italic),
-                underline: span.underline.then_some(UnderlineStyle {
-                    thickness: px(1.),
-                    color: None,
-                    wavy: false,
-                }),
-                fade_out: span.dim.then_some(0.35),
+    let intersects = |range: &Range<usize>| range.start < row.end && range.end > row.start;
+    let first = line
+        .spans
+        .partition_point(|span| span.range.end <= row.start);
+    let spans = line.spans[first..]
+        .iter()
+        .take_while(|span| span.range.start < row.end)
+        .map(|span| {
+            (
+                span.range.clone(),
+                HighlightStyle {
+                    color: span.fg.map(|c| rgb(c).into()),
+                    background_color: span.bg.map(|c| rgb(c).into()),
+                    font_weight: span.bold.then_some(FontWeight::BOLD),
+                    font_style: span.italic.then_some(FontStyle::Italic),
+                    underline: span.underline.then_some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: None,
+                        wavy: false,
+                    }),
+                    fade_out: span.dim.then_some(0.35),
+                    ..Default::default()
+                },
+            )
+        });
+    let first_link = links.partition_point(|link| link.end <= row.start);
+    let linked = links[first_link..]
+        .iter()
+        .take_while(|link| link.start < row.end)
+        .map(|range| {
+            let underline = UnderlineStyle {
+                thickness: px(1.),
+                color: None,
+                wavy: false,
+            };
+            let style = HighlightStyle {
+                underline: Some(underline),
                 ..Default::default()
-            },
-        )
-    });
-    let linked = links(&line.text).into_iter().map(|range| {
-        let underline = UnderlineStyle {
-            thickness: px(1.),
-            color: None,
-            wavy: false,
-        };
-        let style = HighlightStyle {
-            underline: Some(underline),
-            ..Default::default()
-        };
-        (range, style)
-    });
+            };
+            (range.clone(), style)
+        });
     let shown = combine_highlights(
         spans.collect::<Vec<_>>(),
-        mark_styles(marks, theme).collect::<Vec<_>>(),
+        mark_styles(marks, theme)
+            .filter(|(range, _)| intersects(range))
+            .collect::<Vec<_>>(),
     )
     .collect::<Vec<_>>();
     let shown = combine_highlights(shown, linked.collect::<Vec<_>>()).collect::<Vec<_>>();
@@ -680,7 +706,7 @@ impl Pane {
             )
         });
         let shown = self.history.hovered == Some(id) || self.history.selected == Some(id);
-        let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
+        let filtering = self.history.filter(id).is_some();
         let sticky_off = self.history.sticky_off;
         let copied = self.history.copied == Some(id);
         let menu_button = self.history.menu_button.clone();
@@ -693,7 +719,7 @@ impl Pane {
             .items_center()
             .gap(px(8.))
             .pr(px(10.))
-            .text_size(px(11.))
+            .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
             .child(
                 div()
@@ -730,6 +756,20 @@ impl Pane {
                         })),
                 )
             })
+            .when(
+                shown && block.exit_status.is_some_and(|code| code != 0),
+                |row| {
+                    let block = block.clone();
+                    row.child(
+                        action("block-explain", "lightbulb", "Explain error").on_click(
+                            cx.listener(move |pane, _, window, cx| {
+                                cx.stop_propagation();
+                                pane.explain_ai(&block, window, cx);
+                            }),
+                        ),
+                    )
+                },
+            )
             .when(shown || filtering, |row| {
                 row.child(
                     action("block-filter", "filter", "Filter block output")
@@ -920,6 +960,18 @@ impl Pane {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        if let Some(block) = chosen
+            .first()
+            .filter(|block| !many && block.exit_status.is_some_and(|exit| exit != 0))
+        {
+            let block = (*block).clone();
+            item(
+                "Explain error",
+                true,
+                false,
+                Box::new(move |this, window, cx| this.explain_ai(&block, window, cx)),
+            );
+        }
         let commands = join(&|block| block.command.clone());
         let outputs = join(&Block::output);
         let both = join(&|block| format!("{}\n{}", block.command, block.output()));
@@ -1002,7 +1054,7 @@ impl Pane {
             false,
             Box::new(move |this, _, _| this.history.toggle_bookmark(id)),
         );
-        let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
+        let filtering = self.history.filter(id).is_some();
         item(
             if filtering {
                 "Hide block filter"
@@ -1212,8 +1264,8 @@ impl Pane {
                 inset: false,
             }])
             .font_family(".SystemUIFont")
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.history.menu = None;
@@ -1225,7 +1277,7 @@ impl Pane {
                 anchored()
                     .position(menu.position)
                     .snap_to_window_with_margin(px(4.))
-                    .child(panel),
+                    .child(panel.menu_in("block-menu")),
             )
             .with_priority(1)
             .into_any_element(),
@@ -1426,12 +1478,19 @@ impl Pane {
                 let chosen = self
                     .history
                     .selection_style(id, 1, line, value.text.len(), theme);
+                let mut cached = self.history.links.borrow_mut();
+                let links = cached
+                    .entry((id, line))
+                    .or_insert_with(|| links(&value.text));
                 let highlights = output_highlights(
                     value,
                     self.history.marks.get(&(id, false, line)),
                     chosen,
+                    links,
+                    &shown,
                     theme,
                 );
+                drop(cached);
                 let styled = StyledText::new(value.text[shown.clone()].to_owned())
                     .with_highlights(within(highlights, &shown));
                 let at = Pos {
@@ -1476,7 +1535,7 @@ impl Pane {
             Row::LiveMeta => element
                 .cursor_pointer()
                 .on_click(jump)
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .text_color(rgb(theme.muted))
                 .child(meta.clone()),
             Row::LiveCommand(line) => element
@@ -1520,7 +1579,7 @@ impl Pane {
                         .child(
                             div()
                                 .h(line_height)
-                                .text_size(px(11.))
+                                .text_size(ui_text(11.))
                                 .text_color(rgb(theme.muted))
                                 .child(meta),
                         )
@@ -1542,7 +1601,7 @@ impl Pane {
             .next()
             .unwrap_or("Background output")
             .to_owned();
-        let filtering = self.history.filter.as_ref().is_some_and(|f| f.block == id);
+        let filtering = self.history.filter(id).is_some();
         let (edge, fill) = self.block_paint(block, theme);
         Some(
             panel
@@ -1577,7 +1636,7 @@ impl Pane {
                                     this.press_heading(id, true, cx);
                                 })),
                         )
-                        .children(filtering.then(|| self.render_filter(cx)).flatten()),
+                        .children(filtering.then(|| self.render_filter(id, cx)).flatten()),
                 )
                 .children(jumpable.then(|| {
                     div()
@@ -1641,25 +1700,34 @@ impl Pane {
             .is_some()
             .then(|| self.history.rows.get(first).and_then(|row| row.block()))
             .flatten();
-        let filter = self
-            .history
-            .rows
-            .iter()
-            .position(|row| matches!(row, Row::Filter(_)))
-            .filter(|at| self.history.rows[*at].block() != pinned_block)
-            .and_then(|at| {
-                let top = line_height * at as f32 + offset;
+        let bars: Vec<(usize, u64)> = if self.history.filter_fields.is_empty() {
+            Vec::new()
+        } else {
+            let rows = &self.history.rows;
+            (0..rows.len())
+                .filter(|&at| {
+                    matches!(rows[at], Row::Filter(_))
+                        && (at == 0 || !matches!(rows[at - 1], Row::Filter(_)))
+                })
+                .filter_map(|at| Some((at, self.history.blocks.get(rows[at].block()?)?.id)))
+                .filter(|(at, _)| self.history.rows[*at].block() != pinned_block)
+                .collect()
+        };
+        let filters: Vec<Div> = bars
+            .into_iter()
+            .filter_map(|(at, id)| {
                 Some(
                     div()
                         .absolute()
-                        .top(top)
+                        .top(line_height * at as f32 + offset)
                         .left_0()
                         .w_full()
                         .pl(px(14.))
                         .pr(px(14.))
-                        .child(self.render_filter(cx)?),
+                        .child(self.render_filter(id, cx)?),
                 )
-            });
+            })
+            .collect();
         let list = uniform_list(
             "command-blocks",
             count,
@@ -1683,7 +1751,7 @@ impl Pane {
             .flex_col()
             .overflow_hidden()
             .child(list)
-            .children(filter);
+            .children(filters);
         div()
             .absolute()
             .top_0()
@@ -1767,7 +1835,7 @@ impl Pane {
                         inset: false,
                     }])
                     .font_family(".SystemUIFont")
-                    .text_size(px(12.))
+                    .text_size(ui_text(12.))
                     .text_color(rgb(theme.secondary))
                     .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1775,6 +1843,7 @@ impl Pane {
                         cx.notify();
                     }))
                     .child("Jump to bottom ↓")
+                    .rise_in("jump-bottom-slide")
             }))
             .children(self.block_menu(cx))
             .into_any_element()
@@ -1793,7 +1862,7 @@ struct Item {
 #[cfg(test)]
 mod tests {
     // Not `*`: GPUI's prelude has its own `test`.
-    use super::{breaks, row_end};
+    use super::{Arc, Block, Match, Row, breaks, match_row, row_end};
 
     #[test]
     fn wraps_by_screen_columns() {
@@ -1802,5 +1871,31 @@ mod tests {
         // A wide character never straddles two rows.
         assert_eq!(row_end("abc漢d", 0, 4), 3);
         assert_eq!(breaks("abcd", 0).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn find_reveals_the_screen_row_containing_the_match() {
+        let blocks = [Arc::new(Block {
+            id: 1,
+            command: String::new(),
+            cwd: None,
+            remote_session: 0,
+            exit_status: None,
+            seconds: None,
+            lines: Vec::new(),
+        })];
+        let rows = [
+            Row::Output(0, 0, 0),
+            Row::Output(0, 0, 40),
+            Row::Output(0, 0, 80),
+            Row::Output(0, 1, 0),
+        ];
+        let found = Match {
+            block: 1,
+            command: false,
+            line: 0,
+            range: 60..85,
+        };
+        assert_eq!(match_row(&rows, &blocks, &found), Some(1));
     }
 }

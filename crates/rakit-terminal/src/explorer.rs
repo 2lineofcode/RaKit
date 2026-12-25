@@ -35,7 +35,7 @@ pub struct Preview {
     pub truncated: bool,
 }
 
-fn validate(cwd: &str, path: &str) -> Result<(), String> {
+pub(crate) fn validate(cwd: &str, path: &str) -> Result<(), String> {
     for value in [cwd, path] {
         if value.len() > 8192
             || !Path::new(value).is_absolute()
@@ -67,7 +67,7 @@ fn local_path(cwd: &str, path: &str) -> Result<PathBuf, String> {
     }
     Ok(target)
 }
-fn sorted(mut directory: Directory) -> Directory {
+pub(crate) fn sorted(mut directory: Directory) -> Directory {
     directory
         .entries
         .sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
@@ -141,7 +141,10 @@ fn local_preview_bytes(cwd: &str, path: &str, limit: usize) -> Result<Vec<u8>, S
 }
 
 pub fn preview(cwd: &str, path: &str) -> Result<Preview, String> {
-    let mut bytes = local_preview_bytes(cwd, path, TEXT_LIMIT)?;
+    decode_preview(local_preview_bytes(cwd, path, TEXT_LIMIT)?)
+}
+
+pub(crate) fn decode_preview(mut bytes: Vec<u8>) -> Result<Preview, String> {
     let truncated = bytes.len() > TEXT_LIMIT;
     bytes.truncate(TEXT_LIMIT);
     if bytes.contains(&0) {
@@ -228,7 +231,7 @@ fn walk(
     Ok(limited)
 }
 
-fn search_query(query: &str) -> Result<(), String> {
+pub(crate) fn search_query(query: &str) -> Result<(), String> {
     if query.trim().is_empty() || query.len() > 256 || query.chars().any(char::is_control) {
         return Err("Invalid Explorer search.".into());
     }

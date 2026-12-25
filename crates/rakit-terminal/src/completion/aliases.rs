@@ -178,3 +178,33 @@ pub(super) fn resolve(
         overrides_cdpath,
     )
 }
+
+/// Whether `fragment` stands where `ssh` expects its destination.
+pub(super) fn ssh_target(words: &[String], fragment: &str) -> bool {
+    if words.first().and_then(|word| word.rsplit('/').next()) != Some("ssh") {
+        return false;
+    }
+    let (mut options, mut expects_value) = (true, false);
+    for word in words.iter().skip(1) {
+        if expects_value {
+            expects_value = false;
+            continue;
+        }
+        if options && word == "--" {
+            options = false;
+            continue;
+        }
+        if options && word.starts_with('-') {
+            if let Some((offset, flag)) = word
+                .char_indices()
+                .skip(1)
+                .find(|(_, flag)| "BbcDEeFIiJLlmOoPpQRSWw".contains(*flag))
+            {
+                expects_value = offset + flag.len_utf8() == word.len();
+            }
+        } else {
+            return false;
+        }
+    }
+    !expects_value && (!options || !fragment.starts_with('-'))
+}

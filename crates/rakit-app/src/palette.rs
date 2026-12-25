@@ -1,10 +1,13 @@
 //! RaKit's Command Palette: saved commands, pages, appearance and settings.
 
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
     settings::SETTINGS,
 };
+use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
@@ -13,6 +16,7 @@ use rakit_core::{
     DataDir,
     keybindings::{self, Overrides},
     saved::{self, SavedCommand},
+    ssh,
 };
 use std::{
     cell::Cell,
@@ -30,8 +34,9 @@ pub enum Choice {
     /// Run a workspace action, named by its palette key.
     Action(&'static str),
     Insert(String),
+    Ssh(i64),
     /// Preview a file in the Explorer.
-    File(String),
+    File(String, Option<rakit_terminal::RemoteTarget>),
     /// Open Settings at a destination, tab and row.
     Settings(&'static str, &'static str, Option<&'static str>),
     Themes,
@@ -88,10 +93,23 @@ fn action(key: &'static str, label: &str, glyph: &'static str) -> Item {
     )
 }
 
-/// Each letter of `query` appears in `label`, in order.
-fn loosely(label: &str, query: &str) -> bool {
-    let mut letters = label.chars();
-    query.chars().all(|c| letters.any(|found| found == c))
+fn ssh_item(host: ssh::Host) -> Item {
+    let detail = crate::workspace::ssh_endpoint(&host);
+    let label = if host.label.is_empty() {
+        host.address
+    } else {
+        host.label
+    };
+    Item {
+        category: Some("SSH"),
+        detail,
+        ..item(
+            format!("ssh:{}", host.id),
+            label,
+            "server",
+            Target::Choice(Choice::Ssh(host.id)),
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -143,6 +161,7 @@ pub struct Palette {
     /// Where the selected row was last painted, to anchor its menu.
     row: Rc<Cell<Point<Pixels>>>,
     saved: Vec<SavedCommand>,
+    hosts: Vec<Item>,
     recent: Vec<String>,
     /// The saved commands are still being read.
     loading: bool,
@@ -151,6 +170,7 @@ pub struct Palette {
     error: Option<&'static str>,
     _task: Option<Task<()>>,
     cwd: Option<String>,
+    remote: Option<rakit_terminal::RemoteTarget>,
     /// Files found for the current `@query`; `None` while searching.
     files: Option<Result<(Vec<Item>, bool), String>>,
     /// Cancels the running file search.
@@ -161,6 +181,7 @@ impl Palette {
     pub fn new(
         prefix: &str,
         cwd: Option<String>,
+        remote: Option<rakit_terminal::RemoteTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -187,6 +208,7 @@ impl Palette {
             menu: None,
             row: Rc::default(),
             saved: Vec::new(),
+            hosts: Vec::new(),
             recent: Vec::new(),
             loading: false,
             shortcuts: Overrides::new(),
@@ -194,6 +216,7 @@ impl Palette {
             error: None,
             _task: None,
             cwd,
+            remote,
             files: None,
             searching: None,
         };
@@ -261,12 +284,16 @@ impl Palette {
         let flag = stop.clone();
         // Wait for a pause in typing before walking the folder.
         let pause = cx.background_executor().timer(Duration::from_millis(250));
+        let remote = self.remote.clone();
         let job = cx.background_spawn(async move {
             pause.await;
             if flag.load(Ordering::Acquire) {
                 return Err(String::new());
             }
-            let found = rakit_terminal::explorer::search(&cwd, &query, false, &flag)?;
+            let found = match &remote {
+                Some(remote) => remote.search_files(&query, false, &flag),
+                None => rakit_terminal::explorer::search(&cwd, &query, false, &flag),
+            }?;
             let prefix = format!("{}/", cwd.trim_end_matches('/'));
             let items = found
                 .entries
@@ -281,15 +308,19 @@ impl Palette {
                             format!("file:{}", entry.path),
                             name,
                             "file-text",
-                            Target::Choice(Choice::File(entry.path)),
+                            Target::Choice(Choice::File(entry.path, remote.clone())),
                         )
                     })
                 })
                 .collect();
             Ok((items, found.limited))
         });
+        let cancelled = stop.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = job.await;
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
                 this.files = Some(result);
                 cx.notify();
@@ -315,14 +346,19 @@ impl Palette {
                 saved::load(&data),
                 saved::recents(&data),
                 shortcuts.unwrap_or_default(),
+                ssh::hosts(&data).map(|hosts| hosts.into_iter().map(ssh_item).collect()),
             )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (written, loaded, recent, shortcuts) = task.await;
+            let (written, loaded, recent, shortcuts, hosts) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
-                this.error = written.err().or(loaded.as_ref().err().copied());
+                this.error = written
+                    .err()
+                    .or(loaded.as_ref().err().copied())
+                    .or(hosts.as_ref().err().copied());
                 this.saved = loaded.unwrap_or_default();
+                this.hosts = hosts.unwrap_or_default();
                 this.recent = recent;
                 this.shortcuts = shortcuts;
                 cx.notify();
@@ -385,6 +421,14 @@ impl Palette {
             items: commands,
         }];
         if !saved_only {
+            let mut hosts = self.hosts.clone();
+            if self.data.as_ref().is_some_and(DataDir::is_isolated) {
+                hosts.push(action("new-ssh", "New SSH host", "plus"));
+            }
+            groups.push(Group {
+                label: "SSH",
+                items: hosts,
+            });
             let page = |key: &str, label: &str, glyph, choice| {
                 item(key, label, glyph, Target::Choice(choice))
             };
@@ -479,12 +523,7 @@ impl Palette {
             .cloned()
             .collect();
         if found.is_empty() && terms.len() == 1 && query.len() >= 2 {
-            found = groups
-                .iter()
-                .flat_map(|group| &group.items)
-                .filter(|item| loosely(&item.label.to_lowercase(), &query))
-                .cloned()
-                .collect();
+            found = fuzzy_items(&groups, &query);
         }
         found.sort_by_key(|item| {
             let label = item.label.to_lowercase();
@@ -556,7 +595,7 @@ impl Palette {
         // Editors and settings results are not remembered, as in RaKit.
         let remember = !matches!(
             item.target,
-            Target::NewSaved | Target::Choice(Choice::Settings(..) | Choice::File(_))
+            Target::NewSaved | Target::Choice(Choice::Settings(..) | Choice::File(..))
         );
         if let Some(data) = self
             .data
@@ -805,14 +844,14 @@ impl Palette {
                 .flex_none()
                 .px(px(9.))
                 .py(px(8.))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
         let key = |text: SharedString| {
             div()
                 .flex_none()
-                .text_size(px(10.))
+                .text_size(ui_text(10.))
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
@@ -832,7 +871,7 @@ impl Palette {
                         .px(px(9.))
                         .pt(px(if children.is_empty() { 7. } else { 11. }))
                         .pb(px(4.))
-                        .text_size(px(10.))
+                        .text_size(ui_text(10.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.muted))
                         .child(label)
@@ -923,7 +962,7 @@ impl Palette {
                                 .min_w_0()
                                 .max_w(relative(0.48))
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(ui_text(11.))
                                 .text_color(rgb(theme.muted))
                                 .child(detail)
                         }))
@@ -1014,7 +1053,7 @@ impl Palette {
                     .text_color(rgb(theme.muted))
                     .child(icon("search", 17., theme.muted))
                     .child(
-                        div().flex_1().mx(px(-10.)).text_size(px(13.)).child(
+                        div().flex_1().mx(px(-10.)).text_size(ui_text(13.)).child(
                             Input::new(&self.query)
                                 .appearance(false)
                                 .aria_label("Search commands"),
@@ -1028,7 +1067,7 @@ impl Palette {
                             .rounded(px(4.))
                             .border_1()
                             .border_color(rgb(theme.control_border))
-                            .text_size(px(10.))
+                            .text_size(ui_text(10.))
                             .cursor_pointer()
                             .child("esc")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
@@ -1057,7 +1096,7 @@ impl Palette {
                     .py(px(7.))
                     .border_t_1()
                     .border_color(rgb(theme.line))
-                    .text_size(px(10.))
+                    .text_size(ui_text(10.))
                     .text_color(rgb(theme.muted))
                     .child("↑ ↓")
                     .children(primary)
@@ -1101,7 +1140,7 @@ impl Palette {
             .border_color(rgb(theme.control_border))
             .bg(rgb(theme.panel))
             .shadow_lg()
-            .text_size(px(12.))
+            .text_size(ui_text(12.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
@@ -1123,9 +1162,13 @@ impl Palette {
                     })),
             );
         Some(
-            deferred(anchored().position(position).child(menu))
-                .with_priority(2)
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(position)
+                    .child(menu.menu_in("palette-menu")),
+            )
+            .with_priority(2)
+            .into_any_element(),
         )
     }
 
@@ -1163,7 +1206,7 @@ impl Palette {
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(15.))
+                        .text_size(ui_text(15.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.heading))
                         .child(title),
@@ -1447,6 +1490,21 @@ impl Palette {
     }
 }
 
+fn fuzzy_items(groups: &[Group], query: &str) -> Vec<Item> {
+    let matcher = SkimMatcherV2::default().element_limit(65_536);
+    let mut results: Vec<_> = groups
+        .iter()
+        .flat_map(|group| &group.items)
+        .filter_map(|item| {
+            matcher
+                .fuzzy_match(&item.label.to_lowercase(), query)
+                .map(|score| (item, score))
+        })
+        .collect();
+    results.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    results.into_iter().map(|(item, _)| item.clone()).collect()
+}
+
 fn fill_values(fill: &Fill, cx: &App) -> HashMap<String, String> {
     fill.entry
         .arguments
@@ -1574,8 +1632,8 @@ impl Render for Palette {
                     .bg(rgb(theme.frame))
                     .shadow_lg()
                     .font_family(".SystemUIFont")
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(ui_text(12.))
+                    .line_height(ui_text(17.))
                     .text_color(rgb(theme.text))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         if this.menu.is_none() {
@@ -1589,8 +1647,41 @@ impl Render for Palette {
                             .py(px(6.))
                             .text_color(rgb(theme.warning))
                             .child(error)
-                    })),
+                    }))
+                    .dialog_in("palette-window"),
             )
             .children(self.command_menu(cx))
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{Choice, Group, Target, action, fuzzy_items, ssh_item};
+    use rakit_core::ssh::Host;
+
+    #[test]
+    fn ssh_items_keep_the_vault_id_and_search_relevance() {
+        let host = ssh_item(Host {
+            id: 42,
+            label: "Git Checkout".into(),
+            address: "git.example.test".into(),
+            username: "dev".into(),
+            port: Some(2222),
+            ..Host::default()
+        });
+        assert_eq!(host.detail, "dev@git.example.test:2222");
+        assert_eq!(host.category, Some("SSH"));
+        assert!(matches!(host.target, Target::Choice(Choice::Ssh(42))));
+
+        let groups = [Group {
+            label: "SSH",
+            items: vec![
+                action("other", "Gather archived network logs", "terminal"),
+                host,
+            ],
+        }];
+        let matches = fuzzy_items(&groups, "gco");
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].key, "ssh:42");
     }
 }

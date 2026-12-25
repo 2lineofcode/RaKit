@@ -11,10 +11,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cwd = self
-            .current_cwd(cx)
-            .and_then(|cwd| cwd.into_os_string().into_string().ok());
-        let palette = cx.new(|cx| Palette::new(prefix, cwd, window, cx));
+        let remote = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.views.get(&tab.active))
+            .and_then(|view| view.pane.read(cx).remote_tools());
+        let cwd = remote
+            .as_ref()
+            .map(|target| target.cwd().to_owned())
+            .or_else(|| {
+                self.current_cwd(cx)
+                    .and_then(|cwd| cwd.into_os_string().into_string().ok())
+            });
+        let palette = cx.new(|cx| Palette::new(prefix, cwd, remote, window, cx));
         let events = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
             let choice = match event {
                 Event::Choose(choice) => Some(choice.clone()),
@@ -38,13 +47,28 @@ impl Workspace {
             .get(self.active_tab)
             .map(|tab| self.views[&tab.active].pane.clone());
         match choice {
+            Choice::Ssh(id) => self.choose_ssh_host(Some(id), window, cx),
             Choice::Insert(command) => {
                 if let Some(pane) = pane {
                     pane.update(cx, |pane, cx| pane.insert_command(&command, window, cx));
                 }
             }
             // As in RaKit, only the preview opens; the Explorer stays as it was.
-            Choice::File(path) => {
+            Choice::File(path, Some(remote)) => {
+                if remote.idle()
+                    && pane
+                        .as_ref()
+                        .and_then(|pane| pane.read(cx).remote_tools())
+                        .as_ref()
+                        == Some(&remote)
+                {
+                    let preview = self.explorer.read(cx).preview.clone();
+                    preview.update(cx, |preview, cx| {
+                        preview.open_remote(remote, path, window, cx)
+                    });
+                }
+            }
+            Choice::File(path, None) => {
                 let root = self
                     .current_cwd(cx)
                     .and_then(|cwd| cwd.into_os_string().into_string().ok());
@@ -76,6 +100,7 @@ impl Workspace {
                 "settings" => self.open_settings(window, cx),
                 "git-changes" => self.toggle_git(window, cx),
                 "ssh" => self.open_ssh(window, cx),
+                "new-ssh" => self.choose_ssh_host(None, window, cx),
                 _ => {}
             },
         }

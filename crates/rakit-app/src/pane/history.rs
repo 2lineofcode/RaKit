@@ -1,6 +1,8 @@
 //! Composer history: ↑/↓ by prefix, Ctrl+R search, and the inline suggestion.
 
 use super::Pane;
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     history::History,
     icons::{icon, icon_button},
@@ -11,14 +13,139 @@ use gpui_kit::component::input::{
     Escape, IndentInline, Input, MoveDown, MoveEnd, MoveRight, MoveToNextWord, MoveUp,
     OutdentInline,
 };
-use rakit_core::{history::Record, theme::Theme};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use gpui_kit::component::tooltip::Tooltip;
+use rakit_core::{
+    DataDir,
+    history::{self as stored_history, Entry, HistoryHost, LIMIT, Record, storable},
+    theme::Theme,
+};
+use rakit_terminal::ShellContext;
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
 // shortcut: the lists are not virtualized; raise this once they are.
 const RESULTS: usize = 100;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Scope {
+    Local,
+    Remote(u64),
+}
+
+impl Scope {
+    fn at(shell: &ShellContext, dedicated_ssh: bool) -> Option<Self> {
+        if shell.remote {
+            return (shell.remote_session != 0 && shell.remote_cwd.is_some())
+                .then_some(Self::Remote(shell.remote_session));
+        }
+        (!dedicated_ssh).then_some(Self::Local)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ComposerHistory {
+    scope: Option<Scope>,
+    search_scope: Option<Scope>,
+    search: Option<Search>,
+    remote: VecDeque<Entry>,
+    remote_file: Vec<Entry>,
+    remote_saved: Vec<Entry>,
+    remote_host: Option<HistoryHost>,
+    remote_pending: bool,
+    remote_forgotten: HashSet<String>,
+    local: Vec<Entry>,
+    local_requested: bool,
+    local_pending: bool,
+    local_forgotten: HashSet<String>,
+    /// Cancels the read of the server's history file.
+    reading: Option<Arc<AtomicBool>>,
+    /// The connection whose file is already in `remote`.
+    imported: bool,
+    /// The prompt of the last attempt, so a failure retries only at the next one.
+    tried: u64,
+}
+
+struct Search {
+    query: String,
+    results: Option<Vec<String>>,
+    _task: Task<()>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl ComposerHistory {
+    fn sync(&mut self, scope: Option<Scope>) -> bool {
+        if self.scope == scope {
+            return false;
+        }
+        self.scope = scope;
+        self.search_scope = None;
+        self.search = None;
+        self.remote.clear();
+        self.remote_file.clear();
+        self.remote_saved.clear();
+        self.remote_host = None;
+        self.remote_pending = false;
+        self.remote_forgotten.clear();
+        self.cancel_read();
+        self.imported = false;
+        self.tried = 0;
+        true
+    }
+
+    fn cancel_read(&mut self) {
+        if let Some(stop) = self.reading.take() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for ComposerHistory {
+    fn drop(&mut self) {
+        self.cancel_read();
+    }
+}
+
+fn imported_entries(commands: Vec<String>, forgotten: &HashSet<String>) -> Vec<Entry> {
+    commands
+        .into_iter()
+        .filter(|command| storable(command) && !forgotten.contains(command))
+        .filter(|command| {
+            !matches!(
+                command.split_whitespace().next(),
+                Some("_rakit_complete" | "_rakit_input_arm")
+            )
+        })
+        .map(|command| Entry {
+            command,
+            ..Entry::default()
+        })
+        .collect()
+}
+
+fn history_host(shell: &ShellContext) -> Option<HistoryHost> {
+    let (shell, user, hostname) = shell.remote_history_host.clone()?;
+    Some(HistoryHost {
+        shell,
+        user,
+        hostname,
+    })
+}
+
 /// A preview of older commands; the draft comes back when it is dismissed.
 pub(super) struct Nav {
+    scope: Option<Scope>,
     draft: String,
     matches: Vec<String>,
     index: usize,
@@ -26,10 +153,39 @@ pub(super) struct Nav {
     cursor: usize,
 }
 
+pub(super) struct LastArgument {
+    scope: Scope,
+    arguments: Vec<String>,
+    next: usize,
+    _keys: Subscription,
+    draft: String,
+    range: std::ops::Range<usize>,
+}
+
+fn last_argument(command: &str) -> Option<&str> {
+    use rakit_terminal::completion::{TokenKind, tokens};
+
+    let tokens = tokens(command);
+    let mut words = tokens
+        .iter()
+        .rev()
+        .skip_while(|token| matches!(token.kind, TokenKind::Comment | TokenKind::Operator));
+    let mut word = words.next()?.range.clone();
+    // The lexer splits expansions and quotes inside one shell word into styled spans.
+    for token in words.take_while(|token| !matches!(token.kind, TokenKind::Operator)) {
+        if token.range.end != word.start {
+            break;
+        }
+        word.start = token.range.start;
+    }
+    command.get(word)
+}
+
 /// A command submitted from the composer that has not finished.
 pub(super) struct Running {
     command: String,
     cwd: Option<String>,
+    scope: Option<Scope>,
     revision: u64,
     started: Instant,
     started_at: i64,
@@ -48,6 +204,36 @@ fn now_ms() -> i64 {
 }
 
 impl Pane {
+    fn history_scope(&self) -> Option<Scope> {
+        Scope::at(&self.terminal.shell_context(), self.terminal.is_ssh())
+    }
+
+    fn sync_history_scope(&mut self, scope: Option<Scope>) {
+        if self.command_history.sync(scope)
+            && let Some(nav) = &mut self.nav
+        {
+            nav.scope = None;
+        }
+    }
+
+    fn active_nav(&self, cx: &App) -> Option<&Nav> {
+        let nav = self.nav.as_ref()?;
+        let editor = self.composer.read(cx);
+        (nav.scope.is_some()
+            && nav.scope == self.history_scope()
+            && !editor.is_composing()
+            && *editor.value() == nav.matches[nav.index])
+            .then_some(nav)
+    }
+
+    fn active_search(&self, cx: &App) -> Option<Scope> {
+        let scope = self.command_history.search_scope?;
+        (self.search_open
+            && Some(scope) == self.history_scope()
+            && !self.search.read(cx).is_composing())
+        .then_some(scope)
+    }
+
     /// Put a command in the composer without running it.
     pub fn insert_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.nav = None;
@@ -62,8 +248,10 @@ impl Pane {
     pub(super) fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.quiet = Some(text.to_owned());
         self.composer.update(cx, |editor, cx| {
+            editor.begin_undo_group();
             editor.set_selected_range(0..editor.value().len(), cx);
             editor.replace(text.to_owned(), window, cx);
+            editor.end_undo_group();
         });
         cx.notify();
     }
@@ -81,6 +269,17 @@ impl Pane {
     }
 
     pub(super) fn history_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.history_scope();
+        self.sync_history_scope(scope);
+        if self.nav.is_some() && self.active_nav(cx).is_none() {
+            self.cancel_preview(window, cx);
+        }
+        let Some(scope) = scope else {
+            return;
+        };
+        if self.composer.read(cx).is_composing() {
+            return;
+        }
         let next = match &mut self.nav {
             Some(nav) => {
                 nav.index = (nav.index + 1).min(nav.matches.len() - 1);
@@ -95,12 +294,20 @@ impl Pane {
                     return;
                 }
                 let draft = editor.value().to_string();
-                let mut matches = History::prefixed(cx, &draft);
-                matches.truncate(RESULTS);
+                let mut seen = HashSet::new();
+                let matches = self
+                    .history_entries(scope, cx)
+                    .map(|entry| entry.command.as_str())
+                    .filter(|command| command.starts_with(&draft) && *command != draft)
+                    .filter(|command| seen.insert(*command))
+                    .take(RESULTS)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
                 let Some(first) = matches.first().cloned() else {
                     return;
                 };
                 self.nav = Some(Nav {
+                    scope: Some(scope),
                     draft,
                     matches,
                     index: 0,
@@ -130,9 +337,11 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(nav) = &mut self.nav else {
+        if self.active_nav(cx).is_none() {
+            self.cancel_preview(window, cx);
             return;
-        };
+        }
+        let nav = self.nav.as_mut().unwrap();
         cx.stop_propagation();
         if nav.index == 0 {
             self.cancel_preview(window, cx);
@@ -146,7 +355,9 @@ impl Pane {
 
     /// Put back the draft that was there before the preview.
     pub(super) fn cancel_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(nav) = self.nav.take() {
+        if let Some(nav) = self.nav.take()
+            && *self.composer.read(cx).value() == nav.matches[nav.index]
+        {
             self.set_draft(&nav.draft, window, cx);
             self.composer.update(cx, |editor, cx| {
                 editor.set_selected_range(nav.cursor..nav.cursor, cx)
@@ -167,6 +378,98 @@ impl Pane {
     }
 
     /// Moving the caret inside a previewed command keeps it.
+    /// Read the server's history file once per connection.
+    fn import_history(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
+        if scope == Some(Scope::Local) {
+            let shell = self.terminal.shell_context();
+            if shell.cwd.is_none() || self.command_history.local_requested {
+                return;
+            }
+            self.command_history.local_requested = true;
+            self.command_history.local_pending = true;
+            let job = cx.background_spawn(async move { shell.local_history() });
+            cx.spawn(async move |this, cx| {
+                let commands = job.await;
+                let _ = this.update(cx, |pane, cx| {
+                    pane.command_history.local =
+                        imported_entries(commands, &pane.command_history.local_forgotten);
+                    pane.command_history.local_forgotten.clear();
+                    pane.command_history.local_pending = false;
+                    pane.refresh_search(cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        let Some(Scope::Remote(_)) = scope else {
+            return;
+        };
+        let shell = self.terminal.shell_context();
+        if self.command_history.remote_host.is_none()
+            && let Some(host) = history_host(&shell)
+        {
+            self.command_history.remote_host = Some(host.clone());
+            self.command_history.remote_pending = true;
+            let read = cx.background_spawn(async move {
+                let data = DataDir::from_env().ok()?;
+                stored_history::load_for(&data, Some(&host)).ok()
+            });
+            cx.spawn(async move |this, cx| {
+                let entries = read.await;
+                let _ = this.update(cx, |pane, cx| {
+                    if pane.history_scope() != scope {
+                        return;
+                    }
+                    let history = &mut pane.command_history;
+                    history.remote_pending = false;
+                    if let Some(mut entries) = entries {
+                        entries.retain(|entry| !history.remote_forgotten.contains(&entry.command));
+                        history.remote_saved = entries;
+                    }
+                    if history.imported {
+                        history.remote_forgotten.clear();
+                    }
+                    pane.refresh_search(cx);
+                });
+            })
+            .detach();
+        }
+        let history = &self.command_history;
+        if history.imported || history.reading.is_some() {
+            return;
+        }
+        if shell.busy || history.tried == shell.prompt_revision {
+            return;
+        }
+        let Some(remote) = self.remote_tools() else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.command_history.tried = shell.prompt_revision;
+        self.command_history.reading = Some(stop.clone());
+        let cancelled = stop.clone();
+        let job = cx.background_spawn(async move { remote.history(&stop) });
+        cx.spawn(async move |this, cx| {
+            let read = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                this.command_history.reading = None;
+                if let Ok(commands) = read {
+                    this.command_history.imported = true;
+                    this.command_history.remote_file =
+                        imported_entries(commands, &this.command_history.remote_forgotten);
+                    if !this.command_history.remote_pending {
+                        this.command_history.remote_forgotten.clear();
+                    }
+                    this.refresh_search(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn keep_preview(&mut self, cx: &mut Context<Self>) {
         let editor = self.composer.read(cx);
         if self.nav.as_ref().is_some_and(|nav| {
@@ -184,6 +487,7 @@ impl Pane {
         let settings = &Prefs::get(cx).settings;
         if !settings.autosuggestions
             || self.dismissed
+            || editor.is_composing()
             || !editor.selected_range().is_empty()
             || editor.cursor() != editor.value().len()
             || self.menu_open() && !settings.completions_while_typing
@@ -201,7 +505,28 @@ impl Pane {
         if shell.busy {
             return None;
         }
-        History::suggest(cx, &self.composer.read(cx).value(), shell.cwd.as_deref())
+        let draft = self.composer.read(cx).value();
+        let scope = Scope::at(&shell, self.terminal.is_ssh())?;
+        if draft.is_empty() {
+            return self.ai_suggestion();
+        }
+        if draft.trim().is_empty() {
+            return None;
+        }
+        let cwd = shell.remote_cwd.as_deref().or(shell.cwd.as_deref());
+        let mut anywhere = None;
+        for entry in self.history_entries(scope, cx) {
+            if entry.command == draft {
+                return None;
+            }
+            if entry.command.starts_with(&*draft) {
+                if entry.cwd.as_deref() == cwd {
+                    return Some(entry.command.clone());
+                }
+                anywhere.get_or_insert(&entry.command);
+            }
+        }
+        anywhere.cloned()
     }
 
     /// → at the end of the draft takes the suggestion, or keeps a preview.
@@ -211,9 +536,12 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.nav.take().is_some() {
+        if self.active_nav(cx).is_some() {
+            self.nav = None;
             cx.stop_propagation();
             cx.notify();
+        } else if self.nav.is_some() {
+            self.cancel_preview(window, cx);
         } else if let Some(command) = self.ghost(cx) {
             cx.stop_propagation();
             self.set_draft(&command, window, cx);
@@ -249,10 +577,111 @@ impl Pane {
         self.set_draft(&command[..end], window, cx);
     }
 
-    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(nav) = self.nav.take() {
-            self.set_draft(&nav.draft, window, cx);
+    pub(super) fn end_last_argument(&mut self, cx: &mut Context<Self>) {
+        if self.last_argument.take().is_some() {
+            self.composer
+                .update(cx, |editor, _| editor.end_undo_group());
         }
+    }
+
+    pub(super) fn check_last_argument(&mut self, cx: &mut Context<Self>) {
+        let editor = self.composer.read(cx);
+        if self.last_argument.as_ref().is_some_and(|cycle| {
+            editor.selected_range() != cycle.range || *editor.value() != cycle.draft
+        }) {
+            self.end_last_argument(cx);
+        }
+    }
+
+    pub(super) fn yank_last_argument(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scope) = self.history_scope() else {
+            return;
+        };
+        self.check_last_argument(cx);
+        if self
+            .last_argument
+            .as_ref()
+            .is_some_and(|cycle| cycle.scope != scope)
+        {
+            self.end_last_argument(cx);
+        }
+        self.close_menu(cx);
+        if self.last_argument.is_none() {
+            self.cancel_preview(window, cx);
+            let arguments: Vec<_> = self
+                .history_entries(scope, cx)
+                .filter_map(|entry| last_argument(&entry.command).map(str::to_owned))
+                .collect();
+            if arguments.is_empty() {
+                return;
+            }
+            // Finish the undo group before an editor action handles the next keystroke.
+            let listener = cx.listener(|pane, event: &KeystrokeEvent, window, cx| {
+                if pane.composer.focus_handle(cx).is_focused(window)
+                    && !super::composer::last_argument_key(&event.keystroke)
+                {
+                    pane.end_last_argument(cx);
+                }
+            });
+            let keys = cx.intercept_keystrokes(listener);
+            let editor = self.composer.read(cx);
+            self.last_argument = Some(LastArgument {
+                scope,
+                arguments,
+                next: 0,
+                _keys: keys,
+                draft: editor.value().to_string(),
+                range: editor.selected_range(),
+            });
+            self.composer
+                .update(cx, |editor, _| editor.begin_undo_group());
+        }
+        let mut cycle = self.last_argument.take().unwrap();
+        if let Some(argument) = cycle.arguments.get(cycle.next) {
+            let range = cycle.range.start..cycle.range.start + argument.len();
+            cycle.draft = self.replace_range(cycle.range, argument, window, cx);
+            cycle.range = range.clone();
+            cycle.next += 1;
+            self.composer
+                .update(cx, |editor, cx| editor.set_selected_range(range, cx));
+        }
+        self.last_argument = Some(cycle);
+    }
+
+    pub(super) fn search_shortcut(
+        &mut self,
+        _: &super::ComposerHistorySearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer.read(cx).is_composing() || self.search.read(cx).is_composing() {
+            return;
+        }
+        if self.search_open {
+            let count = self.results(cx).len();
+            self.search_index = (self.search_index + 1).min(count.saturating_sub(1));
+            self.history_scroll
+                .scroll_to_item(count.saturating_sub(self.search_index + 1));
+            cx.notify();
+        } else {
+            self.end_last_argument(cx);
+            self.open_search(window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.history_scope();
+        let Some(scope) = scope else {
+            return;
+        };
+        if self.composer.read(cx).is_composing() || !self.composer_ready() {
+            return;
+        }
+        self.sync_history_scope(Some(scope));
+        self.cancel_preview(window, cx);
+        self.close_menu(cx);
+        self.command_history.search_scope = Some(scope);
         self.search_open = true;
         self.search_index = 0;
         self.search.update(cx, |query, cx| {
@@ -260,41 +689,142 @@ impl Pane {
         });
         self.search.focus_handle(cx).focus(window, cx);
         self.history_scroll.scroll_to_bottom();
-        cx.notify();
+        self.refresh_search(cx);
     }
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
+        self.dismiss_search(cx);
         self.composer.focus_handle(cx).focus(window, cx);
+    }
+
+    pub(super) fn dismiss_search(&mut self, cx: &mut Context<Self>) {
+        self.command_history.search_scope = None;
+        self.command_history.search = None;
+        self.search_open = false;
         cx.notify();
     }
 
-    fn results(&self, cx: &App) -> Vec<String> {
-        History::search(cx, &self.search.read(cx).value(), RESULTS)
+    fn history_entries<'a>(&'a self, scope: Scope, cx: &'a App) -> impl Iterator<Item = &'a Entry> {
+        let local = (scope == Scope::Local).then(|| {
+            History::newest(cx, self.history_owner, self.history_opened)
+                .chain(self.command_history.local.iter().rev())
+        });
+        let remote = (matches!(scope, Scope::Remote(_))
+            && self.command_history.scope == Some(scope))
+        .then(|| {
+            self.command_history
+                .remote
+                .iter()
+                .rev()
+                .chain(self.command_history.remote_saved.iter().rev())
+                .chain(self.command_history.remote_file.iter().rev())
+        });
+        local
+            .into_iter()
+            .flatten()
+            .chain(remote.into_iter().flatten())
+    }
+
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        self.command_history.search = None;
+        self.update_search(cx);
+        cx.notify();
+    }
+
+    pub(super) fn update_search(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = self.active_search(cx) else {
+            return;
+        };
+        let query = self.search.read(cx).value().to_string();
+        if self
+            .command_history
+            .search
+            .as_ref()
+            .is_some_and(|search| search.query == query)
+        {
+            return;
+        }
+        let entries: Vec<_> = self.history_entries(scope, cx).cloned().collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = stop.clone();
+        let current = stop.clone();
+        let searched = cx.background_spawn({
+            let query = query.clone();
+            async move {
+                let entries = entries
+                    .iter()
+                    .take_while(|_| !cancelled.load(Ordering::Acquire));
+                crate::history::search(entries, &query, RESULTS)
+            }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let results = searched.await;
+            if current.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(search) = pane.command_history.search.as_mut() {
+                    search.results = Some(results);
+                    cx.notify();
+                }
+            });
+        });
+        self.command_history.search = Some(Search {
+            query,
+            results: None,
+            _task: task,
+            stop,
+        });
+        cx.notify();
+    }
+
+    fn results(&self, cx: &App) -> &[String] {
+        if self.active_search(cx).is_some()
+            && let Some(search) = &self.command_history.search
+            && search.query == *self.search.read(cx).value()
+        {
+            return search.results.as_deref().unwrap_or_default();
+        }
+        &[]
     }
 
     /// The command highlighted in history, which ⌘S saves.
     pub fn search_selection(&self, cx: &App) -> Option<String> {
         if !self.search_open {
-            return self.nav.as_ref().map(|nav| nav.matches[nav.index].clone());
+            return self
+                .active_nav(cx)
+                .map(|nav| nav.matches[nav.index].clone());
         }
-        let mut results = self.results(cx);
+        let results = self.results(cx);
         let index = self.search_index.min(results.len().checked_sub(1)?);
-        Some(results.swap_remove(index))
+        results.get(index).cloned()
     }
 
     pub(super) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(command) = self.results(cx).get(index) {
-            self.set_draft(command, window, cx);
+        if self.search.read(cx).is_composing() {
+            return;
         }
-        self.close_search(window, cx);
+        let results = self.results(cx);
+        if let Some(command) = results
+            .get(index.min(results.len().saturating_sub(1)))
+            .cloned()
+        {
+            self.set_draft(&command, window, cx);
+            self.close_search(window, cx);
+        }
     }
 
     pub(super) fn track(&mut self, command: &str) {
         let shell = self.terminal.shell_context();
+        let scope = Scope::at(&shell, self.terminal.is_ssh());
         self.running = Some(Running {
             command: command.trim_end_matches('\r').to_owned(),
-            cwd: shell.cwd,
+            cwd: if shell.remote {
+                shell.remote_cwd
+            } else {
+                shell.cwd
+            },
+            scope,
             revision: shell.prompt_revision,
             started: Instant::now(),
             started_at: now_ms(),
@@ -304,6 +834,9 @@ impl Pane {
     /// Remember the submitted command once its prompt has returned.
     pub fn finish_command(&mut self, cx: &mut Context<Self>) {
         let shell = self.terminal.shell_context();
+        let scope = Scope::at(&shell, self.terminal.is_ssh());
+        self.sync_history_scope(scope);
+        self.import_history(scope, cx);
         if shell.busy
             || self
                 .running
@@ -315,14 +848,40 @@ impl Pane {
         let Some(run) = self.running.take() else {
             return;
         };
-        History::push(cx, &run.command, run.cwd.clone(), run.started_at);
+        if scope.is_none() || run.scope != scope || !storable(&run.command) {
+            return;
+        }
+        self.queue_ai_hint(&run.command, run.cwd.as_deref(), &shell);
+        let duration = run.started.elapsed().as_secs_f64() * 1000.;
+        let entry = Entry {
+            command: run.command.clone(),
+            cwd: run.cwd.clone(),
+            started_at: Some(run.started_at),
+            exit_code: shell.exit_status.map(i64::from),
+            duration_ms: Some(duration),
+        };
+        let host = if matches!(scope, Some(Scope::Remote(_))) {
+            let entries = &mut self.command_history.remote;
+            if entries.len() == LIMIT {
+                entries.pop_front();
+            }
+            entries.push_back(entry);
+            let Some(host) = history_host(&shell) else {
+                return;
+            };
+            Some(host)
+        } else {
+            History::push(cx, entry, self.history_owner, run.started);
+            None
+        };
         if let Some(exit_code) = shell.exit_status {
             self.record = Some(Record {
+                host,
                 command: run.command,
                 cwd: run.cwd,
                 started_at: run.started_at,
                 completed_at: now_ms(),
-                duration_ms: run.started.elapsed().as_secs_f64() * 1000.,
+                duration_ms: duration,
                 exit_code,
             });
         }
@@ -332,12 +891,38 @@ impl Pane {
         self.record.take()
     }
 
-    pub fn take_forgotten(&mut self) -> Vec<String> {
+    pub fn take_forgotten(&mut self) -> Vec<(String, Option<HistoryHost>)> {
         std::mem::take(&mut self.forgotten)
     }
 
     fn forget(&mut self, command: String, cx: &mut Context<Self>) {
-        History::remove(cx, &command);
+        match self.history_scope() {
+            Some(Scope::Local) => {
+                History::remove(cx, &command);
+                self.command_history
+                    .local
+                    .retain(|entry| entry.command != command);
+                if self.command_history.local_pending {
+                    self.command_history.local_forgotten.insert(command.clone());
+                }
+                self.forgotten.push((command.clone(), None));
+            }
+            Some(Scope::Remote(_)) => {
+                let history = &mut self.command_history;
+                history.remote.retain(|entry| entry.command != command);
+                history
+                    .remote_saved
+                    .retain(|entry| entry.command != command);
+                history.remote_file.retain(|entry| entry.command != command);
+                if history.remote_pending || !history.imported {
+                    history.remote_forgotten.insert(command.clone());
+                }
+                if let Some(host) = &history.remote_host {
+                    self.forgotten.push((command.clone(), Some(host.clone())));
+                }
+            }
+            None => return,
+        }
         if let Some(mut nav) = self.nav.take() {
             nav.matches.retain(|found| *found != command);
             if !nav.matches.is_empty() {
@@ -345,8 +930,7 @@ impl Pane {
                 self.nav = Some(nav);
             }
         }
-        self.forgotten.push(command);
-        cx.notify();
+        self.refresh_search(cx);
     }
 
     fn history_rows(
@@ -357,15 +941,18 @@ impl Pane {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let times = History::times(cx, &commands);
+        let details = self
+            .history_scope()
+            .map(|scope| History::details(self.history_entries(scope, cx), &commands))
+            .unwrap_or_else(|| vec![Entry::default(); commands.len()]);
         let count = commands.len();
         let now = now_ms();
         let rows = commands
             .into_iter()
-            .zip(times)
+            .zip(details)
             .enumerate()
             .rev()
-            .map(|(index, (command, started))| {
+            .map(|(index, (command, entry))| {
                 let chosen = index == selected;
                 let text = if chosen {
                     theme.accent_contrast
@@ -379,8 +966,26 @@ impl Pane {
                 };
                 let line = command.replace('\n', " ⏎ ");
                 let marked = matched(&line, query);
+                let details = [
+                    entry.cwd,
+                    entry.exit_code.map(|code| format!("Exit {code}")),
+                    entry.duration_ms.map(|ms| {
+                        if ms < 1000. {
+                            format!("{ms:.0} ms")
+                        } else {
+                            format!("{:.2} s", ms / 1000.)
+                        }
+                    }),
+                    entry
+                        .started_at
+                        .map(|started| ago(now.saturating_sub(started))),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
                 let forgotten = command.clone();
-                let saved = index;
+                let saved = command.clone();
                 // The newest command sits at the bottom even in a short list.
                 let top = index + 1 == count;
                 div()
@@ -413,7 +1018,9 @@ impl Pane {
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.search_open {
-                                    this.choose(index, window, cx);
+                                    if this.results(cx).get(index) == Some(&command) {
+                                        this.choose(index, window, cx);
+                                    }
                                 } else if let Some(mut nav) = this.nav.take() {
                                     nav.index = index.min(nav.matches.len() - 1);
                                     let command = nav.matches[nav.index].clone();
@@ -428,14 +1035,23 @@ impl Pane {
                                     .truncate()
                                     .child(StyledText::new(line).with_highlights(marked)),
                             )
-                            .children(started.map(|started| {
-                                div()
-                                    .flex_none()
-                                    .font_family(".SystemUIFont")
-                                    .text_size(px(11.))
-                                    .text_color(rgb(faint))
-                                    .child(ago(now - started))
-                            })),
+                            .when(!details.is_empty(), |row| {
+                                row.tooltip({
+                                    let details = details.clone();
+                                    move |window, cx| {
+                                        Tooltip::new(details.clone()).build(window, cx)
+                                    }
+                                })
+                                .child(
+                                    div()
+                                        .max_w(relative(0.48))
+                                        .truncate()
+                                        .font_family(".SystemUIFont")
+                                        .text_size(ui_text(11.))
+                                        .text_color(rgb(faint))
+                                        .child(details),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -448,9 +1064,12 @@ impl Pane {
                                     .size(px(24.))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if this.search_open {
-                                            this.search_index = saved;
+                                            if this.results(cx).get(index) != Some(&saved) {
+                                                return;
+                                            }
+                                            this.search_index = index;
                                         } else if let Some(nav) = &mut this.nav {
-                                            nav.index = saved.min(nav.matches.len() - 1);
+                                            nav.index = index.min(nav.matches.len() - 1);
                                         }
                                         window.dispatch_action(
                                             Box::new(crate::workspace::SaveCommand),
@@ -503,7 +1122,7 @@ impl Pane {
             .bg(rgb(theme.panel))
             .border_color(rgb(theme.control_border))
             .font_family("Menlo")
-            .text_size(px(12.));
+            .text_size(ui_text(12.));
         let footer = || {
             div()
                 .flex_none()
@@ -514,149 +1133,165 @@ impl Pane {
                 .border_color(rgb(theme.line))
                 .font_family(".SystemUIFont")
         };
-        let panel = if let Some(nav) = self.nav.as_ref() {
-            panel
-                .left_0()
-                .right_0()
-                .h(px(240.).min(height * 0.35))
-                .border_t_1()
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .font_family(".SystemUIFont")
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.secondary))
-                        .child("HISTORY")
-                        .child(
-                            icon_button("history-dismiss", "x", "Dismiss suggestions", theme)
-                                .size(px(20.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.history_cancel(&Escape, window, cx)
-                                })),
-                        ),
-                )
-                .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
-                .child(
-                    footer()
-                        .py(px(5.))
-                        .text_size(px(10.))
-                        .text_color(rgb(theme.muted))
-                        .child("↑ ↓ to navigate · Esc to dismiss"),
-                )
-        } else if self.search_open {
-            let results = self.results(cx);
-            let count = results.len();
-            let selected = self.search_index.min(count.saturating_sub(1));
-            let query = self.search.read(cx).value();
-            let step = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
-                this.search_index = index;
-                this.history_scroll
-                    .scroll_to_item(count.saturating_sub(index + 1));
-                cx.stop_propagation();
-                cx.notify();
-            };
-            panel
-                .left_0()
-                .w(self.history_width)
-                .max_w_full()
-                .max_h(px(260.).min(height * 0.5))
-                .mb(px(2.))
-                .rounded(px(6.))
-                .border_1()
-                .shadow(vec![BoxShadow {
-                    color: rgba(0x00000044).into(),
-                    offset: point(px(0.), px(-6.)),
-                    blur_radius: px(24.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                // Older results sit higher up.
-                .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
-                    step(this, (selected + 1).min(count.saturating_sub(1)), cx)
-                }))
-                .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
-                    step(this, selected.saturating_sub(1), cx)
-                }))
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    this.close_search(window, cx);
-                }))
-                // Tab stays in the field.
-                .capture_action(|_: &IndentInline, _, cx| cx.stop_propagation())
-                .capture_action(|_: &OutdentInline, _, cx| cx.stop_propagation())
-                .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    if !key.modifiers.control {
-                        return;
-                    }
-                    match key.key.as_str() {
-                        "r" | "p" => step(this, (selected + 1).min(count.saturating_sub(1)), cx),
-                        "n" => step(this, selected.saturating_sub(1), cx),
-                        "c" => {
-                            cx.stop_propagation();
-                            this.close_search(window, cx);
-                        }
-                        _ => {}
-                    }
-                }))
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
-                // Its right edge resizes the panel.
-                .child(
-                    div()
-                        .id("history-resize")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(5.))
-                        .cursor_col_resize()
-                        .on_drag(HistoryResize(cx.entity_id()), |_, _, _, cx| {
-                            cx.new(|_| gpui::Empty)
-                        }),
-                )
-                .child(if results.is_empty() {
-                    div()
-                        .p(px(10.))
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.muted))
-                        .child("No matching command history.")
-                        .into_any_element()
-                } else {
-                    self.history_rows(results, selected, &query, theme, cx)
-                        .into_any_element()
-                })
-                .child(
-                    footer()
-                        .gap(px(8.))
-                        .py(px(6.))
-                        .child(icon("search", 14., theme.muted))
-                        .child(
-                            div().flex_1().mx(px(-10.)).font_family("Menlo").child(
-                                Input::new(&self.search)
-                                    .appearance(false)
-                                    .aria_label("Search command history"),
+        let panel =
+            if let Some(nav) = self.nav.as_ref() {
+                panel
+                    .left_0()
+                    .right_0()
+                    .h(px(240.).min(height * 0.35))
+                    .border_t_1()
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(10.))
+                            .py(px(4.))
+                            .border_b_1()
+                            .border_color(rgb(theme.line))
+                            .font_family(".SystemUIFont")
+                            .text_size(ui_text(11.))
+                            .text_color(rgb(theme.secondary))
+                            .child("HISTORY")
+                            .child(
+                                icon_button("history-dismiss", "x", "Dismiss suggestions", theme)
+                                    .size(px(20.))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.history_cancel(&Escape, window, cx)
+                                    })),
                             ),
-                        )
-                        .child(
-                            icon_button("history-close", "x", "Dismiss suggestions", theme)
-                                .size(px(24.))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.close_search(window, cx)
-                                    }),
+                    )
+                    .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
+                    .child(
+                        footer()
+                            .py(px(5.))
+                            .text_size(ui_text(10.))
+                            .text_color(rgb(theme.muted))
+                            .child("↑ ↓ to navigate · Esc to dismiss"),
+                    )
+            } else if self.search_open {
+                let results = self.results(cx).to_vec();
+                let count = results.len();
+                let selected = self.search_index.min(count.saturating_sub(1));
+                let query = self.search.read(cx).value();
+                let step = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
+                    this.search_index = index;
+                    this.history_scroll
+                        .scroll_to_item(count.saturating_sub(index + 1));
+                    cx.stop_propagation();
+                    cx.notify();
+                };
+                panel
+                    .left_0()
+                    .w(self.history_width)
+                    .max_w_full()
+                    .max_h(px(260.).min(height * 0.5))
+                    .mb(px(2.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .shadow(vec![BoxShadow {
+                        color: rgba(0x00000044).into(),
+                        offset: point(px(0.), px(-6.)),
+                        blur_radius: px(24.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    // Older results sit higher up.
+                    .key_context(super::COMPOSER_KEYS)
+                    .capture_action(cx.listener(Self::search_shortcut))
+                    .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                        step(this, (selected + 1).min(count.saturating_sub(1)), cx)
+                    }))
+                    .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                        step(this, selected.saturating_sub(1), cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                        cx.stop_propagation();
+                        this.close_search(window, cx);
+                    }))
+                    // Tab stays in the field.
+                    .capture_action(|_: &IndentInline, _, cx| cx.stop_propagation())
+                    .capture_action(|_: &OutdentInline, _, cx| cx.stop_propagation())
+                    .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        if !key.modifiers.control
+                            || key.modifiers.platform
+                            || key.modifiers.alt
+                            || this.search.read(cx).is_composing()
+                        {
+                            return;
+                        }
+                        match key.key.as_str() {
+                            "p" => step(this, (selected + 1).min(count.saturating_sub(1)), cx),
+                            "n" => step(this, selected.saturating_sub(1), cx),
+                            "c" => {
+                                cx.stop_propagation();
+                                this.close_search(window, cx);
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_search(cx)))
+                    // Its right edge resizes the panel.
+                    .child(
+                        div()
+                            .id("history-resize")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(px(5.))
+                            .cursor_col_resize()
+                            .on_drag(HistoryResize(cx.entity_id()), |_, _, _, cx| {
+                                cx.new(|_| gpui::Empty)
+                            }),
+                    )
+                    .child(if results.is_empty() {
+                        div()
+                            .p(px(10.))
+                            .text_size(ui_text(11.))
+                            .text_color(rgb(theme.muted))
+                            .child(
+                                if self
+                                    .command_history
+                                    .search
+                                    .as_ref()
+                                    .is_some_and(|search| search.results.is_none())
+                                {
+                                    "Searching command history…"
+                                } else {
+                                    "No matching command history."
+                                },
+                            )
+                            .into_any_element()
+                    } else {
+                        self.history_rows(results, selected, &query, theme, cx)
+                            .into_any_element()
+                    })
+                    .child(
+                        footer()
+                            .gap(px(8.))
+                            .py(px(6.))
+                            .child(icon("search", 14., theme.muted))
+                            .child(
+                                div().flex_1().mx(px(-10.)).font_family("Menlo").child(
+                                    Input::new(&self.search)
+                                        .appearance(false)
+                                        .aria_label("Search command history"),
                                 ),
-                        ),
-                )
-        } else {
-            return None;
-        };
+                            )
+                            .child(
+                                icon_button("history-close", "x", "Dismiss suggestions", theme)
+                                    .size(px(24.))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_search(window, cx)
+                                    })),
+                            ),
+                    )
+            } else {
+                return None;
+            };
         // A zero-height anchor above the composer; the panel grows upwards over the output.
         let inset = if self.search_open { px(8.) } else { px(0.) };
         let anchor = div()
@@ -674,7 +1309,7 @@ impl Pane {
                     }
                 }),
             )
-            .child(panel);
+            .child(panel.rise_in("history-panel"));
         Some(
             div()
                 .relative()
@@ -689,21 +1324,20 @@ impl Pane {
 /// Dragging the search panel's edge, for the pane that owns it.
 struct HistoryResize(EntityId);
 
-/// The part of `line` that `query` found.
+/// Mark fuzzy hits by character index, then convert to GPUI's byte ranges.
 fn matched(line: &str, query: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-    let found = line.to_lowercase().find(&query.to_lowercase());
-    found
-        .filter(|_| !query.is_empty())
-        .map(|at| at..at + query.len())
-        .filter(|range| line.get(range.clone()).is_some())
-        .map(|range| {
-            let bold = HighlightStyle {
-                font_weight: Some(FontWeight::BOLD),
-                ..Default::default()
-            };
-            (range, bold)
-        })
-        .into_iter()
+    let terms = query.split_whitespace().collect::<Vec<_>>();
+    let Some((_, indices)) = crate::history::fuzzy(line, &terms) else {
+        return Vec::new();
+    };
+    let bold = HighlightStyle {
+        font_weight: Some(FontWeight::BOLD),
+        ..Default::default()
+    };
+    line.char_indices()
+        .enumerate()
+        .filter(|(index, _)| indices.binary_search(index).is_ok())
+        .map(|(_, (byte, c))| (byte..byte + c.len_utf8(), bold))
         .collect()
 }
 
@@ -727,5 +1361,48 @@ fn ago(elapsed: i64) -> String {
     match elapsed / 60_000 {
         0 => "just now".into(),
         minutes => format!("{minutes} min ago"),
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::{ComposerHistory, Entry, Scope, ShellContext, last_argument};
+
+    #[test]
+    fn last_argument_keeps_shell_quoting_and_ignores_comments() {
+        assert_eq!(last_argument("echo 'a b' # comment"), Some("'a b'"));
+        assert_eq!(last_argument(r"ls a\ b"), Some(r"a\ b"));
+        assert_eq!(last_argument("pwd"), Some("pwd"));
+        assert_eq!(last_argument("# comment"), None);
+    }
+
+    #[test]
+    fn switching_connections_discards_remote_history_and_search() {
+        let mut shell = ShellContext::default();
+        assert_eq!(Scope::at(&shell, false), Some(Scope::Local));
+        shell.remote = true;
+        shell.remote_session = 1;
+        assert_eq!(Scope::at(&shell, false), None);
+        shell.remote_cwd = Some("/workspace".into());
+        let mut history = ComposerHistory::default();
+        let first = Scope::at(&shell, false);
+        assert!(history.sync(first));
+        history.search_scope = first;
+        history.remote.push_back(Entry {
+            command: "ls fixture".into(),
+            cwd: shell.remote_cwd.clone(),
+            ..Entry::default()
+        });
+        assert!(!history.sync(first));
+        assert!(
+            history
+                .remote
+                .back()
+                .is_some_and(|entry| entry.command == "ls fixture")
+        );
+        shell.remote_session = 2;
+        assert!(history.sync(Scope::at(&shell, false)));
+        assert!(history.search_scope.is_none());
+        assert!(history.remote.is_empty());
     }
 }

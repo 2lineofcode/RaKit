@@ -2,14 +2,14 @@
 
 pub(crate) mod view;
 
-use crate::{
-    prefs::Prefs,
-    preview::{self, FilePreview},
-};
+use crate::{prefs::Prefs, preview::FilePreview};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
 use rakit_core::{DataDir, settings};
-use rakit_terminal::explorer::{self, Directory, Entry, Matches};
+use rakit_terminal::{
+    RemoteTarget,
+    explorer::{self, Directory, Entry, Matches},
+};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -35,7 +35,7 @@ pub enum Event {
     /// Show the Command Timeline of the active pane.
     Timeline,
     /// Put a quoted path into the composer.
-    Insert(String),
+    Insert(String, Option<RemoteTarget>),
     /// Run `cd` to a folder in the active pane.
     Cd(String),
     /// Open a folder in a new tab.
@@ -43,8 +43,11 @@ pub enum Event {
 }
 
 /// A row dragged out of the tree, onto a terminal.
+#[derive(Clone)]
 pub struct DraggedPath {
     pub path: String,
+    pub remote: Option<RemoteTarget>,
+    pub scope: Arc<AtomicBool>,
     name: String,
     glyph: &'static str,
 }
@@ -65,6 +68,10 @@ enum Naming {
 
 pub struct Explorer {
     root: Option<String>,
+    remote: Option<RemoteTarget>,
+    ssh_context: bool,
+    ssh_saved: bool,
+    scope: Arc<AtomicBool>,
     folder: Option<String>,
     /// Listings of the root and every folder that was opened.
     listings: HashMap<String, Directory>,
@@ -79,6 +86,8 @@ pub struct Explorer {
     naming: Option<Naming>,
     query: Entity<InputState>,
     searching: bool,
+    pub timeline: bool,
+    pub timeline_pane: Option<Entity<crate::pane::Pane>>,
     case_sensitive: bool,
     regex: bool,
     matches: Option<Matches>,
@@ -87,7 +96,7 @@ pub struct Explorer {
     loading: bool,
     error: Option<String>,
     stop: Arc<AtomicBool>,
-    _events: [Subscription; 4],
+    _events: [Subscription; 3],
     /// Focus of the tree, for its keys.
     focus: FocusHandle,
     /// Bytes under the selected entry, and whether the walk stopped early.
@@ -104,7 +113,11 @@ pub struct Explorer {
 
 impl Drop for Explorer {
     fn drop(&mut self) {
+        self.scope.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
+        for (stop, _) in self.measuring.iter().chain(self.seeking.iter()) {
+            stop.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -119,14 +132,30 @@ impl Explorer {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search files…"));
         let preview = cx.new(FilePreview::new);
         let events = [
-            cx.subscribe(&preview, |this, _, event, cx| {
-                let preview::Event::Saved = event;
-                this.refresh_marks(cx);
-            }),
-            cx.subscribe_in(&find, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.find_files(cx);
+            cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.find_files(cx),
+                InputEvent::PressEnter { .. } if this.finding => {
+                    let entry = this.found.as_ref().and_then(|found| {
+                        let mut files = found
+                            .entries
+                            .iter()
+                            .filter(|entry| !entry.is_dir && !entry.symlink);
+                        files
+                            .clone()
+                            .find(|entry| {
+                                this.selected
+                                    .as_ref()
+                                    .is_some_and(|selected| selected.path == entry.path)
+                            })
+                            .or_else(|| files.next())
+                            .cloned()
+                    });
+                    if let Some(entry) = entry {
+                        this.select(entry.clone(), cx);
+                        this.open_file(entry.path, window, cx);
+                    }
                 }
+                _ => {}
             }),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -141,6 +170,10 @@ impl Explorer {
         ];
         Self {
             root: None,
+            remote: None,
+            ssh_context: false,
+            ssh_saved: false,
+            scope: Arc::default(),
             folder: None,
             listings: HashMap::new(),
             expanded: HashSet::new(),
@@ -152,6 +185,8 @@ impl Explorer {
             naming: None,
             query,
             searching: false,
+            timeline: false,
+            timeline_pane: None,
             case_sensitive: false,
             regex: false,
             matches: None,
@@ -174,7 +209,7 @@ impl Explorer {
 
     /// Read the tree again once a command has finished.
     pub fn refresh_after(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.revision, revision) != revision {
+        if !self.ssh_context && std::mem::replace(&mut self.revision, revision) != revision {
             self.reload_keeping(window, cx);
         }
     }
@@ -185,18 +220,33 @@ impl Explorer {
             stop.store(true, Ordering::Release);
         }
         self.size = None;
-        if let Some(root) = self.root.clone() {
+        if let Some(root) = self.root.clone().filter(|_| !entry.symlink) {
+            let remote = self.remote.clone();
             let path = entry.path.clone();
             let stop = Arc::new(AtomicBool::new(false));
-            let flag = stop.clone();
+            let cancelled = stop.clone();
+            let scope = self.scope.clone();
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let flag = cancelled.clone();
                 let size = cx
-                    .background_spawn(async move { explorer::size(&root, &path, &flag).ok() })
+                    .background_spawn(async move {
+                        match remote {
+                            Some(remote) => remote.size(&path, &flag),
+                            None => explorer::size(&root, &path, &flag),
+                        }
+                        .ok()
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    if scope.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
                     this.size = size;
                     cx.notify();
                 });
@@ -208,9 +258,15 @@ impl Explorer {
     }
 
     fn set_finding(&mut self, finding: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root.is_none() {
+            return;
+        }
         self.finding = finding;
         self.found = None;
-        self.seeking = None;
+        self.error = None;
+        if let Some((stop, _)) = self.seeking.take() {
+            stop.store(true, Ordering::Release);
+        }
         self.find
             .update(cx, |find, cx| find.set_value("", window, cx));
         if finding {
@@ -228,20 +284,44 @@ impl Explorer {
         self.found = None;
         cx.notify();
         let query = self.find.read(cx).value().trim().to_owned();
-        let Some(root) = self.root.clone().filter(|_| !query.is_empty()) else {
+        let Some(root) = self
+            .root
+            .clone()
+            .filter(|_| self.finding && !query.is_empty())
+        else {
             return;
         };
+        let remote = self.remote.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let cancelled = stop.clone();
+        let scope = self.scope.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
                 .await;
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let flag = cancelled.clone();
             let found = cx
-                .background_spawn(async move { explorer::search(&root, &query, false, &flag).ok() })
+                .background_spawn(async move {
+                    match remote {
+                        Some(remote) => remote.search_files(&query, false, &flag),
+                        None => explorer::search(&root, &query, false, &flag),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.found = found;
+                if scope.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                match found {
+                    Ok(found) => {
+                        this.found = Some(found);
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(error),
+                }
                 cx.notify();
             });
         });
@@ -256,15 +336,25 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.ssh_context {
+            return;
+        }
         self.run(
             window,
             cx,
-            move |root, stop| explorer::import(root, &folder, &paths, stop),
+            move |root, _, stop| explorer::import(root, &folder, &paths, stop),
             |this, (), window, cx| this.reload_keeping(window, cx),
         );
     }
 
     fn reload_keeping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ssh_context {
+            if let Some(path) = self.root.clone() {
+                self.list(path, window, cx);
+            }
+            self.refresh_marks(cx);
+            return;
+        }
         let mut open: Vec<_> = self.expanded.iter().cloned().collect();
         open.extend(self.root.clone());
         for path in open {
@@ -274,16 +364,90 @@ impl Explorer {
     }
 
     pub fn set_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root == root {
+        self.preview
+            .update(cx, |preview, cx| preview.set_local_context(cx));
+        if !self.ssh_context && self.root == root {
             return;
         }
+        self.ssh_context = false;
+        self.remote = None;
+        self.reset_root(root, window, cx);
+    }
+
+    pub fn set_remote_root(
+        &mut self,
+        target: Option<RemoteTarget>,
+        saved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ssh_saved = saved;
+        if self.ssh_context && self.remote == target {
+            return;
+        }
+        let root = target.as_ref().map(|target| target.cwd().to_owned());
+        let same_directory = self
+            .remote
+            .as_ref()
+            .zip(target.as_ref())
+            .is_some_and(|(old, new)| old.same_directory(new));
+        self.ssh_context = true;
+        self.remote = target;
+        if same_directory {
+            self.scope.store(true, Ordering::Release);
+            self.scope = Arc::default();
+            self.stop.store(true, Ordering::Release);
+            self.loading = false;
+            self.menu = None;
+            self.expanded
+                .retain(|path| self.listings.contains_key(path));
+            if let Some(remote) = self.remote.clone() {
+                self.preview
+                    .update(cx, |preview, cx| preview.update_remote(remote, window, cx));
+            }
+            self.reload_keeping(window, cx);
+            cx.notify();
+            return;
+        }
+        self.preview.update(cx, |preview, cx| {
+            if let Some(target) = self
+                .remote
+                .clone()
+                .filter(|target| preview.matches_remote(target))
+            {
+                preview.update_remote(target, window, cx);
+            } else {
+                preview.clear_scope(cx);
+            }
+        });
+        self.reset_root(root, window, cx);
+    }
+
+    fn local_root(&self) -> Option<String> {
+        self.root.clone().filter(|_| !self.ssh_context)
+    }
+
+    fn reset_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.scope.store(true, Ordering::Release);
+        self.scope = Arc::default();
         self.stop.store(true, Ordering::Release);
+        for (stop, _) in self.measuring.take().into_iter().chain(self.seeking.take()) {
+            stop.store(true, Ordering::Release);
+        }
         self.root = root.clone();
         self.folder = root.clone();
         self.listings.clear();
         self.expanded.clear();
         self.marks.clear();
         self.selected = None;
+        self.size = None;
+        self.menu = None;
+        self.naming = None;
+        self.finding = false;
+        self.found = None;
+        if self.ssh_context {
+            self.searching = false;
+        }
         self.matches = None;
         self.error = None;
         self.loading = false;
@@ -297,7 +461,8 @@ impl Explorer {
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
         // Remembered where the profile may be written.
-        if let Ok(data) = DataDir::from_env()
+        if !self.ssh_context
+            && let Ok(data) = DataDir::from_env()
             && data.is_isolated()
             && let Ok(updated) =
                 settings::update(&data, "/terminal/explorerShowHidden", self.hidden.into())
@@ -307,12 +472,11 @@ impl Explorer {
         cx.notify();
     }
 
-    pub fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview
-            .update(cx, |preview, cx| preview.close(window, cx));
-    }
-
     pub fn show_search(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if searching && self.root.is_none() {
+            return;
+        }
+        self.timeline = false;
         self.searching = searching;
         if searching {
             self.query.focus_handle(cx).focus(window, cx);
@@ -325,19 +489,25 @@ impl Explorer {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&str, &AtomicBool) -> Result<T, String> + Send + 'static,
+        work: impl FnOnce(&str, Option<&RemoteTarget>, &AtomicBool) -> Result<T, String>
+        + Send
+        + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(root) = self.root.clone() else {
             return;
         };
+        if self.ssh_context && (self.loading || self.remote.is_none()) {
+            return;
+        }
+        let remote = self.remote.clone();
         self.stop.store(true, Ordering::Release);
         self.stop = Arc::default();
         let stop = self.stop.clone();
         let flag = stop.clone();
         self.loading = true;
         self.error = None;
-        let job = cx.background_spawn(async move { work(&root, &flag) });
+        let job = cx.background_spawn(async move { work(&root, remote.as_ref(), &flag) });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -361,12 +531,39 @@ impl Explorer {
             return;
         };
         let (base, target) = (root.clone(), path.clone());
-        let job = cx.background_spawn(async move { explorer::list(&base, &target) });
+        let remote = self.remote.clone();
+        let ssh_context = self.ssh_context;
+        if ssh_context {
+            if self.loading || remote.is_none() {
+                return;
+            }
+            self.loading = true;
+            self.error = None;
+        }
+        let scope = self.scope.clone();
+        let stop = scope.clone();
+        let source = remote.clone();
+        let job = cx.background_spawn(async move {
+            if let Some(remote) = remote {
+                remote.list(&target, &stop)
+            } else {
+                debug_assert!(!ssh_context);
+                explorer::list(&base, &target)
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let listed = job.await;
             let _ = this.update_in(cx, |this, _, cx| {
-                if this.root.as_deref() != Some(root.as_str()) {
+                if scope.load(Ordering::Acquire) {
                     return;
+                }
+                if ssh_context {
+                    this.loading = false;
+                    if source.as_ref().is_some_and(|source| !source.is_current()) {
+                        this.expanded.remove(&path);
+                        cx.notify();
+                        return;
+                    }
                 }
                 match listed {
                     Ok(directory) => {
@@ -384,7 +581,12 @@ impl Explorer {
                             this.select(entry, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        if ssh_context {
+                            this.expanded.remove(&path);
+                        }
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -393,6 +595,9 @@ impl Explorer {
     }
 
     fn toggle_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ssh_context && self.loading {
+            return;
+        }
         if !self.expanded.remove(&path) {
             self.expanded.insert(path.clone());
             self.list(path, window, cx);
@@ -415,14 +620,24 @@ impl Explorer {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let remote = self.remote.clone();
         let cwd = root.clone();
+        let scope = self.scope.clone();
+        let stop = scope.clone();
         let job = cx.background_spawn(async move {
-            rakit_terminal::git::changed_paths(&cwd, &AtomicBool::new(false)).unwrap_or_default()
+            match remote {
+                Some(target) => rakit_terminal::git::changed_paths_in(
+                    rakit_terminal::git::Repository::Remote(&target),
+                    &stop,
+                ),
+                None => rakit_terminal::git::changed_paths(&cwd, &stop),
+            }
+            .unwrap_or_default()
         });
         cx.spawn(async move |this, cx| {
             let changes = job.await;
             let _ = this.update(cx, |this, cx| {
-                if this.root.as_deref() != Some(root.as_str()) {
+                if scope.load(Ordering::Acquire) {
                     return;
                 }
                 this.marks.clear();
@@ -469,11 +684,20 @@ impl Explorer {
         if let Some(entry) = entry {
             self.select(entry, cx);
         }
-        self.preview
-            .update(cx, |preview, cx| preview.open(root, path, window, cx));
+        let remote = self.remote.clone();
+        self.preview.update(cx, |preview, cx| {
+            if let Some(remote) = remote {
+                preview.open_remote(remote, path, window, cx);
+            } else if !self.ssh_context {
+                preview.open(root, path, window, cx);
+            }
+        });
     }
 
     fn start_naming(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root.is_none() || self.selected.as_ref().is_some_and(|entry| entry.symlink) {
+            return;
+        }
         let initial = match naming {
             Naming::New => String::new(),
             Naming::Rename => match &self.selected {
@@ -511,18 +735,45 @@ impl Explorer {
             .as_ref()
             .filter(|_| naming == Naming::Rename)
             .map(|entry| entry.path.clone());
+        if let Some(path) = &renamed
+            && self
+                .preview
+                .read(cx)
+                .has_edits_under(self.remote.as_ref(), path, cx)
+        {
+            self.error = Some("Save or discard preview edits before renaming.".into());
+            cx.notify();
+            return;
+        }
         self.run(
             window,
             cx,
-            move |root, _| match (naming, folder, selected) {
-                (Naming::New, Some(folder), _) => explorer::create(root, &folder, &name),
-                (Naming::Rename, _, Some(entry)) => explorer::rename(root, &entry.path, &name),
-                _ => Err("Nothing is selected.".into()),
+            move |root, remote, stop| {
+                let (action, path, name) = match (naming, folder, selected) {
+                    (Naming::New, Some(folder), _) => {
+                        let (action, name) = name
+                            .strip_suffix('/')
+                            .map_or(("create", name.as_str()), |name| ("mkdir", name));
+                        (action, folder, name)
+                    }
+                    (Naming::Rename, _, Some(entry)) => ("rename", entry.path, name.as_str()),
+                    _ => return Err("Nothing is selected.".into()),
+                };
+                match remote {
+                    Some(remote) => {
+                        let stamp = remote.prepare_file_action(&path, stop)?;
+                        remote.mutate_file(action, &path, &stamp, name, stop)
+                    }
+                    None if action == "rename" => explorer::rename(root, &path, name),
+                    None if action == "mkdir" => explorer::create(root, &path, &format!("{name}/")),
+                    None => explorer::create(root, &path, name),
+                }
             },
             move |this, (), window, cx| {
                 if let Some(path) = renamed {
-                    this.preview
-                        .update(cx, |preview, cx| preview.forget(&path, cx));
+                    this.preview.update(cx, |preview, cx| {
+                        preview.forget(this.remote.as_ref(), &path, cx)
+                    });
                 }
                 this.reload(window, cx);
             },
@@ -530,31 +781,96 @@ impl Explorer {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.selected.clone() else {
+        let Some(entry) = self
+            .selected
+            .clone()
+            .filter(|entry| !entry.symlink && self.root.as_deref() != Some(&entry.path))
+        else {
             return;
+        };
+        if self
+            .preview
+            .read(cx)
+            .has_edits_under(self.remote.as_ref(), &entry.path, cx)
+        {
+            self.error = Some("Save or discard preview edits before deleting.".into());
+            cx.notify();
+            return;
+        }
+        if self.remote.is_some() {
+            let path = entry.path.clone();
+            self.run(
+                window,
+                cx,
+                move |_, remote, stop| {
+                    remote
+                        .ok_or("The SSH session changed.")?
+                        .prepare_file_action(&path, stop)
+                },
+                move |this, stamp, window, cx| {
+                    this.confirm_delete(entry, Some(stamp), window, cx);
+                },
+            );
+        } else {
+            self.confirm_delete(entry, None, window, cx);
+        }
+    }
+
+    fn confirm_delete(
+        &mut self,
+        entry: Entry,
+        stamp: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, button) = if stamp.is_some() {
+            ("Permanently delete this remote entry?", "Delete")
+        } else {
+            (
+                "Move to Trash. Restore manually from Trash if needed.",
+                "Move to Trash",
+            )
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Move to Trash. Restore manually from Trash if needed.",
+            title,
             Some(&entry.path),
-            &["Cancel", "Move to Trash"],
+            &["Cancel", button],
             cx,
         );
+        let scope = self.scope.clone();
         cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(1) {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
+                if scope.load(Ordering::Acquire) {
+                    return;
+                }
+                if this
+                    .preview
+                    .read(cx)
+                    .has_edits_under(this.remote.as_ref(), &entry.path, cx)
+                {
+                    this.error = Some("Save or discard preview edits before deleting.".into());
+                    cx.notify();
+                    return;
+                }
+                let path = entry.path.clone();
                 this.run(
                     window,
                     cx,
-                    {
-                        let path = entry.path.clone();
-                        move |root, stop| explorer::trash(root, &path, stop)
+                    move |root, remote, stop| match (remote, stamp) {
+                        (Some(remote), Some(stamp)) => {
+                            remote.mutate_file("delete", &path, &stamp, "", stop)
+                        }
+                        (None, None) => explorer::trash(root, &path, stop),
+                        _ => Err("The SSH session changed.".into()),
                     },
                     move |this, (), window, cx| {
-                        this.preview
-                            .update(cx, |preview, cx| preview.forget(&entry.path, cx));
+                        this.preview.update(cx, |preview, cx| {
+                            preview.forget(this.remote.as_ref(), &entry.path, cx)
+                        });
                         this.reload(window, cx);
                     },
                 );
@@ -573,19 +889,17 @@ impl Explorer {
         self.run(
             window,
             cx,
-            move |root, stop| explorer::content_search(root, &query, case, regex, hidden, stop),
+            move |root, remote, stop| match remote {
+                Some(remote) => remote.content_search(&query, case, regex, hidden, stop),
+                None => explorer::content_search(root, &query, case, regex, hidden, stop),
+            },
             |this, matches, _, _| this.matches = Some(matches),
         );
     }
 
     fn insert_path(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = self
-            .preview
-            .read(cx)
-            .path()
-            .or_else(|| self.selected.as_ref().map(|entry| entry.path.clone()))
-        {
-            cx.emit(Event::Insert(quote(&path)));
+        if let Some(entry) = &self.selected {
+            cx.emit(Event::Insert(quote(&entry.path), self.remote.clone()));
         }
     }
 }

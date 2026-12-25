@@ -1,6 +1,8 @@
 //! Find in terminal, with RaKit's count, regex, case and block scope.
 
 use super::Pane;
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{icons::icon, prefs::Prefs};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, Input};
@@ -31,6 +33,9 @@ pub(super) struct Search {
     index: usize,
     truncated: bool,
     invalid: bool,
+    live_pending: bool,
+    live_step: Option<bool>,
+    generation: u64,
 }
 
 fn pattern(query: &str, sensitive: bool, regex: bool) -> Result<Regex, ()> {
@@ -115,18 +120,23 @@ impl Pane {
             }
         }
         if reveal {
+            search.generation += 1;
+            search.live_step = None;
+            self.found = None;
             search.index = 0;
         }
         search.index = search.index.min(search.matches.len().saturating_sub(1));
         self.history
             .set_marks(&search.matches, search.index, reveal);
+        self.refresh_live_find(cx);
         cx.notify();
     }
 
     /// Move towards older output, or back towards the newest.
     pub(super) fn step_find(&mut self, older: bool, cx: &mut Context<Self>) {
         if !self.block_search() {
-            self.run_find(older, cx);
+            self.search_state.live_step = Some(older);
+            self.refresh_live_find(cx);
             return;
         }
         let search = &mut self.search_state;
@@ -139,13 +149,57 @@ impl Pane {
         cx.notify();
     }
 
-    /// Finished blocks are searched as a whole; a live grid only steps.
-    pub(super) fn block_search(&self) -> bool {
-        self.showing_blocks() && !self.live()
+    pub fn refresh_live_find(&mut self, cx: &mut Context<Self>) {
+        if !self.find_open || self.block_search() {
+            return;
+        }
+        let query = self.find.read(cx).value();
+        if query.is_empty() || query.len() > 256 || self.search_state.invalid {
+            return;
+        }
+        if self.finding {
+            self.search_state.live_pending = true;
+            return;
+        }
+        self.finding = true;
+        let search = &mut self.search_state;
+        search.live_pending = false;
+        let step = search.live_step.take();
+        let generation = search.generation;
+        let (regex, sensitive) = (search.regex, search.sensitive);
+        let terminal = self.terminal.clone();
+        let terminal_for_clear = terminal.clone();
+        cx.spawn(async move |pane, cx| {
+            // Keep streaming output from scanning the scrollback on every redraw.
+            if step.is_none() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(90))
+                    .await;
+            }
+            let found = cx
+                .background_spawn(
+                    async move { terminal.find(&query, step, regex, sensitive, LIMIT) },
+                )
+                .await;
+            let _ = pane.update(cx, |pane, cx| {
+                pane.finding = false;
+                if pane.find_open && pane.search_state.generation == generation {
+                    pane.found = found;
+                } else {
+                    terminal_for_clear.clear_search();
+                }
+                if pane.search_state.live_pending {
+                    pane.refresh_live_find(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    pub(super) fn search_flags(&self) -> (bool, bool) {
-        (self.search_state.regex, self.search_state.sensitive)
+    /// Finished blocks use transcript search. Live output uses the PTY grid.
+    pub(super) fn block_search(&self) -> bool {
+        self.showing_blocks() && !self.live()
     }
 
     fn change_search(&mut self, change: impl FnOnce(&mut Search), cx: &mut Context<Self>) {
@@ -170,8 +224,16 @@ impl Pane {
             "Invalid regular expression.".into()
         } else if !blocks {
             match self.found {
-                Some(false) => "No matches".into(),
-                _ => String::new(),
+                Some((0, _)) => "No matches".into(),
+                Some((count, current)) => {
+                    let count = if count > LIMIT {
+                        format!("{LIMIT}+")
+                    } else {
+                        count.to_string()
+                    };
+                    current.map_or_else(|| count.clone(), |index| format!("{index}/{count}"))
+                }
+                None => String::new(),
             }
         } else if count == 0 {
             "No matches".into()
@@ -220,7 +282,7 @@ impl Pane {
                 .border_b_1()
                 .border_color(rgb(theme.line))
                 .bg(rgb(theme.panel))
-                .text_size(px(12.))
+                .text_size(ui_text(12.))
                 .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                     cx.stop_propagation();
                     this.close_find(window, cx);
@@ -246,7 +308,7 @@ impl Pane {
                     div()
                         .max_w(px(180.))
                         .truncate()
-                        .text_size(px(10.))
+                        .text_size(ui_text(10.))
                         .text_color(rgb(theme.muted))
                         .child(status),
                 )
@@ -294,6 +356,7 @@ impl Pane {
                         .child(glyph("x", false))
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 )
+                .menu_in("find-bar")
                 .into_any_element(),
         )
     }

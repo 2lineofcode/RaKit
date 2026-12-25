@@ -1,13 +1,19 @@
 //! OpenSSH in a pane's PTY, using the saved host's validated endpoint.
 
+pub mod askpass;
+
 use portable_pty::CommandBuilder;
-use std::io;
+use std::{io, path::Path};
 
 pub struct Target {
     address: String,
     username: String,
     port: Option<u16>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) password: Option<LoadPassword>,
 }
+
+type LoadPassword = Box<dyn FnOnce() -> Option<zeroize::Zeroizing<Vec<u8>>> + Send>;
 
 impl Target {
     pub fn new(address: &str, username: &str, port: Option<u16>) -> io::Result<Self> {
@@ -36,29 +42,78 @@ impl Target {
             address: address.into(),
             username: username.into(),
             port,
+            cwd: None,
+            password: None,
         })
     }
 
-    pub(crate) fn command(self) -> CommandBuilder {
+    pub fn with_password(
+        mut self,
+        read: impl FnOnce() -> Option<zeroize::Zeroizing<Vec<u8>>> + Send + 'static,
+    ) -> Self {
+        self.password = Some(Box::new(read));
+        self
+    }
+
+    pub fn at(mut self, cwd: Option<&Path>) -> io::Result<Self> {
+        if let Some(path) = cwd {
+            let text = path
+                .to_str()
+                .filter(|text| {
+                    path.is_absolute()
+                        && text.len() <= 8192
+                        && !text.chars().any(char::is_control)
+                        && !path
+                            .components()
+                            .any(|part| part == std::path::Component::ParentDir)
+                })
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "Invalid remote directory.")
+                })?;
+            self.cwd = Some(text.into());
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn command(
+        self,
+        integration: Option<(&Path, &str)>,
+        password: bool,
+    ) -> CommandBuilder {
         let mut command = CommandBuilder::new("/usr/bin/ssh");
         command.args([
             "-tt",
             "-oStrictHostKeyChecking=ask",
             "-oBatchMode=no",
             "-oForkAfterAuthentication=no",
-            "-oControlMaster=no",
-            "-oControlPath=none",
             "-oPermitLocalCommand=no",
             "-oRemoteCommand=none",
             "-oServerAliveInterval=15",
         ]);
+        if password {
+            command.args([
+                "-oPreferredAuthentications=password,keyboard-interactive",
+                "-oPubkeyAuthentication=no",
+                "-oPasswordAuthentication=yes",
+            ]);
+        }
         if !self.username.is_empty() {
             command.args(["-l", &self.username]);
         }
         if let Some(port) = self.port {
             command.args(["-p", &port.to_string()]);
         }
+        if let Some((socket, _)) = integration {
+            command.args(["-oControlMaster=yes", "-oControlPersist=no", "-S"]);
+            command.arg(socket);
+        } else {
+            command.args(["-oControlMaster=no", "-oControlPath=none"]);
+        }
         command.args(["--", &self.address]);
+        if let Some((_, bootstrap)) = integration {
+            command.arg(bootstrap);
+        }
+        command.env_remove("RAKIT_NATIVE_SSH_ASKPASS_SOCKET");
         command.env_remove("SSH_ASKPASS");
         command.env("SSH_ASKPASS_REQUIRE", "never");
         command
@@ -81,13 +136,37 @@ mod tests {
         assert!(Target::new("alias", "", Some(0)).is_err());
         let command = Target::new("jump.test", "ops", Some(2222))
             .unwrap()
-            .command();
+            .command(None, false);
         let args = command.get_argv();
         assert_eq!(args[0], "/usr/bin/ssh");
         assert_eq!(
-            args[args.len() - 6..],
-            ["-l", "ops", "-p", "2222", "--", "jump.test"].map(std::ffi::OsString::from)
+            args[args.len() - 8..],
+            [
+                "-l",
+                "ops",
+                "-p",
+                "2222",
+                "-oControlMaster=no",
+                "-oControlPath=none",
+                "--",
+                "jump.test"
+            ]
+            .map(std::ffi::OsString::from)
         );
         assert!(args.iter().any(|arg| arg == "-oStrictHostKeyChecking=ask"));
+    }
+    #[test]
+    fn password_profiles_keep_host_key_confirmation_and_interactive_methods() {
+        let target = Target::new("jump.test", "ops", None).unwrap();
+        let command = target.command(None, true);
+        let args = command.get_argv();
+        for option in [
+            "-oStrictHostKeyChecking=ask",
+            "-oBatchMode=no",
+            "-oPreferredAuthentications=password,keyboard-interactive",
+            "-oPubkeyAuthentication=no",
+        ] {
+            assert!(args.iter().any(|arg| arg == option));
+        }
     }
 }

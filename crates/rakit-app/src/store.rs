@@ -6,10 +6,12 @@ use std::{
     thread,
 };
 
+type Forgotten = (String, Option<history::HistoryHost>);
+
 pub struct LayoutStore {
     pending: Arc<Mutex<Option<layout::Workspace>>>,
     records: Arc<Mutex<Vec<history::Record>>>,
-    forgotten: Arc<Mutex<Vec<String>>>,
+    forgotten: Arc<Mutex<Vec<Forgotten>>>,
     wake: mpsc::SyncSender<()>,
     writer: thread::JoinHandle<()>,
 }
@@ -21,7 +23,7 @@ impl LayoutStore {
         let queued = pending.clone();
         let records: Arc<Mutex<Vec<history::Record>>> = Arc::default();
         let unsaved = records.clone();
-        let forgotten: Arc<Mutex<Vec<String>>> = Arc::default();
+        let forgotten: Arc<Mutex<Vec<Forgotten>>> = Arc::default();
         let removed = forgotten.clone();
         let writer = thread::Builder::new()
             .name("rakit-layout".into())
@@ -38,8 +40,8 @@ impl LayoutStore {
                             eprintln!("{error}");
                         }
                     }
-                    for command in std::mem::take(&mut *removed.lock().unwrap()) {
-                        if let Err(error) = history::forget(&data, &command) {
+                    for (command, host) in std::mem::take(&mut *removed.lock().unwrap()) {
+                        if let Err(error) = history::forget_for(&data, &command, host.as_ref()) {
                             eprintln!("{error}");
                         }
                     }
@@ -73,8 +75,12 @@ impl LayoutStore {
         let _ = self.wake.try_send(());
     }
 
-    pub fn forget(&self, command: String) {
-        self.forgotten.lock().unwrap().push(command);
+    pub fn forget(&self, command: String, host: Option<history::HistoryHost>) {
+        let mut forgotten = self.forgotten.lock().unwrap();
+        if forgotten.len() < 256 {
+            forgotten.push((command, host));
+        }
+        drop(forgotten);
         let _ = self.wake.try_send(());
     }
 

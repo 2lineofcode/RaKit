@@ -1,3 +1,4 @@
+mod ai;
 mod attach;
 mod block_tools;
 mod blocks;
@@ -9,26 +10,34 @@ mod highlight;
 mod history;
 mod picker;
 mod select;
+mod ssh_startup;
 
+use crate::motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
 };
 pub use block_tools::BlockCommand;
 use blocks::BlockList;
+pub(crate) use composer::bind as bind_composer;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Sizable,
     input::{Copy, InputEvent, InputState, Textarea, TextareaState},
 };
-use rakit_core::history::Record;
-use rakit_core::theme::Theme;
+use rakit_core::{history::Record, theme::Theme};
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+gpui::actions!(rakit, [ComposerHistorySearch, ComposerCompletion]);
+
+pub const COMPOSER_KEYS: &str = "TerminalComposer";
+pub const COMPOSER_INPUT_KEYS: &str = "TerminalComposer > Input";
 
 const PAD: Pixels = px(14.);
 /// Space under a running command's output.
@@ -36,6 +45,7 @@ const LIVE_BOTTOM: Pixels = px(8.);
 pub struct Pane {
     pub focus: FocusHandle,
     terminal: Terminal,
+    pub reconnecting: bool,
     size: Size,
     cell: Pixels,
     line: Pixels,
@@ -53,7 +63,10 @@ pub struct Pane {
     input_busy: bool,
     composer: Entity<TextareaState>,
     _submit: Subscription,
+    ai: ai::Ai,
     composer_error: Option<&'static str>,
+    attachment_error: Option<String>,
+    attachment_upload: Option<std::sync::Arc<AtomicBool>>,
     highlight: highlight::Highlight,
     /// Text just set in code, whose change event must not open completions.
     quiet: Option<String>,
@@ -68,6 +81,7 @@ pub struct Pane {
     raw: bool,
     /// Input goes to the shell's own prompt; no composer or blocks.
     shell_mode: bool,
+    ssh_startup: ssh_startup::StartupDisplay,
     prompt_revision: u64,
     return_to_composer: bool,
     /// Screen rows of the running command, which only grow while it runs.
@@ -77,22 +91,27 @@ pub struct Pane {
     _find: Subscription,
     find_open: bool,
     finding: bool,
-    found: Option<bool>,
+    found: Option<(usize, Option<usize>)>,
     search_state: find::Search,
     picker: Option<picker::Picker>,
     /// Where the folder and branch chips were last drawn; their pickers open above.
     chips: Rc<[Cell<Bounds<Pixels>>; 2]>,
-    filter_query: Entity<InputState>,
+    composer_slot: motion::Slot,
     timeline_query: Entity<InputState>,
-    timeline: bool,
-    _queries: [Subscription; 2],
+    timeline_scroll: ScrollHandle,
+    _timeline_events: Subscription,
     nav: Option<history::Nav>,
+    last_argument: Option<history::LastArgument>,
+    command_history: history::ComposerHistory,
+    history_owner: EntityId,
+    history_opened: Instant,
     history_scroll: ScrollHandle,
-    forgotten: Vec<String>,
+    forgotten: Vec<(String, Option<rakit_core::history::HistoryHost>)>,
     menu: Option<completion::Menu>,
     lookup: Option<completion::Lookup>,
     search: Entity<InputState>,
     _search: Subscription,
+    _search_changes: Subscription,
     search_open: bool,
     search_index: usize,
     running: Option<history::Running>,
@@ -101,6 +120,24 @@ pub struct Pane {
 }
 
 /// `3409` as `3,409`, as RaKit's locale writes it.
+fn option_as_meta(mode: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    // IOKit device-specific Option masks preserved in the AppKit event.
+    const LEFT: usize = 0x20;
+    const RIGHT: usize = 0x40;
+    let side = match mode {
+        "both" => return true,
+        "left" => LEFT,
+        "right" => RIGHT,
+        _ => return false,
+    };
+    MainThreadMarker::new()
+        .and_then(|main| NSApplication::sharedApplication(main).currentEvent())
+        .is_some_and(|event| event.modifierFlags().bits() & side != 0)
+}
+
 fn grouped(number: impl ToString) -> String {
     let digits = number.to_string();
     let mut out = String::new();
@@ -113,18 +150,72 @@ fn grouped(number: impl ToString) -> String {
     out
 }
 
+impl Drop for Pane {
+    fn drop(&mut self) {
+        if let Some(stop) = self.attachment_upload.take() {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+pub struct ReconnectSsh;
+
+impl EventEmitter<ReconnectSsh> for Pane {}
+
 impl Pane {
+    pub fn replace_ssh(
+        &mut self,
+        target: rakit_terminal::ssh::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<(async_channel::Receiver<()>, rakit_terminal::Worker)> {
+        let (terminal, changes, worker) = self.terminal.restart_ssh(self.size, target)?;
+        self.cancel_preview(window, cx);
+        Prefs::get(cx).configure(&terminal);
+        self.terminal = terminal;
+        self.running = None;
+        self.nav = None;
+        self.menu = None;
+        self.lookup = None;
+        self.picker = None;
+        self.search_open = false;
+        self.prompt_revision = 0;
+        self.raw = false;
+        self.return_to_composer = false;
+        self.ssh_startup = Default::default();
+        self.live_since = None;
+        self.live_rows = 0;
+        self.composer_error = None;
+        self.attachment_error = None;
+        if let Some(stop) = self.attachment_upload.take() {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if self.find_open {
+            self.search_blocks(true, cx);
+        }
+        Ok((changes, worker))
+    }
+
     pub fn shell_context(&self) -> rakit_terminal::ShellContext {
         self.terminal.shell_context()
     }
 
+    pub fn remote_tools(&self) -> Option<rakit_terminal::RemoteTarget> {
+        self.terminal.remote_target()
+    }
+
+    pub fn in_ssh(&self) -> bool {
+        self.terminal.is_ssh() || self.terminal.shell_context().remote
+    }
+
     pub fn session_busy(&self) -> bool {
-        self.terminal.shell_context().busy
-            || self.terminal.is_ssh() && self.terminal.status().is_none()
+        self.terminal.shell_context().busy || self.in_ssh() && self.terminal.status().is_none()
     }
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
-        if self.terminal.is_ssh() || Prefs::get(cx).settings.shell_input {
+        if self.shell_mode
+            || self.terminal.is_ssh() && self.terminal.shell_context().remote_cwd.is_none()
+        {
             return self.focus.clone();
         }
         self.composer.focus_handle(cx)
@@ -202,34 +293,6 @@ impl Pane {
         self.search_blocks(true, cx);
     }
 
-    fn run_find(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        let query = self.find.read(cx).value();
-        if self.finding || query.is_empty() {
-            return;
-        }
-        self.finding = true;
-        self.found = None;
-        let terminal = self.terminal.clone();
-        let (regex, sensitive) = self.search_flags();
-        let searched = cx.background_spawn(async move {
-            (terminal.find(&query, backwards, regex, sensitive), query)
-        });
-        cx.spawn(async move |pane, cx| {
-            let (found, query) = searched.await;
-            let _ = pane.update(cx, |pane, cx| {
-                pane.finding = false;
-                if pane.find_open && pane.find.read(cx).value() == query {
-                    pane.found = Some(found);
-                } else {
-                    pane.terminal.clear_search();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// Send a pointer event to a tracking program unless Shift keeps it local.
     fn report(&self, position: Point<Pixels>, event: Mouse, modifiers: Modifiers) -> bool {
         if modifiers.shift || modifiers.platform {
@@ -246,7 +309,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let shell_mode = terminal.is_ssh() || Prefs::get(cx).settings.shell_input;
+        let shell_mode = Prefs::get(cx).settings.shell_input;
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 // RaKit caps the editor at 140px.
@@ -266,19 +329,26 @@ impl Pane {
                     if draft.trim().is_empty() {
                         return;
                     }
+                    if this.ask_ai(&draft, window, cx) {
+                        cx.notify();
+                        return;
+                    }
                     if this.run_command(&draft, window, cx) {
                         composer.update(cx, |editor, cx| editor.set_value("", window, cx));
                     }
                     cx.notify();
                 }
                 InputEvent::Change => {
+                    this.cancel_ai_hint();
                     this.composer_error = None;
                     this.clear_selection(cx);
                     this.draft_edited(window, cx);
                     this.draft_changed(cx);
                 }
                 InputEvent::Blur => {
+                    this.cancel_ai_hint();
                     this.close_menu(cx);
+                    this.end_last_argument(cx);
                     this.cancel_preview(window, cx);
                 }
                 _ => {}
@@ -289,6 +359,7 @@ impl Pane {
             this.highlight(cx);
             this.caret_moved(cx);
             this.keep_preview(cx);
+            this.check_last_argument(cx);
         });
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find terminal output"));
         let find_events = cx.subscribe(&find, |this, _, event: &InputEvent, cx| match event {
@@ -307,6 +378,9 @@ impl Pane {
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { secondary, .. } => {
+                    if !this.search.focus_handle(cx).is_focused(window) {
+                        return;
+                    }
                     let command = this.search_selection(cx);
                     this.choose(this.search_index, window, cx);
                     // ⌘Enter runs it right away.
@@ -320,28 +394,24 @@ impl Pane {
                 InputEvent::Change => {
                     this.search_index = 0;
                     this.history_scroll.scroll_to_bottom();
-                    cx.notify();
+                    this.update_search(cx);
                 }
+                InputEvent::Blur => this.dismiss_search(cx),
                 _ => {}
             },
         );
-        let filter_query = Self::new_query("Filter block output", window, cx);
+        let search_changes = cx.observe(&search, |this, _, cx| this.update_search(cx));
         let timeline_query = Self::new_query("Search commands", window, cx);
-        let queries = [
-            cx.subscribe(&filter_query, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.apply_filter(|_| {}, cx);
-                }
-            }),
-            cx.subscribe(&timeline_query, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-        ];
+        let timeline_events = cx.subscribe(&timeline_query, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.history.timeline_cursor = None;
+                cx.notify();
+            }
+        });
         Self {
             focus: cx.focus_handle(),
             terminal,
+            reconnecting: false,
             size,
             cell: px(8.),
             line: Prefs::get(cx).line_height(),
@@ -363,10 +433,14 @@ impl Pane {
             history_width: px(700.),
             _composed: composed,
             _submit: submit,
+            ai: ai::Ai::default(),
             composer_error: None,
+            attachment_error: None,
+            attachment_upload: None,
             history: BlockList::default(),
             raw: false,
             shell_mode,
+            ssh_startup: Default::default(),
             prompt_revision: 0,
             return_to_composer: false,
             live_rows: 0,
@@ -379,17 +453,22 @@ impl Pane {
             search_state: Default::default(),
             picker: None,
             chips: Rc::default(),
-            filter_query,
+            composer_slot: motion::Slot::default(),
             timeline_query,
-            timeline: false,
-            _queries: queries,
+            timeline_scroll: ScrollHandle::new(),
+            _timeline_events: timeline_events,
             nav: None,
+            last_argument: None,
+            command_history: history::ComposerHistory::default(),
+            history_owner: cx.entity_id(),
+            history_opened: Instant::now(),
             history_scroll: ScrollHandle::new(),
             forgotten: Vec::new(),
             menu: None,
             lookup: None,
             search,
             _search: search_events,
+            _search_changes: search_changes,
             search_open: false,
             search_index: 0,
             running: None,
@@ -421,15 +500,17 @@ impl Pane {
     }
 
     /// Read the repository state off the main thread after each prompt.
-    fn refresh_git(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
-        let Some(cwd) = cwd else {
-            self.git_summary = None;
-            return;
-        };
+    pub fn refresh_git(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
+        self.git_summary = None;
+        let remote = self.remote_tools();
         self._git = cx.spawn(async move |this, cx| {
             let summary = cx
                 .background_spawn(async move {
-                    rakit_terminal::git::summary::inspect(&cwd, &AtomicBool::new(false)).ok()
+                    let stop = AtomicBool::new(false);
+                    match remote {
+                        Some(target) => target.git_summary(&stop).ok(),
+                        None => rakit_terminal::git::summary::inspect(cwd.as_deref()?, &stop).ok(),
+                    }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -442,7 +523,7 @@ impl Pane {
     /// The folder, branch and change chips of RaKit's composer.
     fn context_row(
         &self,
-        cwd: Option<String>,
+        shell: &rakit_terminal::ShellContext,
         message: Option<&str>,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -465,7 +546,10 @@ impl Pane {
                 .cursor_pointer()
                 .hover(move |item| item.bg(rgb(theme.raised)))
         };
-        let git = self.git_summary.as_ref();
+        let git = self
+            .git_summary
+            .as_ref()
+            .filter(|_| !shell.remote || shell.remote_cwd.is_some());
         // Records the chip it is inside of, for the picker to sit on.
         let measure = |slot: usize| {
             let chips = self.chips.clone();
@@ -479,11 +563,23 @@ impl Pane {
             .flex_wrap()
             .gap(px(6.))
             .min_w_0()
-            .text_size(px(10.))
-            .line_height(px(14.))
+            .text_size(ui_text(10.))
+            .line_height(ui_text(14.))
             .font_weight(FontWeight::BOLD)
             .font_family("Menlo")
-            .children(cwd.map(|cwd| {
+            .children(shell.remote_cwd.as_ref().map(|cwd| {
+                chip("chip-ssh", theme.accent)
+                    .max_w(px(320.))
+                    .child(icon("server", 11., theme.accent))
+                    .child(div().truncate().child(cwd.clone()))
+                    .relative()
+                    .child(measure(0))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let above = this.chips[0].get().origin - point(px(0.), px(6.));
+                        this.open_picker(picker::Kind::Folder, above, window, cx)
+                    }))
+            }))
+            .children(shell.cwd.as_ref().map(|cwd| {
                 chip("chip-folder", theme.accent)
                     .tooltip({
                         let full = SharedString::from(cwd.clone());
@@ -493,7 +589,7 @@ impl Pane {
                         }
                     })
                     .child(icon("folder", 11., theme.accent))
-                    .child(div().truncate().child(short_path(&cwd)))
+                    .child(div().truncate().child(short_path(cwd)))
                     .relative()
                     .child(measure(0))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -699,13 +795,12 @@ impl Pane {
             cx.stop_propagation();
             return;
         }
-        // shortcut: GPUI does not report which Option key is held, so left/right act as both.
-        if Prefs::get(cx).settings.option_as_meta
-            && key.modifiers.alt
+        if key.modifiers.alt
             && !key.modifiers.platform
             && !key.modifiers.control
             && key.key.chars().count() == 1
             && self.marked.is_empty()
+            && option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode)
         {
             let mut bytes = vec![0x1b];
             if key.modifiers.shift {
@@ -813,12 +908,20 @@ impl Render for Pane {
         } else {
             rgba(0)
         };
+        let shell = self.terminal.shell_context();
+        let attachment_error = self.attachment_error.clone();
+        let composer_error = self.composer_error;
         let message = self
             .terminal
             .status()
-            .or(self.composer_error)
+            .or(composer_error)
+            .or(attachment_error.as_deref())
+            .or(self
+                .attachment_upload
+                .is_some()
+                .then_some("Uploading images…"))
             .or(self.input_busy.then_some("Input buffer is full."));
-        let shell = self.terminal.shell_context();
+        let (ssh_overlay, ssh_status) = self.render_ssh_startup(shell.ssh_startup, theme, cx);
         if shell.prompt_revision != self.prompt_revision {
             self.prompt_revision = shell.prompt_revision;
             self.refresh_git(shell.cwd.clone(), cx);
@@ -835,9 +938,16 @@ impl Render for Pane {
         {
             self.search_blocks(false, cx);
         }
+        self.update_ai(&shell, window, cx);
         let composer_hidden = self.update_live(window, cx);
         let live_rows = (self.live() && self.live_rows > 0).then_some(self.live_rows);
         let below = live_rows.map(|rows| line_height * rows as f32 + LIVE_BOTTOM);
+        // A full-screen program takes the space at once, as in RaKit.
+        let composer_visible = !self.shell_mode && !composer_hidden;
+        self.composer_slot.set(
+            composer_visible,
+            !self.shell_mode && !self.terminal.alternate_screen(),
+        );
         let blocks = self
             .showing_blocks()
             .then(|| self.render_blocks(line_height, below, cx));
@@ -1054,13 +1164,54 @@ impl Render for Pane {
                         .size_full(),
                     )
                     .children(blocks)
-                    .children(self.render_timeline(cx)),
+                    .children(ssh_overlay),
+            )
+            .children(ssh_status)
+            .children(
+                (self.terminal.is_ssh() && self.terminal.status().is_some()).then(|| {
+                    let label = if self.reconnecting {
+                        "Reconnecting…"
+                    } else {
+                        "Reconnect"
+                    };
+                    div()
+                        .px(px(14.))
+                        .py(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(self.terminal.status().unwrap_or_default()),
+                        )
+                        .child(
+                            gpui_kit::component::button::Button::new("ssh-reconnect")
+                                .label(label)
+                                .on_click(cx.listener(|pane, _, _, cx| {
+                                    if !pane.reconnecting {
+                                        cx.emit(ReconnectSsh);
+                                    }
+                                })),
+                        )
+                }),
             )
             .children(self.render_history(window, cx))
             .children(self.render_picker(cx))
             .children(self.render_menu(cx))
-            .children((!self.shell_mode && !composer_hidden).then(|| {
-                div()
+            .children(self.composer_slot.present().then(|| {
+                // Hint lines after the caret take room below the field, as RaKit's do.
+                let hint_rows = self
+                    .ghost(cx)
+                    .zip(Some(self.composer.read(cx).value().to_string()))
+                    .and_then(|(command, draft)| {
+                        command
+                            .strip_prefix(draft.as_str())
+                            .map(|rest| rest.split('\n').count().saturating_sub(1))
+                    })
+                    .unwrap_or(0)
+                    .min(composer::MAX_HINT_LINES);
+                let composer = div()
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -1071,7 +1222,7 @@ impl Render for Pane {
                     .border_t_1()
                     .border_color(rgb(theme.line))
                     .bg(prefs_panel)
-                    .child(self.context_row(shell.cwd.clone(), message, theme, cx))
+                    .child(self.context_row(&shell, message, theme, cx))
                     .child(
                         div()
                             .relative()
@@ -1083,6 +1234,13 @@ impl Render for Pane {
                             .font_weight(composer_weight)
                             .text_size(font_size)
                             .line_height(composer_line)
+                            .key_context(COMPOSER_KEYS)
+                            .capture_action(cx.listener(Self::search_shortcut))
+                            .capture_action(cx.listener(Self::completion_shortcut))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(Self::composer_double_click),
+                            )
                             .capture_action(cx.listener(Self::composer_up))
                             .capture_action(cx.listener(Self::composer_down))
                             .capture_action(cx.listener(Self::composer_escape))
@@ -1092,6 +1250,7 @@ impl Render for Pane {
                             .capture_action(cx.listener(Self::accept_suggestion))
                             .capture_action(cx.listener(Self::accept_at_end))
                             .capture_action(cx.listener(Self::accept_word))
+                            .capture_action(cx.listener(Self::composer_line))
                             .capture_action(cx.listener(Self::composer_top))
                             .capture_key_down(cx.listener(Self::composer_key))
                             .child(
@@ -1103,15 +1262,24 @@ impl Render for Pane {
                                     .disabled(shell.busy)
                                     .aria_label("Terminal command"),
                             )
+                            .when(hint_rows > 0, |composer| {
+                                composer.child(div().h(composer_line * hint_rows as f32))
+                            })
                             .child(self.render_overlay(ghost_font, cx)),
-                    )
+                    );
+                self.composer_slot.wrap(composer)
             }))
-            .children(self.render_agent_bar(shell.cwd.as_deref(), theme, cx))
+            .children(self.render_ai(theme, cx))
+            .children(self.render_agent_bar(
+                shell.remote_cwd.as_deref().or(shell.cwd.as_deref()),
+                theme,
+                cx,
+            ))
             .children(message.filter(|_| self.shell_mode).map(|message| {
                 div()
                     .px(px(14.))
                     .py(px(4.))
-                    .text_size(px(12.))
+                    .text_size(ui_text(12.))
                     .text_color(rgb(theme.warning))
                     .child(message.to_owned())
             }))

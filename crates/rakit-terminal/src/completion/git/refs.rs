@@ -20,6 +20,10 @@ pub(in crate::completion) fn references(
         args.extend(["refs/remotes/", "refs/tags/"]);
     }
     let output = run(cwd, &args, stopped)?;
+    Ok(from_output(&output, fragment))
+}
+
+pub(in crate::completion) fn from_output(output: &str, fragment: &str) -> Vec<Candidate> {
     let (prefix, query) = revision_query(fragment);
     let mut entries: Vec<_> = output
         .lines()
@@ -56,7 +60,7 @@ pub(in crate::completion) fn references(
         })
         .collect();
     matching::rank_menu(&mut entries, fragment);
-    Ok(entries)
+    entries
 }
 
 pub(in crate::completion) fn revision_query(fragment: &str) -> (&str, &str) {

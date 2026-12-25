@@ -1,6 +1,7 @@
 //! The Keyboard Shortcuts page: search, record, and save `keybindings.json`.
 
 use super::{READ_ONLY, SettingsPanel, button, field, heading, modal, overlay, primary};
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -136,6 +137,26 @@ fn rebind(previous: &Overrides, next: &Overrides, cx: &mut App) {
         .filter_map(|chord| KeyBinding::load(chord, Box::new(NoAction), None, false, None, cx).ok())
         .collect();
     cx.bind_keys(off);
+    // Scoped actions outrank the global NoAction, so remove their old mappings in place.
+    let context = KeyBindingContextPredicate::parse(crate::pane::COMPOSER_INPUT_KEYS)
+        .ok()
+        .map(std::rc::Rc::new);
+    let mut removed = Vec::new();
+    for (name, chords) in &previous {
+        if let Some(action) = crate::workspace::composer_shortcut(name) {
+            for chord in chords.iter().filter(|chord| !next[name].contains(chord)) {
+                removed.extend(KeyBinding::load(
+                    chord,
+                    Box::new(Unbind(action.name().into())),
+                    context.clone(),
+                    false,
+                    None,
+                    cx,
+                ));
+            }
+        }
+    }
+    cx.bind_keys(removed);
     // Only actions that changed are bound again.
     let changed = next
         .into_iter()
@@ -382,7 +403,7 @@ impl SettingsPanel {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(ui_text(11.))
                                 .text_color(rgb(theme.muted))
                                 .child(if chord.is_empty() {
                                     "Unassigned".to_owned()

@@ -1,9 +1,15 @@
 //! Mouse selection and links in the finished blocks, as RaKit's output behaves.
 
 use super::Pane;
+use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
 use rakit_terminal::Block;
-use std::{ops::Range, path::PathBuf, sync::Arc};
+use regex::{Regex, RegexBuilder};
+use std::{
+    ops::Range,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 /// A byte in a block. The command precedes the output; ids grow with time, so the
 /// derived order is reading order.
@@ -75,18 +81,97 @@ fn word(text: &str, byte: usize) -> Range<usize> {
     start..end
 }
 
+/// Warp's default word separators, as RaKit ports them.
+const SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?«»";
+
+/// The word around `byte` when Smart Select is off; `allow` lists characters kept inside words.
+fn plain_word(text: &str, byte: usize, allow: &str) -> Range<usize> {
+    let part = |c: char| !c.is_whitespace() && (!SEPARATORS.contains(c) || allow.contains(c));
+    let (head, tail) = text.split_at(byte);
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| part(*c))
+        .last()
+        .map_or(byte, |(at, _)| at);
+    let end = tail
+        .char_indices()
+        .find(|(_, c)| !part(*c))
+        .map_or(text.len(), |(at, _)| byte + at);
+    start..end
+}
+
+/// URL, e-mail, number, path and dotted name, tried in this order.
+static SMART: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let word = r"\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\x{200c}\x{200d}";
+    [
+        r"[a-z][a-z\d.-]*://(([W.-]+(:[W.-]+)?@)?([W-]+((\.[W-]+)+)|(\[[:\da-f]+\]))(:\d{1,5})?)?([W.,@?^=%&:/~+#-]*[W@?^=%&/~+#-])?",
+        r"[W\d!#$%&'*+\-/=?^\x60{|}~.]+@[a-z\d-]+\.[a-z\d.-]+[a-z\d-]",
+        r"-?\d(\.\d+)?(e[+-]?\d+)",
+        r"(~|\b[a-z]:|[W.*-]+)?[/\\][/\\W.*-]*",
+        r"[W]+([.-][W]+)*",
+    ]
+    .iter()
+    .map(|pattern| {
+        RegexBuilder::new(&pattern.replace('W', word))
+            .case_insensitive(true)
+            .build()
+            .expect("Smart Select pattern")
+    })
+    .collect()
+});
+
+/// What a double-click takes. Smart Select keeps whole URLs, paths and numbers.
+pub(super) fn double_click(text: &str, byte: usize, smart: bool, allow: &str) -> Range<usize> {
+    let mut byte = byte.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    if !smart {
+        return plain_word(text, byte, allow);
+    }
+    let base = plain_word(text, byte, "");
+    // Matching stays within the run of non-space text, at most 1,000 characters a side.
+    let start = text[..byte]
+        .char_indices()
+        .rev()
+        .take(1000)
+        .take_while(|(_, c)| !c.is_whitespace())
+        .last()
+        .map_or(byte, |(at, _)| at);
+    let end = text[byte..]
+        .char_indices()
+        .take(1000)
+        .take_while(|(_, c)| !c.is_whitespace())
+        .last()
+        .map_or(byte, |(at, c)| byte + at + c.len_utf8());
+    for pattern in SMART.iter() {
+        for found in pattern.find_iter(&text[start..end]) {
+            let (from, to) = (start + found.start(), start + found.end());
+            if from <= byte && byte < to {
+                return base.start.min(from)..base.end.max(to);
+            }
+        }
+    }
+    base
+}
+
 /// The web links of a line.
 pub(super) fn links(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     for scheme in ["http://", "https://"] {
+        let mut end = 0;
         for (start, _) in text.match_indices(scheme) {
-            let rest = &text[start..];
-            let end = rest
-                .find(|c: char| c.is_whitespace() || "\"'`<>".contains(c))
-                .unwrap_or(rest.len());
-            let link = rest[..end].trim_end_matches(['.', ',', ')', ']', ':', ';']);
-            if link.len() > scheme.len() {
-                found.push(start..start + link.len());
+            if start >= end {
+                let rest = &text[start..];
+                let delimiter = rest
+                    .find(|c: char| c.is_whitespace() || "\"'`<>".contains(c))
+                    .unwrap_or(rest.len());
+                let link = rest[..delimiter].trim_end_matches(['.', ',', ')', ']', ':', ';']);
+                end = start + link.len();
+            }
+            if end > start + scheme.len() {
+                found.push(start..end);
             }
         }
     }
@@ -192,7 +277,15 @@ impl Pane {
         };
         let text = line_text(block, at.part, at.line);
         let span = match event.click_count {
-            2 => Some(word(text, at.byte)),
+            2 => {
+                let settings = &Prefs::get(cx).settings;
+                Some(double_click(
+                    text,
+                    at.byte,
+                    settings.smart_select,
+                    &settings.word_chars,
+                ))
+            }
             3.. => Some(0..text.len()),
             _ => None,
         };
@@ -256,6 +349,26 @@ impl Pane {
             && let Some(link) = links(text).into_iter().find(|link| link.contains(&at.byte))
         {
             cx.open_url(&text[link]);
+        } else if block.remote_session != 0 {
+            let shell = self.terminal.shell_context();
+            if !event.modifiers.platform || shell.remote_session != block.remote_session {
+                return;
+            }
+            let token = path_of(&text[word(text, at.byte)]);
+            if token.is_empty() {
+                return;
+            }
+            let path = if let Some(rest) = token.strip_prefix("~/") {
+                PathBuf::from(&shell.remote_catalog.home).join(rest)
+            } else if let Some(cwd) = &block.cwd {
+                PathBuf::from(cwd).join(token)
+            } else {
+                return;
+            };
+            if let Some(path) = path.to_str() {
+                window
+                    .dispatch_action(Box::new(crate::workspace::PreviewPath(path.to_owned())), cx);
+            }
         } else if event.modifiers.platform {
             self.with_path(at, cx, |_, path, cx| cx.open_with_system(&path));
         } else if at.part == 1 && !event.modifiers.modified() {
@@ -285,6 +398,9 @@ impl Pane {
         let Some(block) = self.history.blocks.iter().find(|b| b.id == at.block) else {
             return;
         };
+        if block.remote_session != 0 {
+            return;
+        }
         let text = line_text(block, at.part, at.line);
         let token = path_of(&text[word(text, at.byte)]).to_owned();
         let Some(cwd) = block.cwd.clone().filter(|_| !token.is_empty()) else {
@@ -440,7 +556,21 @@ pub(super) fn pair(typed: &str, before: &str, selected: &str, after: &str) -> Op
 #[cfg(test)]
 mod tests {
     // Not `*`: GPUI's prelude has its own `test`.
-    use super::{Pair, Pos, Selection, links, pair, path_of, word};
+    use super::{Pair, Pos, Selection, double_click, links, pair, path_of, word};
+
+    #[test]
+    fn double_click_follows_smart_select() {
+        let text = "see https://a.io/x?y=1, or src/main.rs:12 (foo-bar)";
+        let take = |at: &str, smart, allow| {
+            let byte = text.find(at).unwrap();
+            &text[double_click(text, byte, smart, allow)]
+        };
+        assert_eq!(take("a.io", true, ""), "https://a.io/x?y=1");
+        assert_eq!(take("main", true, ""), "src/main.rs");
+        assert_eq!(take("bar", true, ""), "foo-bar");
+        assert_eq!(take("bar", false, ""), "bar");
+        assert_eq!(take("main", false, "./"), "src/main.rs");
+    }
 
     #[test]
     fn pairs_like_an_editor() {

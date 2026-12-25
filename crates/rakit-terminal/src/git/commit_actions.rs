@@ -269,3 +269,219 @@ pub fn hex_message(message: &str) -> String {
             out
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::Repository;
+    use std::path::PathBuf;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("rakit-git-fixture-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let fixture = Self(root);
+            fixture.git(&["init", "-b", "main"]);
+            fixture.git(&["config", "user.name", "RaKit Fixture"]);
+            fixture.git(&["config", "user.email", "fixture@example.invalid"]);
+            fixture.git(&["config", "commit.gpgSign", "false"]);
+            fixture
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let output = Command::new("/usr/bin/git")
+                .current_dir(&self.0)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim_end()
+                .to_owned()
+        }
+
+        fn file(&self, path: &str, contents: &str) {
+            std::fs::write(self.0.join(path), contents).unwrap();
+        }
+
+        fn commit(&self, path: &str, message: &str) -> String {
+            self.file(path, message);
+            self.git(&["add", "--", path]);
+            self.git(&["commit", "-m", message, "-m", "message body"]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn action(
+            &self,
+            action: &str,
+            selection: &str,
+            destination: &str,
+            message: &str,
+        ) -> Result<String, String> {
+            Repository::Local(self.0.to_str().unwrap()).commit_action(
+                action,
+                selection,
+                destination,
+                "",
+                message,
+                &AtomicBool::new(false),
+            )
+        }
+
+        fn capture(&self, hashes: &str) -> String {
+            let context = context(&self.action("context", "", "", "").unwrap()).unwrap();
+            format!("{}:{}:{hashes}", context.head, context.reference)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn compare_and_rebase_use_the_selected_revisions_and_captured_head() {
+        let fixture = Fixture::new();
+        let root = fixture.commit("root", "base");
+        fixture.git(&["switch", "-c", "destination"]);
+        let destination = fixture.commit("destination", "onto");
+        fixture.git(&["switch", "main"]);
+        let old = fixture.commit("older", "older");
+        let new = fixture.commit("newer", "newer");
+        let range = format!("{new},{old}");
+        let patch = fixture.action("compare", &range, "", "").unwrap();
+        assert!(patch.contains("+++ b/newer"));
+        assert!(!patch.contains("+++ b/older"));
+        let captured = fixture.capture(&range);
+        assert!(
+            fixture
+                .action("rebase", &captured, &new, "")
+                .unwrap_err()
+                .contains("outside")
+        );
+        fixture.file("untracked", "dirty");
+        assert!(
+            fixture
+                .action("rebase", &captured, &destination, "")
+                .unwrap_err()
+                .contains("stash")
+        );
+        std::fs::remove_file(fixture.0.join("untracked")).unwrap();
+        fixture.file(".git/info/exclude", "/destination\n");
+        fixture.file("destination", "ignored");
+        assert!(
+            fixture
+                .action("rebase", &captured, &destination, "")
+                .unwrap_err()
+                .contains("ignored")
+        );
+        assert_eq!(
+            std::fs::read_to_string(fixture.0.join("destination")).unwrap(),
+            "ignored"
+        );
+        std::fs::remove_file(fixture.0.join("destination")).unwrap();
+        let wrong_range = fixture.capture(&format!("{new},{root}"));
+        assert!(
+            fixture
+                .action("rebase", &wrong_range, &destination, "")
+                .unwrap_err()
+                .contains("linear")
+        );
+        fixture.git(&["branch", "other"]);
+        fixture.git(&["switch", "other"]);
+        assert!(
+            fixture
+                .action("rebase", &captured, &destination, "")
+                .unwrap_err()
+                .contains("HEAD changed")
+        );
+        fixture.git(&["switch", "main"]);
+        fixture
+            .action("rebase", &captured, "refs/heads/destination", "")
+            .unwrap();
+        assert_eq!(fixture.git(&["rev-parse", "HEAD~2"]), destination);
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn range_patch_revert_and_delete_use_the_same_ordered_selection() {
+        let fixture = Fixture::new();
+        let base = fixture.commit("root", "base");
+        let old = fixture.commit("older", "older");
+        let new = fixture.commit("newer", "newer");
+        let range = format!("{new},{old}");
+        let patch = fixture.action("patch", &range, "", "").unwrap();
+        assert!(patch.contains("Subject: [PATCH 1/2] older"));
+        assert!(patch.contains("Subject: [PATCH 2/2] newer"));
+        assert!(
+            fixture
+                .action("patch", &format!("{old},{new}"), "", "")
+                .is_err()
+        );
+        let captured = fixture.capture(&range);
+        fixture.action("revert", &captured, "", "").unwrap();
+        assert_eq!(fixture.git(&["diff", &base, "HEAD"]), "");
+        fixture.git(&["reset", "--hard", &new]);
+        fixture.action("delete", &captured, "", "").unwrap();
+        assert_eq!(fixture.git(&["rev-parse", "HEAD"]), base);
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn squash_and_fixup_preserve_descendant_tree_and_block_pending_operations() {
+        let fixture = Fixture::new();
+        fixture.commit("root", "base");
+        let old = fixture.commit("older", "older");
+        let new = fixture.commit("newer", "newer");
+        let descendant = fixture.commit("descendant", "descendant");
+        let tree = fixture.git(&["rev-parse", "HEAD^{tree}"]);
+        let range = format!("{new},{old}");
+        let captured = fixture.capture(&range);
+        let draft = fixture.action("message", &range, "", "").unwrap();
+        assert!(draft.find("older").unwrap() < draft.find("newer").unwrap());
+        assert_eq!(draft.matches("message body").count(), 2);
+        fixture.file(".git/MERGE_HEAD", &new);
+        assert!(
+            fixture
+                .action("squash", &captured, "", &draft)
+                .unwrap_err()
+                .contains("existing Git operation")
+        );
+        std::fs::remove_file(fixture.0.join(".git/MERGE_HEAD")).unwrap();
+        assert!(
+            fixture
+                .action("squash", &captured, "", &"a".repeat(8193))
+                .is_err()
+        );
+        fixture
+            .action("squash", &captured, "", "Combined\n\nFull message")
+            .unwrap();
+        assert_eq!(
+            fixture.git(&["log", "-1", "--format=%B", "HEAD^"]),
+            "Combined\n\nFull message"
+        );
+        assert_eq!(
+            fixture.git(&["log", "-1", "--format=%B"]),
+            "descendant\n\nmessage body"
+        );
+        assert_eq!(fixture.git(&["rev-parse", "HEAD^{tree}"]), tree);
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+        fixture.git(&["reset", "--hard", &descendant]);
+        fixture.action("fixup", &captured, "", "").unwrap();
+        assert_eq!(
+            fixture.git(&["log", "-1", "--format=%B", "HEAD^"]),
+            "older\n\nmessage body"
+        );
+        assert_eq!(fixture.git(&["rev-parse", "HEAD^{tree}"]), tree);
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+    }
+}

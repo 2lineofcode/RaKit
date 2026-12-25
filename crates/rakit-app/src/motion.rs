@@ -1,0 +1,115 @@
+//! Slide-in animations with RaKit's timings. GPUI shows the end state at once
+//! when Reduce Motion is on. Only position moves, never opacity.
+
+use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+fn timing(millis: u64) -> Animation {
+    Animation::new(Duration::from_millis(millis)).with_easing(ease_out_quint())
+}
+
+/// Each animation plays when the element first appears under its id.
+pub trait Motion: Styled + IntoElement + Sized + 'static {
+    /// Dialogs rise into place.
+    fn dialog_in(self, id: &'static str) -> AnimationElement<Self> {
+        self.with_animation(id, timing(180), |element, delta| {
+            element.mt(px(24. * (1. - delta)))
+        })
+    }
+
+    /// Menus, popups and bars under their anchor slide down.
+    fn menu_in(self, id: &'static str) -> AnimationElement<Self> {
+        self.with_animation(id, timing(140), |element, delta| {
+            element.mt(px(-10. * (1. - delta)))
+        })
+    }
+
+    /// Panels resting on the bottom edge slide up.
+    fn rise_in(self, id: &'static str) -> AnimationElement<Self> {
+        self.with_animation(id, timing(160), |element, delta| {
+            element.mb(px(-16. * (1. - delta)))
+        })
+    }
+
+    /// Overlays anchored to the right edge slide in whole.
+    fn drawer_in(self, id: &'static str) -> AnimationElement<Self> {
+        self.with_animation(id, timing(200), |element, delta| {
+            element.mr(px(-320. * (1. - delta)))
+        })
+    }
+
+    /// An in-flow sidebar; its neighbours keep their size while it moves.
+    fn slide_from_left(self, id: &'static str) -> AnimationElement<Self> {
+        self.with_animation(id, timing(180), |element, delta| {
+            element.relative().left(px(-48. * (1. - delta)))
+        })
+    }
+
+    /// An in-flow dock on the right.
+    fn slide_from_right(self, id: &'static str) -> AnimationElement<Self> {
+        self.with_animation(id, timing(180), |element, delta| {
+            element.relative().left(px(48. * (1. - delta)))
+        })
+    }
+}
+
+impl<E: Styled + IntoElement + 'static> Motion for E {}
+
+/// A panel that grows from and shrinks into the bottom edge, such as the composer.
+#[derive(Default)]
+pub struct Slot {
+    shown: bool,
+    animate: bool,
+    /// Changes with every toggle, so each one plays its own animation.
+    turn: usize,
+    /// The content's natural height, measured as it is drawn.
+    height: Rc<Cell<Pixels>>,
+}
+
+impl Slot {
+    pub fn set(&mut self, shown: bool, animate: bool) {
+        if shown != self.shown {
+            self.shown = shown;
+            self.animate = animate && self.height.get() > px(0.);
+            self.turn += 1;
+        }
+    }
+
+    /// Whether to draw the content: it stays while it shrinks away.
+    pub fn present(&self) -> bool {
+        self.shown || self.animate
+    }
+
+    pub fn wrap(&self, content: Div) -> AnyElement {
+        let measure = self.height.clone();
+        let content = content.flex_none().relative().child(
+            canvas(
+                move |bounds, _, _| measure.set(bounds.size.height),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+        let slot = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(content);
+        if !self.animate {
+            return slot.into_any_element();
+        }
+        let (shown, height) = (self.shown, self.height.get());
+        slot.with_animation(("slot", self.turn), timing(140), move |slot, delta| {
+            // Once open it sizes itself again, so a longer draft is not clipped.
+            match shown {
+                true if delta >= 1. => slot,
+                true => slot.h(height * delta),
+                false => slot.h(height * (1. - delta)),
+            }
+        })
+        .into_any_element()
+    }
+}

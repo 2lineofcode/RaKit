@@ -1,6 +1,6 @@
 use crate::completion::ShellCatalog;
 use portable_pty::CommandBuilder;
-use std::{ffi::OsStr, fs, io, path::Path, sync::Arc};
+use std::{ffi::OsStr, fs, io, path::Path, sync::Arc, time::Instant};
 use tempfile::TempDir;
 
 const OSC: &str = "\x1b]777;rakit;";
@@ -8,9 +8,34 @@ const MAX_PATH: usize = 4096;
 const MAX_FRAME: usize = 3 * MAX_PATH + 64;
 const MAX_CATALOG: usize = 128 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SshStage {
+    PreparingTerminal,
+    CheckingConfig,
+    OpeningConnection,
+    StartingRemoteShell,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshStartup {
+    pub stage: SshStage,
+    pub started: Instant,
+    /// True once PTY output has moved the cursor or advanced a line.
+    pub has_output: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellContext {
     pub cwd: Option<String>,
+    /// Remote paths are display-only. Local I/O uses `cwd`.
+    pub remote_cwd: Option<String>,
+    pub remote: bool,
+    /// The active SSH connection. Zero denotes the local shell.
+    pub remote_session: u64,
+    /// Remote shell, user and hostname from the integrated shell.
+    pub remote_history_host: Option<(String, String, String)>,
+    ssh_generation: u64,
+    pub ssh_startup: Option<SshStartup>,
     pub busy: bool,
     pub prompt_revision: u64,
     /// The shell reported that a command started; `busy` is already set on submit.
@@ -18,31 +43,160 @@ pub struct ShellContext {
     pub exit_status: Option<u8>,
     /// Names known to the shell, for completion.
     pub catalog: Arc<ShellCatalog>,
+    pub remote_catalog: Arc<ShellCatalog>,
+    /// Whether the server's history file is zsh's, and its path.
+    pub(crate) remote_history: Option<(bool, String)>,
+    /// Unreported until the first local prompt. An empty path disables import.
+    local_history_file: Option<String>,
+    local_history_default: bool,
     /// Counts of Codex approval requests and finished turns.
     pub codex_approvals: u64,
     pub codex_turns: u64,
+}
+
+impl ShellContext {
+    pub fn local_history(&self) -> Vec<String> {
+        if self.remote {
+            return Vec::new();
+        }
+        let paths = if let Some(path) = self.local_history_file.as_deref() {
+            if path.is_empty() {
+                return Vec::new();
+            }
+            if Path::new(path).is_absolute() {
+                vec![path.into()]
+            } else if let Some(cwd) = &self.cwd {
+                vec![Path::new(cwd).join(path)]
+            } else {
+                return Vec::new();
+            }
+        } else if self.local_history_default && !self.catalog.home.is_empty() {
+            [".zsh_history", ".zhistory"]
+                .map(|name| Path::new(&self.catalog.home).join(name))
+                .into()
+        } else {
+            return Vec::new();
+        };
+        paths
+            .iter()
+            .find_map(|path| crate::remote_history::read_local(path).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn ssh_stage(&mut self, stage: SshStage) {
+        let progress = self.ssh_startup.get_or_insert_with(|| SshStartup {
+            stage,
+            started: Instant::now(),
+            has_output: false,
+        });
+        progress.stage = stage;
+    }
 }
 
 /// Terminal output, split at the shell's command boundaries.
 pub(crate) enum Chunk<'a> {
     Output(&'a [u8]),
     Busy,
+    SshStart,
+    SshEnter(u64),
     Ready,
 }
 
 pub(crate) struct Integration {
-    _directory: TempDir,
+    _directory: Option<TempDir>,
+    pub(crate) sockets: Option<TempDir>,
     pub(crate) decoder: Decoder,
+    pub(crate) askpass: Option<crate::ssh::askpass::Broker>,
 }
 
 impl Integration {
+    pub(crate) fn for_ssh(mut target: crate::ssh::Target) -> io::Result<(CommandBuilder, Self)> {
+        let sockets = tempfile::Builder::new()
+            .prefix("rakit-mux-")
+            .tempdir_in("/tmp")?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let remote = uuid::Uuid::new_v4().simple().to_string();
+        let bootstrap = remote_bootstrap(&remote, target.cwd.as_deref());
+        let password = target.password.take().and_then(|read| read());
+        let mut command = target.command(
+            Some((&sockets.path().join("m-1"), &bootstrap)),
+            password.is_some(),
+        );
+        let askpass = password
+            .and_then(|password| crate::ssh::askpass::Broker::start(password, &mut command).ok());
+        Ok((
+            command,
+            Self {
+                _directory: None,
+                sockets: Some(sockets),
+                askpass,
+                decoder: Decoder::new(&token).with_remote(&remote),
+            },
+        ))
+    }
+
     pub(crate) fn install(
         command: &mut CommandBuilder,
         user_dotdir: Option<&OsStr>,
     ) -> io::Result<Self> {
         let directory = tempfile::Builder::new().prefix("rakit-shell-").tempdir()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
-        for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
+        let remote = uuid::Uuid::new_v4().simple().to_string();
+        let sockets = tempfile::Builder::new()
+            .prefix("rakit-mux-")
+            .tempdir_in("/tmp")
+            .ok();
+        for (name, script) in zsh_startup() {
+            fs::write(directory.path().join(name), script)?;
+        }
+        let mut script = include_str!("native-shell.zsh").replace("RAKIT_NATIVE_TOKEN", &token);
+        script.push('\n');
+        script.push_str(
+            &include_str!("manual-ssh.zsh")
+                .replace("RAKIT_CONTROL", &token)
+                .replace(
+                    "RAKIT_SOCKET_DIR",
+                    &quote(
+                        sockets
+                            .as_ref()
+                            .and_then(|dir| dir.path().to_str())
+                            .unwrap_or_default(),
+                    ),
+                )
+                .replace("RAKIT_BOOTSTRAP", &quote(&remote_bootstrap(&remote, None))),
+        );
+        let notify_token = uuid::Uuid::new_v4().simple().to_string();
+        script.push('\n');
+        script.push_str(
+            &include_str!("codex/notify-env.sh").replace("RAKIT_NOTIFY_MARKER", &notify_token),
+        );
+        if let Some(launch) = crate::codex::pane_launch() {
+            let relay = directory.path().join("codex-notify.sh");
+            fs::write(&relay, launch.relay.as_bytes())?;
+            if let Some(relay) = relay.to_str() {
+                script.push_str(&launch.wrapper(relay));
+            }
+        }
+        fs::write(directory.path().join("integration.zsh"), script)?;
+        command.env("RAKIT_USER_ZDOTDIR", user_dotdir.unwrap_or(OsStr::new("")));
+        command.env(
+            "RAKIT_USER_ZDOTDIR_SET",
+            if user_dotdir.is_some() { "1" } else { "0" },
+        );
+        command.env("ZDOTDIR", directory.path());
+        Ok(Self {
+            _directory: Some(directory),
+            sockets,
+            askpass: None,
+            decoder: Decoder::new(&token)
+                .with_remote(&remote)
+                .with_codex(&notify_token),
+        })
+    }
+}
+
+fn zsh_startup() -> impl Iterator<Item = (&'static str, String)> {
+    [".zshenv", ".zprofile", ".zshrc", ".zlogin"].into_iter().map(|name| {
             let mut script = String::new();
             if name == ".zshenv" {
                 script.push_str(
@@ -64,37 +218,44 @@ impl Integration {
                 script.push_str(restore);
                 script.push_str("else ZDOTDIR=$_rakit_integration_dir; fi\n");
             }
-            fs::write(directory.path().join(name), script)?;
+        (name, script)
+    })
+}
+
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn remote_bootstrap(token: &str, cwd: Option<&str>) -> String {
+    let mut script = cwd.map_or_else(String::new, |path| {
+        format!("cd -- {} || exit 1\n", quote(path))
+    });
+    script.push_str(&include_str!("ssh-bootstrap.sh").replace("RAKIT_REMOTE_TOKEN", token));
+    let prompt = include_str!("ssh-remote-prompt.sh").replace("RAKIT_REMOTE_TOKEN", token);
+    let bash = format!("{}\n{prompt}", include_str!("ssh-bash-startup.sh"));
+    for (name, mut body) in zsh_startup().chain([("integration.zsh", prompt), ("bashrc", bash)]) {
+        // Powerlevel10k's instant prompt would leave a second, dead prompt in the
+        // connection's block. The composer is the prompt here.
+        if name == ".zshenv" {
+            body.insert_str(0, "typeset -gi __p9k_instant_prompt_disabled=1\n");
         }
-        let mut script = include_str!("native-shell.zsh").replace("RAKIT_NATIVE_TOKEN", &token);
-        let notify_token = uuid::Uuid::new_v4().simple().to_string();
-        script.push('\n');
-        script.push_str(
-            &include_str!("codex/notify-env.sh").replace("RAKIT_NOTIFY_MARKER", &notify_token),
-        );
-        if let Some(launch) = crate::codex::pane_launch() {
-            let relay = directory.path().join("codex-notify.sh");
-            fs::write(&relay, launch.relay.as_bytes())?;
-            if let Some(relay) = relay.to_str() {
-                script.push_str(&launch.wrapper(relay));
-            }
-        }
-        fs::write(directory.path().join("integration.zsh"), script)?;
-        command.env("RAKIT_USER_ZDOTDIR", user_dotdir.unwrap_or(OsStr::new("")));
-        command.env(
-            "RAKIT_USER_ZDOTDIR_SET",
-            if user_dotdir.is_some() { "1" } else { "0" },
-        );
-        command.env("ZDOTDIR", directory.path());
-        Ok(Self {
-            _directory: directory,
-            decoder: Decoder::new(&token).with_codex(&notify_token),
-        })
+        script.push_str(&format!(
+            "cat >\"$dir/{name}\" <<'RAKIT_SCRIPT' || exit 1\n{body}\nRAKIT_SCRIPT\n"
+        ));
     }
+    script.push_str(
+        "umask \"$saved_umask\"\n\
+         case ${SHELL##*/} in\n\
+         bash) \"$SHELL\" --rcfile \"$dir/bashrc\" -i;;\n\
+         zsh) RAKIT_USER_ZDOTDIR_SET=${ZDOTDIR+1} RAKIT_USER_ZDOTDIR=${ZDOTDIR-} ZDOTDIR=$dir \"$SHELL\" -il;;\n\
+         esac\n",
+    );
+    format!("sh -c {}", quote(&script))
 }
 
 pub(crate) struct Decoder {
     prefix: Vec<u8>,
+    remote: Vec<u8>,
     /// The frame written by the Codex relay; it has its own token.
     codex: Vec<u8>,
     pending: Vec<u8>,
@@ -104,6 +265,7 @@ impl Decoder {
     fn new(token: &str) -> Self {
         Self {
             prefix: format!("{OSC}{token};").into_bytes(),
+            remote: Vec::new(),
             codex: Vec::new(),
             pending: Vec::new(),
         }
@@ -111,6 +273,11 @@ impl Decoder {
 
     fn with_codex(mut self, token: &str) -> Self {
         self.codex = format!("\x1b]777;rakit-notify;codex;{token};").into_bytes();
+        self
+    }
+
+    fn with_remote(mut self, token: &str) -> Self {
+        self.remote = format!("{OSC}{token};").into_bytes();
         self
     }
 
@@ -132,8 +299,13 @@ impl Decoder {
                     })
                     .flatten()
             };
-            let shell = find(&self.prefix);
-            if let Some(start) = find(&self.codex).filter(|&at| shell.is_none_or(|s| at < s)) {
+            let shell = [(false, &self.prefix), (true, &self.remote)]
+                .into_iter()
+                .filter_map(|(remote, prefix)| find(prefix).map(|start| (start, remote, prefix)))
+                .min_by_key(|&(start, _, _)| start);
+            if let Some(start) =
+                find(&self.codex).filter(|&at| shell.is_none_or(|(s, _, _)| at < s))
+            {
                 let payload = &pending[start + self.codex.len()..];
                 let known: [(&[u8], bool); 2] =
                     [(b"approval\x07", true), (b"turn-complete\x07", false)];
@@ -161,12 +333,12 @@ impl Decoder {
                 pending = &pending[end..];
                 continue;
             }
-            let Some(start) = shell else {
+            let Some((start, remote, prefix)) = shell else {
                 break;
             };
             emit(Chunk::Output(&pending[..start]));
             pending = &pending[start..];
-            let payload = &pending[self.prefix.len()..];
+            let payload = &pending[prefix.len()..];
             let limit = if payload.starts_with(b"catalog;") {
                 MAX_CATALOG
             } else {
@@ -174,16 +346,26 @@ impl Decoder {
             };
             if let Some(end) = payload.iter().position(|&byte| byte == 7) {
                 let frame = &payload[..end];
-                if end > limit || !decode(frame, context) {
-                    emit(Chunk::Output(&pending[..self.prefix.len() + end + 1]));
+                let accepted = end <= limit
+                    && if remote {
+                        decode_remote(frame, context)
+                    } else {
+                        decode(frame, context)
+                    };
+                if !accepted {
+                    emit(Chunk::Output(&pending[..prefix.len() + end + 1]));
                 } else if frame == b"busy" {
                     emit(Chunk::Busy);
-                } else if !frame.starts_with(b"catalog;") {
+                } else if !remote && matches!(frame, b"ssh-check" | b"ssh-opening") {
+                    emit(Chunk::SshStart);
+                } else if !remote && frame == b"ssh-enter" {
+                    emit(Chunk::SshEnter(context.remote_session));
+                } else if frame.starts_with(b"ready;") {
                     emit(Chunk::Ready);
                 }
                 pending = &payload[end + 1..];
             } else if payload.len() > limit {
-                emit(Chunk::Output(&pending[..self.prefix.len()]));
+                emit(Chunk::Output(&pending[..prefix.len()]));
                 pending = payload;
             } else {
                 let retain = pending.len();
@@ -191,7 +373,7 @@ impl Decoder {
                 return;
             }
         }
-        let tail = [&self.prefix, &self.codex]
+        let tail = [&self.prefix, &self.remote, &self.codex]
             .iter()
             .filter_map(|prefix| {
                 (1..prefix.len().min(pending.len() + 1))
@@ -210,13 +392,54 @@ impl Decoder {
 }
 
 fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
+    if frame == b"ssh-check" {
+        context.ssh_stage(SshStage::CheckingConfig);
+        return true;
+    }
+    if frame == b"ssh-opening" {
+        context.ssh_stage(SshStage::OpeningConnection);
+        return true;
+    }
+    if matches!(frame, b"ssh-enter" | b"ssh-leave") {
+        context.remote = frame == b"ssh-enter";
+        if context.remote {
+            context.ssh_stage(SshStage::OpeningConnection);
+            context.ssh_generation = context.ssh_generation.saturating_add(1);
+            context.remote_session = context.ssh_generation;
+        } else {
+            context.remote_session = 0;
+            context.ssh_startup = None;
+        }
+        context.remote_cwd = None;
+        context.remote_catalog = Arc::default();
+        context.remote_history = None;
+        context.remote_history_host = None;
+        context.cwd = None;
+        context.busy = true;
+        context.executing = true;
+        return true;
+    }
     if frame == b"busy" {
         context.busy = true;
         context.executing = true;
         return true;
     }
+    if frame == b"history-default" {
+        context.local_history_default = true;
+        return true;
+    }
+    if let Some(path) = frame.strip_prefix(b"history;") {
+        let Ok(path) = std::str::from_utf8(path) else {
+            return false;
+        };
+        if path.len() > MAX_PATH || path.chars().any(char::is_control) {
+            return false;
+        }
+        context.local_history_file = Some(path.to_owned());
+        return true;
+    }
     if let Some(catalog) = frame.strip_prefix(b"catalog;") {
-        return decode_catalog(catalog, context);
+        return decode_catalog(catalog, &mut context.catalog);
     }
     let Some((cwd, rest)) = std::str::from_utf8(frame)
         .ok()
@@ -249,6 +472,7 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
         catalog.cdpath = cdpath.to_owned();
     }
     context.cwd = (!cwd.is_empty()).then(|| cwd.to_owned());
+    context.ssh_startup = None;
     context.busy = false;
     context.executing = false;
     context.exit_status = exit_status;
@@ -256,7 +480,87 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
     true
 }
 
-fn decode_catalog(frame: &[u8], context: &mut ShellContext) -> bool {
+fn decode_remote(frame: &[u8], context: &mut ShellContext) -> bool {
+    if !context.remote {
+        return false;
+    }
+    if frame == b"ssh-shell" {
+        context.ssh_stage(SshStage::StartingRemoteShell);
+        return true;
+    }
+    if frame == b"ssh-raw" {
+        context.ssh_startup = None;
+        return true;
+    }
+    if frame == b"busy" {
+        context.busy = true;
+        context.executing = true;
+        return true;
+    }
+    if let Some(catalog) = frame.strip_prefix(b"catalog;") {
+        return decode_catalog(catalog, &mut context.remote_catalog);
+    }
+    if let Some(host) = frame.strip_prefix(b"history-host;") {
+        let Some((shell, (user, hostname))) = std::str::from_utf8(host)
+            .ok()
+            .and_then(|text| text.split_once('\x1e'))
+            .and_then(|(shell, text)| Some((shell, text.split_once('\x1e')?)))
+        else {
+            return false;
+        };
+        let valid = |field: &str| {
+            !field.is_empty() && field.len() <= 256 && !field.chars().any(char::is_control)
+        };
+        if !matches!(shell, "bash" | "zsh") || !valid(user) || !valid(hostname) {
+            return false;
+        }
+        context.remote_history_host = Some((shell.into(), user.into(), hostname.into()));
+        return true;
+    }
+    if let Some(history) = frame.strip_prefix(b"history;") {
+        let Some((kind, file)) = std::str::from_utf8(history)
+            .ok()
+            .and_then(|text| text.split_once('\x1e'))
+        else {
+            return false;
+        };
+        context.remote_history = (!file.is_empty()).then(|| (kind == "zsh", file.to_owned()));
+        return true;
+    }
+    let Some((cwd, rest)) = std::str::from_utf8(frame)
+        .ok()
+        .and_then(|text| text.strip_prefix("ready;"))
+        .and_then(|text| text.split_once('\x1e'))
+    else {
+        return false;
+    };
+    let (home, status) = rest.split_once('\x1e').unwrap_or(("", rest));
+    let Ok(status) = status.parse::<u8>() else {
+        return false;
+    };
+    let valid_path = |value: &str| {
+        value.len() <= MAX_PATH
+            && Path::new(value).is_absolute()
+            && !value.chars().any(char::is_control)
+    };
+    if !valid_path(cwd) || !home.is_empty() && !valid_path(home) {
+        return false;
+    }
+    if context.remote_catalog.cwd != cwd || context.remote_catalog.home != home {
+        let catalog = Arc::make_mut(&mut context.remote_catalog);
+        catalog.cwd = cwd.to_owned();
+        catalog.home = home.to_owned();
+    }
+    context.exit_status = context.remote_cwd.as_ref().map(|_| status);
+    context.remote_cwd = Some(cwd.to_owned());
+    context.ssh_startup = None;
+    context.busy = false;
+    context.executing = false;
+    context.prompt_revision = context.prompt_revision.saturating_add(1);
+    true
+}
+
+fn decode_catalog(frame: &[u8], catalog: &mut Arc<ShellCatalog>) -> bool {
     let Ok(text) = std::str::from_utf8(frame) else {
         return false;
     };
@@ -271,7 +575,7 @@ fn decode_catalog(frame: &[u8], context: &mut ShellContext) -> bool {
             .collect()
     };
     let (paths, commands, environment_names, aliases) = (list(), list(), list(), list());
-    let catalog = Arc::make_mut(&mut context.catalog);
+    let catalog = Arc::make_mut(catalog);
     catalog.private_functions = commands
         .iter()
         .filter(|name| name.starts_with('_'))
@@ -295,6 +599,53 @@ fn decode_catalog(frame: &[u8], context: &mut ShellContext) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_history_honors_custom_empty_and_unset_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let fallback = home.path().join(".zsh_history");
+        let custom = home.path().join("custom_history");
+        let contents = b": 1700000000:0;echo first\\\nsecond\nls fixtures\n";
+        fs::write(&custom, contents).unwrap();
+        fs::write(&fallback, "pwd\n").unwrap();
+        let mut shell = ShellContext {
+            cwd: Some(home.path().display().to_string()),
+            catalog: Arc::new(ShellCatalog {
+                home: home.path().display().to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(decode(b"history-default", &mut shell));
+        assert_eq!(shell.local_history(), ["pwd"]);
+        assert!(decode(b"history;custom_history", &mut shell));
+        assert_eq!(shell.local_history(), ["echo first\nsecond", "ls fixtures"]);
+        assert_eq!(fs::read(&custom).unwrap(), contents);
+        assert!(decode(b"history;", &mut shell));
+        assert!(shell.local_history().is_empty());
+        assert!(!decode(b"history;bad\x1econtrol", &mut shell));
+    }
+
+    #[test]
+    fn ssh_startup_follows_config_connection_and_remote_shell_markers() {
+        let mut decoder = Decoder::new("local").with_remote("remote");
+        let mut context = ShellContext::default();
+        decoder.feed(b"\x1b]777;rakit;local;ssh-check\x07", |_| {}, &mut context);
+        let checking = context.ssh_startup.unwrap();
+        assert_eq!(checking.stage, SshStage::CheckingConfig);
+        decoder.feed(b"\x1b]777;rakit;local;ssh-enter\x07", |_| {}, &mut context);
+        assert_eq!(
+            context.ssh_startup.unwrap().stage,
+            SshStage::OpeningConnection
+        );
+        decoder.feed(b"\x1b]777;rakit;remote;ssh-shell\x07", |_| {}, &mut context);
+        let starting = context.ssh_startup.unwrap();
+        assert_eq!(starting.stage, SshStage::StartingRemoteShell);
+        assert_eq!(starting.started, checking.started);
+        decoder.feed(b"\x1b]777;rakit;remote;ssh-raw\x07", |_| {}, &mut context);
+        assert!(context.ssh_startup.is_none());
+        assert!(context.remote);
+    }
 
     #[test]
     fn decoder_preserves_unrelated_bytes_across_every_split() {
@@ -333,6 +684,36 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn remote_frames_cannot_restore_local_context() {
+    let mut decoder = Decoder::new("local").with_remote("remote");
+    let mut context = ShellContext::default();
+    let frames = [
+        b"\x1b]777;rakit;remote;ready;/ignored\x1e0\x07".as_slice(),
+        b"\x1b]777;rakit;local;ssh-enter\x07",
+        b"\x1b]777;rakit;remote;ready;/remote\x1e0\x07",
+        b"\x1b]777;rakit;remote;ssh-leave\x07",
+    ];
+    for frame in frames {
+        for part in frame.chunks(3) {
+            decoder.feed(part, |_| {}, &mut context);
+        }
+    }
+    assert!(context.remote);
+    assert_eq!(context.remote_cwd.as_deref(), Some("/remote"));
+    assert_eq!(context.prompt_revision, 1);
+    assert!(context.cwd.is_none());
+    decoder.feed(
+        b"\x1b]777;rakit;local;ssh-leave\x07\x1b]777;rakit;local;ready;/local\x1e/home\x1e\x1e0\x07",
+        |_| {},
+        &mut context,
+    );
+    assert!(!context.remote);
+    assert_eq!(context.cwd.as_deref(), Some("/local"));
+    assert!(context.remote_cwd.is_none());
 }
 
 #[cfg(test)]

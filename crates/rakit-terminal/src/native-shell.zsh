@@ -6,6 +6,16 @@ function _rakit_native_prompt() {
   [[ $directory != *[[:cntrl:]]* && ${#directory} -le 4096 ]] || directory=''
   [[ $home_dir != *[[:cntrl:]]* && ${#home_dir} -le 4096 ]] || home_dir=''
   [[ $cd_path != *[[:cntrl:]]* && ${#cd_path} -le 4096 ]] || cd_path=''
+  if [[ -z ${_rakit_native_history_sent-} ]]; then
+    typeset -g _rakit_native_history_sent=1
+    if [[ $_rakit_native_history_default == 1 ]]; then
+      if [[ -z ${RAKIT_DATA_DIR-}${RAKIT_NATIVE_ISOLATED_HISTORY-} ]]; then
+        builtin printf '\033]777;rakit;RAKIT_NATIVE_TOKEN;history-default\007'
+      fi
+    elif [[ $_rakit_native_history_file != *[[:cntrl:]]* && ${#_rakit_native_history_file} -le 4096 ]]; then
+      builtin printf '\033]777;rakit;RAKIT_NATIVE_TOKEN;history;%s\007' "$_rakit_native_history_file"
+    fi
+  fi
   _rakit_native_catalog
   builtin printf '\033]777;rakit;RAKIT_NATIVE_TOKEN;ready;%s\036%s\036%s\036%d\007' "$directory" "$home_dir" "$cd_path" "$command_status"
 }
@@ -49,7 +59,24 @@ function _rakit_native_command() {
   builtin printf '\033]777;rakit;RAKIT_NATIVE_TOKEN;busy\007'
 }
 
+# macOS can derive a default from the temporary startup directory.
+if [[ ${HISTFILE-} == "$_rakit_integration_dir/.zsh_history" ]]; then
+  HISTFILE=${_rakit_user_dotdir:-$HOME}/.zsh_history
+fi
+typeset -g _rakit_native_history_file=${HISTFILE-}
+typeset -gi _rakit_native_history_default=$(( ! ${+HISTFILE} ))
+if [[ -n ${RAKIT_DATA_DIR-}${RAKIT_NATIVE_ISOLATED_HISTORY-} ]]; then
+  unset HISTFILE
+  SAVEHIST=0
+else
+  if (( _rakit_native_history_default )); then
+    HISTFILE=$HOME/.zsh_history
+    [[ -e $HISTFILE || ! -e $HOME/.zhistory ]] || HISTFILE=$HOME/.zhistory
+  fi
+  (( HISTSIZE > 0 )) || HISTSIZE=10000
+  (( SAVEHIST > 0 )) || SAVEHIST=10000
+  setopt append_history hist_ignore_space
+  if [[ ! -o share_history && ! -o inc_append_history_time ]]; then setopt inc_append_history; fi
+fi
 precmd_functions+=(_rakit_native_prompt)
 preexec_functions+=(_rakit_native_command)
-unset HISTFILE
-SAVEHIST=0

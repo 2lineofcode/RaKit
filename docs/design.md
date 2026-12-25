@@ -42,7 +42,7 @@ Nilai awal buatan sendiri, disetel di aplikasi nyata pada Fase 1.
 | Radius kartu, kontrol | 10 pt, 6 pt |
 | Tinggi title/tab bar, baris daftar, status bar | 40 pt, 26 pt, 26 pt |
 | Teks UI, metadata, Terminal | 13 pt, 12 pt, 13 pt |
-| Durasi transisi | 120 ms; nol bila Reduce Motion aktif |
+| Durasi transisi | Slide 140–200 ms tanpa fade ([D16](decisions.md#d16-gerak-hanya-berupa-slide)); nol bila Reduce Motion aktif |
 
 Warna memakai nama peran, bukan nilai: `frame`, `surface`, `raised`, `text`, `text-muted`, `accent`, `accent-soft`, `success`, `warning`, `danger`. Semua tema RaKit dipetakan ke peran ini, sehingga komponen tidak pernah memilih warna sendiri.
 

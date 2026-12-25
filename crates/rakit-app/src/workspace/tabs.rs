@@ -4,6 +4,8 @@ use super::{
     CloseTab, Tab, Workspace,
     panes::{DragPane, PaneTarget},
 };
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
@@ -14,7 +16,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use rakit_core::{DataDir, theme::Theme};
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 /// RaKit's accent colors for tabs: name, label, dark and light.
 const COLORS: [(&str, &str, u32, u32); 6] = [
@@ -45,9 +47,48 @@ impl Render for Ghost {
             .py_1()
             .rounded(px(6.))
             .bg(rgb(theme.raised))
-            .text_size(px(11.))
+            .text_size(ui_text(11.))
             .text_color(rgb(theme.text))
             .child(self.0.clone())
+    }
+}
+
+struct TabGhost {
+    size: Size<Pixels>,
+    glyph: &'static str,
+    label: Option<String>,
+    monogram: Option<String>,
+    color: u32,
+}
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Prefs::get(cx).theme;
+        div()
+            .w(self.size.width)
+            .h(self.size.height)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .overflow_hidden()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(theme.accent))
+            .bg(rgb(theme.terminal.background))
+            .text_color(rgb(self.color))
+            .text_size(ui_text(11.))
+            .font_weight(FontWeight::BOLD)
+            .when(self.label.is_none(), |tab| tab.justify_center())
+            .when_some(self.monogram.clone(), |tab, letters| tab.child(letters))
+            .when(self.monogram.is_none(), |tab| {
+                tab.child(icon(self.glyph, 15., self.color))
+            })
+            .children(
+                self.label
+                    .as_ref()
+                    .map(|label| div().min_w_0().truncate().child(label.clone())),
+            )
     }
 }
 
@@ -228,7 +269,7 @@ impl Workspace {
             .border_color(rgb(theme.control_border))
             .bg(rgb(theme.panel))
             .shadow_lg()
-            .text_size(px(12.))
+            .text_size(ui_text(12.))
             .text_color(rgb(theme.text))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
@@ -248,7 +289,7 @@ impl Workspace {
                     .mb(px(14.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(ui_text(15.))
                             .text_color(rgb(theme.heading))
                             .child("Rename tab"),
                     )
@@ -297,7 +338,7 @@ impl Workspace {
                 .p(px(16.))
                 .bg(rgba(0x0000_0066))
                 .occlude()
-                .child(dialog)
+                .child(dialog.dialog_in("rename-dialog"))
                 .into_any_element(),
         )
     }
@@ -364,7 +405,6 @@ impl Workspace {
         let merge = drag.is_some_and(|drag| drag.target == PaneTarget::Tab(id));
         let insert = drag.is_some_and(|drag| drag.target == PaneTarget::Insert(index));
         let group = SharedString::from(format!("tab-{id}"));
-        let ghost = SharedString::from(title.clone());
         let text = if shown {
             theme.heading
         } else {
@@ -383,6 +423,10 @@ impl Workspace {
                 last.chars().take(2).collect::<String>().to_uppercase()
             }
         });
+        let ghost_label = (!collapsed && monogram.is_none()).then(|| title.clone());
+        let ghost_monogram = monogram.clone();
+        let scroll = self.tab_scroll.clone();
+        let workspace = cx.entity().downgrade();
         let dot = |size: f32, color: u32| {
             div()
                 .flex_none()
@@ -407,10 +451,11 @@ impl Workspace {
             .id(("tab", id as usize))
             .group(group.clone())
             .relative()
+            .when(self.tab_drag == Some(id), |item| item.opacity(0.))
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_size(px(11.))
+            .text_size(ui_text(11.))
             .font_weight(if shown {
                 FontWeight::BOLD
             } else {
@@ -437,30 +482,30 @@ impl Workspace {
             // Pressing a tab must not start a window drag from the title bar.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_drag(DragTab { id, pinned }, move |_, _, _, cx| {
-                cx.new(|_| Ghost(ghost.clone()))
+                let size = scroll
+                    .bounds_for_item(index)
+                    .map_or_else(|| gpui::size(px(160.), px(35.)), |bounds| bounds.size);
+                let _ = workspace.update(cx, |this, cx| {
+                    this.tab_drag = Some(id);
+                    cx.notify();
+                });
+                cx.new(|_| TabGhost {
+                    size,
+                    glyph,
+                    label: ghost_label.clone(),
+                    monogram: ghost_monogram.clone(),
+                    color: color.unwrap_or(text),
+                })
             })
             .drag_over::<DragTab>(move |item, drag, _, _| {
                 if drag.pinned == pinned && drag.id != id {
-                    item.bg(alpha(theme.accent, 0x30))
+                    item.border_1().border_color(rgb(theme.accent))
                 } else {
                     item
                 }
             })
-            .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| this.move_tab(drag.id, id, cx)))
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<DragPane>, _, cx| {
-                    if !event.bounds.contains(&event.event.position) {
-                        return;
-                    }
-                    let offset = event.event.position - event.bounds.origin;
-                    let offset = if vertical {
-                        offset.y / event.bounds.size.height
-                    } else {
-                        offset.x / event.bounds.size.width
-                    };
-                    this.pane_over_tab(id, offset);
-                    cx.notify();
-                }),
+            .on_drop(
+                cx.listener(move |this, drag: &DragTab, _, cx| this.move_tab(drag.id, id, cx)),
             );
         // Where a dragged pane would open, or the tab it would join.
         let marks = [
@@ -598,7 +643,7 @@ impl Workspace {
                 item.child(
                     div()
                         .relative()
-                        .text_size(px(10.))
+                        .text_size(ui_text(10.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(color.unwrap_or(text)))
                         .child(letters),
@@ -669,14 +714,169 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
     }
 
+    fn tab_key(
+        &mut self,
+        event: &KeyDownEvent,
+        vertical: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let modifiers = key.modifiers;
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        if modifiers.platform || modifiers.control {
+            return;
+        }
+        let id = tab.id;
+        let previous = if vertical { "up" } else { "left" };
+        let next = if vertical { "down" } else { "right" };
+        match key.key.as_str() {
+            "f2" if !modifiers.alt => self.start_rename(id, window, cx),
+            "menu" | "f10" if key.key == "menu" || modifiers.shift => {
+                if let Some(bounds) = self.tab_scroll.bounds_for_item(self.active_tab) {
+                    self.open_menu(
+                        Some((
+                            id,
+                            point(bounds.left(), bounds.bottom()) + self.tab_scroll.offset(),
+                        )),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            "enter" | "space" if !modifiers.alt => self.focus_active(window, cx),
+            arrow if arrow == previous || arrow == next => {
+                let delta = if arrow == previous { -1 } else { 1 };
+                if modifiers.alt {
+                    if let Some(other) = self
+                        .active_tab
+                        .checked_add_signed(delta)
+                        .and_then(|index| self.tabs.get(index))
+                    {
+                        self.move_tab(id, other.id, cx);
+                    }
+                } else {
+                    self.cycle_tab(delta, window, cx);
+                    self.tab_focus.focus(window, cx);
+                }
+            }
+            "home" | "end" if !modifiers.alt => {
+                let index = if key.key == "home" {
+                    0
+                } else {
+                    self.tabs.len() - 1
+                };
+                self.select_tab(index, window, cx);
+                self.tab_focus.focus(window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub(super) fn pane_over_tab_strip(&mut self, mouse: Point<Pixels>, vertical: bool) {
+        if !self.tab_scroll.bounds().contains(&mouse) {
+            return;
+        }
+        let point = mouse - self.tab_scroll.offset();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if let Some(bounds) = self.tab_scroll.bounds_for_item(index)
+                && bounds.contains(&point)
+            {
+                let offset = point - bounds.origin;
+                let fraction = if vertical {
+                    offset.y / bounds.size.height
+                } else {
+                    offset.x / bounds.size.width
+                };
+                self.pane_over_tab(tab.id, fraction);
+                return;
+            }
+        }
+        self.pane_over_end();
+    }
+
+    fn scroll_drag_tabs(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_autoscroll.is_some() {
+            return;
+        }
+        self.tab_autoscroll = Some(cx.spawn_in(window, async move |workspace, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let tick = workspace.update_in(cx, |this, window, cx| {
+                    let bounds = this.tab_scroll.bounds();
+                    let mouse = window.mouse_position();
+                    if cx.has_active_drag() && bounds.contains(&mouse) {
+                        let offset = this.tab_scroll.offset();
+                        let max = this.tab_scroll.max_offset();
+                        let (near, far, current, max) = if vertical {
+                            (
+                                mouse.y - bounds.top(),
+                                bounds.bottom() - mouse.y,
+                                offset.y,
+                                max.y,
+                            )
+                        } else {
+                            (
+                                mouse.x - bounds.left(),
+                                bounds.right() - mouse.x,
+                                offset.x,
+                                max.x,
+                            )
+                        };
+                        let edge = px(24.);
+                        let delta = ((edge - near).max(px(0.)) - (edge - far).max(px(0.))) * 0.45;
+                        let next = (current + delta).clamp(-max, px(0.));
+                        if next != current {
+                            let offset = if vertical {
+                                point(offset.x, next)
+                            } else {
+                                point(next, offset.y)
+                            };
+                            this.tab_scroll.set_offset(offset);
+                            if this.pane_drag.is_some() {
+                                this.pane_over_tab_strip(mouse, vertical);
+                            }
+                            cx.notify();
+                            return true;
+                        }
+                    }
+                    this.tab_autoscroll = None;
+                    false
+                });
+                if !matches!(tick, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
     /// The scrolling list of tabs.
     fn tab_list(&self, vertical: bool, collapsed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let accent = Prefs::get(cx).theme.accent;
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|index| self.tab_item(index, vertical, collapsed, cx))
             .collect();
         div()
             .id("terminal-tabs")
             .track_scroll(&self.tab_scroll)
+            .track_focus(&self.tab_focus)
+            .tab_stop(true)
+            .focus_visible(move |list| list.border_1().border_color(rgb(accent)))
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.tab_key(event, vertical, window, cx);
+            }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DragTab>, window, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        this.scroll_drag_tabs(vertical, window, cx);
+                    }
+                }),
+            )
             .flex()
             .min_w_0()
             .min_h_0()
@@ -693,12 +893,15 @@ impl Workspace {
                 }
             })
             // Past the last tab, a dragged pane opens a tab at the end.
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragPane>, _, cx| {
-                if event.bounds.contains(&event.event.position) {
-                    this.pane_over_end();
-                    cx.notify();
-                }
-            }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DragPane>, window, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        this.pane_over_tab_strip(event.event.position, vertical);
+                        this.scroll_drag_tabs(vertical, window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
             .children(tabs)
     }
 
@@ -784,13 +987,6 @@ impl Workspace {
             .pl(px(if window.is_fullscreen() { 0. } else { 82. }))
             .pr(px(8.))
             .bg(rgb(theme.frame))
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count > 1 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
             .child(
                 div()
                     .absolute()
@@ -837,7 +1033,18 @@ impl Workspace {
             )
             .children(tabs.map(|tabs| tabs.mt(px(5.))))
             .children(plus)
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count > 1 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            )
             .child(
                 icon_button("app-menu", "ellipsis", "Workspace menu (⌥`)", theme)
                     .mt(px(6.))
@@ -1030,6 +1237,12 @@ impl Workspace {
                 })
             });
         }
+        let pane = tab.active;
+        if self.views[&pane].ssh.is_some() {
+            entries.push(entry("Reconnect SSH", move |this, window, cx| {
+                this.reconnect_ssh(pane, window, cx);
+            }));
+        }
         entries
     }
 
@@ -1133,7 +1346,7 @@ impl Workspace {
                             .child(div().flex_1().child(item.label))
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(ui_text(10.))
                                     .text_color(rgb(theme.muted))
                                     .child(item.shortcut),
                             ),
@@ -1158,8 +1371,8 @@ impl Workspace {
             .border_color(rgb(theme.control_border))
             .bg(rgb(theme.panel))
             .shadow_lg()
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(ui_text(12.))
+            .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down_out(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1184,6 +1397,7 @@ impl Workspace {
                         .children(swatches),
                 )
             });
+        let surface = surface.menu_in("tab-menu");
         Some(match position {
             Some(position) => deferred(
                 anchored()

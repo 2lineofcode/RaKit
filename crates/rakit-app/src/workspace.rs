@@ -3,10 +3,12 @@ mod panes;
 mod ssh;
 mod tabs;
 
+pub(crate) use ssh::endpoint as ssh_endpoint;
+
 use crate::{
     explorer::Explorer,
     git::GitPanel,
-    pane::{BlockCommand, Pane},
+    pane::{BlockCommand, COMPOSER_INPUT_KEYS, ComposerCompletion, ComposerHistorySearch, Pane},
     prefs::{self, Prefs},
     settings::{self, SettingsPanel},
     store::LayoutStore,
@@ -145,9 +147,20 @@ struct CodexSeen {
     at: [Option<Instant>; 2],
 }
 
+pub(crate) fn composer_shortcut(action: &str) -> Option<Box<dyn Action>> {
+    match action {
+        "terminal:history" => Some(Box::new(ComposerHistorySearch)),
+        "terminal:completions" => Some(Box::new(ComposerCompletion)),
+        _ => None,
+    }
+}
+
 /// Key bindings for the ported actions, from the RaKit catalog plus user overrides.
 pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
+    let composer_context = KeyBindingContextPredicate::parse(COMPOSER_INPUT_KEYS)
+        .ok()
+        .map(Rc::new);
     for (action, chords) in map {
         for chord in chords {
             let chord = chord.as_str();
@@ -203,6 +216,18 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "terminal:preview" => bind!(TogglePreview),
                 "terminal:git" => bind!(ToggleGit),
                 "terminal:find" => bind!(FindTerminal),
+                "terminal:history" | "terminal:completions" => {
+                    if let Some(action) = composer_shortcut(action) {
+                        bindings.extend(KeyBinding::load(
+                            chord,
+                            action,
+                            composer_context.clone(),
+                            false,
+                            None,
+                            cx,
+                        ));
+                    }
+                }
                 "terminal:clear" => bind!(ClearTerminal),
                 "terminal:font-increase" => bind!(FontIncrease),
                 "terminal:font-decrease" => bind!(FontDecrease),
@@ -310,18 +335,22 @@ struct Tab {
 struct View {
     id: u32,
     pane: Entity<Pane>,
+    preview: Entity<crate::preview::FilePreview>,
+    _preview: [Subscription; 2],
     ssh: Option<rakit_core::ssh::Host>,
     /// The keyboard focus of the pane's move handle.
     handle: FocusHandle,
     _focus: Subscription,
     _output: Task<()>,
+    _reconnect: Subscription,
     _cwd: Subscription,
 }
 
 #[derive(Default)]
 pub struct Sessions {
     active: HashMap<EntityId, Worker>,
-    retired: Vec<Task<()>>,
+    retired: Vec<(EntityId, Task<()>)>,
+    shutting_down: bool,
     store: Option<LayoutStore>,
 }
 
@@ -334,6 +363,7 @@ impl Sessions {
     }
 
     pub fn shutdown(&mut self, cx: &mut App) -> Task<()> {
+        self.shutting_down = true;
         let active = std::mem::take(&mut self.active);
         let retired = std::mem::take(&mut self.retired);
         for worker in active.values() {
@@ -347,7 +377,7 @@ impl Sessions {
             for (_, worker) in active {
                 worker.join();
             }
-            for task in retired {
+            for (_, task) in retired {
                 task.await;
             }
         })
@@ -375,6 +405,9 @@ pub struct Workspace {
     /// The divider being dragged: split node and its share before the drag.
     divider: Option<(u32, f32)>,
     tab_scroll: ScrollHandle,
+    tab_focus: FocusHandle,
+    tab_drag: Option<u32>,
+    tab_autoscroll: Option<Task<()>>,
     /// Active tab and tab count last scrolled into view.
     revealed: (usize, usize),
     _activation: Subscription,
@@ -401,31 +434,43 @@ impl Workspace {
             cx.refresh_windows();
         });
         let explorer = cx.new(|cx| Explorer::new(window, cx));
-        let preview = explorer.read(cx).preview.clone();
-        cx.observe(&preview, |_, _, cx| cx.notify()).detach();
         let inserted = cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
             let path = match event {
-                crate::explorer::Event::Insert(path) => path,
+                crate::explorer::Event::Insert(path, remote) => (path, remote),
                 crate::explorer::Event::Cd(path) => {
                     return this.change_directory(path.clone(), window, cx);
                 }
                 crate::explorer::Event::NewTab(path) => {
-                    return this.open_tab_at(PathBuf::from(path), window, cx);
-                }
-                crate::explorer::Event::Close => return this.toggle_explorer(window, cx),
-                crate::explorer::Event::Timeline => {
-                    if let Some(tab) = this.tabs.get(this.active_tab) {
-                        this.views[&tab.active].pane.update(cx, |pane, cx| {
-                            pane.block_command(BlockCommand::Timeline, window, cx)
-                        });
+                    let Some(view) = this
+                        .tabs
+                        .get(this.active_tab)
+                        .and_then(|tab| this.views.get(&tab.active))
+                    else {
+                        return;
+                    };
+                    let ssh = view.ssh.clone();
+                    if view.pane.read(cx).in_ssh() {
+                        if let Some(host) = ssh {
+                            this.open_saved_ssh_at(host, PathBuf::from(path), window, cx);
+                        }
+                    } else {
+                        this.open_tab_at(PathBuf::from(path), window, cx);
                     }
                     return;
                 }
+                crate::explorer::Event::Close => return this.toggle_explorer(window, cx),
+                crate::explorer::Event::Timeline => return this.show_timeline(window, cx),
             };
             if let Some(tab) = this.tabs.get(this.active_tab) {
-                this.views[&tab.active]
-                    .pane
-                    .update(cx, |pane, cx| pane.insert_command(path, window, cx));
+                this.views[&tab.active].pane.update(cx, |pane, cx| {
+                    if (path.1.is_none() && !pane.in_ssh())
+                        || path.1.as_ref().is_some_and(|remote| {
+                            remote.idle() && pane.remote_tools().as_ref() == Some(remote)
+                        })
+                    {
+                        pane.insert_command(path.0, window, cx);
+                    }
+                });
             }
         });
         // Closing the last tab hides the app; coming back opens a new one.
@@ -452,6 +497,9 @@ impl Workspace {
             pane_drag: None,
             divider: None,
             tab_scroll: ScrollHandle::new(),
+            tab_focus: cx.focus_handle(),
+            tab_drag: None,
+            tab_autoscroll: None,
             revealed: (0, 0),
             _activation: activation,
             rename: None,
@@ -616,15 +664,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<EntityId> {
         let mut sessions = self.sessions.borrow_mut();
-        sessions.retired.retain(|task| !task.is_ready());
-        if sessions.active.len() + sessions.retired.len() >= MAX_PANES {
+        sessions.retired.retain(|(_, task)| !task.is_ready());
+        if sessions.shutting_down || sessions.active.len() + sessions.retired.len() >= MAX_PANES {
             return None;
         }
         let session = match &ssh {
-            Some(host) => {
-                rakit_terminal::ssh::Target::new(&host.address, &host.username, host.port)
-                    .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target))
-            }
+            Some(host) => crate::ssh_keychain::target(host)
+                .and_then(|target| target.at(cwd.as_deref()))
+                .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target)),
             None => Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ())),
         };
         let Ok((terminal, changes, worker)) = session else {
@@ -658,7 +705,7 @@ impl Workspace {
             if let Some(store) = &workspace.sessions.borrow().store {
                 forgotten
                     .into_iter()
-                    .for_each(|command| store.forget(command));
+                    .for_each(|(command, host)| store.forget(command, host));
             }
             if let Some(record) = pane.update(cx, |pane, _| pane.take_record()) {
                 if !window.is_window_active() {
@@ -676,31 +723,43 @@ impl Workspace {
                 workspace.sync_explorer(window, cx);
             }
         });
-        let output = pane.update(cx, |_, cx| {
-            cx.spawn(async move |pane, cx| {
-                while changes.recv().await.is_ok() {
-                    let updated = pane.update(cx, |pane, cx| {
-                        pane.finish_command(cx);
-                        cx.notify();
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-            })
-        });
+        let reconnect = cx.subscribe_in(
+            &pane,
+            window,
+            move |workspace, _, _: &crate::pane::ReconnectSsh, window, cx| {
+                workspace.reconnect_ssh(id, window, cx);
+            },
+        );
+        let output = Self::watch_output(&pane, changes, cx);
         sessions.active.insert(id, worker);
         let node = self.next_id;
         self.next_id += 1;
+        let preview = cx.new(crate::preview::FilePreview::new);
+        let preview_changed = cx.observe(&preview, |this, preview, cx| {
+            if this.explorer.read(cx).preview == preview {
+                this.explorer.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }
+        });
+        let preview_saved =
+            cx.subscribe(&preview, |this, preview, _: &crate::preview::Event, cx| {
+                if this.explorer.read(cx).preview == preview {
+                    this.explorer
+                        .update(cx, |explorer, cx| explorer.refresh_marks(cx));
+                }
+            });
         self.views.insert(
             id,
             View {
                 id: node,
                 pane,
+                preview,
+                _preview: [preview_changed, preview_saved],
                 ssh,
                 handle: cx.focus_handle(),
                 _focus: focus,
                 _output: output,
+                _reconnect: reconnect,
                 _cwd: cwd,
             },
         );
@@ -731,6 +790,20 @@ impl Workspace {
                         }
                         cx.notify();
                     }
+                    crate::git::Event::Updated => {
+                        this.explorer
+                            .update(cx, |explorer, cx| explorer.refresh_marks(cx));
+                        if let Some(pane) = this
+                            .tabs
+                            .get(this.active_tab)
+                            .and_then(|tab| this.views.get(&tab.active))
+                            .map(|view| &view.pane)
+                        {
+                            pane.update(cx, |pane, cx| {
+                                pane.refresh_git(pane.shell_context().cwd, cx)
+                            });
+                        }
+                    }
                 })
                 .detach();
                 Some(panel)
@@ -744,33 +817,89 @@ impl Workspace {
         let Some(panel) = &self.git else {
             return;
         };
-        let target = self
+        let pane = self
             .tabs
             .get(self.active_tab)
             .and_then(|tab| self.views.get(&tab.active))
-            .and_then(|view| {
-                let shell = view.pane.read(cx).shell_context();
-                Some((shell.cwd?, shell.prompt_revision))
-            });
+            .map(|view| view.pane.read(cx));
+        if let Some(pane) = pane.filter(|pane| pane.in_ssh()) {
+            let target = pane.remote_tools();
+            panel.update(cx, |panel, cx| panel.set_remote_target(target, cx));
+            return;
+        }
+        let target = pane.and_then(|pane| {
+            let shell = pane.shell_context();
+            Some((shell.cwd?, shell.prompt_revision))
+        });
         panel.update(cx, |panel, cx| panel.set_target(target, cx));
     }
 
     fn sync_explorer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_git(cx);
-        if self.explorer_visible {
-            let path = self
-                .current_cwd(cx)
-                .and_then(|cwd| cwd.into_os_string().into_string().ok());
-            let revision = self
+        let view = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.views.get(&tab.active));
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.timeline_pane = view.map(|view| view.pane.clone());
+            if let Some(view) = view.filter(|view| view.preview != explorer.preview) {
+                explorer
+                    .preview
+                    .update(cx, |preview, _| preview.set_active(false));
+                explorer.preview = view.preview.clone();
+                explorer
+                    .preview
+                    .update(cx, |preview, _| preview.set_active(true));
+            }
+            if explorer.timeline {
+                cx.notify();
+            }
+        });
+        let pane = view.map(|view| view.pane.read(cx));
+        let show =
+            self.explorer_visible || self.explorer.read(cx).preview.read(cx).path().is_some();
+        if let Some(pane) = pane.filter(|pane| pane.in_ssh()) {
+            let target = if show { pane.remote_tools() } else { None };
+            let saved = self
                 .tabs
                 .get(self.active_tab)
                 .and_then(|tab| self.views.get(&tab.active))
-                .map_or(0, |view| view.pane.read(cx).shell_context().prompt_revision);
+                .is_some_and(|view| view.ssh.is_some());
             self.explorer.update(cx, |explorer, cx| {
-                explorer.set_root(path, window, cx);
+                explorer.set_remote_root(target, saved, window, cx)
+            });
+            return;
+        }
+        let (path, revision) = if show {
+            pane.map(|pane| {
+                let shell = pane.shell_context();
+                (shell.cwd, shell.prompt_revision)
+            })
+            .unwrap_or_default()
+        } else {
+            (None, 0)
+        };
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.set_root(path, window, cx);
+            if self.explorer_visible {
                 explorer.refresh_after(revision, window, cx);
+            }
+        });
+    }
+
+    fn show_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer_visible = true;
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.timeline = true;
+            cx.notify();
+        });
+        self.sync_explorer(window, cx);
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.views[&tab.active].pane.update(cx, |pane, cx| {
+                pane.block_command(BlockCommand::Timeline, window, cx);
             });
         }
+        cx.notify();
     }
 
     fn toggle_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -827,10 +956,16 @@ impl Workspace {
     }
 
     fn focus(&self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.views.get(&id) {
-            view.pane.read(cx).input_focus(cx).focus(window, cx);
-        }
         self.sync_explorer(window, cx);
+        if let Some(view) = self.views.get(&id) {
+            let preview = view.preview.read(cx);
+            let focus = preview
+                .covers_terminal()
+                .then(|| preview.input_focus(cx))
+                .flatten()
+                .unwrap_or_else(|| view.pane.read(cx).input_focus(cx));
+            focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -913,8 +1048,56 @@ impl Workspace {
         if tab.layout.panes().len() >= MAX_PER_TAB {
             return;
         }
-        let ssh = self.views[&tab.active].ssh.clone();
-        if let Some(id) = self.spawn_session(self.current_cwd(cx), ssh, window, cx) {
+        let source = tab.active;
+        let Some(saved) = self.views[&source].ssh.clone() else {
+            self.finish_split(axis, self.current_cwd(cx), None, window, cx);
+            return;
+        };
+        let read = cx.background_spawn(async move { ssh::read_host(saved.id) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let host = read.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                let Some(tab) = workspace.tabs.get(workspace.active_tab) else {
+                    return;
+                };
+                if tab.active != source || tab.layout.panes().len() >= MAX_PER_TAB {
+                    return;
+                }
+                match host {
+                    Ok(host) => {
+                        let cwd = (host.address == saved.address
+                            && host.username == saved.username
+                            && host.port == saved.port)
+                            .then(|| {
+                                workspace.views[&source]
+                                    .pane
+                                    .read(cx)
+                                    .shell_context()
+                                    .remote_cwd
+                            })
+                            .flatten()
+                            .map(PathBuf::from);
+                        workspace.finish_split(axis, cwd, Some(host), window, cx);
+                    }
+                    Err(error) => {
+                        workspace.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_split(
+        &mut self,
+        axis: Axis,
+        cwd: Option<PathBuf>,
+        ssh: Option<rakit_core::ssh::Host>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.spawn_session(cwd, ssh, window, cx) {
             let node = self.id();
             let tab = &mut self.tabs[self.active_tab];
             tab.layout.place(tab.active, id, false, axis, node);
@@ -953,7 +1136,39 @@ impl Workspace {
         }
     }
 
-    /// Close the active pane or tab, asking first while a command runs.
+    pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        if !self
+            .views
+            .values()
+            .any(|view| view.preview.read(cx).has_drafts(cx))
+        {
+            cx.quit();
+            return;
+        }
+        self.closing = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Quit with unsaved file changes?",
+            Some("Unsaved file edits will be discarded."),
+            &["Cancel", "Discard edits and quit"],
+            cx,
+        );
+        cx.spawn(async move |workspace, cx| {
+            let confirm = answer.await == Ok(1);
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.closing = false;
+                if confirm {
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ask before closing sessions with running commands or unsaved file edits.
     fn request_close(&mut self, whole_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             window.remove_window();
@@ -982,12 +1197,26 @@ impl Workspace {
         let busy = ids
             .iter()
             .any(|id| self.views[id].pane.read(cx).session_busy());
-        if !busy {
+        let drafts = ids
+            .iter()
+            .any(|id| self.views[id].preview.read(cx).has_drafts(cx));
+        if !busy && !drafts {
             self.close(&ids, whole_tab, window, cx);
             return;
         }
         self.closing = true;
-        let (title, detail, action) = if whole_tab {
+        let (title, detail, action) = if drafts {
+            (
+                "Close with unsaved file changes?",
+                if busy {
+                    "Unsaved edits will be discarded and running sessions will stop."
+                } else {
+                    "Unsaved file edits will be discarded."
+                }
+                .to_owned(),
+                "Discard edits and close",
+            )
+        } else if whole_tab {
             (
                 "Close tab with running sessions?",
                 format!("Stops {} sessions, including commands and SSH.", ids.len()),
@@ -1050,7 +1279,7 @@ impl Workspace {
                     worker.stop();
                     sessions
                         .retired
-                        .push(cx.background_spawn(async move { worker.join() }));
+                        .push((*id, cx.background_spawn(async move { worker.join() })));
                 }
             }
         }
@@ -1071,6 +1300,10 @@ impl Workspace {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.focus(tab.active, window, cx);
         } else {
+            self.explorer.update(cx, |explorer, cx| {
+                explorer.timeline_pane = None;
+                explorer.preview = cx.new(crate::preview::FilePreview::new);
+            });
             self.persist();
             cx.notify();
             cx.hide();
@@ -1083,6 +1316,8 @@ impl Render for Workspace {
         if !cx.has_active_drag() {
             self.pane_drag = None;
             self.divider = None;
+            self.tab_drag = None;
+            self.tab_autoscroll = None;
         }
         // A dragged divider is written once, when it is released.
         if self.divider.is_none() {
@@ -1137,6 +1372,10 @@ impl Render for Workspace {
                 }),
             )
             .on_drop(cx.listener(|this, _: &panes::DragPane, window, cx| {
+                this.pane_over_tab_strip(
+                    window.mouse_position(),
+                    Prefs::get(cx).settings.vertical_tabs,
+                );
                 this.finish_pane_drag(window, cx)
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1195,8 +1434,10 @@ impl Render for Workspace {
                     .update(cx, |explorer, cx| explorer.toggle_hidden(cx))
             }))
             .on_action(cx.listener(|this, _: &TogglePreview, window, cx| {
-                this.explorer
-                    .update(cx, |explorer, cx| explorer.close_preview(window, cx))
+                let preview = this.explorer.read(cx).preview.clone();
+                if !preview.update(cx, |preview, cx| preview.toggle_visible(window, cx)) {
+                    this.focus_active(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
             .on_action(
@@ -1243,6 +1484,26 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, action: &PreviewPath, window, cx| {
+                if let Some(pane) = this
+                    .tabs
+                    .get(this.active_tab)
+                    .and_then(|tab| this.views.get(&tab.active))
+                    .map(|view| view.pane.read(cx))
+                    .filter(|pane| pane.in_ssh())
+                {
+                    if let Some(target) = pane.remote_tools() {
+                        let saved = this
+                            .tabs
+                            .get(this.active_tab)
+                            .and_then(|tab| this.views.get(&tab.active))
+                            .is_some_and(|view| view.ssh.is_some());
+                        this.explorer.update(cx, |explorer, cx| {
+                            explorer.set_remote_root(Some(target), saved, window, cx);
+                            explorer.open_file(action.0.clone(), window, cx);
+                        });
+                    }
+                    return;
+                }
                 let root = this
                     .current_cwd(cx)
                     .and_then(|cwd| cwd.into_os_string().into_string().ok());
@@ -1265,6 +1526,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, action: &Blocks, window, cx| {
+                if action.0 == BlockCommand::Timeline {
+                    return this.show_timeline(window, cx);
+                }
                 if let Some(tab) = this.tabs.get(this.active_tab) {
                     this.views[&tab.active]
                         .pane
@@ -1308,7 +1572,7 @@ impl Render for Workspace {
                     .children(vertical.then(|| self.tab_rail(cx)))
                     .children(self.explorer_visible.then(|| self.explorer.clone()))
                     // An expanded preview covers the terminals.
-                    .children((!preview.read(cx).expanded).then(|| {
+                    .children((!preview.read(cx).covers_terminal()).then(|| {
                         div()
                             .relative()
                             .flex()

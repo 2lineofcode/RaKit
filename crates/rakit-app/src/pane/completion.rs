@@ -1,13 +1,19 @@
 //! Tab completion menu for the composer.
 
 use super::Pane;
+use crate::motion::Motion;
+use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline};
-use rakit_terminal::completion::{self, Suggestion};
+use rakit_core::{DataDir, ssh};
+use rakit_terminal::{
+    ShellContext,
+    completion::{self, SavedHost, ShellCatalog, Suggestion},
+};
 use std::{
     ops::Range,
     sync::{Arc, atomic::AtomicBool},
@@ -16,12 +22,47 @@ use std::{
 const WIDTH: Pixels = px(330.);
 
 pub(super) struct Menu {
+    source: Source,
     draft: String,
     cursor: usize,
+    selection: Range<usize>,
     range: Range<usize>,
     items: Vec<Suggestion>,
     selected: usize,
     scroll: ScrollHandle,
+}
+
+struct Source {
+    session: u64,
+    revision: u64,
+    catalog: Arc<ShellCatalog>,
+}
+
+impl Source {
+    fn ready_catalog(shell: &ShellContext) -> Option<&Arc<ShellCatalog>> {
+        if shell.busy || shell.remote != (shell.remote_session != 0) {
+            return None;
+        }
+        Some(if shell.remote {
+            &shell.remote_catalog
+        } else {
+            &shell.catalog
+        })
+    }
+
+    fn at_prompt(shell: &ShellContext) -> Option<Self> {
+        Some(Self {
+            session: shell.remote_session,
+            revision: shell.prompt_revision,
+            catalog: Self::ready_catalog(shell)?.clone(),
+        })
+    }
+
+    fn is_current(&self, shell: &ShellContext) -> bool {
+        self.session == shell.remote_session
+            && self.revision == shell.prompt_revision
+            && Self::ready_catalog(shell).is_some_and(|catalog| Arc::ptr_eq(catalog, &self.catalog))
+    }
 }
 
 /// Cancels the lookup, and its Git child, when it is replaced or dropped.
@@ -31,6 +72,21 @@ impl Drop for Lookup {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::Release);
     }
+}
+
+fn saved_hosts() -> Vec<SavedHost> {
+    let hosts = DataDir::from_env()
+        .ok()
+        .and_then(|data| ssh::hosts(&data).ok());
+    hosts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|host| SavedHost {
+            label: host.label,
+            address: host.address,
+            username: host.username,
+        })
+        .collect()
 }
 
 /// The longest start every replacement shares.
@@ -68,13 +124,26 @@ impl Pane {
     }
 
     pub(super) fn menu_open(&self) -> bool {
-        self.menu.is_some()
+        self.current_menu().is_some()
+    }
+
+    fn current_menu(&self) -> Option<&Menu> {
+        self.menu
+            .as_ref()
+            .filter(|menu| menu.source.is_current(&self.terminal.shell_context()))
     }
 
     /// An edit narrows the open menu, or opens it when completing while typing.
     pub(super) fn draft_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() && !self.menu_open() {
+            self.close_menu(cx);
+        }
         let editor = self.composer.read(cx);
         let value = editor.value().to_string();
+        if value.starts_with("?? ") {
+            self.close_menu(cx);
+            return;
+        }
         let typing = Prefs::get(cx).settings.completions_while_typing
             && editor.cursor() == value.len()
             && value.len() >= 2;
@@ -101,37 +170,76 @@ impl Pane {
     /// A moved caret leaves the word the menu was made for.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         let editor = self.composer.read(cx);
-        let cursor = editor.cursor();
-        if self
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.draft == *editor.value() && menu.cursor != cursor)
-        {
+        if editor.is_composing() {
             self.close_menu(cx);
+            return;
+        }
+        let cursor = editor.cursor();
+        if self.menu.as_ref().is_some_and(|menu| {
+            menu.draft == *editor.value()
+                && (menu.cursor != cursor || menu.selection != editor.selected_range())
+        }) {
+            self.close_menu(cx);
+        }
+    }
+
+    pub(super) fn completion_shortcut(
+        &mut self,
+        _: &super::ComposerCompletion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer.read(cx).is_composing() || !self.composer_ready() {
+            return;
+        }
+        cx.stop_propagation();
+        self.end_last_argument(cx);
+        if !self.menu_open() && !self.composer.read(cx).value().trim().is_empty() {
+            self.look_up(true, window, cx);
         }
     }
 
     /// Ask for candidates off the main thread. `explicit` is Tab or Ctrl+Space,
     /// which may insert at once.
     pub(super) fn look_up(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let shell = self.terminal.shell_context();
-        if shell.busy {
+        let Some(source) = Source::at_prompt(&self.terminal.shell_context()) else {
             return;
-        }
+        };
         let editor = self.composer.read(cx);
         let draft = editor.value().to_string();
         let cursor = editor.cursor();
+        let selection = editor.selected_range();
+        if editor.is_composing() || draft.starts_with("?? ") {
+            return;
+        }
+        let query_end = selection.start;
         let stopped = Arc::new(AtomicBool::new(false));
         let flag = stopped.clone();
         let searched = cx.background_spawn({
             let draft = draft.clone();
-            async move { completion::complete(&draft, cursor, &shell.catalog, &flag) }
+            let catalog = source.catalog.clone();
+            let remote = source.session != 0;
+            let target = self.remote_tools();
+            async move {
+                if let Some(target) = target.filter(|_| remote) {
+                    completion::complete_remote_on(&draft, query_end, &catalog, &target, &flag)
+                } else if remote {
+                    completion::complete_remote(&draft, query_end, &catalog)
+                } else {
+                    completion::complete(&draft, query_end, &catalog, &flag, &saved_hosts)
+                }
+            }
         });
         let task = cx.spawn_in(window, async move |pane, cx| {
             let found = searched.await;
             let _ = pane.update_in(cx, |pane, window, cx| {
                 let editor = pane.composer.read(cx);
-                if *editor.value() != draft || editor.cursor() != cursor {
+                if !source.is_current(&pane.terminal.shell_context())
+                    || *editor.value() != draft
+                    || editor.cursor() != cursor
+                    || editor.selected_range() != selection
+                    || editor.is_composing()
+                {
                     return;
                 }
                 let Ok(found) = found else {
@@ -142,16 +250,17 @@ impl Pane {
                 } else {
                     // Keep the chosen candidate while the list narrows.
                     let selected = pane
-                        .menu
-                        .as_ref()
+                        .current_menu()
                         .filter(|menu| menu.selected > 0)
                         .and_then(|menu| menu.items.get(menu.selected))
                         .and_then(|old| found.items.iter().position(|item| item.value == old.value))
                         .unwrap_or(0);
                     pane.menu = Some(Menu {
+                        source,
                         draft,
                         cursor,
-                        range: found.range,
+                        range: found.range.start..selection.end,
+                        selection,
                         items: found.items,
                         selected,
                         scroll: ScrollHandle::new(),
@@ -169,7 +278,7 @@ impl Pane {
     /// Tab's first answer: a single prefix match is inserted, several extend to
     /// their shared start, anything else only shows the menu.
     fn decide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = &self.menu else {
+        let Some(menu) = self.current_menu() else {
             return;
         };
         let matching = |sensitive| {
@@ -193,7 +302,7 @@ impl Pane {
 
     /// Grow the word to what every prefix match shares.
     fn extend(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(menu) = &self.menu else {
+        let Some(menu) = self.current_menu() else {
             return false;
         };
         let exact: Vec<_> = menu
@@ -206,7 +315,10 @@ impl Pane {
         } else {
             common(&exact).to_owned()
         };
-        let typed = menu.draft.get(menu.range.clone()).unwrap_or_default();
+        let typed = menu
+            .draft
+            .get(menu.range.start..menu.selection.start)
+            .unwrap_or_default();
         if shared.len() <= typed.len() || !shared.starts_with(typed) {
             return false;
         }
@@ -219,6 +331,7 @@ impl Pane {
             menu.draft = draft;
             menu.cursor = range.start + shared.len();
             menu.range = range.start..menu.cursor;
+            menu.selection = menu.cursor..menu.cursor;
         }
         true
     }
@@ -238,17 +351,31 @@ impl Pane {
         draft.replace_range(range.clone(), text);
         self.quiet = Some(draft.clone());
         self.composer.update(cx, |editor, cx| {
+            editor.begin_undo_group();
             editor.set_selected_range(range, cx);
             editor.replace(text.to_owned(), window, cx);
+            editor.end_undo_group();
         });
         draft
     }
 
     fn accept(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.menu_open() {
+            self.close_menu(cx);
+            return;
+        }
         let Some(menu) = self.menu.take() else {
             return;
         };
         self.lookup = None;
+        let editor = self.composer.read(cx);
+        if editor.is_composing()
+            || *editor.value() != menu.draft
+            || editor.selected_range() != menu.selection
+        {
+            cx.notify();
+            return;
+        }
         if let Some(item) = menu.items.get(index) {
             // A space follows only a finished word at the end of the draft.
             let spaced = !Prefs::get(cx).settings.completions_while_typing
@@ -261,6 +388,9 @@ impl Pane {
     }
 
     fn step_menu(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if !self.menu_open() {
+            return false;
+        }
         let Some(menu) = &mut self.menu else {
             return false;
         };
@@ -284,7 +414,7 @@ impl Pane {
             self.set_draft(&command, window, cx);
             return;
         }
-        if self.menu.is_some() {
+        if self.menu_open() {
             cx.stop_propagation();
             if !self.extend(window, cx) {
                 self.step_menu(true, cx);
@@ -325,15 +455,15 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if action.shift || action.secondary {
+        let editor = self.composer.read(cx);
+        if action.shift || action.secondary || editor.is_composing() {
             return;
         }
-        let editor = self.composer.read(cx);
         let value = editor.value().to_string();
         let cursor = editor.cursor();
-        if let Some(menu) = &self.menu {
+        if let Some(menu) = self.current_menu() {
             // A list still catching up with the draft takes nothing.
-            if menu.draft != value {
+            if menu.draft != value || menu.selection != editor.selected_range() {
                 cx.stop_propagation();
                 return;
             }
@@ -400,20 +530,21 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.menu.is_some() {
+        if self.menu_open() {
             cx.stop_propagation();
             self.close_menu(cx);
         } else {
-            self.lookup = None;
+            self.close_menu(cx);
             self.history_cancel(action, window, cx);
         }
+        self.cancel_ai_hint();
         self.dismissed = true;
         cx.notify();
     }
 
     /// RaKit's completion popup, above the caret.
     pub(super) fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
+        let menu = self.current_menu()?;
         let theme = Prefs::get(cx).theme;
         let editor = self.composer.read(cx);
         let cursor = editor.cursor();
@@ -444,7 +575,7 @@ impl Pane {
                     .px(px(8.))
                     .py(px(6.))
                     .rounded(px(3.))
-                    .line_height(px(17.))
+                    .line_height(ui_text(17.))
                     .text_color(rgb(text))
                     .cursor_pointer()
                     .map(|row| {
@@ -465,7 +596,7 @@ impl Pane {
                             .min_w_0()
                             .truncate()
                             .font_family(".SystemUIFont")
-                            .text_size(px(11.))
+                            .text_size(ui_text(11.))
                             .text_color(rgb(faint))
                             .child(detail)
                     }))
@@ -491,7 +622,7 @@ impl Pane {
                 inset: false,
             }])
             .font_family("Menlo")
-            .text_size(px(12.))
+            .text_size(ui_text(12.))
             .child(
                 div()
                     .id("completions")
@@ -515,7 +646,7 @@ impl Pane {
                     .border_t_1()
                     .border_color(rgb(theme.line))
                     .font_family(".SystemUIFont")
-                    .text_size(px(10.))
+                    .text_size(ui_text(10.))
                     .text_color(rgb(theme.muted))
                     .child(if Prefs::get(cx).settings.completions_while_typing {
                         "↑ ↓ Navigate"
@@ -534,7 +665,7 @@ impl Pane {
                     .anchor(Anchor::BottomLeft)
                     .position(point(caret.left(), caret.top() - px(4.)))
                     .snap_to_window_with_margin(px(8.))
-                    .child(popup),
+                    .child(popup.menu_in("completion-menu")),
             )
             .with_priority(1)
             .into_any_element(),
@@ -596,6 +727,8 @@ fn describe(item: &Suggestion) -> (StyledText, Option<String>) {
         "variable" => Some("Environment variable".to_owned()),
         "git_alias" => Some(format!("Alias for {}", item.detail)),
         "branch" => Some("Branch".to_owned()),
+        // A saved host is described by its name.
+        "ssh" if !item.detail.is_empty() && item.detail != item.value => Some(item.detail.clone()),
         "ssh" => Some("SSH host".to_owned()),
         "option" | "subcommand" | "argument" | "tag" => Some(item.detail.clone()),
         _ => None,

@@ -41,6 +41,7 @@ pub struct Block {
     /// Empty for output that was not submitted from the composer.
     pub command: String,
     pub cwd: Option<String>,
+    pub remote_session: u64,
     pub exit_status: Option<u8>,
     pub seconds: Option<f64>,
     pub lines: Vec<OutputLine>,
@@ -63,7 +64,7 @@ impl Block {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Blocks {
     list: VecDeque<Arc<Block>>,
     next: u64,
@@ -71,8 +72,12 @@ pub(crate) struct Blocks {
 }
 
 impl Blocks {
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next + 1
+    }
+
     pub(crate) fn push(&mut self, mut block: Block) {
-        self.next += 1;
+        self.next = self.next_id();
         block.id = self.next;
         self.list.push_back(Arc::new(block));
         let mut bytes: usize = self.list.iter().map(|b| b.bytes()).sum();
@@ -198,15 +203,12 @@ pub(crate) fn capture<T: EventListener>(term: &mut Term<T>, palette: &Colors) ->
     joined(lines)
 }
 
-/// Longest logical line the block view lays out as one.
-const MAX_LOGICAL_LINE: usize = 8192;
-
 /// Undo the grid's soft wraps, so the view can wrap at its own width.
 fn joined(lines: Vec<OutputLine>) -> Vec<OutputLine> {
     let mut joined: Vec<OutputLine> = Vec::with_capacity(lines.len());
     for mut line in lines {
         match joined.last_mut() {
-            Some(last) if last.wrapped && last.text.len() + line.text.len() <= MAX_LOGICAL_LINE => {
+            Some(last) if last.wrapped => {
                 let offset = last.text.len();
                 last.text.push_str(&line.text);
                 last.spans.extend(line.spans.drain(..).map(|mut span| {
@@ -258,5 +260,35 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "abcd");
         assert_eq!(lines[0].spans[1].range, 2..3);
+    }
+
+    #[test]
+    fn long_logical_lines_keep_offsets_across_the_old_size_limit() {
+        let text = "a".repeat(8_191) + "日";
+        let split = text.len();
+        let lines = joined(vec![
+            OutputLine {
+                text,
+                wrapped: true,
+                ..OutputLine::default()
+            },
+            OutputLine {
+                text: "本".into(),
+                spans: vec![Span {
+                    range: 0..3,
+                    fg: Some(0x12_34_56),
+                    bg: None,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    dim: false,
+                }],
+                ..OutputLine::default()
+            },
+        ]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].text.ends_with("日本"));
+        assert_eq!(lines[0].spans[0].range, split..split + 3);
+        assert!(!lines[0].wrapped);
     }
 }

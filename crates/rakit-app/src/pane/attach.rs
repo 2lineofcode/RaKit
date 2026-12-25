@@ -2,11 +2,69 @@
 
 use super::Pane;
 use crate::icons::{icon, icon_button, short_path};
+use crate::prefs::ui_text;
 use gpui::{
     AnyElement, ClipboardEntry, Context, PathPromptOptions, Window, div, prelude::*, px, rgb,
 };
 use rakit_core::theme::Theme;
-use std::path::{Path, PathBuf};
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
+
+const BATCH_LIMIT: usize = 16 * 1024 * 1024;
+
+fn image_kind(extension: &str) -> Option<u8> {
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "png" => 0,
+        "jpg" | "jpeg" => 1,
+        "gif" => 2,
+        "webp" => 3,
+        "tif" | "tiff" => 4,
+        "bmp" => 5,
+        "ico" => 6,
+        _ => return None,
+    })
+}
+
+fn path_images(paths: Vec<PathBuf>) -> Result<Vec<(u8, Vec<u8>)>, String> {
+    let mut images = Vec::with_capacity(paths.len());
+    let mut remaining = BATCH_LIMIT;
+    for path in paths {
+        let kind = image_kind(
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or(""),
+        )
+        .ok_or("Unsupported attachment format.")?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| "Unable to read an attachment.")?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Unable to read an attachment.")?;
+        if !metadata.is_file() || metadata.len() > remaining as u64 {
+            return Err(
+                "SSH attachments must be regular image files and total at most 16 MiB.".into(),
+            );
+        }
+        let mut bytes = Vec::new();
+        file.take(remaining as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Unable to read an attachment.")?;
+        if bytes.len() > remaining {
+            return Err("SSH image attachments are limited to 16 MiB per batch.".into());
+        }
+        remaining -= bytes.len();
+        images.push((kind, bytes));
+    }
+    Ok(images)
+}
 
 /// The agent started by a direct launch command, as RaKit recognizes it.
 fn agent_name(command: &str) -> Option<&'static str> {
@@ -52,9 +110,10 @@ enum PathFormat {
     Path,
 }
 
-fn path_format(agent: &str) -> Option<PathFormat> {
+fn path_format(agent: &str, remote: bool) -> Option<PathFormat> {
     match agent {
         "Antigravity" => Some(PathFormat::Path),
+        "Claude Code" if remote => Some(PathFormat::Path),
         "Codex" | "OpenCode" => Some(PathFormat::FileUrl),
         _ => None,
     }
@@ -70,13 +129,8 @@ fn is_image(path: &Path) -> bool {
         && path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                [
-                    "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "ico",
-                ]
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-            })
+            .and_then(image_kind)
+            .is_some()
 }
 
 /// One bracketed paste per image, or nothing when the set is invalid.
@@ -111,9 +165,12 @@ impl Pane {
     /// The agent currently running, if it can take input.
     fn agent(&self) -> Option<&'static str> {
         let running = self.running.as_ref()?;
-        (self.terminal.shell_context().busy && self.terminal.bracketed_paste())
-            .then(|| agent_name(running.command()))
-            .flatten()
+        let shell = self.terminal.shell_context();
+        (shell.busy
+            && (!shell.remote || self.remote_tools().is_some())
+            && self.terminal.bracketed_paste())
+        .then(|| agent_name(running.command()))
+        .flatten()
     }
 
     /// RaKit's bar under a running CLI agent: its name, attach and folder.
@@ -124,7 +181,8 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let running = self.running.as_ref()?;
-        if !self.terminal.shell_context().busy {
+        let shell = self.terminal.shell_context();
+        if !shell.busy {
             return None;
         }
         let name = agent_name(running.command())?;
@@ -139,7 +197,7 @@ impl Pane {
                 .child(icon(icon_name, 14., color))
                 .child(div().truncate().child(label))
         };
-        let attach = path_format(name).map(|_| {
+        let attach = path_format(name, shell.remote).map(|_| {
             icon_button("attach-image", "attach", "Attach image", theme)
                 .size(px(26.))
                 .border_1()
@@ -157,7 +215,7 @@ impl Pane {
                 .border_t_1()
                 .border_color(rgb(theme.line))
                 .bg(rgb(theme.panel))
-                .text_size(px(11.))
+                .text_size(ui_text(11.))
                 .child(item("terminal", theme.accent, name.to_owned()))
                 .children(attach.map(|attach| {
                     div()
@@ -173,14 +231,73 @@ impl Pane {
     }
 
     pub(super) fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {
-        let Some(frames) = self
-            .agent()
-            .and_then(path_format)
-            .and_then(|format| frames(paths, format))
+        let Some(agent) = self.agent() else {
+            return false;
+        };
+        if let Some(remote) = self.remote_tools() {
+            let images: Vec<_> = paths
+                .iter()
+                .filter(|path| is_image(path))
+                .cloned()
+                .collect();
+            if images.is_empty() {
+                return false;
+            }
+            if images.len() > 16 {
+                self.attachment_error = Some("Select up to 16 supported images.".into());
+                cx.notify();
+                return true;
+            }
+            return self.upload_attachment(remote, agent, move || path_images(images), cx);
+        }
+        let Some(frames) = path_format(agent, false).and_then(|format| frames(paths, format))
         else {
             return false;
         };
         self.input(frames.as_bytes(), cx);
+        true
+    }
+
+    fn upload_attachment(
+        &mut self,
+        remote: rakit_terminal::RemoteTarget,
+        agent: &'static str,
+        load: impl FnOnce() -> Result<Vec<(u8, Vec<u8>)>, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(format) = path_format(agent, true) else {
+            return false;
+        };
+        if self.attachment_upload.is_some() {
+            return true;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.attachment_upload = Some(stop.clone());
+        self.attachment_error = None;
+        let target = remote.clone();
+        let job = cx.background_spawn(async move { target.upload_images(load()?, &stop) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.attachment_upload = None;
+                this.attachment_error = result
+                    .and_then(|paths| {
+                        let text =
+                            frames(&paths, format).ok_or("Invalid remote attachment path.")?;
+                        if this.agent() != Some(agent) || !remote.send_attachment(text.as_bytes()) {
+                            return Err(
+                                "The SSH agent changed before the attachment could be delivered."
+                                    .into(),
+                            );
+                        }
+                        Ok(())
+                    })
+                    .err();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
         true
     }
 
@@ -196,11 +313,35 @@ impl Pane {
                     }
                 }
                 // These agents read the image from the clipboard on Ctrl+V.
-                ClipboardEntry::Image(_) => {
+                ClipboardEntry::Image(image) => {
                     let agent = self.agent();
-                    if agent
-                        .is_some_and(|name| name == "Claude Code" || path_format(name).is_some())
-                    {
+                    if let (Some(remote), Some(agent)) = (self.remote_tools(), agent) {
+                        let image = image.clone();
+                        if self.upload_attachment(
+                            remote,
+                            agent,
+                            move || {
+                                let kind = image_kind(image.format().extension())
+                                    .ok_or("Unsupported clipboard image format.")?;
+                                if image.bytes().len() > BATCH_LIMIT {
+                                    return Err(
+                                        "SSH image attachments are limited to 16 MiB per batch."
+                                            .into(),
+                                    );
+                                }
+                                Ok(vec![(kind, image.bytes().to_vec())])
+                            },
+                            cx,
+                        ) {
+                            return;
+                        }
+                    }
+                    if self.in_ssh() {
+                        continue;
+                    }
+                    if agent.is_some_and(|name| {
+                        name == "Claude Code" || path_format(name, false).is_some()
+                    }) {
                         self.input(&[0x16], cx);
                         return;
                     }

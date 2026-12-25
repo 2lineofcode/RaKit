@@ -1,5 +1,5 @@
 use super::matching::{display_order, matches as completion_matches, rank_menu};
-use super::{Candidate, ShellCatalog as ShellContext, resolve, text};
+use super::{Candidate, ShellCatalog as ShellContext, catalog_commands, resolve, text};
 use std::{
     collections::HashSet,
     fs,
@@ -68,27 +68,10 @@ pub(in crate::completion) fn complete(
 ) -> Result<Vec<Candidate>, String> {
     text(fragment, 4096)?;
     let mut output = vec![];
-    let mut seen = HashSet::new();
     let deadline = Instant::now() + Duration::from_millis(150);
     if command && !fragment.contains('/') && !fragment.starts_with('~') {
-        let private_functions = if fragment.starts_with('_') {
-            context.private_functions.as_slice()
-        } else {
-            &[]
-        };
-        for name in context.commands.iter().chain(private_functions) {
-            if completion_matches(name, fragment) && seen.insert(name.clone()) {
-                output.push(Candidate {
-                    matches: vec![],
-                    prefix_match: None,
-                    source_order: 0,
-                    value: name.clone(),
-                    label: name.clone(),
-                    is_dir: false,
-                    kind: "command".into(),
-                });
-            }
-        }
+        output = catalog_commands(context, fragment);
+        let mut seen: HashSet<_> = output.iter().map(|item| item.value.clone()).collect();
         for directory in context.paths.iter().take(32) {
             if Instant::now() >= deadline || (fragment.is_empty() && output.len() >= 80) {
                 break;

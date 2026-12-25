@@ -4,6 +4,7 @@ mod date;
 mod diff_rows;
 mod graph;
 mod history_view;
+mod selection;
 mod view;
 
 use gpui::{prelude::*, *};
@@ -12,7 +13,10 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, TextareaState},
     select::{SearchableVec, SelectEvent, SelectState},
 };
-use rakit_terminal::git::{self, branches::Branch, history, pulls};
+use rakit_terminal::{
+    RemoteTarget,
+    git::{self, branches::Branch, history, pulls},
+};
 use std::{
     collections::HashSet,
     sync::{
@@ -42,12 +46,48 @@ type ChoiceEvent = SelectEvent<SearchableVec<SharedString>>;
 
 pub enum Event {
     Close,
+    Updated,
 }
 
 impl EventEmitter<Event> for GitPanel {}
 
 /// Directory and prompt revision; a finished command triggers a refresh.
 pub type Target = Option<(String, u64)>;
+
+#[derive(Clone, PartialEq)]
+enum SessionTarget {
+    Local(Target),
+    Remote(Option<RemoteTarget>),
+}
+
+impl SessionTarget {
+    fn cwd(&self) -> Option<&str> {
+        match self {
+            Self::Local(target) => target.as_ref().map(|(cwd, _)| cwd.as_str()),
+            Self::Remote(target) => target.as_ref().map(RemoteTarget::cwd),
+        }
+    }
+
+    fn repository(&self) -> Option<git::Repository<'_>> {
+        match self {
+            Self::Local(Some((cwd, _))) => Some(git::Repository::Local(cwd)),
+            Self::Remote(Some(target)) => Some(git::Repository::Remote(target)),
+            _ => None,
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+
+    fn same_worktree(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(_), Self::Local(_)) => self.cwd() == other.cwd(),
+            (Self::Remote(Some(before)), Self::Remote(Some(after))) => before.same_directory(after),
+            _ => self == other,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Tab {
@@ -109,9 +149,11 @@ enum Menu {
 }
 
 /// What a typed name or message is for.
+#[derive(Clone)]
 enum Ask {
     Commit(&'static str, String),
     Branch(&'static str, Branch),
+    Rewrite(&'static str, String),
 }
 
 struct Opened {
@@ -121,7 +163,7 @@ struct Opened {
 }
 
 pub struct GitPanel {
-    target: Target,
+    target: SessionTarget,
     branch: String,
     tab: Tab,
     data: Option<Loaded>,
@@ -144,6 +186,11 @@ pub struct GitPanel {
     /// The diff on show, side by side; none for a plain file.
     rows: Arc<Option<Vec<diff_rows::Row>>>,
     focus: FocusHandle,
+    commits_focus: FocusHandle,
+    catalog_focus: FocusHandle,
+    commit_selection: selection::Selection,
+    branch_selection: selection::Selection,
+    comparison: Option<(String, String)>,
     tree: bool,
     /// Collapsed groups and `group/folder` rows of the changes list.
     collapsed: HashSet<String>,
@@ -160,6 +207,7 @@ pub struct GitPanel {
     menu: Option<Menu>,
     ask: Option<(Ask, &'static str)>,
     answer: Entity<InputState>,
+    rewrite_message: Entity<TextareaState>,
     _answer: Subscription,
     field: history::SearchField,
     searching: Option<Task<()>>,
@@ -204,7 +252,7 @@ impl GitPanel {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 6)
-                .placeholder("Message (⌘Enter to commit)")
+                .placeholder("Commit message")
         });
         let message_events = cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -262,13 +310,17 @@ impl GitPanel {
             }),
         ];
         let answer = cx.new(|cx| InputState::new(window, cx));
-        let answered = cx.subscribe_in(&answer, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.answer(cx);
-            }
-        });
+        let answered = cx.subscribe_in(
+            &answer,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.answer(window, cx);
+                }
+            },
+        );
         Self {
-            target: None,
+            target: SessionTarget::Local(None),
             branch: String::new(),
             tab: Tab::Changes,
             data: None,
@@ -293,6 +345,11 @@ impl GitPanel {
                 focus.focus(window, cx);
                 focus
             },
+            commits_focus: cx.focus_handle().tab_stop(true),
+            catalog_focus: cx.focus_handle().tab_stop(true),
+            commit_selection: Default::default(),
+            branch_selection: Default::default(),
+            comparison: None,
             tree: true,
             collapsed: HashSet::from(["staged".to_owned()]),
             widths: [None; Tab::ALL.len()],
@@ -305,6 +362,7 @@ impl GitPanel {
             menu: None,
             ask: None,
             answer,
+            rewrite_message: cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6)),
             _answer: answered,
             field: history::SearchField::Message,
             searching: None,
@@ -319,19 +377,35 @@ impl GitPanel {
     }
 
     pub fn set_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.set_session_target(SessionTarget::Local(target), cx);
+    }
+
+    pub fn set_remote_target(&mut self, target: Option<RemoteTarget>, cx: &mut Context<Self>) {
+        self.set_session_target(SessionTarget::Remote(target), cx);
+    }
+
+    fn set_session_target(&mut self, target: SessionTarget, cx: &mut Context<Self>) {
         if self.target == target {
             return;
         }
-        if self.target.as_ref().map(|t| &t.0) != target.as_ref().map(|t| &t.0) {
+        if !self.target.same_worktree(&target) {
+            self.write_stop.store(true, Ordering::Release);
+            self.write_stop = Arc::default();
+            self.busy = false;
             self.branch.clear();
             self.data = None;
             self.close_detail();
+            self.searching = None;
+            self.resizing = None;
             self.tip = None;
             self.tip_history = None;
             self.marked.clear();
             self.anchor = None;
+            self.commit_selection = Default::default();
+            self.branch_selection = Default::default();
             self.menu = None;
             self.ask = None;
+            self.list_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.target = target;
         self.refresh(cx);
@@ -359,6 +433,8 @@ impl GitPanel {
         self.tip_history = None;
         self.marked.clear();
         self.anchor = None;
+        self.commit_selection = Default::default();
+        self.branch_selection = Default::default();
         self.tab = tab;
         self.data = None;
         self.list_scroll.set_offset(point(px(0.), px(0.)));
@@ -366,21 +442,41 @@ impl GitPanel {
         self.refresh(cx);
     }
 
-    fn escape(&mut self, cx: &mut Context<Self>) {
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((branch_divider, _, before)) = self.resizing.take() {
             if branch_divider {
                 self.branch_commits_width = before;
             } else {
                 self.widths[self.tab.index()] = before;
             }
-        } else if self.menu.take().is_none() && self.ask.take().is_none() {
-            cx.emit(Event::Close);
-            return;
+        } else if self.menu.take().is_some() {
+            // The list still has focus.
+        } else if let Some((ask, _)) = self.ask.take() {
+            self.focus_after_ask(&ask, window, cx);
+        } else {
+            let collapsed = if self.catalog_focus.is_focused(window) {
+                self.branch_selection.collapse()
+            } else {
+                self.commit_selection.collapse()
+            };
+            if !collapsed {
+                cx.emit(Event::Close);
+                return;
+            }
         }
         cx.notify();
     }
 
+    fn focus_after_ask(&self, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            Ask::Branch(..) => &self.catalog_focus,
+            Ask::Commit(..) | Ask::Rewrite(..) => &self.commits_focus,
+        }
+        .focus(window, cx);
+    }
+
     fn close_detail(&mut self) {
+        self.comparison = None;
         self.opened = None;
         self.patches = Vec::new();
         self.lines = Arc::default();
@@ -396,30 +492,57 @@ impl GitPanel {
         self.rows = Arc::new(diff_rows::rows(text));
     }
 
-    /// Run a read off the main thread; a newer one cancels it.
+    /// Run a read against the active pane.
     fn read<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&str, &AtomicBool) -> Result<T, String> + Send + 'static,
+        work: impl FnOnce(git::Repository<'_>, &AtomicBool) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let target = self.target.clone();
+        self.request(
+            cx,
+            move |stop| {
+                work(
+                    target
+                        .repository()
+                        .ok_or("Waiting for the shell directory.")?,
+                    stop,
+                )
+            },
+            done,
+        );
+    }
+
+    /// Run a read off the main thread; a newer one cancels it.
+    fn request<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         self.stop.store(true, Ordering::Release);
         self.stop = Arc::default();
         let stop = self.stop.clone();
-        let Some((cwd, _)) = self.target.clone() else {
+        if self.target.cwd().is_none() {
             self.loading = false;
             self.error = None;
             cx.notify();
             return;
-        };
+        }
         self.loading = true;
         self.error = None;
         let flag = stop.clone();
-        let job = cx.background_spawn(async move { work(&cwd, &flag) });
+        let job = cx.background_spawn(async move { work(&flag) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |panel, cx| {
                 if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if let SessionTarget::Remote(Some(remote)) = &panel.target
+                    && !remote.is_current()
+                {
                     return;
                 }
                 panel.loading = false;
@@ -438,26 +561,45 @@ impl GitPanel {
     fn write(
         &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&str, &AtomicBool) -> Result<(), String> + Send + 'static,
+        work: impl FnOnce(git::Repository<'_>, &AtomicBool) -> Result<(), String> + Send + 'static,
     ) {
-        let Some((cwd, _)) = self.target.clone() else {
-            return;
-        };
-        if self.busy {
+        let target = self.target.clone();
+        if self.busy || target.repository().is_none() {
             return;
         }
         self.busy = true;
         self.error = None;
         let stop = self.write_stop.clone();
-        let job = cx.background_spawn(async move { work(&cwd, &stop) });
+        let flag = stop.clone();
+        let job = cx.background_spawn(async move {
+            work(
+                target
+                    .repository()
+                    .ok_or("Waiting for the shell directory.")?,
+                &flag,
+            )
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |panel, cx| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
                 panel.busy = false;
+                if result.is_ok() {
+                    if matches!(panel.ask, Some((Ask::Rewrite(..), _))) {
+                        panel.ask = None;
+                    }
+                    panel.commit_selection = Default::default();
+                    panel.branch_selection = Default::default();
+                    panel.tip = None;
+                    panel.tip_history = None;
+                }
                 panel.close_detail();
                 panel.refresh(cx);
                 // After the refresh, which clears the previous error.
                 panel.error = result.err();
+                cx.emit(Event::Updated);
                 cx.notify();
             });
         })
@@ -474,7 +616,11 @@ impl GitPanel {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        if self.target.repository().is_none() {
+            return;
+        }
         let target = self.target.clone();
+        let stop = self.write_stop.clone();
         let answer = window.prompt(
             PromptLevel::Warning,
             title,
@@ -485,7 +631,7 @@ impl GitPanel {
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(1) {
                 let _ = this.update(cx, |panel, cx| {
-                    if panel.target == target {
+                    if !stop.load(Ordering::Acquire) && panel.target == target {
                         then(panel, cx);
                     }
                 });
@@ -502,6 +648,8 @@ impl GitPanel {
         self.searching = None;
         if matches!(self.tab, Tab::History | Tab::Stashes) && !self.search.read(cx).is_composing() {
             self.close_detail();
+            self.commit_selection = Default::default();
+            self.menu = None;
             self.data = None;
             self.list_scroll.set_offset(point(px(0.), px(0.)));
             self.refresh(cx);
@@ -512,6 +660,8 @@ impl GitPanel {
     fn search_later(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if !matches!(self.tab, Tab::History | Tab::Stashes) {
+            self.branch_selection = Default::default();
+            self.menu = None;
             return;
         }
         self.searching = Some(cx.spawn(async move |panel, cx| {
@@ -554,6 +704,7 @@ impl GitPanel {
     /// Show one branch's history beside the branch list.
     fn open_branch(&mut self, branch: Branch, cx: &mut Context<Self>) {
         self.close_detail();
+        self.commit_selection = Default::default();
         self.tip_history = None;
         self.branch_scroll.set_offset(point(px(0.), px(0.)));
         let query = history::Request {
@@ -619,7 +770,27 @@ impl GitPanel {
         cx.notify();
     }
 
-    fn answer(&mut self, cx: &mut Context<Self>) {
+    fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some((Ask::Rewrite(action, selection), _)) = self.ask.clone() {
+            let text = if action == "squash" {
+                self.rewrite_message.read(cx).value().to_string()
+            } else {
+                self.answer.read(cx).value().trim().to_owned()
+            };
+            if text.trim().is_empty() {
+                return;
+            }
+            if action == "squash" && text.len() > 8192 {
+                self.error = Some("Enter a squash commit message up to 8 KiB.".into());
+                cx.notify();
+                return;
+            }
+            self.confirm_rewrite(action, selection, text, window, cx);
+            return;
+        }
         let text = self.answer.read(cx).value().trim().to_owned();
         if text.is_empty() {
             return;
@@ -627,9 +798,11 @@ impl GitPanel {
         let Some((ask, _)) = self.ask.take() else {
             return;
         };
+        self.focus_after_ask(&ask, window, cx);
         match ask {
             Ask::Commit(action, hash) => self.commit_action(action, hash, "", text, cx),
             Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),
+            Ask::Rewrite(..) => unreachable!(),
         }
     }
 
@@ -680,12 +853,29 @@ impl GitPanel {
                 group: group.clone(),
             })
             .collect();
-        self.write(cx, move |cwd, stop| {
-            git::staging::selected(cwd, action, &files, stop)
+        self.change_files(action, files, cx);
+    }
+
+    fn change_files(
+        &mut self,
+        action: &'static str,
+        files: Vec<git::DiscardFile>,
+        cx: &mut Context<Self>,
+    ) {
+        self.write(cx, move |repo, stop| match repo {
+            git::Repository::Remote(remote) => remote.change_index(action, &files, "", stop),
+            git::Repository::Local(cwd) => match action {
+                "stage" => git::staging::change(cwd, &files[0].path, &files[0].group, stop),
+                "stage-all" => git::staging::all(cwd, stop),
+                "unstage-all" => git::staging::unstage_all(cwd, stop),
+                "discard" => git::discard::discard(cwd, &files, stop),
+                _ => git::staging::selected(cwd, action, &files, stop),
+            },
         });
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let target = self.target.clone();
         let tab = self.tab;
         let query = history::Request {
             search: self.typed(cx),
@@ -697,17 +887,26 @@ impl GitPanel {
             ..Default::default()
         };
         let state = self.pull_state;
-        self.read(
+        self.request(
             cx,
-            move |cwd, stop| {
-                let branch = git::branch_name(cwd, stop);
+            move |stop| {
+                let repo = target
+                    .repository()
+                    .ok_or("Waiting for the shell directory.")?;
+                let branch = match repo {
+                    git::Repository::Local(cwd) => git::branch_name(cwd, stop),
+                    git::Repository::Remote(remote) => remote.git_branch(stop).unwrap_or_default(),
+                };
                 let loaded = match tab {
-                    Tab::Changes => Loaded::Changes(git::status::snapshot(cwd, stop)?.changes),
-                    Tab::History => Loaded::History(git::history::list(cwd, &query, stop)?),
-                    Tab::Branches => Loaded::Branches(git::branches::list(cwd, stop)?),
-                    Tab::Stashes => Loaded::Stashes(git::stashes::list(cwd, &query, stop)?),
+                    Tab::Changes => Loaded::Changes(match repo {
+                        git::Repository::Local(cwd) => git::status::snapshot(cwd, stop)?.changes,
+                        git::Repository::Remote(remote) => remote.git_changes(stop)?,
+                    }),
+                    Tab::History => Loaded::History(git::history::list(repo, &query, stop)?),
+                    Tab::Branches => Loaded::Branches(git::branches::list(repo, stop)?),
+                    Tab::Stashes => Loaded::Stashes(git::stashes::list(repo, &query, stop)?),
                     Tab::Pulls => {
-                        let repository = git::github_repository(cwd, stop)?;
+                        let repository = git::github_repository(repo, stop)?;
                         let pulls = git::pulls::list(&repository, state, stop)?;
                         Loaded::Pulls(repository, pulls)
                     }
@@ -750,10 +949,6 @@ impl GitPanel {
             cx.notify();
             return;
         }
-        let plain = group == "untracked"
-            || group == "staged"
-                && matches!(&self.data, Some(Loaded::Changes(changes)) if changes.iter().any(|file|
-                    file.path == path && file.group == group && file.status == "Added"));
         self.opened = Some(Opened {
             source: Source::Change {
                 path: path.clone(),
@@ -761,14 +956,19 @@ impl GitPanel {
             },
             files: Vec::new(),
         });
+        let plain = group == "untracked"
+            || group == "staged"
+                && matches!(&self.data, Some(Loaded::Changes(changes)) if changes.iter().any(|file|
+                    file.path == path && file.group == group && file.status == "Added"));
         self.read(
             cx,
-            move |cwd, stop| {
-                if plain {
-                    git::file::inspect(cwd, &path, &group, stop)
-                } else {
+            move |repo, stop| match (repo, plain) {
+                (git::Repository::Local(cwd), true) => git::file::inspect(cwd, &path, &group, stop),
+                (git::Repository::Local(cwd), false) => {
                     git::diff::inspect(cwd, &path, &group, stop)
                 }
+                (git::Repository::Remote(remote), true) => remote.git_file(&path, &group, stop),
+                (git::Repository::Remote(remote), false) => remote.git_diff(&path, &group, stop),
             },
             move |panel, text: String, _| {
                 if plain {
@@ -913,6 +1113,10 @@ impl GitPanel {
     }
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.target.clone();
+        if self.busy || target.repository().is_none() {
+            return;
+        }
         let message = self.message.read(cx).value().to_string();
         if let Err(error) = git::commit::validate_message(&message) {
             self.error = Some(error);
@@ -920,15 +1124,26 @@ impl GitPanel {
             return;
         }
         // Keep the message until the commit is known to have worked.
-        let Some((cwd, _)) = self.target.clone().filter(|_| !self.busy) else {
-            return;
-        };
         self.busy = true;
         let stop = self.write_stop.clone();
-        let job = cx.background_spawn(async move { git::commit::commit(&cwd, &message, &stop) });
+        let flag = stop.clone();
+        let job = cx.background_spawn(async move {
+            match target
+                .repository()
+                .ok_or("Waiting for the shell directory.")?
+            {
+                git::Repository::Local(cwd) => git::commit::commit(cwd, &message, &flag),
+                git::Repository::Remote(remote) => {
+                    remote.change_index("commit", &[], &message, &flag)
+                }
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update_in(cx, |panel, window, cx| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
                 panel.busy = false;
                 if result.is_ok() {
                     panel
@@ -938,6 +1153,7 @@ impl GitPanel {
                 panel.close_detail();
                 panel.refresh(cx);
                 panel.error = result.err();
+                cx.emit(Event::Updated);
                 cx.notify();
             });
         })
@@ -945,16 +1161,136 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// `action` is one of `commit_actions`; `text` names a new ref or rewrites a message.
+    fn compare(&mut self, newer: String, older: String, cx: &mut Context<Self>) {
+        let selection = format!("{newer},{older}");
+        let identical = newer == older;
+        self.read(
+            cx,
+            move |repo, stop| {
+                if identical {
+                    Ok(String::new())
+                } else {
+                    repo.commit_action("compare", &selection, "", "", "", stop)
+                }
+            },
+            move |panel, diff, _| {
+                panel.close_detail();
+                panel.lines = diff_lines(&diff);
+                panel.comparison = Some((older, newer));
+            },
+        );
+    }
+
+    fn prepare_rewrite(
+        &mut self,
+        action: &'static str,
+        hashes: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let target = self.target.clone();
+        let tab = self.tab;
+        let expected = target.clone();
+        self.stop.store(true, Ordering::Release);
+        self.stop = Arc::default();
+        let stop = self.stop.clone();
+        let flag = stop.clone();
+        self.loading = true;
+        self.error = None;
+        let job = cx.background_spawn(async move {
+            let repo = target
+                .repository()
+                .ok_or("Waiting for the shell directory.")?;
+            let context = git::commit_actions::context(
+                &repo.commit_action("context", "", "", "", "", &flag)?,
+            )?;
+            let selection = format!("{}:{}:{hashes}", context.head, context.reference);
+            let message = if action == "squash" {
+                repo.commit_action("message", &hashes, "", "", "", &flag)?
+                    .trim_end_matches('\n')
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            Ok::<_, String>((selection, message))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |panel, window, cx| {
+                if stop.load(Ordering::Acquire) || panel.tab != tab || panel.target != expected {
+                    return;
+                }
+                panel.loading = false;
+                match result {
+                    Ok((selection, message)) if action == "squash" => {
+                        panel
+                            .rewrite_message
+                            .update(cx, |input, cx| input.set_value(message, window, cx));
+                        panel.rewrite_message.focus_handle(cx).focus(window, cx);
+                        panel.ask =
+                            Some((Ask::Rewrite(action, selection), "Squash commit message"));
+                    }
+                    Ok((selection, _)) if action == "rebase" => panel.prompt_for(
+                        Ask::Rewrite(action, selection),
+                        "Destination revision",
+                        "",
+                        window,
+                        cx,
+                    ),
+                    Ok((selection, _)) => {
+                        panel.confirm_rewrite(action, selection, String::new(), window, cx)
+                    }
+                    Err(error) => panel.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_rewrite(
+        &mut self,
+        action: &'static str,
+        selection: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = match action {
+            "rebase" => "Rebase onto the destination revision?",
+            "squash" => "Squash selected commits?",
+            "fixup" => "Fix up selected commits?",
+            "delete" => "Delete selected commits?",
+            _ => "Revert selected commits?",
+        };
+        let detail = if action == "rebase" {
+            format!(
+                "Rewrite the selected commits onto {text}. Continue only if you intend to rewrite history."
+            )
+        } else if action == "revert" {
+            "Create commits that revert the selected revisions.".to_owned()
+        } else {
+            "This rewrites the current branch history.".to_owned()
+        };
+        self.confirm(title, &detail, window, cx, move |panel, cx| {
+            panel.commit_action(action, selection, "", text, cx);
+        });
+    }
+
+    /// `text` is a new ref, a rebase destination, or an edited commit message.
     fn commit_action(
         &mut self,
         action: &'static str,
-        hash: String,
+        selection: String,
         mode: &'static str,
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let (name, message) = if action == "reword" {
+        let (name, message) = if matches!(action, "reword" | "squash") {
             (String::new(), text)
         } else {
             (text, String::new())
@@ -962,13 +1298,14 @@ impl GitPanel {
         if action == "patch" {
             self.read(
                 cx,
-                move |cwd, stop| git::commit_action(cwd, action, &hash, "", "", "", stop),
-                |_, patch: String, cx| cx.write_to_clipboard(ClipboardItem::new_string(patch)),
+                move |repo, stop| repo.commit_action(action, &selection, "", "", "", stop),
+                |_, patch, cx| cx.write_to_clipboard(ClipboardItem::new_string(patch)),
             );
             return;
         }
-        self.write(cx, move |cwd, stop| {
-            git::commit_action(cwd, action, &hash, &name, mode, &message, stop).map(drop)
+        self.write(cx, move |repo, stop| {
+            repo.commit_action(action, &selection, &name, mode, &message, stop)
+                .map(drop)
         });
     }
 
@@ -1002,6 +1339,31 @@ impl GitPanel {
         }
         self.tip = None;
         self.tip_history = None;
-        self.write(cx, move |cwd, stop| git::branch_action(cwd, request, stop));
+        self.write(cx, move |repo, stop| match repo {
+            git::Repository::Local(cwd) => git::branch_action(cwd, request, stop),
+            git::Repository::Remote(remote) => remote.branch_action(request, stop),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SessionTarget;
+
+    #[test]
+    fn prompt_revision_refreshes_without_changing_the_worktree() {
+        let first = SessionTarget::Local(Some(("/worktree".into(), 1)));
+        let next = SessionTarget::Local(Some(("/worktree".into(), 2)));
+        assert!(first != next);
+        assert!(first.same_worktree(&next));
+    }
+
+    #[test]
+    fn waiting_for_ssh_is_a_distinct_scope() {
+        let local = SessionTarget::Local(None);
+        let remote = SessionTarget::Remote(None);
+        assert_eq!(local.cwd(), remote.cwd());
+        assert!(!local.same_worktree(&remote));
+        assert!(remote.is_remote());
     }
 }

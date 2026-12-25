@@ -3,8 +3,64 @@
 use super::Pane;
 use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{MoveDown, MoveUp};
+use gpui_kit::component::input::{MoveDown, MoveToEnd, MoveToStart, MoveUp};
 use rakit_core::settings::Cursor;
+use std::ops::Range;
+
+/// Hint lines drawn after the caret, so a long saved command cannot cover the composer.
+pub(super) const MAX_HINT_LINES: usize = 24;
+
+#[derive(Action, Clone, Copy, PartialEq)]
+#[action(namespace = rakit, no_json)]
+pub(super) enum ComposerLine {
+    MoveEnd,
+    SelectEnd,
+    DeleteStart,
+    DeleteEnd,
+    CutEnd,
+    CutLine,
+}
+
+pub(crate) fn bind(cx: &mut App) {
+    let context = Some(super::COMPOSER_INPUT_KEYS);
+    cx.bind_keys([
+        KeyBinding::new("home", MoveToStart, context),
+        KeyBinding::new("end", MoveToEnd, context),
+        KeyBinding::new("ctrl-e", ComposerLine::MoveEnd, context),
+        KeyBinding::new("shift-end", ComposerLine::SelectEnd, context),
+        KeyBinding::new("cmd-shift-right", ComposerLine::SelectEnd, context),
+        KeyBinding::new("cmd-backspace", ComposerLine::DeleteStart, context),
+        KeyBinding::new("cmd-delete", ComposerLine::DeleteEnd, context),
+        KeyBinding::new("ctrl-k", ComposerLine::CutEnd, context),
+        KeyBinding::new("ctrl-u", ComposerLine::CutLine, context),
+    ]);
+}
+
+fn logical_line(text: &str, offset: usize) -> Range<usize> {
+    let start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[offset..]
+        .find('\n')
+        .map_or(text.len(), |at| offset + at);
+    start..end
+}
+
+fn line_deletion(text: &str, selection: Range<usize>, action: ComposerLine) -> Range<usize> {
+    match action {
+        ComposerLine::DeleteStart => {
+            let start = logical_line(text, selection.start).start;
+            if start == selection.end {
+                start.saturating_sub(1)..selection.end
+            } else {
+                start..selection.end
+            }
+        }
+        ComposerLine::DeleteEnd | ComposerLine::CutEnd => {
+            selection.start..logical_line(text, selection.end).end
+        }
+        ComposerLine::CutLine => logical_line(text, selection.start),
+        _ => unreachable!("movement is handled before deletion"),
+    }
+}
 
 /// RaKit's word separators; whitespace separates too.
 const SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?«»";
@@ -39,7 +95,53 @@ fn word_start(text: &str, at: usize) -> usize {
     0
 }
 
+pub(super) fn last_argument_key(key: &Keystroke) -> bool {
+    let mods = key.modifiers;
+    key.key == "." && mods.alt && !mods.control && !mods.shift && !mods.platform
+}
+
 impl Pane {
+    pub(super) fn composer_line(
+        &mut self,
+        action: &ComposerLine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.composer.read(cx);
+        if editor.is_composing() || self.terminal.shell_context().busy {
+            cx.stop_propagation();
+            return;
+        }
+        self.end_last_argument(cx);
+        cx.stop_propagation();
+        if *action == ComposerLine::MoveEnd
+            && let Some(command) = self.ghost(cx)
+        {
+            self.set_draft(&command, window, cx);
+            return;
+        }
+        let editor = self.composer.read(cx);
+        let draft = editor.value();
+        let selection = editor.selected_range();
+        match action {
+            ComposerLine::MoveEnd | ComposerLine::SelectEnd => {
+                let end = logical_line(&draft, selection.end).end;
+                let anchor = match action {
+                    ComposerLine::SelectEnd if editor.cursor() == selection.start => selection.end,
+                    ComposerLine::SelectEnd => selection.start,
+                    _ => end,
+                };
+                self.composer
+                    .update(cx, |editor, cx| editor.set_selected_range(anchor..end, cx));
+            }
+            _ => {
+                let range = line_deletion(&draft, selection, *action);
+                let cut = matches!(action, ComposerLine::CutEnd | ComposerLine::CutLine);
+                self.delete_range(range, cut, window, cx);
+            }
+        }
+    }
+
     /// Keys the text field has no action for, plus pairing.
     pub(super) fn composer_key(
         &mut self,
@@ -49,15 +151,22 @@ impl Pane {
     ) {
         let key = &event.keystroke;
         let modifiers = key.modifiers;
+        if self.composer.read(cx).is_composing() {
+            return;
+        }
+        if last_argument_key(key)
+            && super::option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode)
+        {
+            self.yank_last_argument(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        self.end_last_argument(cx);
         let control = modifiers.control && !modifiers.platform && !modifiers.alt;
         let editor = self.composer.read(cx);
         let draft = editor.value().to_string();
         let cursor = editor.cursor();
         let selection = editor.selected_range();
-        let line = draft[..selection.start].rfind('\n').map_or(0, |at| at + 1)
-            ..draft[selection.end..]
-                .find('\n')
-                .map_or(draft.len(), |at| selection.end + at);
         match key.key.as_str() {
             // Ctrl+C drops the draft and interrupts.
             "c" if control => {
@@ -74,22 +183,15 @@ impl Pane {
             "l" if control => {
                 self.composer_control("l", window, cx);
             }
-            "r" if control => self.open_search(window, cx),
             "p" if control => self.composer_up(&MoveUp, window, cx),
             "n" if control => self.composer_down(&MoveDown, window, cx),
-            "space" if control => {
-                if !self.menu_open() && !draft.trim().is_empty() {
-                    self.look_up(true, window, cx);
-                }
-            }
-            "u" if control => self.kill(line, window, cx),
             "w" if control => {
                 let range = if selection.is_empty() {
                     word_start(&draft, cursor)..cursor
                 } else {
                     selection
                 };
-                self.kill(range, window, cx);
+                self.delete_range(range, true, window, cx);
             }
             "y" if control => {
                 let text = self.killed.clone();
@@ -102,7 +204,7 @@ impl Pane {
                 } else {
                     selection
                 };
-                self.kill(range, window, cx);
+                self.delete_range(range, true, window, cx);
             }
             "enter" if modifiers.control || modifiers.alt => self
                 .composer
@@ -117,16 +219,50 @@ impl Pane {
         cx.stop_propagation();
     }
 
-    /// Cut into the composer's own clipboard, which Ctrl+Y puts back.
-    fn kill(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn composer_double_click(
+        &mut self,
+        event: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.composer.read(cx);
+        if event.click_count != 2 || event.modifiers.modified() || editor.is_composing() {
+            return;
+        }
+        let (offset, _) = editor.index_for_mouse_position(event.position);
+        let settings = &Prefs::get(cx).settings;
+        let range = super::select::double_click(
+            &editor.value(),
+            offset,
+            settings.smart_select,
+            &settings.word_chars,
+        );
+        if !range.is_empty() {
+            self.composer
+                .update(cx, |editor, cx| editor.set_selected_range(range, cx));
+        }
+    }
+
+    /// Optionally cut into the composer's own clipboard, which Ctrl+Y puts back.
+    fn delete_range(
+        &mut self,
+        range: Range<usize>,
+        cut: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = self.composer.read(cx).value();
         let Some(text) = draft.get(range.clone()).filter(|text| !text.is_empty()) else {
             return;
         };
-        self.killed = text.to_owned();
+        if cut {
+            self.killed = text.to_owned();
+        }
         self.composer.update(cx, |editor, cx| {
+            editor.begin_undo_group();
             editor.set_selected_range(range, cx);
             editor.replace("", window, cx);
+            editor.end_undo_group();
         });
     }
 
@@ -176,7 +312,6 @@ impl Pane {
                 let Some(rest) = command
                     .as_deref()
                     .and_then(|command| command.strip_prefix(&*draft))
-                    .and_then(|rest| rest.split('\n').next())
                 else {
                     return;
                 };
@@ -192,21 +327,58 @@ impl Pane {
                     let run = run(&text, color);
                     window.text_system().shape_line(text, size, &[run], None)
                 };
-                let ghost = shape_line(
-                    window,
-                    rest.to_owned().into(),
-                    size,
-                    (theme.muted << 8) | 0xb3,
-                );
+                let muted = (theme.muted << 8) | 0xb3;
                 let badge = shape_line(window, key.into(), px(11.), (theme.secondary << 8) | 0xff);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    let height = caret.size.height;
-                    let _ = ghost.paint(caret.origin, height, TextAlign::Left, None, window, cx);
+                    // Like RaKit's hint: the first line continues the caret, the rest
+                    // wrap from the left edge, and the key sits after the last word.
+                    let line_height = caret.size.height;
+                    let (left, right) = (bounds.left(), bounds.right());
+                    let mut origin = caret.origin;
+                    let mut start_x = caret.left();
+                    let mut badge_at = None;
+                    for (index, text) in rest.split('\n').take(MAX_HINT_LINES).enumerate() {
+                        if index > 0 {
+                            origin = point(left, origin.y + line_height);
+                            start_x = left;
+                        }
+                        let wrap = (right - start_x).max(line_height * 4.);
+                        let shaped = (!text.is_empty())
+                            .then(|| {
+                                let run = run(text, muted);
+                                window
+                                    .text_system()
+                                    .shape_text(
+                                        text.to_owned().into(),
+                                        size,
+                                        &[run],
+                                        Some(wrap),
+                                        None,
+                                    )
+                                    .ok()
+                                    .and_then(|lines| lines.into_iter().next())
+                            })
+                            .flatten();
+                        let Some(line) = shaped else {
+                            badge_at = Some(point(start_x, origin.y));
+                            continue;
+                        };
+                        let rows = line.wrap_boundaries.len() + 1;
+                        let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+                        let last_row = origin.y + line_height * (rows - 1) as f32;
+                        let end_x = if rows == 1 {
+                            start_x + line.width()
+                        } else {
+                            left + (line.width() - wrap * (rows - 1) as f32).max(px(0.))
+                        };
+                        badge_at = Some(point(end_x, last_row));
+                        origin.y = last_row;
+                    }
+                    let Some(at) = badge_at else {
+                        return;
+                    };
                     let frame = Bounds::new(
-                        point(
-                            caret.left() + ghost.width() + px(10.),
-                            caret.top() + (height - px(15.)) / 2.,
-                        ),
+                        point(at.x + px(10.), at.y + (line_height - px(15.)) / 2.),
                         gpui::size(badge.width() + px(12.), px(15.)),
                     );
                     window.paint_quad(quad(
@@ -237,7 +409,21 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{word_end, word_start};
+    use super::{ComposerLine, line_deletion, logical_line, word_end, word_start};
+
+    #[test]
+    fn line_deletion_expands_to_selection_edges_without_consuming_the_next_line() {
+        let draft = "first\nsecond line\nthird";
+        assert_eq!(
+            line_deletion(draft, 9..12, ComposerLine::DeleteStart),
+            6..12
+        );
+        assert_eq!(line_deletion(draft, 9..12, ComposerLine::DeleteEnd), 9..17);
+        assert_eq!(line_deletion(draft, 5..5, ComposerLine::DeleteEnd), 5..5);
+        assert_eq!(line_deletion(draft, 6..6, ComposerLine::DeleteStart), 5..6);
+        assert_eq!(line_deletion(draft, 9..19, ComposerLine::CutLine), 6..17);
+        assert_eq!(logical_line("é\n東京", 6), 3..9);
+    }
 
     #[test]
     fn words_stop_at_punctuation() {

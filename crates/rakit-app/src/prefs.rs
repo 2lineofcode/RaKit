@@ -1,8 +1,8 @@
 //! Preferences loaded once at startup and shared by every view.
 
 use gpui::{
-    App, Global, Hsla, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, px, rgb,
-    rgba,
+    App, Global, Hsla, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, px,
+    rems, rgb, rgba,
 };
 use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
 use rakit_core::{
@@ -14,6 +14,7 @@ use rakit_terminal::{Caret, Colors, Terminal};
 pub struct Prefs {
     pub settings: Settings,
     pub theme: Theme,
+    pub saving_ui_scale: bool,
 }
 
 impl Global for Prefs {}
@@ -21,7 +22,11 @@ impl Global for Prefs {}
 impl Prefs {
     pub fn new(settings: Settings) -> Self {
         let theme = theme::resolve(&settings, true);
-        Self { settings, theme }
+        Self {
+            settings,
+            theme,
+            saving_ui_scale: false,
+        }
     }
 
     pub fn get(cx: &App) -> &Self {
@@ -67,6 +72,10 @@ fn mix(a: u32, b: u32) -> u32 {
     ((a >> 1) & 0x7f7f7f) + ((b >> 1) & 0x7f7f7f)
 }
 
+pub fn ui_text(points: f32) -> gpui::Rems {
+    rems(points / 16.)
+}
+
 /// Resolve the `system` theme against the window and keep GPUI Kit controls in step.
 pub fn apply_appearance(window: &Window, cx: &mut App) {
     let system_dark = matches!(
@@ -76,6 +85,7 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     let theme = theme::resolve(&Prefs::get(cx).settings, system_dark);
     cx.global_mut::<Prefs>().theme = theme;
     let settings = &Prefs::get(cx).settings;
+    let font_size = px(16. * settings.ui_font_scale as f32 / 100.);
     window.set_background_appearance(if settings.window_opacity >= 100 {
         WindowBackgroundAppearance::Opaque
     } else if settings.window_blur {
@@ -90,7 +100,9 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     };
     KitTheme::change(mode, None, cx);
     // Kit controls, the code editor and Markdown follow RaKit's colors.
-    let colors = &mut KitTheme::global_mut(cx).colors;
+    let kit = KitTheme::global_mut(cx);
+    kit.font_size = font_size;
+    let colors = &mut kit.colors;
     let color = |value: u32| Hsla::from(rgb(value));
     colors.background = color(theme.terminal.background);
     colors.foreground = color(theme.text);
