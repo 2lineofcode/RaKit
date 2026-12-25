@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod ai;
 
+mod attachment_image;
 mod blocks;
 mod child;
 pub mod codex;
@@ -12,10 +13,9 @@ mod remote_history;
 mod remote_tools;
 mod shell;
 pub mod ssh;
-mod attachment_image;
 pub use agent::{AgentStatus, CANCEL_WINDOW};
-pub use child::kill_session;
 pub use blocks::{Block, OutputLine, Span};
+pub use child::kill_session;
 pub use remote_tools::RemoteTarget;
 pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
 

@@ -274,10 +274,10 @@ impl SettingsPanel {
         };
         let next = self.shortcuts.proposal(&action, binding);
         let saved = match (&self.data, &self.shortcuts.text) {
-            (Some(data), Some(expected)) if data.is_isolated() => {
+            (Some(data), Some(expected)) if data.is_writable() => {
                 keybindings::save(data, expected.as_deref(), &next)
             }
-            (Some(data), _) if !data.is_isolated() => Err(READ_ONLY.to_owned()),
+            (Some(data), _) if !data.is_writable() => Err(READ_ONLY.to_owned()),
             _ => Err(t("Reload keybindings before editing.").to_owned()),
         };
         match saved {
@@ -304,7 +304,7 @@ impl SettingsPanel {
         let opened = cx.background_spawn(async move {
             let path = data.root().join("keybindings.json");
             if !path.exists() {
-                if !data.is_isolated() {
+                if !data.is_writable() {
                     return Err(READ_ONLY.to_owned());
                 }
                 keybindings::save(&data, None, &Overrides::new())?;

@@ -1,5 +1,5 @@
 use crate::{
-    agent::{AgentState, Event},
+    agent::{AgentState, Event, hooks::Agent},
     completion::ShellCatalog,
 };
 use portable_pty::CommandBuilder;
@@ -118,7 +118,8 @@ impl Integration {
             .tempdir_in("/tmp")?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         let remote = uuid::Uuid::new_v4().simple().to_string();
-        let bootstrap = remote_bootstrap(&remote, target.cwd.as_deref());
+        let agent = uuid::Uuid::new_v4().simple().to_string();
+        let bootstrap = remote_bootstrap(&remote, &agent, target.cwd.as_deref());
         let password = target.password.take().and_then(|read| read());
         let mut command = target.command(
             Some((&sockets.path().join("m-1"), &bootstrap)),
@@ -132,7 +133,9 @@ impl Integration {
                 _directory: None,
                 sockets: Some(sockets),
                 askpass,
-                decoder: Decoder::new(&token).with_remote(&remote),
+                decoder: Decoder::new(&token)
+                    .with_remote(&remote)
+                    .with_agents(&agent),
             },
         ))
     }
@@ -148,6 +151,8 @@ impl Integration {
             .prefix("rakit-mux-")
             .tempdir_in("/tmp")
             .ok();
+        // A remote host gets its own token, never this pane's.
+        let remote_agent = uuid::Uuid::new_v4().simple().to_string();
         for (name, script) in zsh_startup() {
             fs::write(directory.path().join(name), script)?;
         }
@@ -165,7 +170,10 @@ impl Integration {
                             .unwrap_or_default(),
                     ),
                 )
-                .replace("RAKIT_BOOTSTRAP", &quote(&remote_bootstrap(&remote, None))),
+                .replace(
+                    "RAKIT_BOOTSTRAP",
+                    &quote(&remote_bootstrap(&remote, &remote_agent, None)),
+                ),
         );
         let notify_token = uuid::Uuid::new_v4().simple().to_string();
         script.push('\n');
@@ -192,7 +200,8 @@ impl Integration {
             askpass: None,
             decoder: Decoder::new(&token)
                 .with_remote(&remote)
-                .with_agents(&notify_token),
+                .with_agents(&notify_token)
+                .with_agents(&remote_agent),
         })
     }
 }
@@ -372,12 +381,18 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn remote_bootstrap(token: &str, cwd: Option<&str>) -> String {
+/// `agent` is the token the remote shell's agent hooks report with. It is not `token`, so
+/// programs on the server cannot forge the shell's own markers.
+fn remote_bootstrap(token: &str, agent: &str, cwd: Option<&str>) -> String {
     let mut script = cwd.map_or_else(String::new, |path| {
         format!("cd -- {} || exit 1\n", quote(path))
     });
     script.push_str(&include_str!("ssh-bootstrap.sh").replace("RAKIT_REMOTE_TOKEN", token));
-    let prompt = include_str!("ssh-remote-prompt.sh").replace("RAKIT_REMOTE_TOKEN", token);
+    let prompt = format!(
+        "{}\n{}",
+        include_str!("ssh-remote-prompt.sh").replace("RAKIT_REMOTE_TOKEN", token),
+        include_str!("codex/notify-env.sh").replace("RAKIT_NOTIFY_MARKER", agent),
+    );
     let bash = format!("{}\n{prompt}", include_str!("ssh-bash-startup.sh"));
     for (name, mut body) in zsh_startup().chain([("integration.zsh", prompt), ("bashrc", bash)]) {
         // Powerlevel10k's instant prompt would leave a second, dead prompt in the
@@ -428,19 +443,19 @@ impl Decoder {
 
     fn with_agents(mut self, token: &str) -> Self {
         self.notify = b"\x1b]777;rakit-notify;".to_vec();
-        self.notices = [("approval", Event::Blocked), ("turn-complete", Event::Done)]
+        let notices = [("approval", Event::Blocked), ("turn-complete", Event::Done)]
             .into_iter()
             .map(|(name, event)| {
                 let frame = format!("codex;{token};{name}\x07");
                 (frame.into_bytes(), Notice::Relay(event))
             })
-            .chain(["claude", "codex"].into_iter().flat_map(|agent| {
+            .chain(Agent::ALL.into_iter().flat_map(|agent| {
                 Event::ALL.map(|(name, event)| {
-                    let frame = format!("agent;{token};{agent};{name}\x07");
+                    let frame = format!("agent;{token};{};{name}\x07", agent.name());
                     (frame.into_bytes(), Notice::Hook(event))
                 })
-            }))
-            .collect();
+            }));
+        self.notices.extend(notices);
         self
     }
 
@@ -586,6 +601,7 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
         context.remote_history = None;
         context.remote_history_host = None;
         context.cwd = None;
+        context.agent.clear();
         context.busy = true;
         context.executing = true;
         return true;
@@ -726,6 +742,7 @@ fn decode_remote(frame: &[u8], context: &mut ShellContext) -> bool {
     context.exit_status = context.remote_cwd.as_ref().map(|_| status);
     context.remote_cwd = Some(cwd.to_owned());
     context.ssh_startup = None;
+    context.agent.clear();
     context.busy = false;
     context.executing = false;
     context.prompt_revision = context.prompt_revision.saturating_add(1);
@@ -938,5 +955,82 @@ fn codex_frames_are_counted_across_every_split() {
             output, b"abcd\x1b]777;rakit-notify;codex;n;nope\x07",
             "{split}"
         );
+    }
+}
+
+/// The remote bootstrap runs in a local PTY, standing in for the SSH server. No SSH is used.
+#[cfg(test)]
+#[test]
+fn the_remote_shell_lets_copied_hooks_report() {
+    use std::io::{Read, Write};
+
+    for shell in ["/bin/zsh", "/bin/bash"] {
+        // macOS ships a Bash too old for the integration.
+        if shell == "/bin/bash" && cfg!(target_os = "macos") {
+            continue;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let setup: toml_edit::DocumentMut = crate::codex::SETUP.parse().unwrap();
+        let relay = setup["notify"].as_array().unwrap().get(2).unwrap();
+        fs::write(home.path().join("relay.sh"), relay.as_str().unwrap()).unwrap();
+        fs::write(home.path().join(".zshrc"), "").unwrap();
+        let (_, config) = crate::agent::hooks::remote_config(Agent::Claude).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let hook = &config["hooks"]["PermissionRequest"][0]["hooks"][0]["command"];
+        fs::write(home.path().join("hook.sh"), hook.as_str().unwrap()).unwrap();
+
+        let target = crate::ssh::Target::new("fixture.test", "", None).unwrap();
+        let (command, mut integration) = Integration::for_ssh(target).unwrap();
+        let bootstrap = command.get_argv().last().unwrap().clone();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args([OsStr::new("-c"), &bootstrap]);
+        command.env_clear();
+        command.env("HOME", home.path());
+        command.env("SHELL", shell);
+        command.env("PATH", "/usr/bin:/bin");
+        command.env("TERM", "xterm-256color");
+        command.cwd(home.path());
+
+        let pair = portable_pty::native_pty_system()
+            .openpty(Default::default())
+            .unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let process = pair.slave.spawn_command(command).unwrap();
+        let pid = process.process_id().unwrap();
+        let mut child = crate::child::ChildGuard::new(process, pid);
+        drop(pair.slave);
+        let (sender, output) = std::sync::mpsc::sync_channel(64);
+        std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(count @ 1..) = reader.read(&mut chunk) {
+                if sender.send(chunk[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut context = ShellContext {
+            remote: true,
+            ..Default::default()
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let (mut sent, mut done) = (false, false);
+        while !done && Instant::now() < deadline {
+            let Ok(bytes) = output.recv_timeout(std::time::Duration::from_millis(100)) else {
+                continue;
+            };
+            integration.decoder.feed(&bytes, |_| {}, &mut context);
+            if !sent && context.prompt_revision > 0 {
+                sent = true;
+                writer
+                    .write_all(b"sh ~/hook.sh </dev/null; sh ~/relay.sh '{\"type\":\"agent-turn-complete\",}'; sleep 5\r")
+                    .unwrap();
+            }
+            done = context.agent.blocked > 0 && context.agent.done > 0;
+        }
+        let _ = child.finish();
+        assert!(sent, "{shell}: no remote prompt");
+        assert!(done, "{shell}: the hook or relay reported nothing");
     }
 }

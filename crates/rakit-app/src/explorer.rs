@@ -464,7 +464,7 @@ impl Explorer {
         // Remembered where the profile may be written.
         if !self.ssh_context
             && let Ok(data) = DataDir::from_env()
-            && data.is_isolated()
+            && data.is_writable()
             && let Ok(updated) =
                 settings::update(&data, "/terminal/explorerShowHidden", self.hidden.into())
         {

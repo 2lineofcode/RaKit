@@ -126,7 +126,7 @@ impl SettingsPanel {
         if Prefs::get(cx).saving_settings {
             return;
         }
-        let Some(data) = self.data.clone().filter(DataDir::is_isolated) else {
+        let Some(data) = self.data.clone().filter(DataDir::is_writable) else {
             self.error = Some(t(READ_ONLY).into());
             cx.notify();
             return;

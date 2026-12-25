@@ -221,7 +221,7 @@ impl PortScanPane {
         self.error = None;
         self.history_warning = None;
         self.snapshot = initial.clone();
-        if self.data.is_isolated() {
+        if self.data.is_writable() {
             let data = self.data.clone();
             let host = self.snapshot.host.clone();
             let save = cx.background_spawn(async move { host_history::remember(&data, &host) });
@@ -440,7 +440,11 @@ impl Render for PortScanPane {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(ui::empty(t(title), detail.map(|text| t(text).into()), theme))
+                .child(ui::empty(
+                    t(title),
+                    detail.map(|text| t(text).into()),
+                    theme,
+                ))
                 .into_any_element()
         };
 
@@ -466,6 +470,7 @@ impl Render for PortScanPane {
                 let input = host.clone();
                 page.child(ui::use_host(
                     address,
+                    !running,
                     theme,
                     cx.listener(move |pane, _, window, cx| {
                         input.update(cx, |input, cx| input.set(apply.clone(), window, cx));

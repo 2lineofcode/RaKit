@@ -18,7 +18,7 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 ## Aturan
 
 1. Semua path profil berasal dari `DataDir`. Profil normal sama untuk build debug dan release.
-2. Tes dan benchmark menggunakan `RAKIT_DATA_DIR` yang absolut dan terisolasi. Penjaga menguji symlink dan menolak pengalih yang menuju profil normal.
+2. `make run` memakai profil normal ([D24](decisions.md#d24-profil-normal-dibuka-untuk-ditulis)); `make run-isolated` memakai `target/dev-profile`. Field khusus native disimpan di `native-settings.json`, karena RaKit mereset `settings.json` yang memuat field asing. Salinan sebelum tulisan pertama ada di `backups/before-native/`. Tes dan benchmark menggunakan `RAKIT_DATA_DIR` yang absolut dan terisolasi. Penjaga menguji symlink dan menolak pengalih yang menuju profil normal.
 3. Buktikan kompatibilitas melalui fixture dari skema dan format RaKit sebelum fitur boleh menulis ke profil normal. Siapkan cadangan sebelum penulisan pertama yang mengubah format.
 4. Skema awal mengikuti baseline 001 RaKit. Migrasi append-only harus punya jalur kembali yang teruji.
 5. Kredensial memakai namespace RaKit Native; hanya API key AI yang disimpan di file, bukan Keychain (D23). Pengguna mengisikan kredensial di aplikasi baru. Kunci API Terminal dibedakan menurut profil dan URL dasar server. Tes tidak mengakses Keychain pengguna.

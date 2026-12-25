@@ -4,6 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
 [dependencies]
 zeroize = "1"
 security-framework = "3"
@@ -26,6 +29,7 @@ gpui-component = { version = "=1.1.0", default-features = false, features = ["gp
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component"] }
 
 markdown = "1"
+unicode-segmentation = "1"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 ratex-layout = { version = "=0.1.16", default-features = false }
 ratex-parser = { version = "=0.1.16", default-features = false }

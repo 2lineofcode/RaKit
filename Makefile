@@ -34,6 +34,9 @@ deps: macos
 run: macos
 	scripts/dev-watch
 
+run-isolated: macos
+	RAKIT_ISOLATED=1 scripts/dev-watch
+
 build: macos
 	cargo build --release --locked -p rakit-app
 	@rm -rf -- "$$APP_BUNDLE"

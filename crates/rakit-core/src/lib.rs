@@ -2,6 +2,7 @@ pub mod history;
 pub mod i18n;
 pub mod keybindings;
 pub mod layout;
+pub mod notes;
 pub mod process_wait;
 pub mod saved;
 pub mod settings;
@@ -12,6 +13,10 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+
+mod backup;
+
+static UNLOCKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 #[derive(Clone)]
 pub struct DataDir(PathBuf, bool);
@@ -53,6 +58,25 @@ impl DataDir {
         let mut text = String::new();
         file.take(limit + 1).read_to_string(&mut text).ok()?;
         (text.len() as u64 <= limit).then_some(text)
+    }
+
+    /// Whether features may write here: an isolated profile, or RaKit's own
+    /// after [`DataDir::unlock_writes`] has backed it up.
+    pub fn is_writable(&self) -> bool {
+        self.1 || UNLOCKED.lock().is_ok_and(|roots| roots.contains(&self.0))
+    }
+
+    /// Allow writes to RaKit's own profile, keeping a copy of it as it was
+    /// before this app first wrote to it (D24).
+    pub fn unlock_writes(&self) -> Result<(), &'static str> {
+        if !self.1 {
+            backup::first_write(self)?;
+            UNLOCKED
+                .lock()
+                .map_err(|_| "Unable to open the RaKit profile for writing.")?
+                .push(self.0.clone());
+        }
+        Ok(())
     }
 
     /// Whether `RAKIT_DATA_DIR` selected a profile separate from RaKit's own.

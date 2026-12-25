@@ -67,3 +67,8 @@ Renderer Metal lama tidak dibawa. Ia tetap menjadi acuan untuk metrik sel, glyph
 Pembungkus startup zsh dan frame OSC 777 `ready`/`busy` diadaptasi dari `src-tauri/src/terminal/integration/` pada `3cab6227`. Jalur lokal mempertahankan custom `ZDOTDIR` dan validasi path. Direktori pembungkus dihapus setelah worker selesai. Shell Fase 0 menyimpan history dalam memori sesi.
 
 Patch Alacritty memakai sumber `alacritty_terminal` 0.26.0 dari crates.io, dengan lisensi Apache-2.0 dan tes unit sumbernya. Tes workspace juga memeriksa reflow, pencarian, seleksi, warna, dan karakter gabungan pada baris dingin.
+
+
+## System Monitor
+
+Kolektor dari `src-tauri/src/desktop/tray/` dan format layout dari `src-tauri/src/core/storage/system_monitor.rs` diadaptasi dari RaKit `3cab6227`. Dashboard memakai worker GPUI dan mengakses SQLite lewat `DataDir`. Port TCP detail PID memakai parser Local Ports dengan kueri yang dibatasi ke PID terpilih. Tes sensor, delta, identitas proses, dan format layout lama ikut dipindahkan.

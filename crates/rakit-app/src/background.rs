@@ -96,7 +96,7 @@ fn photo(id: &str) -> Option<PathBuf> {
 pub fn import(source: PathBuf) -> Result<String, &'static str> {
     const FAILED: &str = "Unable to save the terminal background image.";
     let data = DataDir::from_env().map_err(|_| FAILED)?;
-    if !data.is_isolated() {
+    if !data.is_writable() {
         return Err("The RaKit profile is read-only until the port is validated.");
     }
     let metadata = std::fs::metadata(&source).map_err(|_| FAILED)?;

@@ -3404,5 +3404,21 @@
   "SSH": "SSH",
   "hop": "hop",
   "Scanning": "Memindai",
-  "{0} / 65,535 tested": "{0} / 65.535 diuji"
+  "{0} / 65,535 tested": "{0} / 65.535 diuji",
+"CLI agents": "Agen CLI",
+"Show the agent bar": "Tampilkan bilah agen",
+"Extra agent commands": "Perintah agen tambahan",
+"Command names to treat as CLI agents, separated by spaces.": "Nama perintah yang dianggap agen CLI, dipisahkan spasi.",
+"Status over SSH": "Status lewat SSH",
+"Copy for SSH copies the configuration for the same path on the server. Merge it into an existing file. Works in RaKit's SSH shell with Bash 4.4 or zsh.": "Salin untuk SSH menyalin konfigurasi untuk path yang sama di server. Gabungkan jika file sudah ada. Berlaku di shell SSH RaKit dengan Bash 4.4 atau zsh.",
+"Gemini CLI status hooks": "Hook status Gemini CLI",
+"Antigravity status hooks": "Hook status Antigravity",
+"Copilot CLI status hooks": "Hook status Copilot CLI",
+"Droid status hooks": "Hook status Droid",
+"Amp status plugin": "Plugin status Amp",
+"Adds hooks to ~/.gemini/settings.json. Restart Gemini CLI.": "Menambahkan hook ke ~/.gemini/settings.json. Mulai ulang Gemini CLI.",
+"Adds hooks to ~/.gemini/config/hooks.json. Waiting for approval is not reported.": "Menambahkan hook ke ~/.gemini/config/hooks.json. Status menunggu persetujuan tidak dilaporkan.",
+"Creates ~/.copilot/hooks/rakit.json. Restart Copilot CLI.": "Membuat ~/.copilot/hooks/rakit.json. Mulai ulang Copilot CLI.",
+"Adds hooks to ~/.factory/settings.json, or hooks.json if it exists.": "Menambahkan hook ke ~/.factory/settings.json, atau hooks.json jika sudah ada.",
+"Creates ~/.config/amp/plugins/rakit.ts. Waiting for approval is not reported.": "Membuat ~/.config/amp/plugins/rakit.ts. Status menunggu persetujuan tidak dilaporkan."
 }

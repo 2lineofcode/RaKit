@@ -63,7 +63,7 @@ impl Options {
     }
 
     pub fn save(self, data: &DataDir) -> Result<(), String> {
-        if !data.is_isolated() {
+        if !data.is_writable() {
             return Err("This profile is read-only.".into());
         }
         self.validate()?;
@@ -347,7 +347,7 @@ pub fn run(
         save_history: options.save_history,
         ..Snapshot::default()
     };
-    let host_error = if profile.is_isolated() {
+    let host_error = if profile.is_writable() {
         crate::host_history::remember(profile, &host).err()
     } else {
         None

@@ -136,7 +136,7 @@ impl Ping {
         action(hosts.as_mut().ok_or("Ping hosts unavailable.")?)
     }
     pub fn writable(&self) -> bool {
-        self.data.is_isolated()
+        self.data.is_writable()
     }
     fn require_write(&self) -> Result<(), String> {
         if self.writable() {
@@ -347,7 +347,7 @@ impl Hosts {
         interval: Arc<AtomicU64>,
         notifications: Arc<notifications::Notifications>,
     ) -> Result<Self, String> {
-        let writable = data.is_isolated();
+        let writable = data.is_writable();
         let path = data.root().join("rakit.sqlite3");
         // Keep the lock on disk so another process always opens the same inode.
         let ownership = if writable {

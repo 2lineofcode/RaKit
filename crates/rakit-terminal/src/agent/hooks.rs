@@ -1,5 +1,5 @@
-//! Install and remove the status hooks in the user's Claude Code and Codex configuration.
-//! Only ever on request.
+//! Install and remove the status hooks in the user's CLI agent configuration. Only ever on
+//! request. Event names follow each agent's own hook documentation.
 
 use serde_json::{Map, Value, json};
 use std::{
@@ -22,6 +22,11 @@ const MARK: &str = "rakit-notify;agent;";
 pub enum Agent {
     Claude,
     Codex,
+    Gemini,
+    Antigravity,
+    Copilot,
+    Droid,
+    Amp,
 }
 
 /// Hook event, matcher and the event kind it reports.
@@ -59,40 +64,145 @@ const CODEX: &[Hook] = &[
     ("SessionEnd", None, "end"),
 ];
 
+const GEMINI: &[Hook] = &[
+    ("SessionStart", None, "start"),
+    ("BeforeAgent", None, "prompt"),
+    ("Notification", Some("ToolPermission"), "blocked"),
+    ("AfterTool", None, "resume"),
+    ("AfterAgent", None, "done"),
+    ("SessionEnd", None, "end"),
+];
+
+/// Antigravity has no permission event. `PreInvocation` runs before every model call.
+const ANTIGRAVITY: &[Hook] = &[
+    ("PreInvocation", None, "prompt"),
+    ("PostToolUse", Some("*"), "resume"),
+    ("Stop", None, "done"),
+];
+
+/// No `sessionStart`: nothing documents that it runs before the first prompt's hook.
+const COPILOT: &[Hook] = &[
+    ("userPromptSubmitted", None, "prompt"),
+    (
+        "notification",
+        Some("permission_prompt|elicitation_dialog"),
+        "blocked",
+    ),
+    ("postToolUse", None, "resume"),
+    ("postToolUseFailure", None, "resume"),
+    ("agentStop", None, "done"),
+    ("sessionEnd", None, "end"),
+];
+
+const DROID: &[Hook] = &[
+    ("SessionStart", Some("startup|resume|clear"), "start"),
+    ("UserPromptSubmit", None, "prompt"),
+    (
+        "Notification",
+        Some("permission_prompt|elicitation_dialog"),
+        "blocked",
+    ),
+    ("PostToolUse", None, "resume"),
+    ("Stop", None, "done"),
+    ("SessionEnd", None, "end"),
+];
+
+/// The named entry RaKit owns in Antigravity's `hooks.json`.
+const ENTRY: &str = "rakit-status";
+
+/// Amp runs plugins, not hook commands.
+const AMP: &str = include_str!("amp.ts");
+
 impl Agent {
+    pub const ALL: [Self; 7] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Gemini,
+        Self::Antigravity,
+        Self::Copilot,
+        Self::Droid,
+        Self::Amp,
+    ];
+
     fn hooks(self) -> &'static [Hook] {
         match self {
             Self::Claude => CLAUDE,
             Self::Codex => CODEX,
+            Self::Gemini => GEMINI,
+            Self::Antigravity => ANTIGRAVITY,
+            Self::Copilot => COPILOT,
+            Self::Droid => DROID,
+            Self::Amp => &[],
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Gemini => "gemini",
+            Self::Antigravity => "antigravity",
+            Self::Copilot => "copilot",
+            Self::Droid => "droid",
+            Self::Amp => "amp",
+        }
+    }
+
+    /// The variable that moves the configuration directory, that directory under the home
+    /// directory, and the file in it.
+    fn location(self) -> (Option<&'static str>, &'static str, &'static str) {
+        match self {
+            Self::Claude => (Some("CLAUDE_CONFIG_DIR"), ".claude", "settings.json"),
+            Self::Codex => (Some("CODEX_HOME"), ".codex", "hooks.json"),
+            Self::Gemini => (None, ".gemini", "settings.json"),
+            Self::Antigravity => (None, ".gemini/config", "hooks.json"),
+            Self::Copilot => (Some("COPILOT_HOME"), ".copilot", "hooks/rakit.json"),
+            Self::Droid => (None, ".factory", "settings.json"),
+            Self::Amp => (None, ".config/amp", "plugins/rakit.ts"),
         }
     }
 
     /// The file holding this agent's user-level hooks.
     fn path(self) -> Option<PathBuf> {
-        let (variable, directory, file) = match self {
-            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
-            Self::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
-        };
-        let home = match std::env::var_os(variable).filter(|value| !value.is_empty()) {
+        let (variable, directory, file) = self.location();
+        let home = match variable
+            .and_then(std::env::var_os)
+            .filter(|value| !value.is_empty())
+        {
             Some(value) => PathBuf::from(value),
             None => PathBuf::from(std::env::var_os("HOME")?).join(directory),
         };
-        home.is_absolute().then(|| home.join(file))
+        home.is_absolute().then(|| preferred(self, home.join(file)))
     }
+}
+
+/// Droid reads `hooks.json` over `settings.json`, so an existing one is the file to edit.
+fn preferred(agent: Agent, path: PathBuf) -> PathBuf {
+    let hooks = path.with_file_name("hooks.json");
+    if agent == Agent::Droid && hooks.exists() {
+        hooks
+    } else {
+        path
+    }
+}
+
+/// The text to add to a remote host and where it goes, for copying. Merging into a file
+/// that already has content is left to the user.
+pub fn remote_config(agent: Agent) -> Option<(String, String)> {
+    let (_, directory, file) = agent.location();
+    let path = format!("~/{directory}/{file}");
+    let text = match owned(agent) {
+        Some(text) => text,
+        None => merge(agent, Path::new(file), "", true).ok()??,
+    };
+    Some((path, text))
 }
 
 /// The shell command for one event. It reads and drops the hook's input, stays silent, and
 /// does nothing outside a RaKit pane. Hooks have no controlling terminal, hence the TTY path.
 fn command(agent: Agent, event: &str) -> String {
     format!(
-        r#"command cat >/dev/null
+        r#"command cat >/dev/null{reply}
 marker=${{RAKIT_AGENT_TOKEN-}}
 tty_path=${{RAKIT_AGENT_TTY-}}
 [ "${{#marker}}" -eq 32 ] || exit 0
@@ -106,8 +216,24 @@ case "$tty_number" in ''|*[!0-9]*) exit 0 ;; esac
 [ -c "$tty_path" ] && [ -O "$tty_path" ] && [ ! -L "$tty_path" ] || exit 0
 {{ printf '\033]777;{MARK}%s;{agent};{event}\007' "$marker" > "$tty_path"; }} 2>/dev/null
 exit 0"#,
+        // These two read their hook's standard output as JSON.
+        reply = if matches!(agent, Agent::Gemini | Agent::Antigravity) {
+            "\nprintf '{}'"
+        } else {
+            ""
+        },
         agent = agent.name(),
     )
+}
+
+fn handler(agent: Agent, event: &str) -> Value {
+    let command = command(agent, event);
+    match agent {
+        // Gemini CLI counts in milliseconds.
+        Agent::Gemini => json!({ "type": "command", "command": command, "timeout": 2000 }),
+        Agent::Copilot => json!({ "type": "command", "bash": command, "timeoutSec": 2 }),
+        _ => json!({ "type": "command", "command": command, "timeout": 2 }),
+    }
 }
 
 fn group(agent: Agent, matcher: Option<&str>, event: &str) -> Value {
@@ -115,11 +241,44 @@ fn group(agent: Agent, matcher: Option<&str>, event: &str) -> Value {
     if let Some(matcher) = matcher {
         group.insert("matcher".into(), matcher.into());
     }
-    group.insert(
-        "hooks".into(),
-        json!([{ "type": "command", "command": command(agent, event), "timeout": 2 }]),
-    );
+    group.insert("hooks".into(), json!([handler(agent, event)]));
     group.into()
+}
+
+/// A file RaKit alone owns: Copilot reads every file in its hooks directory, and Amp every
+/// plugin.
+fn owned(agent: Agent) -> Option<String> {
+    match agent {
+        Agent::Amp => Some(AMP.to_owned()),
+        Agent::Copilot => {
+            let mut hooks = Map::new();
+            for &(name, matcher, event) in agent.hooks() {
+                let mut entry = handler(agent, event);
+                if let Some(matcher) = matcher {
+                    entry["matcher"] = matcher.into();
+                }
+                hooks.insert(name.into(), json!([entry]));
+            }
+            let config = json!({ "version": 1, "hooks": hooks });
+            serde_json::to_string_pretty(&config)
+                .ok()
+                .map(|text| text + "\n")
+        }
+        _ => None,
+    }
+}
+
+fn antigravity_entry() -> Value {
+    let mut entry = Map::new();
+    for &(name, matcher, event) in Agent::Antigravity.hooks() {
+        // Only tool events take matcher groups.
+        let value = match matcher {
+            Some(matcher) => group(Agent::Antigravity, Some(matcher), event),
+            None => handler(Agent::Antigravity, event),
+        };
+        entry.insert(name.into(), json!([value]));
+    }
+    entry.into()
 }
 
 fn is_ours(hook: &Value) -> bool {
@@ -140,13 +299,15 @@ fn strip(groups: &mut Vec<Value>) {
     });
 }
 
-fn parse(text: &str) -> Result<Value, &'static str> {
+/// `nested` configurations keep their events under `hooks`; Droid's `hooks.json` and
+/// Antigravity's do not.
+fn parse(text: &str, nested: bool) -> Result<Value, &'static str> {
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
     let config: Value = serde_json::from_str(text).map_err(|_| INVALID)?;
     let valid = config.as_object().is_some_and(|root| {
-        root.get("hooks").is_none_or(|hooks| {
+        root.get("hooks").filter(|_| nested).is_none_or(|hooks| {
             hooks
                 .as_object()
                 .is_some_and(|hooks| hooks.values().all(Value::is_array))
@@ -156,16 +317,31 @@ fn parse(text: &str) -> Result<Value, &'static str> {
 }
 
 /// The configuration with our hooks installed or removed; `None` when nothing changes.
-fn merge(agent: Agent, original: &str, install: bool) -> Result<Option<String>, &'static str> {
-    let before = parse(original)?;
+fn merge(
+    agent: Agent,
+    path: &Path,
+    original: &str,
+    install: bool,
+) -> Result<Option<String>, &'static str> {
+    let flat = agent == Agent::Droid && path.file_name().is_some_and(|name| name == "hooks.json");
+    let before = parse(original, !flat && agent != Agent::Antigravity)?;
     let mut config = before.clone();
     let root = config.as_object_mut().ok_or(INVALID)?;
-    if install {
-        let hooks = root
-            .entry("hooks")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or(INVALID)?;
+    if agent == Agent::Antigravity {
+        if install {
+            root.insert(ENTRY.into(), antigravity_entry());
+        } else {
+            root.shift_remove(ENTRY);
+        }
+    } else if install {
+        let hooks = if flat {
+            root
+        } else {
+            root.entry("hooks")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or(INVALID)?
+        };
         for &(name, matcher, event) in agent.hooks() {
             let wanted = group(agent, matcher, event);
             let groups = hooks
@@ -178,10 +354,16 @@ fn merge(agent: Agent, original: &str, install: bool) -> Result<Option<String>, 
                 groups.push(wanted);
             }
         }
-    } else if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+    } else if let Some(hooks) = if flat {
+        Some(&mut *root)
+    } else {
+        root.get_mut("hooks").and_then(Value::as_object_mut)
+    } {
         let mut emptied = Vec::new();
         for (name, groups) in hooks.iter_mut() {
-            let groups = groups.as_array_mut().ok_or(INVALID)?;
+            let Some(groups) = groups.as_array_mut() else {
+                continue;
+            };
             let before = groups.len();
             strip(groups);
             if groups.is_empty() && before > 0 {
@@ -191,7 +373,7 @@ fn merge(agent: Agent, original: &str, install: bool) -> Result<Option<String>, 
         for name in &emptied {
             hooks.shift_remove(name);
         }
-        if hooks.is_empty() && !emptied.is_empty() {
+        if !flat && hooks.is_empty() && !emptied.is_empty() {
             root.shift_remove("hooks");
         }
     }
@@ -276,11 +458,32 @@ fn edit(agent: Agent, path: &Path, install: bool) -> Result<(), &'static str> {
         return Err(WRITE);
     }
     let original = read(&path)?;
-    let Some(merged) = merge(agent, original.as_deref().unwrap_or_default(), install)? else {
-        return Ok(());
+    let merged = match owned(agent) {
+        Some(wanted) => {
+            let ours = original.as_ref().is_none_or(|text| text.contains(MARK));
+            if !ours {
+                return Err(INVALID);
+            }
+            if !install {
+                return fs::remove_file(&path).map_err(|_| WRITE);
+            }
+            if original.as_ref() == Some(&wanted) {
+                return Ok(());
+            }
+            wanted
+        }
+        None => match merge(
+            agent,
+            &path,
+            original.as_deref().unwrap_or_default(),
+            install,
+        )? {
+            Some(merged) => merged,
+            None => return Ok(()),
+        },
     };
     let mode = fs::metadata(&path).map_or(0o600, |data| data.permissions().mode() & 0o777);
-    if let Some(original) = &original {
+    if let Some(original) = original.as_ref().filter(|_| owned(agent).is_none()) {
         let mut backup = path.clone().into_os_string();
         backup.push(".rakit-backup");
         let backup = PathBuf::from(backup);
@@ -298,7 +501,10 @@ fn configured(agent: Agent, path: &Path) -> Result<bool, &'static str> {
     let Some(text) = read(path)? else {
         return Ok(false);
     };
-    Ok(merge(agent, &text, true)?.is_none())
+    match owned(agent) {
+        Some(wanted) => Ok(text == wanted),
+        None => Ok(merge(agent, path, &text, true)?.is_none()),
+    }
 }
 
 /// Whether every status hook is in place. Blocking.
@@ -343,7 +549,7 @@ mod tests {
 
     #[test]
     fn installs_beside_user_hooks_once_and_removes_cleanly() {
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Gemini] {
             let home = tempfile::tempdir().unwrap();
             let path = home.path().join("settings.json");
             fs::write(&path, USER).unwrap();
@@ -410,7 +616,7 @@ mod tests {
 
     #[test]
     fn a_hook_is_silent_and_only_writes_inside_a_pane() {
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in Agent::ALL.into_iter().filter(|&agent| agent != Agent::Amp) {
             let output = std::process::Command::new("/bin/sh")
                 .args(["-c", &command(agent, "done")])
                 .env_remove("RAKIT_AGENT_TOKEN")
@@ -419,7 +625,12 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(output.status.success());
-            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+            let reply: &[u8] = match agent {
+                Agent::Gemini | Agent::Antigravity => b"{}",
+                _ => b"",
+            };
+            assert_eq!(output.stdout, reply);
+            assert!(output.stderr.is_empty());
         }
     }
 
@@ -453,5 +664,54 @@ mod tests {
         assert_eq!(frame, expected.as_bytes());
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success() && output.stdout.is_empty());
+    }
+
+    #[test]
+    fn files_rakit_owns_are_created_and_deleted_but_never_overwritten() {
+        for agent in [Agent::Copilot, Agent::Amp] {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join("rakit");
+            edit(agent, &path, true).unwrap();
+            assert!(configured(agent, &path).unwrap());
+            edit(agent, &path, false).unwrap();
+            assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+            fs::write(&path, "the user's own").unwrap();
+            assert!(edit(agent, &path, true).is_err());
+            assert!(edit(agent, &path, false).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "the user's own");
+        }
+    }
+
+    #[test]
+    fn named_and_flat_configurations_keep_the_users_entries() {
+        for (agent, file, user) in [
+            (
+                Agent::Antigravity,
+                "hooks.json",
+                "{\n  \"mine\": {\n    \"Stop\": []\n  }\n}\n",
+            ),
+            (
+                Agent::Droid,
+                "hooks.json",
+                "{\n  \"Stop\": [\n    {\n      \"hooks\": []\n    }\n  ]\n}\n",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join(file);
+            fs::write(&path, user).unwrap();
+            edit(agent, &path, true).unwrap();
+            assert!(configured(agent, &path).unwrap());
+            edit(agent, &path, false).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), user);
+        }
+    }
+
+    #[test]
+    fn every_agent_has_text_to_copy_to_a_server() {
+        for agent in Agent::ALL {
+            let (path, text) = remote_config(agent).unwrap();
+            assert!(path.starts_with("~/."));
+            assert!(text.contains(MARK));
+        }
     }
 }

@@ -75,7 +75,7 @@ pub fn remove_history(data: &DataDir, id: Option<i64>) -> Result<(), String> {
 }
 
 fn require_write(data: &DataDir) -> Result<(), String> {
-    if !data.is_isolated() {
+    if !data.is_writable() {
         return Err("This profile is read-only.".into());
     }
     Ok(())

@@ -36,6 +36,8 @@ pub enum Choice {
     Action(&'static str),
     Insert(String),
     Ssh(i64),
+    /// A note by its folder path and title.
+    Note(Vec<String>, String),
     /// Preview a file in the Explorer.
     File(String, Option<rakit_terminal::RemoteTarget>),
     /// Open Settings at a destination, tab and row.
@@ -92,6 +94,25 @@ fn action(key: &'static str, label: &str, glyph: &'static str) -> Item {
         glyph,
         Target::Choice(Choice::Action(key)),
     )
+}
+
+fn note_item(path: Vec<String>, title: String) -> Item {
+    let detail = path.join(" / ");
+    let label = if title.trim().is_empty() {
+        t("Untitled note").to_owned()
+    } else {
+        title.clone()
+    };
+    Item {
+        category: Some(t("Notes")),
+        detail: detail.clone(),
+        ..item(
+            format!("note:{detail}/{title}"),
+            label,
+            "file-text",
+            Target::Choice(Choice::Note(path, title)),
+        )
+    }
 }
 
 fn ssh_item(host: ssh::Host) -> Item {
@@ -163,6 +184,7 @@ pub struct Palette {
     row: Rc<Cell<Point<Pixels>>>,
     saved: Vec<SavedCommand>,
     hosts: Vec<Item>,
+    notes: Vec<Item>,
     recent: Vec<String>,
     /// The saved commands are still being read.
     loading: bool,
@@ -210,6 +232,7 @@ impl Palette {
             row: Rc::default(),
             saved: Vec::new(),
             hosts: Vec::new(),
+            notes: Vec::new(),
             recent: Vec::new(),
             loading: false,
             shortcuts: Overrides::new(),
@@ -348,10 +371,14 @@ impl Palette {
                 saved::recents(&data),
                 shortcuts.unwrap_or_default(),
                 ssh::hosts(&data).map(|hosts| hosts.into_iter().map(ssh_item).collect()),
+                crate::notes::palette_entries(&data)
+                    .into_iter()
+                    .map(|(path, title)| note_item(path, title))
+                    .collect(),
             )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (written, loaded, recent, shortcuts, hosts) = task.await;
+            let (written, loaded, recent, shortcuts, hosts, notes) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.error = written
@@ -360,6 +387,7 @@ impl Palette {
                     .or(hosts.as_ref().err().copied());
                 this.saved = loaded.unwrap_or_default();
                 this.hosts = hosts.unwrap_or_default();
+                this.notes = notes;
                 this.recent = recent;
                 this.shortcuts = shortcuts;
                 cx.notify();
@@ -368,7 +396,7 @@ impl Palette {
     }
 
     fn writable(&mut self) -> bool {
-        let writable = self.data.as_ref().is_some_and(DataDir::is_isolated);
+        let writable = self.data.as_ref().is_some_and(DataDir::is_writable);
         if !writable {
             self.error = Some("The RaKit profile is read-only until the port is validated.");
         }
@@ -423,19 +451,48 @@ impl Palette {
         }];
         if !saved_only {
             let mut hosts = self.hosts.clone();
-            if self.data.as_ref().is_some_and(DataDir::is_isolated) {
+            if self.data.as_ref().is_some_and(DataDir::is_writable) {
                 hosts.push(action("new-ssh", t("New SSH host"), "plus"));
             }
             groups.push(Group {
                 label: "SSH",
                 items: hosts,
             });
+            let mut notes = self.notes.clone();
+            if self.data.as_ref().is_some_and(DataDir::is_writable) {
+                notes.push(action("new-note", t("New note"), "plus"));
+            }
+            groups.push(Group {
+                label: t("Notes"),
+                items: notes,
+            });
             let page = |key: &str, label: &str, glyph, choice| {
                 item(key, label, glyph, Target::Choice(choice))
             };
             let settings_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:settings");
             let ssh_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:ssh");
+            let notes_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:notes");
+            let monitor_chord =
+                keybindings::shortcut_label(&self.shortcuts, "workspace:system-monitor");
             let mut go = vec![
+                Item {
+                    shortcut: (!monitor_chord.is_empty()).then_some(monitor_chord),
+                    ..page(
+                        "page:system-monitor",
+                        t("System Monitor"),
+                        "pulse",
+                        Choice::Action("system-monitor"),
+                    )
+                },
+                Item {
+                    shortcut: (!notes_chord.is_empty()).then_some(notes_chord),
+                    ..page(
+                        "page:notes",
+                        t("Notes"),
+                        "file-text",
+                        Choice::Action("notes"),
+                    )
+                },
                 page(
                     "page:terminal",
                     t("Terminal"),
@@ -620,7 +677,7 @@ impl Palette {
         if let Some(data) = self
             .data
             .clone()
-            .filter(|data| remember && data.is_isolated())
+            .filter(|data| remember && data.is_writable())
         {
             let key = item.key.clone();
             cx.background_spawn(async move {

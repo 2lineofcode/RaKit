@@ -7,6 +7,7 @@ mod history;
 mod icons;
 mod motion;
 mod network;
+mod notes;
 mod palette;
 mod pane;
 mod prefs;
@@ -15,6 +16,7 @@ mod quake;
 mod settings;
 mod ssh_keychain;
 mod store;
+mod system_monitor;
 mod window_frame;
 mod workspace;
 
@@ -47,6 +49,7 @@ fn main() {
     let settings = Settings::load(&data);
     let frame_data = data.clone();
     let keys = keybindings::load(&data);
+    let unlocked = data.unlock_writes();
     let (restored, mut notice) = match layout::load(&data) {
         Ok(saved) => (saved, None),
         Err(error) => (None, Some(error)),
@@ -56,10 +59,10 @@ fn main() {
         .is_some_and(|layout| !layout.ssh_hosts.is_empty());
     let history_data = data.clone();
     let quake_default = !data.is_isolated();
-    // RaKit's own profile stays read-only until layout compatibility is verified.
+    notice = notice.or(unlocked.err());
     let store = match notice {
         Some(_) => None,
-        None if !data.is_isolated() => None,
+        None if !data.is_writable() => None,
         None => LayoutStore::start(data)
             .map_err(|_| notice = Some("Terminal layout will not be saved."))
             .ok(),
@@ -74,6 +77,7 @@ fn main() {
             );
             gpui_kit::init(cx);
             pane::bind_composer(cx);
+            notes::bind(cx);
             cx.set_global(Prefs::new(settings));
             cx.on_app_quit(|cx| {
                 let codex = Prefs::get(cx).codex.clone();
@@ -170,9 +174,13 @@ fn main() {
                             let weak = workspace.downgrade();
                             let handle = window.window_handle();
                             cx.on_action(move |_: &Quit, cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    let _ = weak.update(cx, |workspace, cx| {
-                                        workspace.request_quit(window, cx)
+                                let weak = weak.clone();
+                                // Key dispatch still owns the window until this callback returns.
+                                cx.defer(move |cx| {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        let _ = weak.update(cx, |workspace, cx| {
+                                            workspace.request_quit(window, cx)
+                                        });
                                     });
                                 });
                             });

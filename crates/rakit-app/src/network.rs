@@ -4,14 +4,20 @@ mod local_ports;
 mod ping;
 mod port_scan;
 mod traceroute;
-mod ui;
+pub(super) mod ui;
 
 use crate::{prefs::Prefs, workspace::ClosePane};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
 use rakit_core::{DataDir, i18n::t};
 
-const TABS: [&str; 5] = ["Ping", "Traceroute", "Port Scan", "IP Scanner", "Local Ports"];
+const TABS: [&str; 5] = [
+    "Ping",
+    "Traceroute",
+    "Port Scan",
+    "IP Scanner",
+    "Local Ports",
+];
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum HostTool {
@@ -120,16 +126,24 @@ impl NetworkTools {
     }
 
     fn update_activity(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let visible = self.visible && window.is_window_active();
-        self.ping.update(cx, |pane, cx| pane.set_visible(visible && self.tab == 0, cx));
+        let visible = self.visible && window.is_visible();
+        self.ping.update(cx, |pane, cx| {
+            pane.set_visible(visible && self.tab == 0, cx)
+        });
         if let Some(pane) = &self.traceroute {
-            pane.update(cx, |pane, cx| pane.set_visible(visible && self.tab == 1, cx));
+            pane.update(cx, |pane, cx| {
+                pane.set_visible(visible && self.tab == 1, cx)
+            });
         }
         if let Some(pane) = &self.port_scan {
-            pane.update(cx, |pane, cx| pane.set_visible(visible && self.tab == 2, cx));
+            pane.update(cx, |pane, cx| {
+                pane.set_visible(visible && self.tab == 2, cx)
+            });
         }
         if let Some(pane) = &self.ip_scanner {
-            pane.update(cx, |pane, cx| pane.set_visible(visible && self.tab == 3, cx));
+            pane.update(cx, |pane, cx| {
+                pane.set_visible(visible && self.tab == 3, cx)
+            });
         }
         if let Some(pane) = &self.local_ports {
             pane.update(cx, |pane, cx| pane.set_active(visible && self.tab == 4, cx));
@@ -139,10 +153,26 @@ impl NetworkTools {
     fn select(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         let data = &self.data;
         match tab {
-            1 => { self.traceroute.get_or_insert_with(|| cx.new(|cx| traceroute::TraceroutePane::new(data.clone(), cx))); }
-            2 => { self.port_scan.get_or_insert_with(|| cx.new(|cx| port_scan::PortScanPane::new(data.clone(), cx))); }
-            3 => { self.ip_scanner.get_or_insert_with(|| cx.new(|cx| ip_scanner::IpScannerPane::new(data.clone(), cx))); }
-            4 => { self.local_ports.get_or_insert_with(|| cx.new(|cx| local_ports::LocalPortsPane::new(data.clone(), cx))); }
+            1 => {
+                self.traceroute.get_or_insert_with(|| {
+                    cx.new(|cx| traceroute::TraceroutePane::new(data.clone(), cx))
+                });
+            }
+            2 => {
+                self.port_scan.get_or_insert_with(|| {
+                    cx.new(|cx| port_scan::PortScanPane::new(data.clone(), cx))
+                });
+            }
+            3 => {
+                self.ip_scanner.get_or_insert_with(|| {
+                    cx.new(|cx| ip_scanner::IpScannerPane::new(data.clone(), cx))
+                });
+            }
+            4 => {
+                self.local_ports.get_or_insert_with(|| {
+                    cx.new(|cx| local_ports::LocalPortsPane::new(data.clone(), cx))
+                });
+            }
             _ => {}
         }
         self.tab = tab;
@@ -150,19 +180,35 @@ impl NetworkTools {
         cx.notify();
     }
 
-    pub(super) fn open_host(&mut self, action: &OpenHost, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_host(
+        &mut self,
+        action: &OpenHost,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Sent from the Ping drawer, which does not stay open behind the other tool.
+        if self.tab == 0 && action.0 != HostTool::Ping {
+            self.ping.update(cx, |pane, cx| pane.close_details(cx));
+        }
         match action.0 {
             HostTool::Ping => {
                 self.select(0, window, cx);
-                self.ping.update(cx, |pane, cx| pane.offer_host(action.1.clone(), window, cx));
+                self.ping
+                    .update(cx, |pane, cx| pane.offer_host(action.1.clone(), window, cx));
             }
             HostTool::Traceroute => {
                 self.select(1, window, cx);
-                self.traceroute.as_ref().unwrap().update(cx, |pane, cx| pane.offer_host(&action.1, window, cx));
+                self.traceroute
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |pane, cx| pane.offer_host(&action.1, window, cx));
             }
             HostTool::PortScan => {
                 self.select(2, window, cx);
-                self.port_scan.as_ref().unwrap().update(cx, |pane, cx| pane.offer_host(&action.1, window, cx));
+                self.port_scan
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |pane, cx| pane.offer_host(&action.1, window, cx));
             }
             HostTool::Ssh => {
                 cx.emit(ConnectSsh(action.1.clone()));
@@ -244,8 +290,7 @@ impl Render for NetworkTools {
                                         .text_color(rgb(theme.accent))
                                 } else {
                                     tab.mb(px(1.)).h(px(32.)).hover(move |tab| {
-                                        tab.bg(rgb(theme.raised))
-                                            .text_color(rgb(theme.heading))
+                                        tab.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
                                     })
                                 }
                             })
@@ -254,21 +299,23 @@ impl Render for NetworkTools {
                                 this.select(index, window, cx);
                                 this.focus(window, cx);
                             }))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                                if event.keystroke.modifiers.modified() {
-                                    return;
-                                }
-                                let next = match event.keystroke.key.as_str() {
-                                    "left" => (index + TABS.len() - 1) % TABS.len(),
-                                    "right" => (index + 1) % TABS.len(),
-                                    "home" => 0,
-                                    "end" => TABS.len() - 1,
-                                    _ => return,
-                                };
-                                this.select(next, window, cx);
-                                this.tab_focus[next].focus(window, cx);
-                                cx.stop_propagation();
-                            }))
+                            .on_key_down(cx.listener(
+                                move |this, event: &KeyDownEvent, window, cx| {
+                                    if event.keystroke.modifiers.modified() {
+                                        return;
+                                    }
+                                    let next = match event.keystroke.key.as_str() {
+                                        "left" => (index + TABS.len() - 1) % TABS.len(),
+                                        "right" => (index + 1) % TABS.len(),
+                                        "home" => 0,
+                                        "end" => TABS.len() - 1,
+                                        _ => return,
+                                    };
+                                    this.select(next, window, cx);
+                                    this.tab_focus[next].focus(window, cx);
+                                    cx.stop_propagation();
+                                },
+                            ))
                             .child(t(label))
                     })),
             )

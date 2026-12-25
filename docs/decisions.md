@@ -149,3 +149,22 @@ Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-rend
 - API key disimpan sebagai teks biasa di `~/Library/Application Support/RaKit Native/ai-keys.json` (folder `0700`, file `0600`), dibedakan menurut profil dan URL server. Lokasinya di luar `~/Documents` agar tidak ikut tersinkron.
 - Risiko yang diterima: program lain yang berjalan sebagai user yang sama bisa membacanya, dan file bisa ikut backup.
 - Key lama di Keychain tidak dibaca; isi ulang sekali di Settings → AI. Password SSH dan database tetap di Keychain.
+
+## D24. Profil normal dibuka untuk ditulis
+
+**25 Desember 2026, atas permintaan pemilik proyek.** RaKit Native memakai dan menulis `~/Documents/RaKit`.
+
+- Diperiksa: skema SQLite (`001-initial-schema.sql`), bentuk layout Terminal, ID shortcut, daftar font dan motif sama dengan RaKit lama. Diperiksa dari kode dan tes fixture, belum dengan menjalankan kedua aplikasi bergantian.
+- `terminal.agentBar` dan `terminal.agentCommands` pindah ke `native-settings.json`.
+- Sebelum tulisan pertama, settings, shortcut, gambar latar, dan database disalin ke `backups/before-native/`. Bila gagal, profil tetap hanya-baca.
+- Password SSH milik RaKit lama tetap hanya bisa dipakai di RaKit lama. Password yang disimpan RaKit Native juga tidak bisa dipakai di RaKit lama.
+- Jangan menjalankan kedua aplikasi bersamaan: layout tab yang ditutup terakhir menimpa yang lain.
+
+## D25. Editor Notes ditulis sendiri di GPUI
+
+**25 Desember 2026.** Editor bawaan GPUI Kit tidak bisa menyembunyikan penanda Markdown per baris atau memakai ukuran teks berbeda, sehingga Live Preview RaKit tidak bisa dibuat di atasnya.
+
+- `rakit-app/src/notes/editor.rs` menggambar satu elemen teks per baris dan menangani IME, seleksi, undo, serta kursor sendiri. Mode Source memakai editor yang sama.
+- Blok kode, math, tabel, dan paragraf bertautan dirender dengan perender Markdown yang sudah ada.
+- Penyimpanan (`rakit-core/src/notes`) disalin dari `src-tauri/src/notes` pada `3cab6227` beserta tesnya.
+- Semua baris digambar tanpa virtualisasi; batas 64 KiB per catatan menjadi batas atasnya. Ukur pada benchmark, tambahkan virtualisasi bila perlu.

@@ -25,6 +25,8 @@ assets![
     "agent-gemini",
     "agent-opencode",
     "attach",
+    "book",
+    "sparkles",
     "chevron-left",
     "cloud-download",
     "cloud-upload",
@@ -130,6 +132,17 @@ assets![
     "text-cursor-input",
     "trash",
     "window",
+    "chip",
+    "apple",
+    "clock",
+    "pulse",
+    "circuit-board",
+    "plug",
+    "globe",
+    "debug-restart",
+    "layout-sidebar-left",
+    "layout-sidebar-left-off",
+    "arrow-down",
     "x",
 ];
 
@@ -157,9 +170,10 @@ pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     theme: Theme,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .flex_none()
@@ -170,7 +184,7 @@ pub fn icon_button(
         .rounded(px(4.))
         .cursor_pointer()
         .hover(move |item| item.bg(rgb(theme.raised)))
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         .child(icon(name, 16., theme.secondary))
 }
 

@@ -75,9 +75,9 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | Port forwarding loopback | ssh/README | 🟨 |
 | SFTP dua panel, antrean, remote ke remote | ssh/sftp | 🟨 |
 
-- Lampiran gambar SSH dikompres seperti RaKit lama sebelum diunggah. ⌥3 membuka dan menutup halaman SSH. Hanya satu dari halaman SSH dan Network Tools yang terbuka, dan ⌥1, ⌥3, menu workspace, serta Settings diabaikan selama dialog terbuka. "Buka di SSH" dari Network Tools mengisi pencarian jika alamatnya sudah tersimpan. Batas 16 MiB per batch masih dihitung dari ukuran asli, sebelum kompresi. "Buka di SSH" baru diperiksa lewat kompilasi.
+- Lampiran gambar SSH dikompres seperti RaKit lama sebelum diunggah. ⌥3 membuka dan menutup halaman SSH. Hanya satu dari halaman SSH dan Network Tools yang terbuka, dan ⌥1, ⌥3, menu workspace, serta Settings diabaikan selama dialog terbuka atau saat tombolnya ditahan. "Buka di SSH" dari Network Tools mengisi pencarian jika alamatnya sudah tersimpan. Batas 16 MiB per batch masih dihitung dari ukuran asli, sebelum kompresi. "Buka di SSH" baru diperiksa lewat kompilasi.
 - Halaman SSH memakai tab Host, SFTP, dan Port Forwarding; Tab Host memiliki kartu, drag handle dengan Alt+↑/↓, pencarian termasuk port eksplisit, serta draft dan konfirmasi Remove yang bertahan saat halaman ditutup. Baru diperiksa lewat kompilasi.
-- Port Forwarding memuat daftar tunnel, New/Edit, Start/Stop, urutan, dan konfirmasi Remove. Tunnel hanya disimpan di profil terisolasi. Selisih: Escape pada dropdown host menutup seluruh dialog. Belum diuji ke server sungguhan.
+- Port Forwarding memuat daftar tunnel, New/Edit, Start/Stop, urutan, dan konfirmasi Remove. Tunnel disimpan bila profil bisa ditulis. Selisih: Escape pada dropdown host menutup seluruh dialog. Belum diuji ke server sungguhan.
 - SFTP memuat dua panel Local/Remote, operasi file, drag antar-panel, preview transfer, dan antrean. Selisih: context menu dibuat di aplikasi (bukan menu native), peran aksesibilitas tabel belum ada, dan tooltip belum menampilkan shortcut. Belum diuji di jendela native atau ke server sungguhan.
 - Saat Quit, GPUI memberi waktu pendek (sekitar 200 ms) untuk menghentikan transfer dan tunnel. Sisa proses `ssh` perlu diperiksa pada tahap validasi.
 - Vault SSH dibuka lewat ⌥3, menu workspace, atau Command Palette. Daftar host dibaca sesuai urutan SQLite RaKit. Profil terisolasi mendukung tambah, edit, hapus, dan urutkan host. Host tersimpan mendukung split dan reconnect, serta askpass dari namespace Keychain native untuk password yang disimpan di profil itu. Kredensial lama tetap memakai prompt interaktif. Perubahan vault pada profil normal menunggu validasi. Layout campuran lokal dan SSH dipulihkan bersama tab dan split-nya. Koneksi SSH disambung kembali lewat tombol Reconnect.
@@ -93,19 +93,30 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | --- | --- | --- |
 | Ping dan riwayat insiden | network-tools/ping-history | 🟨 |
 | Traceroute, Port Scan, IP Scanner, Local Ports | network-tools/ | 🟨 |
-| System Monitor: metrik, pohon proses, aksi proses | system-monitor | ⬜ |
+| System Monitor: metrik, pohon proses, aksi proses | system-monitor | 🟨 |
 | Menu bar: popup, latency, network speed | settings | ⬜ |
 
-Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat sudah dipindahkan beserta kirim host antar-alat, dari dan ke halaman SSH, riwayat host bersama di SQLite, serta Settings → Network Tools. Menulis host, riwayat, dan pengaturan hanya berjalan di profil terisolasi. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Selisih dari RaKit lama: resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit di profil terisolasi.
+Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat sudah dipindahkan beserta kirim host antar-alat, dari dan ke halaman SSH, riwayat host bersama di SQLite, serta Settings → Network Tools. Menulis host, riwayat, dan pengaturan hanya berjalan di profil terisolasi. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Selisih dari RaKit lama: resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit dan profil bisa ditulis.
+
+System Monitor dibuka lewat menu workspace, Command Palette, atau `⌥5`. Dashboard native memakai kolektor macOS dari RaKit lama untuk delapan kartu KPI, pohon proses, dan detail PID. Urutan kartu, lebar, dan visibilitas memakai tabel SQLite yang sama. Tes dengan profil terisolasi memeriksa layout lama yang masih memuat kolom GPU, pembacaan metrik, detail PID, dan penghentian child uji. Pemeriksaan visual berdampingan masih menunggu tahap validasi.
 
 ## Fase 5: Notes
 
 | Fitur | Acuan | Status |
 | --- | --- | --- |
-| Explorer folder, CRUD, trash, impor, search | notes | ⬜ |
-| Editor Source, autosave, konflik disk | notes | ⬜ |
-| Live Preview termasuk edit tabel di tempat | notes | ⬜ |
-| Reading view: GFM, HTML terfilter, sorotan kode, KaTeX, Mermaid | notes | ⬜ |
+| Explorer folder, CRUD, trash, impor, search | notes | 🟨 |
+| Editor Source, autosave, konflik disk | notes | 🟨 |
+| Live Preview termasuk edit tabel di tempat | notes | 🟨 |
+| Reading view: GFM, HTML terfilter, sorotan kode, KaTeX, Mermaid | notes | 🟨 |
+
+Notes dibuka lewat `⌥2`, menu aplikasi, atau Command Palette, dan memakai folder `notes/` yang sama dengan RaKit lama. AI Catatan sudah ada; AI SQL belum. Tes penyimpanan dari RaKit lama dan tes render tanpa jendela mencakup penyuntingan, autosave, tabel serta fokus Explorer setelah pencarian. Uji jendela macOS dengan profil terisolasi mencakup urutan menu workspace, Live Preview, Source, Reading view, klik kanan di editor, checklist, penyuntingan sel dan keluar dari mode edit sel, drag antarfolder, serta Quit dan buka ulang setelah edit.
+
+Selisih dari RaKit lama:
+
+- HTML terfilter diproses di Reading view dan Live Preview. Tampilan tag format mengikuti perender native, misalnya `kbd` tampil dengan gaya kode.
+- Explorer menggulung selama drag di tepi daftar. Pembatalan drag dan gulir ketika pointer diam di tepi masih perlu diuji di jendela native.
+- Menu klik kanan memakai popup GPUI. RaKit lama memakai menu macOS. IME dan AI dengan provider aktif masih perlu diuji di jendela native.
+- Daftar catatan di popup menu bar menunggu porting menu bar.
 
 ## Fase 6: Database
 
@@ -125,7 +136,7 @@ Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima a
 | --- | --- | --- |
 | Provider OpenAI-compatible dan Codex CLI | settings | 🟨 |
 | Tanya AI, Jelaskan error, saran command | terminal/README | 🟨 |
-| AI Catatan dan AI SQL | notes, database | ⬜ |
+| AI Catatan dan AI SQL | notes, database | 🟨 |
 | Impor data, bundle, penandatanganan, pengganti RaKit | [data](data.md) | ⬜ |
 
 Terminal AI mendukung OpenAI-compatible API dan Codex CLI di Settings → AI. API key ditangani oleh Keychain native. Untuk konfigurasi pengembangan lewat lingkungan, isi `RAKIT_TERMINAL_AI_URL` dengan URL dasar API HTTPS (misalnya URL sampai `/v1`) atau HTTP untuk IP loopback. Isi `RAKIT_TERMINAL_AI_MODEL` dengan nama model. Bila diperlukan, `RAKIT_TERMINAL_AI_KEY_FILE` menunjuk file kredensial biasa dengan path absolut dan izin baca khusus pemilik. Aktifkan `RAKIT_TERMINAL_AI_HINTS=1` dan **Autosuggestions** untuk menerima saran command setelah prompt siap.

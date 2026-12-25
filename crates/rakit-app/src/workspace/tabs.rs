@@ -1,7 +1,7 @@
 //! Title bar, tab strip (horizontal or vertical), tab menu, app menu and rename.
 
 use super::{
-    CloseTab, Tab, Workspace,
+    CloseTab, OpenSystemMonitor, Tab, Workspace,
     panes::{DragPane, PaneTarget},
 };
 use crate::motion::Motion;
@@ -112,7 +112,7 @@ type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 struct Entry {
     label: SharedString,
-    shortcut: &'static str,
+    shortcut: SharedString,
     icon: Option<&'static str>,
     enabled: bool,
     separated: bool,
@@ -127,7 +127,7 @@ fn entry(
 ) -> Entry {
     Entry {
         label: label.into(),
-        shortcut: "",
+        shortcut: "".into(),
         icon: None,
         enabled: true,
         separated: false,
@@ -1014,7 +1014,7 @@ impl Workspace {
         let collapsed = settings.vertical_tabs_collapsed;
         // RaKit's own profile stays read-only, as in the Settings panel.
         if let Ok(data) = DataDir::from_env()
-            && data.is_isolated()
+            && data.is_writable()
         {
             cx.background_spawn(async move {
                 if let Err(error) = rakit_core::settings::update(
@@ -1037,7 +1037,10 @@ impl Workspace {
         let menu_open = self.menu.as_ref().is_some_and(|menu| menu.tab.is_none());
         // Network Tools and the SSH page replace the terminals, so their tabs leave
         // the title bar and the menu button leads back.
-        let secondary = self.network_visible || self.ssh_page.is_some();
+        let secondary = self.network_visible
+            || self.notes_visible
+            || self.monitor_visible
+            || self.ssh_page.is_some();
         let terminal = !secondary;
         let tabs = (terminal && !vertical).then(|| self.tab_list(false, false, cx));
         let plus = (terminal && !vertical).then(|| self.new_tab_button(cx).mt(px(8.)).ml(px(2.)));
@@ -1111,10 +1114,18 @@ impl Workspace {
             )
             .children(secondary.then(|| {
                 icon_button("back-to-terminal", "x", "Back to Terminal", theme)
+                    .when_some(
+                        self.monitor.as_ref().filter(|_| self.monitor_visible),
+                        |button, (monitor, _)| button.track_focus(&monitor.read(cx).return_focus),
+                    )
                     .mt(px(6.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.network_visible {
+                        if this.monitor_visible {
+                            this.close_monitor(window, cx)
+                        } else if this.notes_visible {
+                            this.close_notes(window, cx)
+                        } else if this.network_visible {
                             this.close_network(window, cx)
                         } else {
                             this.close_ssh(window, cx)
@@ -1164,28 +1175,51 @@ impl Workspace {
         }
     }
 
-    fn entries(&self, cx: &App) -> Vec<Entry> {
+    fn entries(&self, window: &Window, cx: &App) -> Vec<Entry> {
         let Some(menu) = &self.menu else {
             return Vec::new();
         };
         let Some((id, _)) = menu.tab else {
             return vec![
                 Entry {
-                    shortcut: "⌥1",
+                    shortcut: "⌥1".into(),
                     icon: Some("menu-network"),
                     ..entry(t("Network Tools"), |this, window, cx| {
                         this.open_network(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: "⌥3",
+                    shortcut: "⌥2".into(),
+                    icon: Some("file-text"),
+                    ..entry(t("Notes"), |this, window, cx| this.open_notes(window, cx))
+                },
+                Entry {
+                    shortcut: "⌥3".into(),
                     icon: Some("menu-ssh"),
                     ..entry(t("SSH workspace"), |this, window, cx| {
                         this.open_ssh(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: "⌘P",
+                    shortcut: window
+                        .highest_precedence_binding_for_action(&OpenSystemMonitor)
+                        .map(|binding| {
+                            binding
+                                .keystrokes()
+                                .iter()
+                                .map(|key| key.display(OperatingSystem::Mac).to_string())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default()
+                        .into(),
+                    icon: Some("pulse"),
+                    ..entry(t("System Monitor"), |this, window, cx| {
+                        this.open_monitor(window, cx)
+                    })
+                },
+                Entry {
+                    shortcut: "⌘P".into(),
                     icon: Some("list-selection"),
                     separated: true,
                     ..entry(t("Command Palette"), |this, window, cx| {
@@ -1193,7 +1227,7 @@ impl Workspace {
                     })
                 },
                 Entry {
-                    shortcut: "⌘,",
+                    shortcut: "⌘,".into(),
                     icon: Some("menu-settings"),
                     ..entry(t("Settings"), |this, window, cx| {
                         this.open_settings(window, cx)
@@ -1335,7 +1369,7 @@ impl Workspace {
     }
 
     fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = self.entries(cx);
+        let entries = self.entries(window, cx);
         let enabled: Vec<_> = (0..entries.len())
             .filter(|index| entries[*index].enabled)
             .collect();
@@ -1367,7 +1401,7 @@ impl Workspace {
     }
 
     /// The tab's context menu at the pointer, or the app menu under its button.
-    pub(super) fn popup_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn popup_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let theme = Prefs::get(cx).theme;
         let position = menu.tab.map(|(_, position)| position);
@@ -1375,7 +1409,7 @@ impl Workspace {
         let highlight = menu.highlight;
         let mut rows = Vec::new();
         let mut swatches = Vec::new();
-        for (number, item) in self.entries(cx).into_iter().enumerate() {
+        for (number, item) in self.entries(window, cx).into_iter().enumerate() {
             let separator = div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line));
             let run = item.run.clone();
             let row = div()

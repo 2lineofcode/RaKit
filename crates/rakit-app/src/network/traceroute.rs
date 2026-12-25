@@ -12,7 +12,7 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
 use rakit_core::{
     DataDir,
-    i18n::{t, tf},
+    i18n::{t, tf, translate},
     theme::Theme,
 };
 use rakit_network::traceroute::{self, HistoryEntry, Hop, Options, Snapshot};
@@ -42,7 +42,7 @@ pub(super) struct TraceroutePane {
     pending_focus: Cell<bool>,
     completion: Option<async_channel::Receiver<()>>,
     page: Page,
-    expanded: BTreeSet<u8>,
+    expanded: Option<u8>,
     snapshot: Snapshot,
     visible: bool,
     live: Option<Arc<Mutex<Snapshot>>>,
@@ -85,7 +85,7 @@ impl TraceroutePane {
             pending_focus: Cell::new(false),
             completion: None,
             page: Page::Current,
-            expanded: BTreeSet::new(),
+            expanded: None,
             snapshot: Snapshot::default(),
             visible: false,
             live: None,
@@ -154,7 +154,7 @@ impl TraceroutePane {
         self.page = page;
         self.copied = false;
         self.deleting = None;
-        self.expanded.clear();
+        self.expanded = None;
         self.error = None;
         if page == Page::History {
             self.history_dirty = true;
@@ -287,6 +287,7 @@ impl TraceroutePane {
                     Some(id) => pane.history.retain(|entry| entry.id != id),
                     None => pane.history.clear(),
                 }
+                pane.deleting = None;
                 if matches!(pane.page, Page::Saved(_)) {
                     pane.page = Page::History;
                 }
@@ -368,6 +369,7 @@ impl TraceroutePane {
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         if self.deleting.take().is_some() {
+            self.error = None;
             cx.notify();
         } else {
             cx.propagate();
@@ -383,7 +385,7 @@ impl TraceroutePane {
         cx: &mut Context<Self>,
     ) -> Div {
         let ttl = hop.ttl;
-        let open = self.expanded.contains(&ttl);
+        let open = self.expanded == Some(ttl);
         let target = hop.probes.iter().any(|probe| target_reply(probe, snapshot));
         let replies = hop
             .probes
@@ -406,9 +408,7 @@ impl TraceroutePane {
             .tab_index(0)
             .cursor_pointer()
             .on_click(cx.listener(move |pane, _, _, cx| {
-                if !pane.expanded.remove(&ttl) {
-                    pane.expanded.insert(ttl);
-                }
+                pane.expanded = (pane.expanded != Some(ttl)).then_some(ttl);
                 cx.notify();
             }))
             .child(
@@ -484,16 +484,13 @@ impl TraceroutePane {
                             .overflow_hidden()
                             .bg(rgb(theme.raised))
                             .when_some(ms.filter(|_| largest > 0.), |track, ms| {
-                                track.child(
-                                    div()
-                                        .h_full()
-                                        .w(relative((ms / largest) as f32))
-                                        .bg(if target {
-                                            ui::alpha(theme.accent, 0xcc)
-                                        } else {
-                                            ui::alpha(theme.secondary, 0x80)
-                                        }),
-                                )
+                                track.child(div().h_full().w(relative((ms / largest) as f32)).bg(
+                                    if target {
+                                        ui::alpha(theme.accent, 0xcc)
+                                    } else {
+                                        ui::alpha(theme.secondary, 0x80)
+                                    },
+                                ))
                             }),
                     ),
             )
@@ -579,21 +576,28 @@ impl TraceroutePane {
             )
             .child(
                 ui::cell(HISTORY[3].1)
-                    .text_color(if reached { rgb(theme.success) } else { secondary })
+                    .text_color(if reached {
+                        rgb(theme.success)
+                    } else {
+                        secondary
+                    })
                     .child(outcome(&entry.result)),
             )
-            .child(ui::cell(HISTORY[4].1).child(ui::row_actions().child(ui::icon_button(
-                ("trace-delete", id as usize),
-                "x",
-                t("Delete from history"),
-                !self.busy && self.data.is_isolated(),
-                theme,
-                cx.listener(move |pane, _, _, cx| {
-                    cx.stop_propagation();
-                    pane.deleting = Some(id);
-                    cx.notify();
-                }),
-            ))))
+            .child(
+                ui::cell(HISTORY[4].1).child(ui::row_actions().child(ui::icon_button(
+                    ("trace-delete", id as usize),
+                    "x",
+                    t("Delete from history"),
+                    !self.busy && self.data.is_writable(),
+                    theme,
+                    cx.listener(move |pane, _, _, cx| {
+                        cx.stop_propagation();
+                        pane.deleting = Some(id);
+                        pane.error = None;
+                        cx.notify();
+                    }),
+                ))),
+            )
     }
 }
 
@@ -655,7 +659,7 @@ impl Render for TraceroutePane {
                 let _ = pane.update(cx, |pane, cx| {
                     if pane.page == Page::Current {
                         pane.snapshot = Snapshot::default();
-                        pane.expanded.clear();
+                        pane.expanded = None;
                         cx.notify();
                     } else {
                         pane.show(Page::History, cx);
@@ -692,7 +696,11 @@ impl Render for TraceroutePane {
                         actions.child(ui::icon_button(
                             "trace-copy",
                             if copied { "check" } else { "copy" },
-                            t(if copied { "Report copied" } else { "Copy report" }),
+                            t(if copied {
+                                "Report copied"
+                            } else {
+                                "Copy report"
+                            }),
                             true,
                             theme,
                             cx.listener(move |pane, _, _, cx| {
@@ -739,9 +747,8 @@ impl Render for TraceroutePane {
             };
             (
                 ui::badge(outcome(report), tone, theme),
-                (!report.hops.is_empty()).then(|| {
-                    ui::badge(hop_count(route_length(report)), Tone::Neutral, theme)
-                }),
+                (!report.hops.is_empty())
+                    .then(|| ui::badge(hop_count(route_length(report)), Tone::Neutral, theme)),
                 target.map(|ms| {
                     ui::badge(
                         format!("{} {}", t("Target RTT"), latency(Some(ms))),
@@ -752,11 +759,8 @@ impl Render for TraceroutePane {
             )
         });
         let count = self.history.len();
-        let mut heading = ui::summary().child(ui::title(t(if listing {
-            "History"
-        } else {
-            "Route"
-        })));
+        let mut heading =
+            ui::summary().child(ui::title(t(if listing { "History" } else { "Route" })));
         if listing {
             heading = heading.child(ui::badge(count.to_string(), Tone::Neutral, theme));
         }
@@ -777,23 +781,24 @@ impl Render for TraceroutePane {
             _ => None,
         };
         let results = ui::results_toolbar().child(heading).child(
-            ui::actions().children(caption.map(|caption| {
-                div()
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(theme.secondary))
-                    .truncate()
-                    .child(caption)
-            }))
-            .when(saved_host.is_some(), |actions| {
-                actions.child(ui::text_button(
-                    "trace-back",
-                    None,
-                    t("Back to history"),
-                    true,
-                    theme,
-                    cx.listener(|pane, _, _, cx| pane.show(Page::History, cx)),
-                ))
-            }),
+            ui::actions()
+                .children(caption.map(|caption| {
+                    div()
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.secondary))
+                        .truncate()
+                        .child(caption)
+                }))
+                .when(saved_host.is_some(), |actions| {
+                    actions.child(ui::text_button(
+                        "trace-back",
+                        None,
+                        t("Back to history"),
+                        true,
+                        theme,
+                        cx.listener(|pane, _, _, cx| pane.show(Page::History, cx)),
+                    ))
+                }),
         );
 
         let note = report
@@ -833,7 +838,10 @@ impl Render for TraceroutePane {
                 } else {
                     ui::empty(
                         t("No saved traces yet."),
-                        Some(t("Completed traces appear here when history is enabled in Settings.").into()),
+                        Some(
+                            t("Completed traces appear here when history is enabled in Settings.")
+                                .into(),
+                        ),
                         theme,
                     )
                 });
@@ -862,7 +870,13 @@ impl Render for TraceroutePane {
             ));
         }
 
-        let mut messages: Vec<String> = self.error.clone().into_iter().collect();
+        // While the delete dialog is open it shows its own error.
+        let mut messages: Vec<String> = self
+            .error
+            .clone()
+            .filter(|_| self.deleting.is_none())
+            .into_iter()
+            .collect();
         if let Some(report) = &report {
             messages.extend(report.error.clone());
             messages.extend(report.history_error.clone());
@@ -879,6 +893,10 @@ impl Render for TraceroutePane {
                         .text_color(rgb(theme.secondary))
                         .child(what)
                         .into_any_element(),
+                    div()
+                        .text_color(rgb(theme.error))
+                        .children(self.error.as_deref().map(translate))
+                        .into_any_element(),
                     ui::dialog_actions()
                         .child(ui::text_button(
                             "trace-delete-cancel",
@@ -888,32 +906,36 @@ impl Render for TraceroutePane {
                             theme,
                             cx.listener(|pane, _, _, cx| {
                                 pane.deleting = None;
+                                pane.error = None;
                                 cx.notify();
                             }),
                         ))
-                        .child(ui::text_button(
-                            "trace-delete-confirm",
-                            None,
-                            t("Delete"),
-                            !self.busy,
-                            theme,
-                            cx.listener(move |pane, _, _, cx| {
-                                pane.deleting = None;
-                                pane.delete(Some(id), cx);
-                            }),
-                        ).text_color(rgb(theme.error)))
+                        .child(
+                            ui::text_button(
+                                "trace-delete-confirm",
+                                None,
+                                t(if self.busy { "Processing…" } else { "Delete" }),
+                                !self.busy,
+                                theme,
+                                cx.listener(move |pane, _, _, cx| {
+                                    pane.delete(Some(id), cx);
+                                }),
+                            )
+                            .text_color(rgb(theme.error)),
+                        )
                         .into_any_element(),
                 ],
                 false,
                 move |_, cx| {
                     let _ = dismiss.update(cx, |pane, cx| {
                         pane.deleting = None;
+                        pane.error = None;
                         cx.notify();
                     });
                 },
             ))
         });
-        let pending = self.pending_host.clone().filter(|_| live && !running);
+        let pending = self.pending_host.clone().filter(|_| live);
         let head: &[(&str, Col, bool)] = if listing { &HISTORY } else { &HOPS };
 
         ui::page(theme)
@@ -922,6 +944,7 @@ impl Render for TraceroutePane {
                 let chosen = address.clone();
                 page.child(ui::use_host(
                     address,
+                    !running,
                     theme,
                     cx.listener(move |pane, _, window, cx| {
                         if let Some(host) = &pane.input {
@@ -1093,7 +1116,11 @@ fn report_text(snapshot: &Snapshot, recorded: Option<String>) -> String {
         } else {
             addresses.join(", ")
         };
-        let replies = hop.probes.iter().filter(|probe| probe.rtt_ms.is_some()).count();
+        let replies = hop
+            .probes
+            .iter()
+            .filter(|probe| probe.rtt_ms.is_some())
+            .count();
         let _ = write!(
             text,
             "\n{}\t{addresses}\t{}\t{replies}/{}",

@@ -1,12 +1,16 @@
 #!/bin/bash
-# Rebuild on source changes and reopen RaKit Native with a separate dev profile.
+# Rebuild on source changes and reopen RaKit Native. It shares ~/Documents/RaKit
+# with RaKit; RAKIT_ISOLATED=1 uses a separate profile in target/dev-profile.
 cd "$(dirname "$0")/.." || exit 1
-profile="$PWD/target/dev-profile"
-mkdir -p "$profile"
-# Start with a copy of the RaKit preferences; the originals are only read.
-for file in settings.json keybindings.json; do
-  [ -f "$HOME/Documents/RaKit/$file" ] && [ ! -e "$profile/$file" ] && cp "$HOME/Documents/RaKit/$file" "$profile/"
-done
+unset RAKIT_DATA_DIR
+if [ -n "$RAKIT_ISOLATED" ]; then
+  export RAKIT_DATA_DIR="$PWD/target/dev-profile"
+  mkdir -p "$RAKIT_DATA_DIR"
+  # Start with a copy of the RaKit preferences; the originals are only read.
+  for file in settings.json keybindings.json; do
+    [ -f "$HOME/Documents/RaKit/$file" ] && [ ! -e "$RAKIT_DATA_DIR/$file" ] && cp "$HOME/Documents/RaKit/$file" "$RAKIT_DATA_DIR/"
+  done
+fi
 app=
 trap '[ -n "$app" ] && kill "$app" 2>/dev/null' EXIT
 trap 'exit 0' INT TERM
@@ -17,7 +21,7 @@ while true; do
     stamp=$now
     if cargo build -q -p rakit-app; then
       [ -n "$app" ] && kill "$app" 2>/dev/null && wait "$app" 2>/dev/null
-      RAKIT_DATA_DIR="$profile" target/debug/rakit-app &
+      target/debug/rakit-app &
       app=$!
       echo "$(date +%T) running pid $app"
     else

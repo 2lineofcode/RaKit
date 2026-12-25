@@ -41,7 +41,7 @@ fn open(backend: &Backend) -> Result<(&Tunnels, bool), &'static str> {
     backend
         .get_or_init(|| {
             let data = DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?;
-            let writable = data.is_isolated();
+            let writable = data.is_writable();
             Ok((Tunnels::new(data, Arc::new(Keychain)), writable))
         })
         .as_ref()

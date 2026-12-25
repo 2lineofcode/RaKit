@@ -42,7 +42,7 @@ pub(super) fn get(data: &DataDir, id: i64) -> Result<Tunnel, &'static str> {
 }
 
 fn writable(data: &DataDir) -> Result<Connection, &'static str> {
-    if !data.is_isolated() {
+    if !data.is_writable() {
         return Err("The RaKit profile is read-only until the port is validated.");
     }
     layout::open(data)

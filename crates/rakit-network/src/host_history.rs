@@ -61,7 +61,7 @@ pub fn remember(data: &DataDir, host: &str) -> Result<(), String> {
 }
 
 pub fn remove(data: &DataDir, host: &str) -> Result<(), String> {
-    if !data.is_isolated() {
+    if !data.is_writable() {
         return Err("This profile is read-only.".into());
     }
     layout::open(data)?

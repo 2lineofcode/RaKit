@@ -92,9 +92,7 @@ pub(super) fn summary() -> Div {
 }
 
 pub(super) fn title(text: impl Into<SharedString>) -> Div {
-    div()
-        .font_weight(FontWeight::MEDIUM)
-        .child(text.into())
+    div().font_weight(FontWeight::MEDIUM).child(text.into())
 }
 
 fn control(
@@ -181,6 +179,7 @@ pub(super) fn text_button(
 pub(super) fn input_box(
     input: &Entity<InputState>,
     label: &'static str,
+    disabled: bool,
     theme: Theme,
     window: &Window,
     cx: &App,
@@ -199,22 +198,24 @@ pub(super) fn input_box(
             theme.control_border
         }))
         .bg(rgb(theme.panel))
+        .when(disabled, |field| field.opacity(0.6))
         .child(
             Input::new(input)
+                .disabled(disabled)
                 .appearance(false)
                 .small()
                 .aria_label(t(label)),
         )
 }
 
-pub(super) fn search_box(
+pub(crate) fn search_box(
     input: &Entity<InputState>,
     label: &'static str,
     theme: Theme,
     window: &Window,
     cx: &App,
 ) -> Div {
-    input_box(input, label, theme, window, cx)
+    input_box(input, label, false, theme, window, cx)
         .h(px(28.))
         .w(px(190.))
         .pl(px(8.))
@@ -356,7 +357,7 @@ pub(super) fn empty(
         })
 }
 
-pub(super) fn loading(label: impl Into<SharedString>, theme: Theme) -> Div {
+pub(crate) fn loading(label: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .flex()
         .items_center()
@@ -532,6 +533,7 @@ pub(super) fn modal(
 /// Offered when another tool sends a host while a different one is typed.
 pub(super) fn use_host(
     address: String,
+    enabled: bool,
     theme: Theme,
     apply: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -547,7 +549,7 @@ pub(super) fn use_host(
             "use-host",
             None,
             tf("Use {0}", &[&address]),
-            true,
+            enabled,
             theme,
             apply,
         ))
@@ -616,7 +618,7 @@ pub(super) fn host_actions(
 }
 
 /// `1234567` with the separator of the UI language.
-pub(super) fn grouped(value: usize) -> String {
+pub(crate) fn grouped(value: usize) -> String {
     let separator = match language() {
         Language::English => ',',
         Language::Indonesian => '.',

@@ -2,6 +2,7 @@
 //! or an editor with line numbers, and images.
 
 mod visuals;
+pub(crate) use visuals::Preview as Visuals;
 
 use crate::agent_send::{self, Host};
 use crate::motion::Motion;
@@ -1131,7 +1132,8 @@ impl Render for FilePreview {
             && self.open.as_ref().is_some_and(|open| open.markdown)
             && let Some(text) = self.text(cx)
         {
-            self.visuals.prepare(text, theme, cx);
+            self.visuals
+                .prepare(text, theme, cx, |preview| &mut preview.visuals);
         }
         let Some(open) = &self.open else {
             return div().into_any_element();

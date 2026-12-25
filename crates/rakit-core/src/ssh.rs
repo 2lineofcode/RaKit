@@ -125,7 +125,7 @@ fn change(
     data: &DataDir,
     write: impl FnOnce(&Connection) -> Result<(), &'static str>,
 ) -> Result<Vec<Host>, &'static str> {
-    if !data.is_isolated() {
+    if !data.is_writable() {
         return Err("The RaKit profile is read-only until the port is validated.");
     }
     let mut connection = layout::open(data)?;

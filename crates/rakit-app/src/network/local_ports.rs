@@ -204,14 +204,22 @@ impl Render for LocalPortsPane {
             .cloned()
             .collect::<Vec<_>>();
         rows.sort_by(|a, b| {
-            (a.port, &a.process, a.pid, &a.protocol, &a.family, &a.address).cmp(&(
-                b.port,
-                &b.process,
-                b.pid,
-                &b.protocol,
-                &b.family,
-                &b.address,
-            ))
+            (
+                a.port,
+                &a.process,
+                a.pid,
+                &a.protocol,
+                &a.family,
+                &a.address,
+            )
+                .cmp(&(
+                    b.port,
+                    &b.process,
+                    b.pid,
+                    &b.protocol,
+                    &b.family,
+                    &b.address,
+                ))
         });
         let count = rows.len();
         let stale = self.error.is_some();
@@ -336,7 +344,8 @@ impl Render for LocalPortsPane {
                             .child(
                                 ui::cell(COLUMNS[3].1)
                                     .child({
-                                        let full = format!("{} · {}", entry.family, endpoint(entry));
+                                        let full =
+                                            format!("{} · {}", entry.family, endpoint(entry));
                                         div()
                                             .id(("binding-address", index))
                                             .truncate()
@@ -389,11 +398,7 @@ impl Render for LocalPortsPane {
                     theme,
                 )
             };
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(content)
-                .into_any_element()
+            div().flex_1().min_h_0().child(content).into_any_element()
         };
 
         let mut messages: Vec<String> = self.error.clone().into_iter().collect();
@@ -403,9 +408,8 @@ impl Render for LocalPortsPane {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.restricted)
         {
-            messages.push(
-                "Some processes could not be inspected. Showing available bindings.".into(),
-            );
+            messages
+                .push("Some processes could not be inspected. Showing available bindings.".into());
         }
         let truncated = self
             .snapshot

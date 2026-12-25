@@ -1,0 +1,145 @@
+//! Headless render of the Notes page: the parts unit tests cannot reach.
+
+use super::{NotesView, document::Action};
+use crate::prefs::Prefs;
+use gpui::{TestAppContext, VisualTestContext};
+use rakit_core::{DataDir, settings::Settings};
+
+const NOTE: &str = "# Heading\n\nSome **bold**, *italic*, ~~old~~, `code` and [a link](https://example.com).\n\n- item\n- [ ] task\n> quote\n\n```rust\nfn main() {}\n```\n\n| a | b |\n| --- | ---: |\n| 1 | 2 |\n\n$$\nx^2\n$$\n\n---\nemoji 👍 é";
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn notes_render_edit_and_reach_the_disk(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("notes/Work")).unwrap();
+    std::fs::write(root.path().join("notes/Work/Sample.md"), NOTE).unwrap();
+    let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::notes::bind(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| NotesView::new(&data, window, cx));
+    cx.executor().allow_parking();
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_visible(true, window, cx);
+            view.focus(window, cx);
+        })
+    });
+    settle(cx);
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.text().to_owned()),
+        NOTE
+    );
+
+    // Move through every line, so each block opens and closes once.
+    for _ in 0..30 {
+        cx.simulate_keystrokes("down");
+        settle(cx);
+    }
+    let reached = editor.read_with(cx, |editor, _| editor.selection().start);
+    assert!(reached > NOTE.find("$$").unwrap(), "stopped at {reached}");
+    for _ in 0..30 {
+        cx.simulate_keystrokes("up");
+    }
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("X ");
+    settle(cx);
+    cx.simulate_keystrokes("cmd-down enter");
+    cx.simulate_input("end");
+    settle(cx);
+    let saved = std::fs::read_to_string(root.path().join("notes/Work/Sample.md")).unwrap();
+    assert!(saved.starts_with("X # Heading"), "{saved}");
+    assert!(saved.ends_with("é\nend"), "{saved}");
+
+    cx.simulate_keystrokes("cmd-z cmd-z cmd-z");
+    settle(cx);
+    // A cell edit and Tab past the last cell rewrite the same Markdown table.
+    let start = editor.read_with(cx, |editor, _| editor.text().find("| a |").unwrap());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            super::table::open(editor, start, 1, 1, window, cx)
+        })
+    });
+    settle(cx);
+    cx.simulate_input("9");
+    settle(cx);
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    cx.simulate_input("new");
+    settle(cx);
+    let text = editor.read_with(cx, |editor, _| editor.text().to_owned());
+    assert!(
+        text.contains("| 1 | 29 |\n| new |  |") || text.contains("| 1 | 92 |\n| new |  |"),
+        "{text}"
+    );
+    cx.update(|window, cx| view.update(cx, |view, cx| window.focus(&view.explorer.focus, cx)));
+    settle(cx);
+    assert!(!editor.read_with(cx, |editor, _| editor.table.editing()));
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.command(Action::Table, cx)));
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.live = false;
+            view.editor
+                .update(cx, |editor, cx| editor.set_live(false, cx));
+            view.toggle_reading(window, cx);
+        })
+    });
+    settle(cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.create(None, window, cx)));
+    settle(cx);
+    assert!(root.path().join("notes/Untitled note.md").exists());
+
+    // Refocusing a filtered tree must never let Cmd+Delete trash the hidden note.
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.search
+                .update(cx, |search, cx| search.set_value("Sample", window, cx));
+            window.focus(&view.explorer.focus, cx);
+        })
+    });
+    settle(cx);
+    cx.simulate_keystrokes("cmd-backspace");
+    settle(cx);
+    assert!(root.path().join("notes/Untitled note.md").exists());
+    assert!(!root.path().join("notes/Work/Sample.md").exists());
+}
+
+#[gpui::test]
+fn stalled_quit_expires_without_discarding_work(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| NotesView::new(&data, window, cx));
+    cx.executor().allow_parking();
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // Pretend the filesystem worker is still waiting for I/O.
+            view.running = true;
+            assert!(!view.ready_to_quit(window, cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(60));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.quit_wait.is_none());
+        assert!(view.running);
+    });
+}

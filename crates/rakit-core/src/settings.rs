@@ -7,6 +7,9 @@ use std::sync::Mutex;
 
 /// RaKit's own defaults; a new file starts from these so RaKit can still read it.
 const DEFAULTS: &str = include_str!("../assets/settings-defaults.json");
+/// Preferences RaKit does not have; it would reset a `settings.json` holding them.
+const NATIVE_FILE: &str = "native-settings.json";
+const NATIVE_KEYS: [&str; 2] = ["/terminal/agentBar", "/terminal/agentCommands"];
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 
 pub const FONTS: [&str; 7] = [
@@ -40,6 +43,8 @@ pub struct Settings {
     pub font_weight: u16,
     pub font_size: u16,
     pub line_height: f32,
+    pub notes_font_size: u16,
+    pub notes_match_terminal: bool,
     pub cursor: Cursor,
     pub scrollback: usize,
     pub option_as_meta: bool,
@@ -127,6 +132,8 @@ impl Default for Settings {
             font_weight: 400,
             font_size: 12,
             line_height: 1.0,
+            notes_font_size: 14,
+            notes_match_terminal: false,
             cursor: Cursor::Block,
             scrollback: 20_000,
             option_as_meta: false,
@@ -179,8 +186,21 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(data: &DataDir) -> Self {
-        data.read_small("settings.json", 8192)
-            .map_or_else(Self::default, |text| Self::parse(&text))
+        let shared = data.read_small("settings.json", 8192);
+        let Some(native) = data
+            .read_small(NATIVE_FILE, 8192)
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            return shared.map_or_else(Self::default, |text| Self::parse(&text));
+        };
+        let mut root: Value =
+            serde_json::from_str(shared.as_deref().unwrap_or(DEFAULTS)).unwrap_or_default();
+        for pointer in NATIVE_KEYS {
+            if let Some(value) = native.pointer(pointer) {
+                put(&mut root, pointer, value.clone());
+            }
+        }
+        Self::parse(&root.to_string())
     }
 
     pub fn parse(text: &str) -> Self {
@@ -214,6 +234,15 @@ impl Settings {
         }
         if let Some(size @ 10..=24) = number("/terminal/fontSize") {
             settings.font_size = size as u16;
+        }
+        if let Some(size @ 10..=24) = number("/terminal/notesFontSize") {
+            settings.notes_font_size = size as u16;
+        }
+        if let Some(matching) = value
+            .pointer("/terminal/notesMatchTerminal")
+            .and_then(Value::as_bool)
+        {
+            settings.notes_match_terminal = matching;
         }
         if let Some(height) = value
             .pointer("/terminal/lineHeight")
@@ -332,12 +361,32 @@ impl Settings {
         }
         let flag = |pointer: &str| value.pointer(pointer).and_then(Value::as_bool);
         for (path, field, range) in [
-            ("/ping/intervalSeconds", &mut settings.ping_interval_seconds, 1..=60),
-            ("/ping/notificationMisses", &mut settings.ping_notification_misses, 1..=300),
-            ("/portScan/timeoutMs", &mut settings.port_scan_timeout_ms, 100..=5000),
-            ("/portScan/concurrency", &mut settings.port_scan_concurrency, 1..=128),
+            (
+                "/ping/intervalSeconds",
+                &mut settings.ping_interval_seconds,
+                1..=60,
+            ),
+            (
+                "/ping/notificationMisses",
+                &mut settings.ping_notification_misses,
+                1..=300,
+            ),
+            (
+                "/portScan/timeoutMs",
+                &mut settings.port_scan_timeout_ms,
+                100..=5000,
+            ),
+            (
+                "/portScan/concurrency",
+                &mut settings.port_scan_concurrency,
+                1..=128,
+            ),
             ("/traceroute/maxHops", &mut settings.trace_max_hops, 1..=30),
-            ("/traceroute/waitSeconds", &mut settings.trace_wait_seconds, 1..=5),
+            (
+                "/traceroute/waitSeconds",
+                &mut settings.trace_wait_seconds,
+                1..=5,
+            ),
         ] {
             if let Some(value) = number(path).filter(|value| range.contains(value)) {
                 *field = value;
@@ -349,7 +398,10 @@ impl Settings {
         }
         for (pointer, field) in [
             ("/ping/notifications", &mut settings.ping_notifications),
-            ("/ping/resumeOnStartup", &mut settings.ping_resume_on_startup),
+            (
+                "/ping/resumeOnStartup",
+                &mut settings.ping_resume_on_startup,
+            ),
             ("/traceroute/saveHistory", &mut settings.trace_save_history),
             ("/terminal/pairBrackets", &mut settings.pair_brackets),
             ("/terminal/agentBar", &mut settings.agent_bar),
@@ -418,6 +470,22 @@ pub fn update_many(data: &DataDir, changes: Vec<(&str, Value)>) -> Result<Settin
     let _write = SETTINGS_WRITE
         .try_lock()
         .map_err(|_| "Settings are already being saved.")?;
+    let (native, shared): (Vec<_>, Vec<_>) = changes
+        .into_iter()
+        .partition(|(pointer, _)| NATIVE_KEYS.contains(pointer));
+    if !native.is_empty() {
+        let mut root = data
+            .read_small(NATIVE_FILE, 8192)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        for (pointer, value) in native {
+            put(&mut root, pointer, value);
+        }
+        write(data, NATIVE_FILE, &root)?;
+    }
+    if shared.is_empty() {
+        return Ok(Settings::load(data));
+    }
     let path = data.root().join("settings.json");
     let mut root: Value = match data.read_small("settings.json", 8192) {
         Some(text) => {
@@ -426,21 +494,36 @@ pub fn update_many(data: &DataDir, changes: Vec<(&str, Value)>) -> Result<Settin
         None if path.exists() => return Err("settings.json could not be read."),
         None => serde_json::from_str(DEFAULTS).map_err(|_| FAILED)?,
     };
-    for (pointer, value) in changes {
-        let mut target = &mut root;
-        for key in pointer.split('/').skip(1) {
-            if !target.is_object() {
-                *target = Value::Object(Default::default());
+    let defaults: Value = serde_json::from_str(DEFAULTS).map_err(|_| FAILED)?;
+    for (pointer, value) in shared {
+        // RaKit rejects a group that lacks fields, so a missing one starts whole.
+        for (end, _) in pointer.match_indices('/').skip(1) {
+            let group = &pointer[..end];
+            if root.pointer(group).is_none()
+                && let Some(default) = defaults.pointer(group)
+            {
+                put(&mut root, group, default.clone());
             }
-            target = target
-                .as_object_mut()
-                .ok_or(FAILED)?
-                .entry(key)
-                .or_insert(Value::Null);
         }
-        *target = value;
+        put(&mut root, pointer, value);
     }
-    write(data, &root)
+    write(data, "settings.json", &root)?;
+    Ok(Settings::load(data))
+}
+
+/// Set the value at `pointer`, creating the objects on the way.
+fn put(root: &mut Value, pointer: &str, value: Value) {
+    let mut target = root;
+    for key in pointer.split('/').skip(1) {
+        if !target.is_object() {
+            *target = Value::Object(Default::default());
+        }
+        let Some(object) = target.as_object_mut() else {
+            return;
+        };
+        target = object.entry(key).or_insert(Value::Null);
+    }
+    *target = value;
 }
 
 /// Replace every preference with RaKit's defaults.
@@ -449,20 +532,29 @@ pub fn restore(data: &DataDir) -> Result<Settings, &'static str> {
         .try_lock()
         .map_err(|_| "Settings are already being saved.")?;
     let root = serde_json::from_str(DEFAULTS).map_err(|_| "Unable to save settings.")?;
-    write(data, &root)
+    write_defaults(data, &root)
 }
 
-fn write(data: &DataDir, root: &Value) -> Result<Settings, &'static str> {
+fn write_defaults(data: &DataDir, root: &Value) -> Result<Settings, &'static str> {
+    match std::fs::remove_file(data.root().join(NATIVE_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Unable to save settings."),
+    }
+    write(data, "settings.json", root)?;
+    Ok(Settings::load(data))
+}
+
+fn write(data: &DataDir, name: &str, root: &Value) -> Result<(), &'static str> {
     const FAILED: &str = "Unable to save settings.";
     let text = serde_json::to_string_pretty(root).map_err(|_| FAILED)?;
     if text.len() > 8192 {
         return Err(FAILED);
     }
     std::fs::create_dir_all(data.root()).map_err(|_| FAILED)?;
-    let temporary = data.root().join(".settings.json.tmp");
+    let temporary = data.root().join(format!(".{name}.tmp"));
     std::fs::write(&temporary, &text).map_err(|_| FAILED)?;
-    std::fs::rename(&temporary, data.root().join("settings.json")).map_err(|_| FAILED)?;
-    Ok(Settings::parse(&text))
+    std::fs::rename(&temporary, data.root().join(name)).map_err(|_| FAILED)
 }
 
 #[cfg(test)]

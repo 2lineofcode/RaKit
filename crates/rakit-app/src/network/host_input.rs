@@ -23,8 +23,8 @@ impl EventEmitter<Submit> for HostInput {}
 
 impl HostInput {
     pub(super) fn new(data: DataDir, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(t("Hostname or IPv4 address")));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("Hostname or IPv4 address")));
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Focus => {
                 this.open = true;
@@ -41,7 +41,10 @@ impl HostInput {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
-                match this.selected.and_then(|index| this.matches(cx).get(index).cloned()) {
+                match this
+                    .selected
+                    .and_then(|index| this.matches(cx).get(index).cloned())
+                {
                     Some(host) => this.choose(host, window, cx),
                     None => {
                         this.open = false;
@@ -155,10 +158,14 @@ impl Render for HostInput {
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
-            .child(
-                ui::input_box(&self.input, "Hostname or IPv4 address", theme, window, cx)
-                    .when(self.disabled, |field| field.opacity(0.6)),
-            )
+            .child(ui::input_box(
+                &self.input,
+                "Hostname or IPv4 address",
+                self.disabled,
+                theme,
+                window,
+                cx,
+            ))
             .when(expanded, |field| {
                 field.child(deferred(
                     div()
@@ -201,18 +208,20 @@ impl Render for HostInput {
                                     this.choose(chosen.clone(), window, cx)
                                 }))
                                 .child(div().flex_1().min_w_0().truncate().child(host))
-                                .child(ui::icon_button(
-                                    ("host-remove", index),
-                                    "x",
-                                    t("Delete from history"),
-                                    true,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.remove(removed.clone(), cx);
-                                    }),
+                                .child(
+                                    ui::icon_button(
+                                        ("host-remove", index),
+                                        "x",
+                                        t("Delete from history"),
+                                        true,
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.remove(removed.clone(), cx);
+                                        }),
+                                    )
+                                    .size(px(24.)),
                                 )
-                                .size(px(24.)))
                         })),
                 ))
             })

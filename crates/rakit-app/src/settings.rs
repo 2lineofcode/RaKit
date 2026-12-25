@@ -51,6 +51,8 @@ pub const SETTINGS: [(&str, &str, &[&str]); 10] = [
             "Font weight",
             "Font size",
             "Line height",
+            "Match terminal font size",
+            "Notes font size",
             "Thin strokes",
             "Show ligatures in terminal",
             "Cursor type",
@@ -88,8 +90,14 @@ pub const SETTINGS: [(&str, &str, &[&str]); 10] = [
         "Notifications",
         &[
             "Agent notifications",
+            "Status over SSH",
             "Claude Code status hooks",
             "Codex status hooks",
+            "Gemini CLI status hooks",
+            "Antigravity status hooks",
+            "Copilot CLI status hooks",
+            "Droid status hooks",
+            "Amp status plugin",
             "Long command notifications",
             "Minimum command duration",
         ],
@@ -154,10 +162,11 @@ struct Number {
 
 const UI_FONT_SCALE: &str = "/general/uiFontScale";
 
-const NUMBERS: [Number; 13] = [
+const NUMBERS: [Number; 14] = [
     number(UI_FONT_SCALE, "%", 90., 120.),
     number("/terminal/scrollback", "lines", 100., 20_000.),
     number("/terminal/fontSize", "px", 10., 24.),
+    number("/terminal/notesFontSize", "px", 10., 24.),
     Number {
         tenths: true,
         ..number("/terminal/lineHeight", "×", 1., 2.)
@@ -194,6 +203,11 @@ impl Number {
             UI_FONT_SCALE => settings.ui_font_scale.to_string(),
             "/terminal/scrollback" => settings.scrollback.to_string(),
             "/terminal/fontSize" => settings.font_size.to_string(),
+            // RaKit shows the terminal size while Notes follows it.
+            "/terminal/notesFontSize" if settings.notes_match_terminal => {
+                settings.font_size.to_string()
+            }
+            "/terminal/notesFontSize" => settings.notes_font_size.to_string(),
             "/terminal/lineHeight" => {
                 let height = (f64::from(settings.line_height) * 10.).round() / 10.;
                 height.to_string()
@@ -361,6 +375,7 @@ fn choices(cx: &App) -> Vec<Choice> {
         ),
         switch("/terminal/notifications/codex", s.notify_codex),
         switch("/terminal/fontLigatures", s.ligatures),
+        switch("/terminal/notesMatchTerminal", s.notes_match_terminal),
         choice(
             "/terminal/cursorStyle",
             match s.cursor {
@@ -462,7 +477,37 @@ fn choices(cx: &App) -> Vec<Choice> {
     choices
 }
 
-const HOOK_AGENTS: [hooks::Agent; 2] = [hooks::Agent::Claude, hooks::Agent::Codex];
+/// The settings row of each agent's status hooks, in `hooks::Agent::ALL` order.
+const HOOK_ROWS: [(&str, &str); 7] = [
+    (
+        "Claude Code status hooks",
+        "Adds hooks to ~/.claude/settings.json. A backup is kept.",
+    ),
+    (
+        "Codex status hooks",
+        "Adds hooks to ~/.codex/hooks.json. Restart Codex, then trust them in /hooks.",
+    ),
+    (
+        "Gemini CLI status hooks",
+        "Adds hooks to ~/.gemini/settings.json. Restart Gemini CLI.",
+    ),
+    (
+        "Antigravity status hooks",
+        "Adds hooks to ~/.gemini/config/hooks.json. Waiting for approval is not reported.",
+    ),
+    (
+        "Copilot CLI status hooks",
+        "Creates ~/.copilot/hooks/rakit.json. Restart Copilot CLI.",
+    ),
+    (
+        "Droid status hooks",
+        "Adds hooks to ~/.factory/settings.json, or hooks.json if it exists.",
+    ),
+    (
+        "Amp status plugin",
+        "Creates ~/.config/amp/plugins/rakit.ts. Waiting for approval is not reported.",
+    ),
+];
 
 /// The open list of a select.
 struct Menu {
@@ -476,8 +521,8 @@ pub struct SettingsPanel {
     error: Option<SharedString>,
     /// Whether Codex already has the relay; unknown until checked.
     codex: Option<bool>,
-    /// Whether Claude Code and Codex have the status hooks; unknown until checked.
-    hooks: Option<[bool; 2]>,
+    /// Which agents have the status hooks; unknown until checked.
+    hooks: Option<[bool; 7]>,
     ai: ai::Panel,
     prompt_preview: Option<(
         std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -734,7 +779,7 @@ impl SettingsPanel {
         if Prefs::get(cx).saving_settings {
             return;
         }
-        let Some(data) = self.data.clone().filter(DataDir::is_isolated) else {
+        let Some(data) = self.data.clone().filter(DataDir::is_writable) else {
             self.error = Some(READ_ONLY.into());
             self.sync(window, cx);
             return;
@@ -772,7 +817,7 @@ impl SettingsPanel {
         // shortcut: one small file written on the main thread on each change; move it
         // to the store thread if settings grow continuous controls.
         let written = match &self.data {
-            Some(data) if data.is_isolated() => settings::update_many(data, changes),
+            Some(data) if data.is_writable() => settings::update_many(data, changes),
             _ => Err(READ_ONLY),
         };
         self.applied(written, cx)
@@ -805,7 +850,7 @@ impl SettingsPanel {
         }
         self.confirm_restore = false;
         let written = match &self.data {
-            Some(data) if data.is_isolated() => settings::restore(data),
+            Some(data) if data.is_writable() => settings::restore(data),
             _ => Err(READ_ONLY),
         };
         self.applied(written, cx);
@@ -862,7 +907,8 @@ impl SettingsPanel {
     }
 
     fn check_hooks(cx: &mut Context<Self>) {
-        let checked = cx.background_spawn(async move { HOOK_AGENTS.map(hooks::is_installed) });
+        let checked =
+            cx.background_spawn(async move { hooks::Agent::ALL.map(hooks::is_installed) });
         cx.spawn(async move |this, cx| {
             let installed = checked.await;
             let _ = this.update(cx, |this, cx| {
@@ -903,7 +949,7 @@ impl SettingsPanel {
 
     /// The install and remove buttons for one agent's status hooks.
     fn hook_controls(&self, index: usize, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let agent = HOOK_AGENTS[index];
+        let agent = hooks::Agent::ALL[index];
         let installed = self.hooks.map(|hooks| hooks[index]);
         let label = match installed {
             None => t("Checking…"),
@@ -928,6 +974,15 @@ impl SettingsPanel {
             .child(
                 button(("hooks-remove", index), t("Remove hooks"), theme).on_click(
                     cx.listener(move |this, _, _, cx| this.change_hooks(agent, false, cx)),
+                ),
+            )
+            .child(
+                button(("hooks-copy-ssh", index), t("Copy for SSH"), theme).on_click(
+                    move |_, _, cx| {
+                        if let Some((_, text)) = hooks::remote_config(agent) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    },
                 ),
             )
             .into_any_element()
@@ -1806,6 +1861,14 @@ impl SettingsPanel {
                 let size = self.number("/terminal/fontSize", t("Font size"), theme, window, cx);
                 let height =
                     self.number("/terminal/lineHeight", t("Line height"), theme, window, cx);
+                let notes_match = self.check(choices, "/terminal/notesMatchTerminal", theme, cx);
+                let notes_size = self.number(
+                    "/terminal/notesFontSize",
+                    t("Notes font size"),
+                    theme,
+                    window,
+                    cx,
+                );
                 let strokes = self.select(choices, "/terminal/thinStrokes", 166., theme, cx);
                 let ligatures = self.check(choices, "/terminal/fontLigatures", theme, cx);
                 let typography = vec![
@@ -1819,6 +1882,14 @@ impl SettingsPanel {
                     self.row(theme, t("Font weight"), "", weight, cx),
                     self.row(theme, t("Font size"), "", size, cx),
                     self.row(theme, t("Line height"), "", height, cx),
+                    self.row(
+                        theme,
+                        t("Match terminal font size"),
+                        t("Applies to Notes."),
+                        notes_match,
+                        cx,
+                    ),
+                    self.row(theme, t("Notes font size"), "", notes_size, cx),
                     self.row(
                         theme,
                         t("Thin strokes"),
@@ -2003,27 +2074,24 @@ impl SettingsPanel {
                     window,
                     cx,
                 );
-                let claude_hooks = self.hook_controls(0, theme, cx);
-                let codex_hooks = self.hook_controls(1, theme, cx);
-                let rows = vec![
+                let mut rows = vec![
                     self.row(theme, t("Agent notifications"), note, codex, cx),
                     self.row(
                         theme,
-                        t("Claude Code status hooks"),
-                        t("Adds hooks to ~/.claude/settings.json. A backup is kept."),
-                        claude_hooks,
+                        t("Status over SSH"),
+                        t("Copy for SSH copies the configuration for the same path on the server. Merge it into an existing file. Works in RaKit's SSH shell with Bash 4.4 or zsh."),
+                        div().into_any_element(),
                         cx,
                     ),
-                    self.row(
-                        theme,
-                        t("Codex status hooks"),
-                        t("Adds hooks to ~/.codex/hooks.json. Restart Codex, then trust them in /hooks."),
-                        codex_hooks,
-                        cx,
-                    ),
+                ];
+                for (index, (label, note)) in HOOK_ROWS.into_iter().enumerate() {
+                    let controls = self.hook_controls(index, theme, cx);
+                    rows.push(self.row(theme, label, t(note), controls, cx));
+                }
+                rows.extend([
                     self.row(theme, t("Long command notifications"), "", long, cx),
                     self.row(theme, t("Minimum command duration"), "", seconds, cx),
-                ];
+                ]);
                 vec![section(theme, "bell", t("Notifications"), rows)]
             }
         }

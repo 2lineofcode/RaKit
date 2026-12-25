@@ -238,6 +238,27 @@ fn scan_ports(
         .map_err(|_| "Unable to start local port inspection.")?;
     collect(child, cancelled, timeout)
 }
+pub(crate) fn listening_for(pid: i32) -> Result<Vec<String>, String> {
+    let pid_arg = pid.to_string();
+    let snapshot = scan_ports(
+        &["-nP", "-a", "-p", &pid_arg, "-iTCP", "-sTCP:LISTEN", "-F0pcftPnT"],
+        &AtomicBool::new(false),
+        TIMEOUT,
+    )?;
+    let mut endpoints = snapshot.entries.into_iter()
+        .filter(|entry| entry.pid == pid && entry.protocol == "TCP")
+        .map(|entry| {
+            if entry.address.contains(':') {
+                format!("[{}]:{}", entry.address, entry.port)
+            } else {
+                format!("{}:{}", entry.address, entry.port)
+            }
+        }).collect::<Vec<_>>();
+    endpoints.sort_unstable();
+    endpoints.dedup();
+    Ok(endpoints)
+}
+
 pub fn inspect(cancelled: &AtomicBool) -> Result<Snapshot, String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("Local port inspection cancelled.".into());

@@ -315,7 +315,9 @@ impl Workspace {
                 }
             });
         } else {
+            self.close_monitor(window, cx);
             self.close_network(window, cx);
+            self.close_notes(window, cx);
             self.ssh_page = Some(self.ssh_anchor());
             self.ssh_focus.focus(window, cx);
             vault.update(cx, |_, cx| cx.notify());
@@ -443,7 +445,7 @@ impl Vault {
         self.status = None;
         let task = cx.background_spawn(async {
             let data = DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?;
-            let writable = data.is_isolated();
+            let writable = data.is_writable();
             Ok((ssh::hosts(&data)?, writable))
         });
         cx.spawn(async move |vault, cx| {

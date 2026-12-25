@@ -8,8 +8,8 @@ use crate::{
     prefs::{Prefs, ui_text},
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use rakit_core::{
     DataDir,
     i18n::{t, translate},
@@ -97,7 +97,7 @@ impl PingPane {
                         .and_then(serde_json::Value::as_bool)
                 })
                 .unwrap_or(false);
-            ping.autostart(data.is_isolated() && opted_in && resume)
+            ping.autostart(data.is_writable() && opted_in && resume)
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = startup.await {
@@ -178,9 +178,9 @@ impl PingPane {
                 };
                 if let Some((ping, selected, revision)) = request {
                     let (rows, history) = executor
-                        .spawn(async move {
-                            (ping.snapshot(), selected.map(|id| ping.history(id)))
-                        })
+                        .spawn(
+                            async move { (ping.snapshot(), selected.map(|id| ping.history(id))) },
+                        )
                         .await;
                     let _ = this.update(cx, |pane, cx| {
                         if pane.revision != revision {
@@ -259,6 +259,11 @@ impl PingPane {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(super) fn close_details(&mut self, cx: &mut Context<Self>) {
+        self.select(None);
         cx.notify();
     }
 
@@ -474,9 +479,7 @@ impl PingPane {
             .drag_over::<DragHost>(move |row, _, _, _| {
                 row.border_t_2().border_color(rgb(theme.accent))
             })
-            .on_drop(cx.listener(move |pane, drag: &DragHost, _, cx| {
-                pane.reorder(drag.id, id, cx)
-            }))
+            .on_drop(cx.listener(move |pane, drag: &DragHost, _, cx| pane.reorder(drag.id, id, cx)))
             .child(
                 ui::cell(COLUMNS[0].1)
                     .flex()
@@ -519,24 +522,13 @@ impl PingPane {
                             }))
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .when(enabled && self.rows.len() > 1, |grip| {
-                                grip.on_drag(
-                                    DragHost {
-                                        id,
-                                        label,
-                                        theme,
-                                    },
-                                    |drag, _, _, cx| cx.new(|_| drag.clone()),
-                                )
+                                grip.on_drag(DragHost { id, label, theme }, |drag, _, _, cx| {
+                                    cx.new(|_| drag.clone())
+                                })
                             })
                             .child(icon("gripper", 14., theme.secondary)),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(5.))
-                            .rounded_full()
-                            .bg(rgb(dot)),
-                    )
+                    .child(div().flex_none().size(px(5.)).rounded_full().bg(rgb(dot)))
                     .child(
                         div()
                             .flex()
@@ -572,7 +564,11 @@ impl PingPane {
                             ),
                     ),
             )
-            .child(metric(COLUMNS[1].1, latency(current), latency_tone(current)))
+            .child(metric(
+                COLUMNS[1].1,
+                latency(current),
+                latency_tone(current),
+            ))
             .child(metric(
                 COLUMNS[2].1,
                 latency(state.average_ms),
@@ -974,9 +970,7 @@ impl PingPane {
                                     .text_color(rgb(theme.secondary))
                                     .child(incident.duration_ms.map_or_else(
                                         || "—".into(),
-                                        |ms| {
-                                            ui::localized(format!("{:.1} s", ms as f64 / 1000.0))
-                                        },
+                                        |ms| ui::localized(format!("{:.1} s", ms as f64 / 1000.0)),
                                     )),
                             ),
                     )
@@ -1053,9 +1047,10 @@ impl PingPane {
         };
         let (heading, mut body, confirm) = match dialog {
             Dialog::Alias(id) => {
-                let field = self.alias.as_ref().map(|input| {
-                    ui::input_box(input, "Alias", theme, window, cx)
-                });
+                let field = self
+                    .alias
+                    .as_ref()
+                    .map(|input| ui::input_box(input, "Alias", false, theme, window, cx));
                 let mut body = vec![text(host(id))];
                 body.extend(field.map(IntoElement::into_any_element));
                 (
@@ -1155,6 +1150,9 @@ impl Render for PingPane {
             .iter()
             .filter(|row| row.snapshot.status == "running")
             .count();
+        // Not before the first load: the field takes focus as the tool opens.
+        let unavailable = self.loaded && (!enabled || count >= 20);
+        host.update(cx, |host, _| host.disabled = unavailable);
         let can_add = enabled && count < 20 && !host.read(cx).value(cx).trim().is_empty();
         let toolbar = ui::toolbar()
             .child(ui::form().child(host).child(ui::boxed_button(
@@ -1436,9 +1434,7 @@ fn chart(state: &Snapshot, theme: Theme) -> Div {
                 .justify_between()
                 .pl(px(44.))
                 .child(clock(first))
-                .when(first != last, |times| {
-                    times.child(clock(last))
-                }),
+                .when(first != last, |times| times.child(clock(last))),
         )
         .when(missed, |chart| {
             chart.child(

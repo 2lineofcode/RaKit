@@ -200,9 +200,9 @@ impl IpScannerPane {
             .target
             .get_or_insert_with(|| field("IPv4 subnet or range", "", window, cx));
         let target = target.clone();
-        let (ports, _) = self
-            .ports
-            .get_or_insert_with(|| field("22, 80, 443", "22, 80, 443, 445, 3389, 8080", window, cx));
+        let (ports, _) = self.ports.get_or_insert_with(|| {
+            field("22, 80, 443", "22, 80, 443, 445, 3389, 8080", window, cx)
+        });
         let ports = ports.clone();
         let (search, _) = self
             .search
@@ -210,13 +210,12 @@ impl IpScannerPane {
         let search = search.clone();
         if self.enter.is_empty() {
             for input in [&target, &ports] {
-                self.enter.push(
-                    cx.subscribe(input, |pane, _, event: &InputEvent, cx| {
+                self.enter
+                    .push(cx.subscribe(input, |pane, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::PressEnter { .. }) {
                             pane.start(cx);
                         }
-                    }),
-                );
+                    }));
             }
         }
         [target, ports, search]
@@ -307,9 +306,7 @@ impl Render for IpScannerPane {
                     let (input, cidr) = (input.clone(), cidr.clone());
                     menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
                         move |_, window, cx| {
-                            input.update(cx, |input, cx| {
-                                input.set_value(cidr.clone(), window, cx)
-                            });
+                            input.update(cx, |input, cx| input.set_value(cidr.clone(), window, cx));
                         },
                     ));
                 }
@@ -318,7 +315,7 @@ impl Render for IpScannerPane {
         let toolbar = ui::toolbar()
             .gap_x(px(8.))
             .child(
-                ui::input_box(&target, "IPv4 subnet or range", theme, window, cx)
+                ui::input_box(&target, "IPv4 subnet or range", running, theme, window, cx)
                     .flex_1()
                     .min_w(px(180.)),
             )
@@ -333,7 +330,7 @@ impl Render for IpScannerPane {
                     .text_size(ui_text(11.))
                     .text_color(rgb(theme.secondary))
                     .child(div().whitespace_nowrap().child(t("TCP ports")))
-                    .child(ui::input_box(&ports, "TCP ports", theme, window, cx).flex_1()),
+                    .child(ui::input_box(&ports, "TCP ports", running, theme, window, cx).flex_1()),
             )
             .child(toggle);
 
@@ -474,9 +471,10 @@ impl Render for IpScannerPane {
                                 ),
                             )
                             .child(
-                                ui::cell(COLUMNS[3].1).flex().justify_end().child(
-                                    ui::milliseconds(row.latency_ms),
-                                ),
+                                ui::cell(COLUMNS[3].1)
+                                    .flex()
+                                    .justify_end()
+                                    .child(ui::milliseconds(row.latency_ms)),
                             )
                             .child(ui::cell(COLUMNS[4].1).truncate().child(ports))
                             .child(ui::cell(COLUMNS[5].1).child(ui::row_actions().child(
@@ -523,10 +521,7 @@ impl Render for IpScannerPane {
                     Some(snapshot.tested as f32 / snapshot.total as f32),
                     tf(
                         "{0} / {1} addresses checked",
-                        &[
-                            &ui::grouped(snapshot.tested),
-                            &ui::grouped(snapshot.total),
-                        ],
+                        &[&ui::grouped(snapshot.tested), &ui::grouped(snapshot.total)],
                     ),
                     theme,
                 ))

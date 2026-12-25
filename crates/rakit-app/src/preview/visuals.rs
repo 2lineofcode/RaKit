@@ -1,6 +1,5 @@
 //! Native math and Mermaid in Markdown previews.
 
-use super::FilePreview;
 use gpui::{prelude::*, *};
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
@@ -43,7 +42,7 @@ struct Raster {
 type Images = HashMap<(Kind, String), Raster>;
 
 #[derive(Default)]
-pub(super) struct Preview {
+pub(crate) struct Preview {
     source: String,
     appearance: (bool, u32),
     images: Arc<Images>,
@@ -58,7 +57,13 @@ impl Drop for Preview {
 }
 
 impl Preview {
-    pub(super) fn prepare(&mut self, source: String, theme: Theme, cx: &mut Context<FilePreview>) {
+    pub(crate) fn prepare<T: 'static>(
+        &mut self,
+        source: String,
+        theme: Theme,
+        cx: &mut Context<T>,
+        visuals: fn(&mut T) -> &mut Preview,
+    ) {
         if self.pending || self.source == source && self.appearance == (theme.dark, theme.text) {
             return;
         }
@@ -68,18 +73,19 @@ impl Preview {
         self.images = Arc::default();
         let stop = self.stop.clone();
         let task = cx.background_spawn(async move { prepare_images(&source, theme, &stop) });
-        cx.spawn(async move |preview, cx| {
+        cx.spawn(async move |view, cx| {
             let images = Arc::new(task.await);
-            let _ = preview.update(cx, |preview, cx| {
-                preview.visuals.pending = false;
-                preview.visuals.images = images;
+            let _ = view.update(cx, |view, cx| {
+                let preview = visuals(view);
+                preview.pending = false;
+                preview.images = images;
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub(super) fn extensions(&self, theme: Theme) -> MarkdownExtensions {
+    pub(crate) fn extensions(&self, theme: Theme) -> MarkdownExtensions {
         let images = if self.appearance == (theme.dark, theme.text) {
             self.images.clone()
         } else {
@@ -275,7 +281,7 @@ fn render_math(text: &str, kind: Kind, foreground: u32) -> Option<Raster> {
 fn render_mermaid(text: &str, dark: bool) -> Option<Raster> {
     use resvg::{tiny_skia, usvg};
 
-    if text.len() > 8192 || text.lines().count() > 128 {
+    if text.len() > 16_000 || text.lines().count() > 512 {
         return None;
     }
     let mut options = mermaid_rs_renderer::RenderOptions::mermaid_default();
@@ -330,6 +336,6 @@ mod tests {
     fn renders_formulae_and_flowcharts_without_web_content() {
         assert!(render_math(r"\frac{a}{b}", Kind::Inline, 0xffffff).is_some());
         assert!(render_mermaid("flowchart LR\n  A --> B", true).is_some());
-        assert!(render_mermaid(&"a".repeat(8193), false).is_none());
+        assert!(render_mermaid(&"a".repeat(16_001), false).is_none());
     }
 }

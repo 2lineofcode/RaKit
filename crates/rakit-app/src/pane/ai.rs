@@ -136,11 +136,7 @@ pub(crate) fn configured_provider(
             effort: settings.effort.clone(),
         });
     }
-    ai::Provider::http(
-        &settings.url,
-        settings.model.clone(),
-        crate::ai_key::get,
-    )
+    ai::Provider::http(&settings.url, settings.model.clone(), crate::ai_key::get)
 }
 
 pub(crate) fn runtime() -> Option<&'static Runtime> {

@@ -56,6 +56,7 @@ actions!(
         ToggleExplorer,
         ToggleGit,
         OpenSsh,
+        OpenNotes,
         FindTerminal,
         Maximize,
         FontIncrease,
@@ -71,6 +72,7 @@ actions!(
         OpenSettings,
         OpenAiSettings,
         OpenNetwork,
+        OpenSystemMonitor,
         StickyAll,
         SaveCommand,
         OpenWorkspaceMenu,
@@ -193,6 +195,18 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
         for chord in chords {
             let chord = chord.as_str();
             macro_rules! bind {
+                ($value:expr, $context:expr) => {
+                    bindings.extend(KeyBinding::load(
+                        chord,
+                        Box::new($value),
+                        gpui::KeyBindingContextPredicate::parse($context)
+                            .ok()
+                            .map(std::rc::Rc::new),
+                        false,
+                        None,
+                        cx,
+                    ))
+                };
                 ($value:expr) => {
                     // A malformed user chord is skipped instead of aborting startup.
                     bindings.extend(KeyBinding::load(
@@ -208,6 +222,11 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
             match action.as_str() {
                 "workspace:menu" => bind!(OpenWorkspaceMenu),
                 "workspace:ssh" => bind!(OpenSsh),
+                "workspace:notes" => bind!(OpenNotes),
+                "notes:new" => bind!(crate::notes::NewNote, crate::notes::CONTEXT),
+                "notes:preview" => bind!(crate::notes::ToggleReading, crate::notes::CONTEXT),
+                "notes:search" => bind!(crate::notes::SearchNotes, crate::notes::CONTEXT),
+                "notes:save" => bind!(crate::notes::SaveNotes, crate::notes::CONTEXT),
                 "workspace:palette" => bind!(OpenPalette),
                 "workspace:palette-saved" => bind!(OpenSavedCommands),
                 "workspace:palette-files" => bind!(OpenFiles),
@@ -239,6 +258,7 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "terminal:files" => bind!(ShowFiles),
                 "workspace:settings" => bind!(OpenSettings),
                 "workspace:network" => bind!(OpenNetwork),
+                "workspace:system-monitor" => bind!(OpenSystemMonitor),
                 "terminal:sticky-all" => bind!(StickyAll),
                 "terminal:search" => bind!(GlobalSearch),
                 "terminal:hidden-files" => bind!(HiddenFiles),
@@ -413,6 +433,17 @@ impl Sessions {
     }
 }
 
+/// GPUI actions do not say whether the key is auto-repeating; AppKit's current
+/// event does. Only key events may be asked.
+fn key_is_repeating() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventType};
+
+    MainThreadMarker::new()
+        .and_then(|main| NSApplication::sharedApplication(main).currentEvent())
+        .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
+}
+
 pub struct Workspace {
     tabs: Vec<Tab>,
     active_tab: usize,
@@ -432,6 +463,10 @@ pub struct Workspace {
     ssh: Option<Entity<ssh::Vault>>,
     /// Set while the SSH page is open: the tab and pane it covers.
     ssh_page: Option<Option<(u32, EntityId)>>,
+    /// Created on first use and then kept, so drafts and undo survive closing it.
+    notes: Option<(Entity<crate::notes::NotesView>, Subscription)>,
+    notes_visible: bool,
+    data_dir: DataDir,
     ssh_focus: FocusHandle,
     next_id: u32,
     saved: String,
@@ -447,6 +482,7 @@ pub struct Workspace {
     /// Active tab and tab count last scrolled into view.
     revealed: (usize, usize),
     _activation: Subscription,
+    _visibility: Subscription,
     rename: Option<tabs::Rename>,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
@@ -456,6 +492,8 @@ pub struct Workspace {
         Subscription,
     ),
     network_visible: bool,
+    monitor: Option<(Entity<crate::system_monitor::Monitor>, Subscription)>,
+    monitor_visible: bool,
     _appearance: Subscription,
 }
 
@@ -469,6 +507,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let data_dir = data.clone();
         prefs::apply_appearance(window, cx);
         let appearance = cx.observe_window_appearance(window, |workspace, window, cx| {
             prefs::apply_appearance(window, cx);
@@ -526,6 +565,15 @@ impl Workspace {
                 this.new_tab(window, cx);
             }
         });
+        // Tools pause while nothing of the window is on screen, not when it loses focus.
+        let this = cx.entity().downgrade();
+        let visibility = window.observe_window_visibility(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.network.0.update(cx, |tools, cx| {
+                    tools.set_visible(this.network_visible, window, cx);
+                });
+            });
+        });
         let network = cx.new(|cx| crate::network::NetworkTools::new(data, cx));
         let network_events = cx.subscribe_in(
             &network,
@@ -557,6 +605,9 @@ impl Workspace {
             git_review: Default::default(),
             ssh: None,
             ssh_page: None,
+            notes: None,
+            notes_visible: false,
+            data_dir,
             ssh_focus: cx.focus_handle(),
             next_id: 1,
             saved: String::new(),
@@ -569,11 +620,14 @@ impl Workspace {
             tab_autoscroll: None,
             revealed: (0, 0),
             _activation: activation,
+            _visibility: visibility,
             rename: None,
             palette: None,
             settings: None,
             network: (network, network_events, network_ssh),
             network_visible: false,
+            monitor: None,
+            monitor_visible: false,
             _appearance: appearance,
         };
         if let Some(restored) = restored {
@@ -1165,7 +1219,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// RaKit ignores workspace shortcuts while a dialog is open.
+    /// As in RaKit: nothing happens for a held key or while a dialog is open.
+    fn ignores_shortcut(&self, cx: &App) -> bool {
+        key_is_repeating() || self.dialog_open(cx)
+    }
+
     fn dialog_open(&self, cx: &App) -> bool {
         self.settings.is_some()
             || self.palette.is_some()
@@ -1176,12 +1234,24 @@ impl Workspace {
                     .ssh
                     .as_ref()
                     .is_some_and(|ssh| ssh.read(cx).dialog_open(cx)))
+            || (self.monitor_visible
+                && self
+                    .monitor
+                    .as_ref()
+                    .is_some_and(|(monitor, _)| monitor.read(cx).dialog_open()))
             || (self.network_visible && self.network.0.read(cx).dialog_open(cx))
+            || (self.notes_visible
+                && self
+                    .notes
+                    .as_ref()
+                    .is_some_and(|(notes, _)| notes.read(cx).dialog_open()))
     }
 
     fn open_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_monitor(window, cx);
         // One page at a time, as in RaKit.
         self.ssh_page = None;
+        self.close_notes(window, cx);
         self.network_visible = true;
         self.network.0.update(cx, |tools, cx| {
             tools.set_visible(true, window, cx);
@@ -1198,6 +1268,89 @@ impl Workspace {
                 .update(cx, |tools, cx| tools.set_visible(false, window, cx));
             self.focus_active(window, cx);
         }
+    }
+
+    fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_monitor(window, cx);
+        let notes = match &self.notes {
+            Some((notes, _)) => notes.clone(),
+            None => {
+                let data = self.data_dir.clone();
+                let notes = cx.new(|cx| crate::notes::NotesView::new(&data, window, cx));
+                let events =
+                    cx.subscribe_in(&notes, window, |this, _, event, window, cx| match event {
+                        crate::notes::Event::Saved => {
+                            this.closing = false;
+                            this.request_quit(window, cx);
+                        }
+                        crate::notes::Event::SaveFailed => this.confirm_quit_unsaved(window, cx),
+                    });
+                self.notes = Some((notes.clone(), events));
+                notes
+            }
+        };
+        self.close_network(window, cx);
+        self.ssh_page = None;
+        self.notes_visible = true;
+        notes.update(cx, |notes, cx| {
+            notes.set_visible(true, window, cx);
+            notes.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_notes(window, cx);
+        if let Some((notes, _)) = &self.notes {
+            notes.update(cx, |notes, cx| notes.new_note(window, cx));
+        }
+    }
+
+    pub(super) fn open_note(
+        &mut self,
+        path: Vec<String>,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_notes(window, cx);
+        if let Some((notes, _)) = &self.notes {
+            notes.update(cx, |notes, cx| notes.open_note(path, title, window, cx));
+        }
+    }
+
+    pub(super) fn close_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notes_visible {
+            self.notes_visible = false;
+            if let Some((notes, _)) = &self.notes {
+                notes.update(cx, |notes, cx| notes.set_visible(false, window, cx));
+            }
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn confirm_quit_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = true;
+        self.open_notes(window, cx);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Unable to save notes.",
+            Some("Your draft is kept open."),
+            &["Keep editing", "Retry", "Quit without saving"],
+            cx,
+        );
+        cx.spawn_in(window, async move |workspace, cx| {
+            let answer = answer.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.closing = false;
+                match answer {
+                    Ok(1) => workspace.request_quit(window, cx),
+                    Ok(2) => cx.quit(),
+                    _ => {}
+                }
+            });
+        })
+        .detach();
     }
 
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1260,6 +1413,43 @@ impl Workspace {
         self.open_tab(Some(cwd), window, cx);
     }
 
+    fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_network(window, cx);
+        self.close_notes(window, cx);
+        self.ssh_page = None;
+        if self.monitor.is_none() {
+            let data = self.data_dir.clone();
+            let monitor = cx.new(|cx| crate::system_monitor::Monitor::new(data, window, cx));
+            let events = cx.subscribe_in(
+                &monitor,
+                window,
+                |this, _, _: &crate::system_monitor::Close, window, cx| {
+                    this.close_monitor(window, cx);
+                },
+            );
+            self.monitor = Some((monitor, events));
+        }
+        self.monitor_visible = true;
+        if let Some((monitor, _)) = &self.monitor {
+            monitor.update(cx, |monitor, cx| {
+                monitor.set_visible(true, window, cx);
+                monitor.return_focus.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn close_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.monitor_visible {
+            self.monitor_visible = false;
+            if let Some((monitor, _)) = &self.monitor {
+                monitor.update(cx, |monitor, cx| monitor.set_visible(false, window, cx));
+            }
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
     fn open_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.spawn_pane(cwd, window, cx) {
             self.show_new_tab(id, None, window, cx);
@@ -1274,6 +1464,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_network(window, cx);
+        self.close_notes(window, cx);
+        self.close_monitor(window, cx);
         let tab = self.id();
         self.tabs.push(Tab {
             id: tab,
@@ -1289,7 +1481,9 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_monitor(window, cx);
         self.close_network(window, cx);
+        self.close_notes(window, cx);
         if let Some(tab) = self.tabs.get(index) {
             self.active_tab = index;
             for id in tab.layout.panes() {
@@ -1408,6 +1602,12 @@ impl Workspace {
 
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
+            return;
+        }
+        // Note drafts are written before anything else is asked.
+        if let Some((notes, _)) = &self.notes
+            && !notes.update(cx, |notes, cx| notes.ready_to_quit(window, cx))
+        {
             return;
         }
         if !self
@@ -1671,7 +1871,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceMenu, window, cx| {
-                if !this.dialog_open(cx) {
+                if !this.ignores_shortcut(cx) {
                     this.toggle_app_menu(window, cx);
                 }
             }))
@@ -1688,12 +1888,21 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                if !this.dialog_open(cx) {
+                if !this.ignores_shortcut(cx) {
                     this.open_settings(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenSystemMonitor, window, cx| {
+                if !this.ignores_shortcut(cx) {
+                    if this.monitor_visible {
+                        this.close_monitor(window, cx);
+                    } else {
+                        this.open_monitor(window, cx);
+                    }
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenNetwork, window, cx| {
-                if this.dialog_open(cx) {
+                if this.ignores_shortcut(cx) {
                 } else if this.network_visible {
                     this.close_network(window, cx);
                 } else {
@@ -1712,11 +1921,20 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &OpenSsh, window, cx| {
                 // ⌥3 toggles, as in RaKit.
-                if this.dialog_open(cx) {
+                if this.ignores_shortcut(cx) {
                 } else if this.ssh_page.is_some() {
                     this.close_ssh(window, cx)
                 } else {
                     this.open_ssh(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenNotes, window, cx| {
+                // ⌥2 toggles, as in RaKit.
+                if this.ignores_shortcut(cx) {
+                } else if this.notes_visible {
+                    this.close_notes(window, cx)
+                } else {
+                    this.open_notes(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveCommand, window, cx| {
@@ -1760,7 +1978,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ClosePane, window, cx| {
-                    this.request_close(false, window, cx)
+                    if this.monitor_visible {
+                        this.close_monitor(window, cx);
+                    } else {
+                        this.request_close(false, window, cx);
+                    }
                 }),
             )
             .on_action(
@@ -1854,6 +2076,12 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &FindTerminal, window, cx| {
+                if this.monitor_visible {
+                    if let Some((monitor, _)) = &this.monitor {
+                        monitor.update(cx, |monitor, cx| monitor.find(window, cx));
+                    }
+                    return;
+                }
                 if let Some(tab) = this.tabs.get(this.active_tab) {
                     this.views[&tab.active]
                         .pane
@@ -1883,28 +2111,46 @@ impl Render for Workspace {
             }))
             .child(self.title_bar(vertical, window, cx))
             .children(self.network_visible.then(|| self.network.0.clone()))
-            .children((!self.network_visible && self.ssh_page.is_none()).then(|| {
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .children(vertical.then(|| self.tab_rail(cx)))
-                    .children(self.explorer_visible.then(|| self.explorer.clone()))
-                    // An expanded preview covers the terminals.
-                    .children((!preview.read(cx).covers_terminal()).then(|| {
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(panel)
-                            .children(shield)
-                    }))
-                    .child(preview)
-            }))
+            .children(
+                self.monitor
+                    .as_ref()
+                    .filter(|_| self.monitor_visible)
+                    .map(|(monitor, _)| monitor.clone()),
+            )
+            .children(
+                self.notes
+                    .as_ref()
+                    .filter(|_| self.notes_visible)
+                    .map(|(notes, _)| notes.clone()),
+            )
+            .children(
+                (!self.network_visible
+                    && !self.notes_visible
+                    && !self.monitor_visible
+                    && self.ssh_page.is_none())
+                .then(|| {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .children(vertical.then(|| self.tab_rail(cx)))
+                        .children(self.explorer_visible.then(|| self.explorer.clone()))
+                        // An expanded preview covers the terminals.
+                        .children((!preview.read(cx).covers_terminal()).then(|| {
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .child(panel)
+                                .children(shield)
+                        }))
+                        .child(preview)
+                }),
+            )
             .children(self.ssh_page.and(self.ssh.clone()))
-            .children(self.popup_menu(cx))
+            .children(self.popup_menu(window, cx))
             .children(self.git.clone())
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
