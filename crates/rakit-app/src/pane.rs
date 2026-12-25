@@ -107,6 +107,8 @@ pub struct Pane {
     composer_slot: motion::Slot,
     timeline_query: Entity<InputState>,
     timeline_scroll: ScrollHandle,
+    /// The placeholder is cleared while a suggestion is drawn over the empty composer.
+    placeholder_hidden: bool,
     _timeline_events: Subscription,
     nav: Option<history::Nav>,
     last_argument: Option<history::LastArgument>,
@@ -497,6 +499,7 @@ impl Pane {
             composer_slot: motion::Slot::default(),
             timeline_query,
             timeline_scroll: ScrollHandle::new(),
+            placeholder_hidden: false,
             _timeline_events: timeline_events,
             nav: None,
             last_argument: None,
@@ -1009,6 +1012,16 @@ impl Render for Pane {
             composer_visible,
             !self.shell_mode && !self.terminal.alternate_screen(),
         );
+        // As in RaKit, a suggestion for an empty draft takes the placeholder's place.
+        let hidden = self.composer.read(cx).value().is_empty()
+            && self.composer.focus_handle(cx).is_focused(window)
+            && self.ghost(cx).is_some();
+        if hidden != self.placeholder_hidden {
+            self.placeholder_hidden = hidden;
+            let text = if hidden { "" } else { t("Enter a command…") };
+            self.composer
+                .update(cx, |editor, cx| editor.set_placeholder(text, window, cx));
+        }
         let blocks = self
             .showing_blocks()
             .then(|| self.render_blocks(line_height, below, cx));
