@@ -140,3 +140,12 @@ Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-rend
 - Status agent (Claude Code dan Codex) dibaca dari hook milik agent, bukan dari menebak isi terminal. Hook dipasang atau dihapus hanya lewat tombol di Settings, digabung dengan konfigurasi pengguna dan dibackup. Hook diam di luar pane RaKit dan hanya mengirim jenis kejadian. Bila tidak ada kabar 2 detik setelah Ctrl+C, giliran dianggap dibatalkan. Sesi SSH belum didukung.
 - Seleksi kode dari preview, hunk, file, dan komentar review dari Git Changes bisa ditempel ke input agent dengan format prompt seperti Warp. Teks tidak pernah dikirim otomatis.
 - Settings → Terminal → Input memuat pilihan bar agent (`terminal.agentBar`) dan daftar command tambahan yang dianggap agent (`terminal.agentCommands`). Kedua key ini baru dan tidak ada di RaKit lama.
+
+## D23. API key AI disimpan di file
+
+**25 Desember 2026, atas permintaan pemilik proyek.** Mengubah bagian Keychain pada D5 untuk API key AI saja.
+
+- Build dev ditandatangani ad-hoc, sehingga Keychain meminta password lagi setelah setiap rebuild.
+- API key disimpan sebagai teks biasa di `~/Library/Application Support/RaKit Native/ai-keys.json` (folder `0700`, file `0600`), dibedakan menurut profil dan URL server. Lokasinya di luar `~/Documents` agar tidak ikut tersinkron.
+- Risiko yang diterima: program lain yang berjalan sebagai user yang sama bisa membacanya, dan file bisa ikut backup.
+- Key lama di Keychain tidak dibaca; isi ulang sekali di Settings → AI. Password SSH dan database tetap di Keychain.

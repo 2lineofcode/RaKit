@@ -139,7 +139,7 @@ pub(crate) fn configured_provider(
     ai::Provider::http(
         &settings.url,
         settings.model.clone(),
-        crate::ai_keychain::get,
+        crate::ai_key::get,
     )
 }
 

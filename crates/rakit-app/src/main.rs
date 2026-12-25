@@ -1,5 +1,5 @@
 mod agent_send;
-mod ai_keychain;
+mod ai_key;
 mod background;
 mod explorer;
 mod git;

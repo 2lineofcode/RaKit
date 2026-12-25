@@ -240,15 +240,15 @@ impl SettingsPanel {
             .api_key
             .update(cx, |input, cx| input.set_value("", window, cx));
         let task = cx.background_spawn(async move {
-            crate::ai_keychain::update(&account, key.as_ref().map(|key| key.as_str()))
+            crate::ai_key::update(&account, key.as_ref().map(|key| key.as_str()))
         });
         cx.spawn(async move |panel, cx| {
             let result = task.await;
             let _ = panel.update(cx, |panel, cx| {
                 panel.ai.writing_key = false;
                 panel.ai.status = Some(t(match result {
-                    Ok(()) if remove => "API key removed from macOS Keychain.",
-                    Ok(()) => "API key saved in macOS Keychain.",
+                    Ok(()) if remove => "API key removed.",
+                    Ok(()) => "API key saved.",
                     Err(error) => error,
                 }));
                 if then_test && result.is_ok() {
@@ -362,7 +362,7 @@ impl SettingsPanel {
             let url = self.ai.inputs[1].read(cx).value();
             let saved = &Prefs::get(cx).settings.ai.url;
             let key_note = if !saved.is_empty() && url.trim() == saved {
-                t("Optional. Saved in macOS Keychain for this server.")
+                t("Optional. Saved in a private file on this Mac for this server.")
             } else {
                 t("Enter a valid server URL first.")
             };
