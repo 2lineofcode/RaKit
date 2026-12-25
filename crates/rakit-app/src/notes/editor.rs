@@ -339,6 +339,21 @@ impl NoteEditor {
 
     /// The single path that changes the text.
     pub fn edit(&mut self, edit: Edit, typed: bool, cx: &mut Context<Self>) -> bool {
+        if self.apply_edit(edit, typed, true, cx) {
+            self.marked = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_edit(
+        &mut self,
+        edit: Edit,
+        typed: bool,
+        record_undo: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.read_only {
             return false;
         }
@@ -348,7 +363,7 @@ impl NoteEditor {
             return false;
         }
         let joins = typed && self.typing == Some(edit.range.start) && edit.range.is_empty();
-        if !joins {
+        if record_undo && !joins {
             self.undo.push((self.text.clone(), self.selection.clone()));
             if self.undo.len() > UNDO_LIMIT {
                 self.undo.remove(0);
@@ -404,6 +419,7 @@ impl NoteEditor {
         ));
         self.reversed = false;
         self.typing = None;
+        self.marked = None;
         self.table.close();
         self.changed(cx);
     }
@@ -1304,8 +1320,20 @@ impl EntityInputHandler for NoteEditor {
             .map(|range| self.range_from_utf16(&range))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection.clone());
-        self.marked = None;
-        self.insert(range, text, cx);
+        let composing = self.marked.is_some();
+        let cursor = range.start + text.len();
+        if self.apply_edit(
+            Edit {
+                range,
+                insert: text.to_owned(),
+                select: cursor..cursor,
+            },
+            !composing,
+            !composing,
+            cx,
+        ) {
+            self.marked = None;
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1340,16 +1368,10 @@ impl EntityInputHandler for NoteEditor {
             insert: text.to_owned(),
             select: start + inner.start..start + inner.end,
         };
-        // A composition is one undo step.
-        if composing {
-            self.typing = Some(edit.range.start);
-            let undo = self.undo.len();
-            self.edit(edit, false, cx);
-            self.undo.truncate(undo);
-        } else {
-            self.edit(edit, false, cx);
+        // Only the first marked edit records the state before the composition.
+        if self.apply_edit(edit, false, !composing, cx) {
+            self.marked = (!text.is_empty()).then_some(start..start + text.len());
         }
-        self.marked = (!text.is_empty()).then_some(start..start + text.len());
     }
 
     fn bounds_for_range(

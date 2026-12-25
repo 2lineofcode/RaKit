@@ -7,6 +7,7 @@ mod ai;
 mod document;
 mod editor;
 mod explorer;
+mod native_menu;
 mod rich;
 mod table;
 #[cfg(test)]
@@ -1488,7 +1489,7 @@ impl Render for NotesView {
         let header = self.header(theme, cx);
         let document = self.document(theme, window, cx);
         let dialog = self.dialog_view(theme, cx);
-        let menu = self.menu(theme, cx);
+        self.show_context_menu(window, cx);
         let error = self.error.clone().filter(|_| self.dialog.is_none());
         let readonly = !self.writable;
         div()
@@ -1590,7 +1591,6 @@ impl Render for NotesView {
                     }))
                     .child(document),
             )
-            .children(menu)
             .children(dialog)
     }
 }

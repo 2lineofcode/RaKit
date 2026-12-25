@@ -109,13 +109,13 @@ System Monitor dibuka lewat menu workspace, Command Palette, atau `⌥5`. Dashbo
 | Live Preview termasuk edit tabel di tempat | notes | 🟨 |
 | Reading view: GFM, HTML terfilter, sorotan kode, KaTeX, Mermaid | notes | 🟨 |
 
-Notes dibuka lewat `⌥2`, menu aplikasi, atau Command Palette, dan memakai folder `notes/` yang sama dengan RaKit lama. AI Catatan sudah ada; AI SQL belum. Tes penyimpanan dari RaKit lama dan tes render tanpa jendela mencakup penyuntingan, autosave, tabel serta fokus Explorer setelah pencarian. Uji jendela macOS dengan profil terisolasi mencakup urutan menu workspace, Live Preview, Source, Reading view, klik kanan di editor, checklist, penyuntingan sel dan keluar dari mode edit sel, drag antarfolder, serta Quit dan buka ulang setelah edit.
+Notes dibuka lewat `⌥2`, menu aplikasi, atau Command Palette, dan memakai folder `notes/` yang sama dengan RaKit lama. AI Catatan sudah ada; AI SQL belum. Tes penyimpanan dari RaKit lama dan tes render tanpa jendela mencakup penyuntingan, autosave, tabel serta fokus Explorer setelah pencarian. Uji jendela macOS dengan profil terisolasi mencakup urutan menu workspace, Live Preview, Source, Reading view, menu klik kanan macOS di editor, checklist, penyuntingan sel dan keluar dari mode edit sel, drag antarfolder, serta Quit dan buka ulang setelah edit.
 
 Selisih dari RaKit lama:
 
 - HTML terfilter diproses di Reading view dan Live Preview. Tampilan tag format mengikuti perender native, misalnya `kbd` tampil dengan gaya kode.
 - Explorer menggulung selama drag di tepi daftar. Pembatalan drag dan gulir ketika pointer diam di tepi masih perlu diuji di jendela native.
-- Menu klik kanan memakai popup GPUI. RaKit lama memakai menu macOS. IME dan AI dengan provider aktif masih perlu diuji di jendela native.
+- Komposisi IME, batas ukuran, dan undo tercakup dalam tes editor. Input melalui metode CJK macOS dan AI dengan provider aktif masih perlu diuji di jendela native.
 - Daftar catatan di popup menu bar menunggu porting menu bar.
 
 ## Fase 6: Database

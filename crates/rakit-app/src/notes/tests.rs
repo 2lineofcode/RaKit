@@ -143,3 +143,39 @@ fn stalled_quit_expires_without_discarding_work(cx: &mut TestAppContext) {
         assert!(view.running);
     });
 }
+
+#[gpui::test]
+fn ime_commit_is_one_undo_step_and_rejected_text_keeps_the_mark(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
+    let root = tempfile::tempdir().unwrap();
+    let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::notes::bind(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+    });
+    std::fs::create_dir_all(root.path().join("notes")).unwrap();
+    std::fs::write(root.path().join("notes/IME.md"), "👍").unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| NotesView::new(&data, window, cx));
+    cx.executor().allow_parking();
+    settle(cx);
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(Some(2..2), "ni", None, window, cx);
+            editor.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert_eq!(editor.marked_text_range(window, cx), Some(2..3));
+
+            let oversized = "x".repeat(65_536);
+            editor.replace_and_mark_text_in_range(None, &oversized, None, window, cx);
+            assert_eq!(editor.marked_text_range(window, cx), Some(2..3));
+
+            editor.replace_text_in_range(None, "日", window, cx);
+            assert_eq!(editor.text(), "👍日");
+            assert_eq!(editor.marked_text_range(window, cx), None);
+            editor.undo_cell(false, cx);
+            assert_eq!(editor.text(), "👍");
+        })
+    });
+}

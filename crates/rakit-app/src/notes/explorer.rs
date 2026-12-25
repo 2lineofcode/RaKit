@@ -4,7 +4,6 @@
 use super::document::Action;
 use super::{Dialog, Expanded, NotesView, SIDEBAR, SIDEBAR_MAX};
 use crate::icons::{icon, icon_button};
-use crate::motion::Motion;
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Input;
@@ -30,7 +29,7 @@ pub(super) struct State {
     pub(super) focus: FocusHandle,
 }
 
-/// The open pop-up; submenus replace its content.
+/// Context menu groups shared by the editor and explorer.
 pub(super) enum Menu {
     Items(Vec<Item>, Option<i64>),
     MoveTo(Vec<Item>),
@@ -38,6 +37,14 @@ pub(super) enum Menu {
     Format,
     Paragraph,
     Insert,
+}
+
+type Run = Box<dyn Fn(&mut NotesView, &mut Window, &mut Context<NotesView>)>;
+
+enum Choice {
+    Separator,
+    Submenu(Menu),
+    Run(Run),
 }
 
 impl State {
@@ -838,37 +845,49 @@ impl NotesView {
         }
     }
 
-    /// The open context menu, above everything on the page.
-    pub(super) fn menu(&mut self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (position, menu) = self.explorer.menu.as_ref()?;
-        let position = *position;
-        type Run = Box<dyn Fn(&mut NotesView, &mut Window, &mut Context<NotesView>)>;
-        let mut entries: Vec<(SharedString, bool, Option<Run>)> = Vec::new();
-        let line = || ("".into(), false, None);
-        let submenu = |to: fn() -> Menu| -> Option<Run> {
-            Some(Box::new(move |view, _, cx| {
-                if let Some((_, menu)) = &mut view.explorer.menu {
-                    *menu = to();
-                }
-                cx.notify();
-            }))
+    pub(super) fn show_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((position, menu)) = self.explorer.menu.take() else {
+            return;
         };
-        let command = |action: Action| -> Option<Run> {
-            Some(Box::new(move |view, _, cx| {
-                view.explorer.menu = None;
+        let Some(native_view) = super::native_menu::view(window) else {
+            return;
+        };
+        let mut actions = Vec::new();
+        let items = self.menu_entries(&menu, &mut actions);
+        let selected = self.selected;
+        let version = self.version;
+        let editing = matches!(menu, Menu::Editor);
+        cx.spawn_in(window, async move |view, cx| {
+            if let Some(index) = super::native_menu::popup(&native_view, position, &items) {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if view.visible
+                        && !view.busy()
+                        && view.dialog.is_none()
+                        && (!editing || (view.selected == selected && view.version == version))
+                    {
+                        actions[index](view, window, cx);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn menu_entries(&self, menu: &Menu, actions: &mut Vec<Run>) -> Vec<super::native_menu::Item> {
+        use super::native_menu::Item;
+        let mut entries = Vec::new();
+        let line = || (SharedString::default(), false, Choice::Separator);
+        let submenu = |menu| Choice::Submenu(menu);
+        let command = |action: Action| {
+            Choice::Run(Box::new(move |view, _, cx| {
                 view.editor
                     .update(cx, |editor, cx| editor.command(action, cx));
-                cx.notify();
             }))
         };
-        let run =
-            |action: fn(&mut NotesView, &mut Window, &mut Context<NotesView>)| -> Option<Run> {
-                Some(Box::new(move |view, window, cx| {
-                    view.explorer.menu = None;
-                    action(view, window, cx);
-                    cx.notify();
-                }))
-            };
+        let run = |action: fn(&mut NotesView, &mut Window, &mut Context<NotesView>)| {
+            Choice::Run(Box::new(action))
+        };
         match menu {
             Menu::Items(items, parent) => {
                 let parent = *parent;
@@ -876,16 +895,14 @@ impl NotesView {
                 entries.push((
                     t("New note").into(),
                     writable && self.notes.len() < 200,
-                    Some(Box::new(move |view, window, cx| {
-                        view.explorer.menu = None;
+                    Choice::Run(Box::new(move |view, window, cx| {
                         view.create(parent, window, cx);
                     })),
                 ));
                 entries.push((
                     t("New folder").into(),
                     writable && self.folders.len() < 100,
-                    Some(Box::new(move |view, window, cx| {
-                        view.explorer.menu = None;
+                    Choice::Run(Box::new(move |view, window, cx| {
                         view.name_dialog(None, parent, window, cx);
                     })),
                 ));
@@ -895,8 +912,7 @@ impl NotesView {
                     entries.push((
                         t("Rename").into(),
                         writable && single.is_some(),
-                        Some(Box::new(move |view, window, cx| {
-                            view.explorer.menu = None;
+                        Choice::Run(Box::new(move |view, window, cx| {
                             view.name_dialog(single, None, window, cx);
                         })),
                     ));
@@ -904,19 +920,13 @@ impl NotesView {
                     entries.push((
                         t("Move to…").into(),
                         writable,
-                        Some(Box::new(move |view, _, cx| {
-                            if let Some((_, menu)) = &mut view.explorer.menu {
-                                *menu = Menu::MoveTo(moving.clone());
-                            }
-                            cx.notify();
-                        })),
+                        submenu(Menu::MoveTo(moving)),
                     ));
                     let removing = items.clone();
                     entries.push((
                         t("Delete selected items").into(),
                         writable,
-                        Some(Box::new(move |view, _, cx| {
-                            view.explorer.menu = None;
+                        Choice::Run(Box::new(move |view, _, cx| {
                             view.error = None;
                             view.dialog = Some(Dialog::Delete(removing.clone()));
                             cx.notify();
@@ -938,8 +948,7 @@ impl NotesView {
                     entries.push((
                         label.into(),
                         can_move(items, target, &self.folders),
-                        Some(Box::new(move |view, window, cx| {
-                            view.explorer.menu = None;
+                        Choice::Run(Box::new(move |view, window, cx| {
                             view.move_items(moving.clone(), target, window, cx);
                         })),
                     ));
@@ -948,9 +957,9 @@ impl NotesView {
             Menu::Editor => {
                 entries.push((t("Add external link").into(), true, command(Action::Link)));
                 entries.push(line());
-                entries.push((t("Format").into(), true, submenu(|| Menu::Format)));
-                entries.push((t("Paragraph").into(), true, submenu(|| Menu::Paragraph)));
-                entries.push((t("Insert").into(), true, submenu(|| Menu::Insert)));
+                entries.push((t("Format").into(), true, submenu(Menu::Format)));
+                entries.push((t("Paragraph").into(), true, submenu(Menu::Paragraph)));
+                entries.push((t("Insert").into(), true, submenu(Menu::Insert)));
                 entries.push(line());
                 entries.push((
                     t("Cut").into(),
@@ -1010,59 +1019,20 @@ impl NotesView {
                 }
             }
         }
-        let rows = entries
+        entries
             .into_iter()
-            .enumerate()
-            .map(|(index, (label, enabled, run))| {
-                let Some(run) = run else {
-                    return div()
-                        .h(px(1.))
-                        .mx(px(3.))
-                        .my(px(4.))
-                        .bg(rgb(theme.line))
-                        .into_any_element();
-                };
-                div()
-                    .id(("notes-menu", index))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(4.))
-                    .when(!enabled, |row| row.opacity(0.4))
-                    .when(enabled, |row| {
-                        row.cursor_pointer()
-                            .hover(move |row| row.bg(rgb(theme.accent_soft)))
-                            .on_click(cx.listener(move |view, _, window, cx| run(view, window, cx)))
-                    })
-                    .child(label)
-                    .into_any_element()
+            .map(|(label, enabled, choice)| match choice {
+                Choice::Separator => Item::Separator,
+                Choice::Submenu(menu) => {
+                    Item::Submenu(label, enabled, self.menu_entries(&menu, actions))
+                }
+                Choice::Run(run) => {
+                    let index = actions.len();
+                    actions.push(run);
+                    Item::Action(label, enabled, index)
+                }
             })
-            .collect::<Vec<_>>();
-        Some(
-            anchored()
-                .position(position)
-                .snap_to_window()
-                .child(
-                    div()
-                        .id("notes-context-menu")
-                        .occlude()
-                        .w(px(190.))
-                        .max_h(px(320.))
-                        .overflow_y_scroll()
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(theme.control_border))
-                        .bg(rgb(theme.panel))
-                        .text_size(ui_text(13.))
-                        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-                            view.explorer.menu = None;
-                            cx.notify();
-                        }))
-                        .children(rows)
-                        .menu_in("notes-menu-slide"),
-                )
-                .into_any_element(),
-        )
+            .collect()
     }
 }
 
