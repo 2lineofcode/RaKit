@@ -38,7 +38,7 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 | Saved Commands dan template | terminal/README | 🟨 |
 | Command Palette dan Recent | terminal/README | 🟨 |
 | Quake: hotkey global, animasi, fullscreen, multi-monitor | terminal/README | 🟨 |
-| Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18) | terminal/README | 🟨 |
+| Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18); bar agent (D21) | terminal/README | 🟨 |
 | Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | settings | 🟨 |
 | Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | settings | 🟨 |
 

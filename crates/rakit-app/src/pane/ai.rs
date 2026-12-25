@@ -503,16 +503,20 @@ impl Pane {
 
     pub(super) fn render_ai(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let asks = self.composer.read(cx).value().starts_with("?? ");
-        let pending = self.ai.pending.as_ref();
+        // A suggestion on its way only shows the small spinner in the composer's chips.
+        let pending = self.ai.pending.as_ref().filter(|pending| !pending.hint);
         if !asks && pending.is_none() && self.ai.response.is_none() && self.ai.review.is_none() {
             return None;
         }
         let button = |id: &'static str, label| {
             div()
                 .id(id)
+                .self_start()
                 .px_2()
                 .py_1()
                 .rounded_md()
+                .border_1()
+                .border_color(rgb(theme.control_border))
                 .bg(rgb(theme.control))
                 .cursor_pointer()
                 .child(label)
@@ -601,30 +605,15 @@ impl Pane {
                             },
                         )))
                 })
-                .when_some(pending, |panel, pending| {
-                    let loader = icon("loader", 12., theme.secondary);
-                    let loader = if cx.reduce_motion() {
-                        loader.into_any_element()
-                    } else {
-                        loader
-                            .with_animation(
-                                "terminal-ai-spinner",
-                                Animation::new(Duration::from_millis(900)).repeat(),
-                                |icon, progress| {
-                                    icon.with_transformation(Transformation::rotate(percentage(
-                                        progress,
-                                    )))
-                                },
-                            )
-                            .into_any_element()
-                    };
-                    panel.child(div().flex().items_center().gap_2().child(loader).child(
-                        if pending.hint {
-                            "Suggesting a command…"
-                        } else {
-                            "Waiting for AI…"
-                        },
-                    ))
+                .when_some(pending, |panel, _| {
+                    panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(spinner(theme, cx))
+                            .child("Waiting for AI…"),
+                    )
                 })
                 .when_some(
                     self.ai.response.as_ref(),
@@ -764,6 +753,41 @@ impl Pane {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// RaKit's turning ring; still when motion is reduced.
+fn spinner(theme: Theme, cx: &App) -> AnyElement {
+    let loader = icon("loader", 12., theme.secondary);
+    if cx.reduce_motion() {
+        return loader.into_any_element();
+    }
+    loader
+        .with_animation(
+            "terminal-ai-spinner",
+            Animation::new(Duration::from_millis(900)).repeat(),
+            |icon, progress| icon.with_transformation(Transformation::rotate(percentage(progress))),
+        )
+        .into_any_element()
+}
+
+impl Pane {
+    pub(super) fn ai_hint_spinner(&self, theme: Theme, cx: &App) -> Option<AnyElement> {
+        self.ai
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.hint)
+            .then(|| {
+                div()
+                    .id("ai-hint")
+                    .flex()
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(t("Waiting for AI suggestion…"))
+                            .build(window, cx)
+                    })
+                    .child(spinner(theme, cx))
+                    .into_any_element()
+            })
     }
 }
 

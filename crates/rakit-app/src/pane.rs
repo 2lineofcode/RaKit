@@ -1,3 +1,4 @@
+mod agent_keys;
 mod ai;
 pub(crate) use ai::{configured_provider as terminal_ai_provider, runtime as terminal_ai_runtime};
 mod attach;
@@ -689,6 +690,7 @@ impl Pane {
                 .size(px(18.))
                 .on_click(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             }))
+            .children(self.ai_hint_spinner(theme, cx))
             .children(message.map(|message| {
                 div()
                     .text_color(rgb(theme.warning))
@@ -828,6 +830,10 @@ impl Pane {
         // Enter on the output goes back to the composer without running anything.
         if key.key == "enter" && !key.modifiers.modified() && self.composer_ready() {
             self.composer.focus_handle(cx).focus(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.marked.is_empty() && self.agent_edit_key(key, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1013,10 +1019,12 @@ impl Render for Pane {
                     .border_color(border)
                     .overflow_hidden()
                     .bg(surface)
-                    .children(crate::background::layer(
-                        !self.history.blocks.is_empty(),
-                        cx,
-                    ))
+                    // Full-screen programs and CLI agents draw their own screen; keep it clean.
+                    .children(
+                        (!self.terminal.alternate_screen() && self.detected_agent().is_none())
+                            .then(|| crate::background::layer(!self.history.blocks.is_empty(), cx))
+                            .flatten(),
+                    )
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.scroll_remainder += event.delta.pixel_delta(this.line).y / this.line;
                         let lines = this.scroll_remainder.trunc() as i32;
@@ -1056,6 +1064,8 @@ impl Render for Pane {
                                 {
                                     cx.open_url(&url);
                                 }
+                            } else if this.detected_agent().is_some() && !event.modifiers.shift {
+                                this.agent_release(event, cx);
                             } else {
                                 this.report(event.position, Mouse::Release(0), event.modifiers);
                             }
@@ -1082,6 +1092,7 @@ impl Render for Pane {
                                 .flatten()
                                 .map(|url| (url, event.position));
                             if this.link_press.is_some()
+                                || this.detected_agent().is_some()
                                 || !this.report(event.position, Mouse::Press(0), event.modifiers)
                             {
                                 this.click(event, cx);
@@ -1091,6 +1102,7 @@ impl Render for Pane {
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         if event.pressed_button == Some(MouseButton::Left)
                             && (this.link_press.is_some()
+                                || this.detected_agent().is_some()
                                 || !this.report(event.position, Mouse::Drag(0), event.modifiers))
                         {
                             this.select(event.position, true);
@@ -1434,6 +1446,8 @@ impl EntityInputHandler for Pane {
             self.compose(text, window, cx);
             return;
         }
+        // Typing over a selection in an agent's input replaces it.
+        self.delete_agent_selection(cx);
         self.input(text.as_bytes(), cx);
     }
 

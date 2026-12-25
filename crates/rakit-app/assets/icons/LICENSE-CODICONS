@@ -6,3 +6,7 @@ Extracted unmodified from react-icons 5.7.0, as used by the original RaKit.
 
 lang-* icons are Simple Icons (CC0 1.0): https://simpleicons.org
 Their trademarks belong to their owners.
+
+agent-* icons come from the original RaKit: agent-codex is Bootstrap Icons (MIT), agent-antigravity
+is RaKit's own asset, and the others are Simple Icons (CC0 1.0), all but antigravity extracted
+from react-icons 5.7.0. Their trademarks belong to their owners.

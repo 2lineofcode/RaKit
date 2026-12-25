@@ -120,3 +120,15 @@ Quake menerapkan Off, Slide, Fade, dan Genie untuk transisi buka dan tutup. Geni
 ## D20. Perender Markdown Terminal berjalan di Rust
 
 Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-renderer untuk diagram. Keduanya berjalan di worker dan menghasilkan gambar di memori. Perender diagram membatasi ukuran keluaran dan menolak referensi gambar eksternal. Cakupan rumus dan diagram mengikuti pustaka native dan perlu dibandingkan dengan RaKit lama. Editor Notes dibahas pada fasenya.
+
+## D21. CLI agent mengikuti Warp
+
+**25 Desember 2026, atas permintaan pemilik proyek.** Perlakuan untuk CLI agent (Codex, Claude Code, dan lainnya) mengikuti Warp. Ini menambah fitur di luar RaKit lama. Agent Mode cloud milik Warp tidak termasuk.
+
+- Tidak ada input prompt tambahan. Pengguna mengetik di input bawaan agent; input terpisah gaya Warp sempat dicoba dan ditolak pemilik proyek.
+- Saat agent berjalan, tombol edit Mac diterjemahkan untuk input bawaan agent: Cmd+←/→ ke awal/akhir baris, Cmd+Backspace hapus baris, Option+←/→ per kata, Option+Backspace hapus kata, Shift+Enter baris baru. Klik di baris kursor memindahkan kursor. Seleksi di baris itu bisa dihapus, dipotong (Cmd+X), atau diganti dengan mengetik dan paste. Kodenya di `pane/agent_keys.rs`.
+- Terminal Background disembunyikan selama CLI agent berjalan dan untuk program layar penuh.
+- Drag di output agent membuat seleksi RaKit (Cmd+C), sedangkan klik biasa tetap diteruskan ke agent. Permintaan salin dari program (OSC 52) ditulis ke clipboard; program tidak bisa membacanya.
+- Bar agent menampilkan logo agent (nama di tooltip, seperti RaKit lama) dan tombol berlabel.
+- Bar agent memuat tombol lampiran, Explorer, dan Git Changes.
+- Deteksi memakai command dari composer, lalu proses foreground PTY, sehingga alias ikut dikenali di sesi lokal.

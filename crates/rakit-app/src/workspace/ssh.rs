@@ -52,6 +52,7 @@ impl Workspace {
                 while changes.recv().await.is_ok() {
                     if pane
                         .update(cx, |pane, cx| {
+                            pane.copy_for_program(cx);
                             pane.finish_command(cx);
                             pane.refresh_live_find(cx);
                             cx.notify();

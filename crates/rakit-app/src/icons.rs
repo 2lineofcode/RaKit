@@ -17,6 +17,13 @@ macro_rules! assets {
 }
 
 assets![
+    "agent-antigravity",
+    "agent-claude",
+    "agent-codex",
+    "agent-copilot",
+    "agent-cursor",
+    "agent-gemini",
+    "agent-opencode",
     "attach",
     "arrow-right",
     "arrow-up",

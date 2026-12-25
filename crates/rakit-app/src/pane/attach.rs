@@ -1,12 +1,14 @@
 //! Image attachments for recognized CLI agents running in the foreground.
 
 use super::Pane;
-use crate::icons::{icon, icon_button, short_path};
+use crate::icons::{icon, short_path};
 use crate::prefs::ui_text;
+use crate::workspace::{ToggleExplorer, ToggleGit};
 use gpui::{
     AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
     Window, div, prelude::*, px, rgb,
 };
+use gpui_kit::component::tooltip::Tooltip;
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use std::{
@@ -98,7 +100,7 @@ fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'static str>
         "copilot" => "Copilot CLI",
         "amp" => "Amp",
         "auggie" => "Auggie",
-        "agent" | "cursor-agent" => t("Cursor"),
+        "agent" | "cursor-agent" => "Cursor",
         "droid" => "Droid",
         "pi" => "Pi",
         "omp" => "Oh My Pi",
@@ -111,6 +113,20 @@ fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'static str>
         "muse" => "Muse Code",
         _ => return None,
     })
+}
+
+/// The logo the original RaKit shows for an agent, or the terminal icon.
+fn agent_icon(agent: &str) -> &'static str {
+    match agent {
+        "Codex" => "agent-codex",
+        "Claude Code" => "agent-claude",
+        "OpenCode" => "agent-opencode",
+        "Gemini CLI" => "agent-gemini",
+        "Copilot CLI" => "agent-copilot",
+        "Cursor" => "agent-cursor",
+        "Antigravity" => "agent-antigravity",
+        _ => "terminal",
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -205,16 +221,17 @@ fn frames(paths: &[PathBuf], format: PathFormat) -> Option<String> {
 
 impl Pane {
     /// The CLI agent in the foreground, from the command RaKit started or the PTY's job.
-    fn detected_agent(&self) -> Option<&'static str> {
+    pub(super) fn detected_agent(&self) -> Option<&'static str> {
         let shell = self.terminal.shell_context();
         if !shell.busy || shell.remote && self.remote_tools().is_none() {
             return None;
         }
-        if let Some(running) = self.running.as_ref() {
-            return agent_name(running.command());
-        }
-        // Commands typed outside the composer have no tracked command; only local jobs are probed.
-        (!shell.remote).then_some(self.foreground_agent).flatten()
+        // The PTY's job also covers aliases, scripts and commands typed outside the composer.
+        // Only local jobs are probed.
+        self.running
+            .as_ref()
+            .and_then(|running| agent_name(running.command()))
+            .or((!shell.remote).then_some(self.foreground_agent).flatten())
     }
 
     /// The agent that can take input now.
@@ -270,7 +287,7 @@ impl Pane {
         .detach();
     }
 
-    /// RaKit's bar under a running CLI agent: its name, attach and folder.
+    /// The bar under a running CLI agent: its logo, actions and folder.
     pub(super) fn render_agent_bar(
         &self,
         cwd: Option<&str>,
@@ -282,44 +299,94 @@ impl Pane {
             return None;
         }
         let name = self.detected_agent()?;
-        let item = |icon_name, color: u32, label: String| {
+        // The same chips as the composer's context row.
+        let chip = |id: &'static str, icon_name: &'static str, label: String| {
             div()
+                .id(id)
                 .flex()
+                .flex_none()
                 .items_center()
-                .min_w_0()
                 .gap(px(5.))
-                .px(px(4.))
-                .text_color(rgb(color))
-                .child(icon(icon_name, 14., color))
-                .child(div().truncate().child(label))
+                .h(px(22.))
+                .px(px(7.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(rgb(theme.control_border))
+                .bg(rgb(theme.control))
+                .text_color(rgb(theme.secondary))
+                .whitespace_nowrap()
+                .child(icon(icon_name, 12., theme.secondary))
+                .child(label)
         };
-        let attach = icon_button("attach-image", "attach", t("Attach image"), theme)
-            .size(px(26.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx)));
+        let action = |id, icon_name, label: &'static str| {
+            chip(id, icon_name, label.to_owned())
+                .cursor_pointer()
+                .hover(move |item| item.bg(rgb(theme.raised)).text_color(rgb(theme.accent)))
+        };
+        // Errors and uploads belong here: the composer that usually shows them is away.
+        let status = self.attachment_error.clone().or_else(|| {
+            self.attachment_upload
+                .is_some()
+                .then(|| t("Uploading images…").to_owned())
+        });
         Some(
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(5.))
-                .px(px(8.))
-                .py(px(4.))
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
                 .border_t_1()
                 .border_color(rgb(theme.line))
                 .bg(rgb(theme.panel))
                 .text_size(ui_text(11.))
-                .child(item("terminal", theme.accent, name.to_owned()))
                 .child(
+                    div()
+                        .id("agent-logo")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.))
+                        .mr(px(4.))
+                        .rounded(px(5.))
+                        .bg(rgb(theme.accent_soft))
+                        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                        .child(icon(agent_icon(name), 13., theme.accent)),
+                )
+                .child(
+                    action("attach-image", "attach", t("Attach image"))
+                        .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx))),
+                )
+                // Explorer and Git read this Mac or the SSH session, like their shortcuts.
+                .child(
+                    action("agent-explorer", "files", t("Explorer")).on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleExplorer), cx)
+                    }),
+                )
+                .child(
+                    action("agent-changes", "file-diff", t("Git Changes"))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleGit), cx)),
+                )
+                .children(status.map(|status| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.warning))
+                        .child(status)
+                }))
+                .children(cwd.map(|cwd| {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .child(div().w(px(1.)).h(px(16.)).bg(rgb(theme.line)))
-                        .child(attach),
-                )
-                .children(cwd.map(|cwd| item("folder", theme.muted, short_path(cwd)).ml_auto()))
+                        .min_w_0()
+                        .gap(px(5.))
+                        .ml_auto()
+                        .text_color(rgb(theme.muted))
+                        .child(icon("folder", 12., theme.muted))
+                        .child(div().truncate().child(short_path(cwd)))
+                }))
                 .into_any_element(),
         )
     }
@@ -518,6 +585,7 @@ impl Pane {
             }
         }
         if let Some(text) = item.text() {
+            self.delete_agent_selection(cx);
             self.typed(cx);
             self.input_busy = !self.terminal.paste(&text);
             cx.notify();

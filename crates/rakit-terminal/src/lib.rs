@@ -98,12 +98,24 @@ impl Dimensions for Size {
     }
 }
 
-struct Replies(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Colors>>);
+/// Terminal events that need an answer, and the latest text a program asked to copy (OSC 52).
+/// Programs may write the clipboard, never read it.
+struct Replies(
+    Arc<Mutex<Vec<u8>>>,
+    Arc<Mutex<Colors>>,
+    Arc<Mutex<Option<String>>>,
+);
 
 impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         let text = match event {
             Event::PtyWrite(text) => text,
+            Event::ClipboardStore(_, text) => {
+                if text.len() <= 1024 * 1024 {
+                    *self.2.lock().unwrap() = Some(text);
+                }
+                return;
+            }
             Event::ColorRequest(index, format) => {
                 let colors = *self.1.lock().unwrap();
                 let color = match index {
@@ -131,6 +143,7 @@ struct Shared {
     size: Mutex<Option<Size>>,
     poller: Poller,
     replies: Arc<Mutex<Vec<u8>>>,
+    clipboard: Arc<Mutex<Option<String>>>,
     status: Mutex<Option<&'static str>>,
     shell_context: Mutex<ShellContext>,
     id: uuid::Uuid,
@@ -299,6 +312,7 @@ impl Terminal {
             context.busy = true;
             context.ssh_stage(SshStage::PreparingTerminal);
         }
+        let clipboard = Arc::default();
         let shared = Arc::new(Shared {
             shell_mode: AtomicBool::new(ssh),
             pty_fd: AtomicI32::new(-1),
@@ -308,11 +322,12 @@ impl Terminal {
                     ..Config::default()
                 },
                 &size,
-                Replies(replies.clone(), colors.clone()),
+                Replies(replies.clone(), colors.clone(), Arc::clone(&clipboard)),
             )),
             size: Mutex::new(None),
             poller: Poller::new()?,
             replies,
+            clipboard,
             status: Mutex::new(disconnected.then_some("SSH disconnected.")),
             shell_context: Mutex::new(context),
             id: uuid::Uuid::new_v4(),
@@ -485,6 +500,11 @@ impl Terminal {
 
     pub fn remote_target(&self) -> Option<RemoteTarget> {
         RemoteTarget::new(self.clone())
+    }
+
+    /// Text a program copied since the last call.
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.shared.clipboard.lock().unwrap().take()
     }
 
     pub fn status(&self) -> Option<&'static str> {
@@ -813,6 +833,20 @@ impl Terminal {
             *search = active.map(|range| (pattern, range));
         }
         Some((count, current))
+    }
+
+    /// Take a selection that lies on one visible `row`, as its first column and length without
+    /// the trailing blanks.
+    pub fn take_row_selection(&self, row: usize) -> Option<(usize, usize)> {
+        let mut term = self.shared.grid.lock().unwrap();
+        let range = term.selection.as_ref()?.to_range(&term)?;
+        let line = Line(row as i32 - term.grid().display_offset() as i32);
+        if range.start.line != line || range.end.line != line {
+            return None;
+        }
+        let length = term.selection_to_string()?.chars().count();
+        term.selection = None;
+        (length > 0).then_some((range.start.column.0, length))
     }
 
     pub fn copy(&self) -> Option<String> {
