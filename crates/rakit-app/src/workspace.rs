@@ -1165,7 +1165,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// RaKit ignores workspace shortcuts while a dialog is open.
+    fn dialog_open(&self, cx: &App) -> bool {
+        self.settings.is_some()
+            || self.palette.is_some()
+            || self.git.is_some()
+            || self.rename.is_some()
+            || (self.ssh_page.is_some()
+                && self
+                    .ssh
+                    .as_ref()
+                    .is_some_and(|ssh| ssh.read(cx).dialog_open(cx)))
+            || (self.network_visible && self.network.0.read(cx).dialog_open(cx))
+    }
+
     fn open_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One page at a time, as in RaKit.
+        self.ssh_page = None;
         self.network_visible = true;
         self.network.0.update(cx, |tools, cx| {
             tools.set_visible(true, window, cx);
@@ -1655,7 +1671,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceMenu, window, cx| {
-                this.toggle_app_menu(window, cx)
+                if !this.dialog_open(cx) {
+                    this.toggle_app_menu(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(
@@ -1669,11 +1687,14 @@ impl Render for Workspace {
                     panel.update(cx, |panel, cx| panel.show("AI", "", None, cx));
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if !this.dialog_open(cx) {
+                    this.open_settings(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenNetwork, window, cx| {
-                if this.network_visible {
+                if this.dialog_open(cx) {
+                } else if this.network_visible {
                     this.close_network(window, cx);
                 } else {
                     this.open_network(window, cx);
@@ -1691,7 +1712,8 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &OpenSsh, window, cx| {
                 // ⌥3 toggles, as in RaKit.
-                if this.ssh_page.is_some() {
+                if this.dialog_open(cx) {
+                } else if this.ssh_page.is_some() {
                     this.close_ssh(window, cx)
                 } else {
                     this.open_ssh(window, cx)

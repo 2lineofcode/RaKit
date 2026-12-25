@@ -150,6 +150,10 @@ impl TunnelsView {
     }
 
     /// Escape: close the open dialog. False when there is none.
+    pub(super) fn dialog_open(&self) -> bool {
+        self.editor.is_some() || self.removing.is_some()
+    }
+
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editor.is_none() && self.removing.is_none() {
             return false;

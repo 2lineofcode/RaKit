@@ -45,6 +45,10 @@ pub(super) struct PingPane {
 }
 
 impl PingPane {
+    pub(super) fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub(super) fn new(data: DataDir, cx: &mut Context<Self>) -> Self {
         let quit = cx.on_app_quit(|pane, _| {
             let ping = pane.service();

@@ -95,6 +95,11 @@ impl NetworkTools {
         }
     }
 
+    /// Only Ping has a dialog.
+    pub fn dialog_open(&self, cx: &App) -> bool {
+        self.tab == 0 && self.ping.read(cx).dialog_open()
+    }
+
     pub fn set_visible(&mut self, visible: bool, window: &Window, cx: &mut Context<Self>) {
         self.visible = visible;
         self.update_activity(window, cx);

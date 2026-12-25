@@ -75,7 +75,7 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | Port forwarding loopback | ssh/README | 🟨 |
 | SFTP dua panel, antrean, remote ke remote | ssh/sftp | 🟨 |
 
-- Lampiran gambar SSH dikompres seperti RaKit lama sebelum diunggah. ⌥3 membuka dan menutup halaman SSH. "Buka di SSH" dari Network Tools mengisi pencarian jika alamatnya sudah tersimpan. Batas 16 MiB per batch masih dihitung dari ukuran asli, sebelum kompresi. ⌥3 dan "Buka di SSH" baru diperiksa lewat kompilasi.
+- Lampiran gambar SSH dikompres seperti RaKit lama sebelum diunggah. ⌥3 membuka dan menutup halaman SSH. Hanya satu dari halaman SSH dan Network Tools yang terbuka, dan ⌥1, ⌥3, menu workspace, serta Settings diabaikan selama dialog terbuka. "Buka di SSH" dari Network Tools mengisi pencarian jika alamatnya sudah tersimpan. Batas 16 MiB per batch masih dihitung dari ukuran asli, sebelum kompresi. "Buka di SSH" baru diperiksa lewat kompilasi.
 - Halaman SSH memakai tab Host, SFTP, dan Port Forwarding; Tab Host memiliki kartu, drag handle dengan Alt+↑/↓, pencarian termasuk port eksplisit, serta draft dan konfirmasi Remove yang bertahan saat halaman ditutup. Baru diperiksa lewat kompilasi.
 - Port Forwarding memuat daftar tunnel, New/Edit, Start/Stop, urutan, dan konfirmasi Remove. Tunnel hanya disimpan di profil terisolasi. Selisih: Escape pada dropdown host menutup seluruh dialog. Belum diuji ke server sungguhan.
 - SFTP memuat dua panel Local/Remote, operasi file, drag antar-panel, preview transfer, dan antrean. Selisih: context menu dibuat di aplikasi (bukan menu native), peran aksesibilitas tabel belum ada, dan tooltip belum menampilkan shortcut. Belum diuji di jendela native atau ke server sungguhan.

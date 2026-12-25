@@ -311,7 +311,7 @@ impl Workspace {
         if self.ssh_page == Some(self.ssh_anchor()) {
             vault.update(cx, |vault, cx| {
                 if vault.tab == Tab::Hosts && vault.editor.is_none() && vault.removing.is_none() {
-                    vault.search.focus_handle(cx).focus(window, cx);
+                    vault.focus_home(window, cx);
                 }
             });
         } else {
@@ -428,6 +428,14 @@ impl Vault {
         };
         vault.load(cx);
         vault
+    }
+
+    pub(super) fn dialog_open(&self, cx: &App) -> bool {
+        match self.tab {
+            Tab::Hosts => self.editor.is_some() || self.removing.is_some(),
+            Tab::Sftp => self.sftp.read(cx).dialog_open(),
+            Tab::Tunnels => self.tunnels.read(cx).dialog_open(),
+        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -559,7 +567,7 @@ impl Vault {
         self.status = None;
         match self.opener.take() {
             Some(opener) if opener != self.focus => opener.focus(window, cx),
-            _ => self.search.focus_handle(cx).focus(window, cx),
+            _ => self.focus_home(window, cx),
         }
         cx.notify();
     }
@@ -731,6 +739,19 @@ impl Vault {
         self.tab = TABS[index].0;
         self.tab_focus[index].focus(window, cx);
         cx.notify();
+    }
+
+    /// The search box exists only once a host is saved. Focusing it while it is
+    /// hidden would leave shortcuts such as ⌥3 with nowhere to go.
+    fn focus_home(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hosts.is_empty() {
+            self.search.focus_handle(cx).focus(window, cx);
+        } else if self.ready {
+            self.tab_focus[0].focus(window, cx);
+        } else {
+            // Still loading: the page keeps the keyboard until the list arrives.
+            self.focus.focus(window, cx);
+        }
     }
 
     fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1493,9 +1514,7 @@ impl Render for Vault {
                 }
                 match restore {
                     Some(handle) => handle.focus(window, cx),
-                    None if vault.tab == Tab::Hosts => {
-                        vault.search.focus_handle(cx).focus(window, cx)
-                    }
+                    None if vault.tab == Tab::Hosts => vault.focus_home(window, cx),
                     None => {
                         let index = TABS.iter().position(|(tab, _)| *tab == vault.tab);
                         vault.tab_focus[index.unwrap_or(0)].focus(window, cx);

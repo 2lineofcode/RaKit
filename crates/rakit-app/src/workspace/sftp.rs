@@ -261,6 +261,10 @@ impl SftpView {
     }
 
     /// Escape: close the menu, filter or dialog. False leaves it to the page.
+    pub(super) fn dialog_open(&self) -> bool {
+        self.modal.is_some()
+    }
+
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(menu) = self.menu.take() {
             self.panels[menu.panel].list.focus(window, cx);
