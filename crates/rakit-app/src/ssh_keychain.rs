@@ -1,5 +1,6 @@
 //! RaKit Native SSH credentials via macOS Security.framework.
 
+use rakit_core::i18n::t;
 use rakit_core::{
     DataDir,
     ssh::{Credentials, Host},
@@ -19,7 +20,7 @@ impl Credentials for Keychain {
         match get_generic_password(SERVICE, account) {
             Ok(value) => Ok(Some(Zeroizing::new(value))),
             Err(error) if error.code() == -25300 => Ok(None),
-            Err(_) => Err("Unable to read the SSH password from macOS Keychain."),
+            Err(_) => Err(t("Unable to read the SSH password from macOS Keychain.")),
         }
     }
 
@@ -32,7 +33,7 @@ impl Credentials for Keychain {
         match delete_generic_password(SERVICE, account) {
             Ok(()) => Ok(()),
             Err(error) if error.code() == -25300 => Ok(()),
-            Err(_) => Err("Unable to remove the SSH password from macOS Keychain."),
+            Err(_) => Err(t("Unable to remove the SSH password from macOS Keychain.")),
         }
     }
 }

@@ -16,6 +16,7 @@ use gpui_kit::component::{
     input::{Escape, Input, Textarea},
     select::Select,
 };
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::git::{self, Change, DiscardFile};
 use std::ops::Range;
@@ -155,9 +156,15 @@ impl GitPanel {
             [file] => format!("{} cannot be recovered.", file.path),
             files => format!("Changes in {} files cannot be recovered.", files.len()),
         };
-        self.confirm("Discard changes?", &detail, window, cx, move |panel, cx| {
-            panel.change_files("discard", files, cx);
-        });
+        self.confirm(
+            t("Discard changes?"),
+            &detail,
+            window,
+            cx,
+            move |panel, cx| {
+                panel.change_files("discard", files, cx);
+            },
+        );
     }
 
     fn file_row(
@@ -231,12 +238,19 @@ impl GitPanel {
                     .group_hover("change", |actions| actions.visible())
                     .when(ready && working, |actions| {
                         actions.child(
-                            small_button(("discard", index), "discard", "Discard changes", theme)
-                                .on_click(cx.listener(move |panel, _, window, cx| {
+                            small_button(
+                                ("discard", index),
+                                "discard",
+                                t("Discard changes"),
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |panel, _, window, cx| {
                                     cx.stop_propagation();
                                     let (path, group) = discard.clone();
                                     panel.discard(vec![DiscardFile { path, group }], window, cx);
-                                })),
+                                },
+                            )),
                         )
                     })
                     .when(ready && (staged || working), |actions| {
@@ -244,7 +258,11 @@ impl GitPanel {
                             small_button(
                                 ("stage", index),
                                 if staged { "minus" } else { "plus" },
-                                if staged { "Unstage file" } else { "Stage file" },
+                                if staged {
+                                    t("Unstage file")
+                                } else {
+                                    t("Stage file")
+                                },
                                 theme,
                             )
                             .on_click(cx.listener(
@@ -353,7 +371,7 @@ impl GitPanel {
                     .child(div().flex_1().child(label))
                     .when(ready && group == "modified", |header| {
                         header.child(
-                            small_button("discard-all", "discard", "Discard all changes", theme)
+                            small_button("discard-all", "discard", t("Discard all changes"), theme)
                                 .on_click(cx.listener(move |panel, _, window, cx| {
                                     cx.stop_propagation();
                                     panel.discard(working.clone(), window, cx);
@@ -367,9 +385,9 @@ impl GitPanel {
                                 ("stage-all", number),
                                 if staged { "minus" } else { "plus" },
                                 if staged {
-                                    "Unstage all changes"
+                                    t("Unstage all changes")
                                 } else {
-                                    "Stage all changes"
+                                    t("Stage all changes")
                                 },
                                 theme,
                             )
@@ -475,7 +493,7 @@ impl GitPanel {
                 Textarea::new(&self.message)
                     .disabled(self.busy)
                     .text_size(ui_text(12.))
-                    .aria_label("Commit message"),
+                    .aria_label(t("Commit message")),
             )
             .child(
                 div()
@@ -499,7 +517,7 @@ impl GitPanel {
                         }
                     })
                     .child(icon("check", 14., theme.accent_contrast))
-                    .child("Commit"),
+                    .child(t("Commit")),
             )
     }
 
@@ -534,23 +552,23 @@ impl GitPanel {
                             .text_size(ui_text(11.))
                             .text_color(rgb(theme.muted))
                             .child(if group == "staged" {
-                                "Index"
+                                t("Index")
                             } else {
-                                "Working tree"
+                                t("Working tree")
                             }),
                     )
             }
             _ => header.child(if self.marked.len() > 1 {
-                "Multiple files selected"
+                t("Multiple files selected")
             } else {
-                "Diff preview"
+                t("Diff preview")
             }),
         };
         let body = if count == 0 {
             let note = if self.loading {
-                "Loading Git changes…"
+                t("Loading Git changes…")
             } else if self.opened.is_some() {
-                "No text changes to display."
+                t("No text changes to display.")
             } else if self.marked.len() == 1 {
                 "Preview unavailable for this change."
             } else {
@@ -611,8 +629,12 @@ impl GitPanel {
                 .border_color(rgb(theme.line))
                 .text_size(ui_text(11.))
                 .text_color(rgb(theme.secondary))
-                .child(label("Original").border_r_1().border_color(rgb(theme.line)))
-                .child(label("Changed"))
+                .child(
+                    label(t("Original"))
+                        .border_r_1()
+                        .border_color(rgb(theme.line)),
+                )
+                .child(label(t("Changed")))
         });
         div()
             .flex_1()
@@ -720,11 +742,11 @@ impl Render for GitPanel {
                     } else if self.target.cwd().is_none() {
                         Some("Waiting for the shell directory.".into())
                     } else if self.busy {
-                        Some("Updating Git changes…".into())
+                        Some(t("Updating Git changes…").into())
                     } else if self.loading && rows.is_empty() {
-                        Some("Loading…".into())
+                        Some(t("Loading…").into())
                     } else if self.data.is_some() && rows.is_empty() {
-                        Some("No reported changes".into())
+                        Some(t("No reported changes").into())
                     } else {
                         None
                     }
@@ -764,7 +786,7 @@ impl Render for GitPanel {
                     .text_size(ui_text(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.heading))
-                    .child("Git"),
+                    .child(t("Git")),
             )
             .child(
                 div()
@@ -795,7 +817,7 @@ impl Render for GitPanel {
                 )
             })
             .child(
-                icon_button("git-close", "x", "Close", theme)
+                icon_button("git-close", "x", t("Close"), theme)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             );
         let tab_bar = div()
@@ -856,14 +878,14 @@ impl Render for GitPanel {
         let changes = self.tab == Tab::Changes;
         let search_label = match self.tab {
             Tab::Stashes => "Search stashes",
-            Tab::Branches => "Search branches",
-            Tab::Pulls => "Search pull requests",
-            _ => "Search Git history",
+            Tab::Branches => t("Search branches"),
+            Tab::Pulls => t("Search pull requests"),
+            _ => t("Search Git history"),
         };
         let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let filter = match self.tab {
-            Tab::History => Some((&self.search_field, "History search field", 92.)),
-            Tab::Pulls => Some((&self.pull_filter, "Pull request status", 85.)),
+            Tab::History => Some((&self.search_field, t("History search field"), 92.)),
+            Tab::Pulls => Some((&self.pull_filter, t("Pull request status"), 85.)),
             _ => None,
         };
         let toolbar = div()
@@ -883,19 +905,21 @@ impl Render for GitPanel {
                         .gap(px(2.))
                         .mr(px(6.))
                         .child(
-                            toggle("view-tree", "list-tree", "View as tree", tree).on_click(
+                            toggle("view-tree", "list-tree", t("View as tree"), tree).on_click(
                                 cx.listener(|panel, _, _, cx| {
                                     panel.tree = true;
                                     cx.notify();
                                 }),
                             ),
                         )
-                        .child(toggle("view-list", "list", "View as list", !tree).on_click(
-                            cx.listener(|panel, _, _, cx| {
-                                panel.tree = false;
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            toggle("view-list", "list", t("View as list"), !tree).on_click(
+                                cx.listener(|panel, _, _, cx| {
+                                    panel.tree = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 )
             })
             .when_some(filter, |bar, (state, label, width)| {
@@ -944,7 +968,7 @@ impl Render for GitPanel {
                 matches!(self.tab, Tab::History | Tab::Stashes) && !self.typed(cx).is_empty(),
                 |bar| {
                     bar.child(
-                        small_button("git-clear-search", "x", "Clear history search", theme)
+                        small_button("git-clear-search", "x", t("Clear history search"), theme)
                             .on_click(cx.listener(|panel, _, window, cx| {
                                 panel.search.update(cx, |input, cx| {
                                     input.set_value("", window, cx);
@@ -956,7 +980,7 @@ impl Render for GitPanel {
                 },
             )
             .child(
-                small_button("git-refresh", "refresh", "Refresh", theme)
+                small_button("git-refresh", "refresh", t("Refresh"), theme)
                     .when(self.busy || self.loading, |button| button.opacity(0.5))
                     .on_click(cx.listener(|panel, _, _, cx| {
                         if !panel.busy && !panel.loading {
@@ -1118,7 +1142,7 @@ impl Render for GitPanel {
                     link("ask-ok", if multiline { "Continue" } else { "OK ↵" }, theme)
                         .on_click(cx.listener(|panel, _, window, cx| panel.answer(window, cx))),
                 )
-                .child(link("ask-cancel", "Cancel", theme).on_click(cx.listener(
+                .child(link("ask-cancel", t("Cancel"), theme).on_click(cx.listener(
                     |panel, _, window, cx| {
                         if let Some((ask, _)) = panel.ask.take() {
                             panel.focus_after_ask(&ask, window, cx);
@@ -1146,11 +1170,11 @@ impl Render for GitPanel {
                         .text_size(ui_text(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if self.loading {
-                            "Loading pull requests…"
+                            t("Loading pull requests…")
                         } else if self.data.is_some() {
-                            "No matching pull requests."
+                            t("No matching pull requests.")
                         } else {
-                            "Pull requests unavailable."
+                            t("Pull requests unavailable.")
                         }),
                 )
                 .children((!self.loading).then(|| {

@@ -15,6 +15,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
+use rakit_core::i18n::{t, tf};
 use rakit_core::{DataDir, layout};
 use rakit_terminal::{Size, Terminal, Worker};
 use std::{
@@ -90,55 +91,67 @@ pub struct SaveBlockCommand(pub String);
 pub struct PreviewPath(pub String);
 
 /// Tell the user about a long command that finished while RaKit was in the background.
-fn notify_finished(record: &rakit_core::history::Record, cx: &App) {
+fn notify_finished(duration: Duration, exit: u8, cx: &App) {
     let settings = &Prefs::get(cx).settings;
     if !settings.notify_long_commands
-        || record.duration_ms < settings.long_command_seconds as f64 * 1000.
+        || duration < Duration::from_secs(settings.long_command_seconds)
     {
         return;
     }
     // The command text is left out: it may hold secrets.
-    let (title, sound) = if record.exit_code == 0 {
-        ("Command completed", "Tink")
+    let title = if exit == 0 {
+        t("Command completed")
     } else {
-        ("Command failed", "Ping")
+        t("Command failed")
     };
-    notify(title, sound, cx);
+    notify("long-command", title, cx);
 }
 
-fn notify(title: &'static str, sound: &'static str, cx: &App) {
-    cx.background_spawn(async move {
-        let script = format!(
-            "display notification \"RaKit Terminal\" with title \"{title}\" sound name \"{sound}\""
-        );
-        // Both strings are constants, so nothing user controlled reaches the script.
-        let _ = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
-            .status();
-    })
-    .detach();
+fn notify(tag: &'static str, title: &'static str, cx: &App) {
+    cx.show_system_notification(SystemNotification {
+        tag: tag.into(),
+        title: title.into(),
+        body: "RaKit Terminal".into(),
+        actions: Vec::new(),
+    });
 }
 
 /// Announce what Codex asked for since the last look, at most once a second each.
-fn notify_codex(seen: &mut CodexSeen, pane: &Pane, window: &Window, cx: &App) {
-    let shell = pane.shell_context();
+fn notify_codex(
+    seen: &mut CodexSeen,
+    shell: &rakit_terminal::ShellContext,
+    hidden_tab: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<&'static str> {
+    use gpui_kit::component::{WindowExt, notification::Notification};
+
     let counts = [shell.codex_approvals, shell.codex_turns];
     let kinds = [
-        ("Codex approval needed", "Ping"),
-        ("Codex turn completed", "Tink"),
+        (t("Codex approval needed"), "codex-approval"),
+        (t("Codex turn completed"), "codex-turn"),
     ];
-    for (index, (title, sound)) in kinds.into_iter().enumerate() {
-        if counts[index] == seen.counts[index] {
+    let mut badge = None;
+    for (index, (title, tag)) in kinds.into_iter().enumerate() {
+        let previous = std::mem::replace(&mut seen.counts[index], counts[index]);
+        if counts[index] <= previous || !Prefs::get(cx).settings.notify_codex {
             continue;
         }
-        seen.counts[index] = counts[index];
-        let recent = seen.at[index].is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-        if recent || window.is_window_active() || !Prefs::get(cx).settings.notify_codex {
+        if seen.at[index].is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
             continue;
         }
         seen.at[index] = Some(Instant::now());
-        notify(title, sound, cx);
+        if hidden_tab {
+            badge.get_or_insert(title);
+            if window.is_window_active() {
+                window.push_notification(Notification::info(title), cx);
+            }
+        }
+        if !window.is_window_active() {
+            notify(tag, title, cx);
+        }
     }
+    badge
 }
 
 #[derive(Default)]
@@ -337,6 +350,7 @@ struct View {
     pane: Entity<Pane>,
     preview: Entity<crate::preview::FilePreview>,
     _preview: [Subscription; 2],
+    codex_badge: Option<&'static str>,
     ssh: Option<rakit_core::ssh::Host>,
     /// The keyboard focus of the pane's move handle.
     handle: FocusHandle,
@@ -390,6 +404,7 @@ pub struct Workspace {
     views: HashMap<EntityId, View>,
     sessions: Rc<RefCell<Sessions>>,
     closing: bool,
+    layout_write_enabled: bool,
     error: Option<&'static str>,
     explorer: Entity<Explorer>,
     explorer_visible: bool,
@@ -421,6 +436,7 @@ impl Workspace {
     pub fn new(
         sessions: Rc<RefCell<Sessions>>,
         restored: Option<layout::Workspace>,
+        restored_hosts: Vec<rakit_core::ssh::Host>,
         notice: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -485,6 +501,7 @@ impl Workspace {
             views: HashMap::new(),
             sessions,
             closing: false,
+            layout_write_enabled: true,
             error: None,
             explorer,
             _explorer: inserted,
@@ -508,7 +525,7 @@ impl Workspace {
             _appearance: appearance,
         };
         if let Some(restored) = restored {
-            workspace.restore(restored, window, cx);
+            workspace.restore(restored, restored_hosts, window, cx);
         }
         if workspace.tabs.is_empty() {
             workspace.new_tab(window, cx);
@@ -522,10 +539,32 @@ impl Workspace {
         self.next_id - 1
     }
 
-    fn restore(&mut self, saved: layout::Workspace, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore(
+        &mut self,
+        saved: layout::Workspace,
+        hosts: Vec<rakit_core::ssh::Host>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hosts = saved
+            .ssh_hosts
+            .into_iter()
+            .map(|(pane, id)| {
+                let host = hosts
+                    .iter()
+                    .find(|host| host.id == id)
+                    .cloned()
+                    .unwrap_or_else(|| rakit_core::ssh::Host {
+                        id,
+                        ..Default::default()
+                    });
+                (pane, host)
+            })
+            .collect();
         for tab in saved.tabs {
             let mut panes = HashMap::new();
-            let Some(layout) = self.restore_node(&tab.layout, &mut panes, window, cx) else {
+            let Some(layout) = self.restore_node(&tab.layout, &hosts, &mut panes, window, cx)
+            else {
                 continue;
             };
             let active = panes
@@ -549,18 +588,32 @@ impl Workspace {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.focus(tab.active, window, cx);
         }
+        if !self.layout_write_enabled {
+            self.error = Some(t(
+                "Terminal layout could not be fully restored. Changes will not be saved.",
+            ));
+        }
     }
 
     fn restore_node(
         &mut self,
         node: &layout::Node,
+        ssh_hosts: &BTreeMap<u32, rakit_core::ssh::Host>,
         panes: &mut HashMap<u32, EntityId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Layout> {
         match node {
             layout::Node::Pane { id } => {
-                let pane = self.spawn_pane(None, window, cx)?;
+                let pane = if let Some(host) = ssh_hosts.get(id) {
+                    self.spawn_session_inner(None, Some(host.clone()), true, window, cx)
+                } else {
+                    self.spawn_pane(None, window, cx)
+                };
+                let Some(pane) = pane else {
+                    self.layout_write_enabled = false;
+                    return None;
+                };
                 self.views.get_mut(&pane)?.id = *id;
                 self.next_id = self.next_id.max(*id + 1);
                 panes.insert(*id, pane);
@@ -574,8 +627,8 @@ impl Workspace {
                 second,
             } => {
                 self.next_id = self.next_id.max(*id + 1);
-                let first = self.restore_node(first, panes, window, cx);
-                let second = self.restore_node(second, panes, window, cx);
+                let first = self.restore_node(first, ssh_hosts, panes, window, cx);
+                let second = self.restore_node(second, ssh_hosts, panes, window, cx);
                 match (first, second) {
                     (Some(first), Some(second)) => Some(Layout::Split(
                         if axis == "x" {
@@ -615,8 +668,7 @@ impl Workspace {
 
     /// Queue the layout for writing when it differs from the last queued one.
     fn persist(&mut self) {
-        // shortcut: leave the last local layout intact while SSH panes are open, until disconnected SSH layouts can restore.
-        if self.views.values().any(|view| view.ssh.is_some()) {
+        if !self.layout_write_enabled {
             return;
         }
         let sessions = self.sessions.borrow();
@@ -638,7 +690,11 @@ impl Workspace {
                 })
                 .collect(),
             active_tab: self.tabs.get(self.active_tab).map(|tab| tab.id),
-            ssh_hosts: BTreeMap::new(),
+            ssh_hosts: self
+                .views
+                .values()
+                .filter_map(|view| view.ssh.as_ref().map(|host| (view.id, host.id)))
+                .collect(),
         };
         let key = format!("{snapshot:?}");
         if key != self.saved {
@@ -663,12 +719,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<EntityId> {
+        self.spawn_session_inner(cwd, ssh, false, window, cx)
+    }
+
+    fn spawn_session_inner(
+        &mut self,
+        cwd: Option<PathBuf>,
+        ssh: Option<rakit_core::ssh::Host>,
+        disconnected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<EntityId> {
         let mut sessions = self.sessions.borrow_mut();
         sessions.retired.retain(|(_, task)| !task.is_ready());
         if sessions.shutting_down || sessions.active.len() + sessions.retired.len() >= MAX_PANES {
             return None;
         }
         let session = match &ssh {
+            Some(_) if disconnected => Terminal::disconnected_ssh(FIRST_SIZE),
             Some(host) => crate::ssh_keychain::target(host)
                 .and_then(|target| target.at(cwd.as_deref()))
                 .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target)),
@@ -699,21 +767,40 @@ impl Workspace {
             }
         });
         let mut codex = CodexSeen::default();
+        let mut prompt_revision = 0;
         let cwd = cx.observe_in(&pane, window, move |workspace, pane, window, cx| {
-            notify_codex(&mut codex, pane.read(cx), window, cx);
+            let hidden_tab = workspace
+                .tabs
+                .get(workspace.active_tab)
+                .is_some_and(|tab| !tab.layout.panes().contains(&id));
+            let shell = pane.read(cx).shell_context();
+            let previous = std::mem::replace(&mut prompt_revision, shell.prompt_revision);
+            if previous != shell.prompt_revision
+                && !window.is_window_active()
+                && let (Some(duration), Some(exit)) = (shell.command_duration, shell.exit_status)
+            {
+                notify_finished(duration, exit, cx);
+            }
+            if let Some(title) = notify_codex(&mut codex, &shell, hidden_tab, window, cx)
+                && let Some(view) = workspace.views.get_mut(&id)
+            {
+                view.codex_badge = Some(title);
+                cx.notify();
+            }
+            if pane.read(cx).local_restart_needed() {
+                workspace.restart_local(id, window, cx);
+            }
+
             let forgotten = pane.update(cx, |pane, _| pane.take_forgotten());
             if let Some(store) = &workspace.sessions.borrow().store {
                 forgotten
                     .into_iter()
                     .for_each(|(command, host)| store.forget(command, host));
             }
-            if let Some(record) = pane.update(cx, |pane, _| pane.take_record()) {
-                if !window.is_window_active() {
-                    notify_finished(&record, cx);
-                }
-                if let Some(store) = &workspace.sessions.borrow().store {
-                    store.record(record);
-                }
+            if let Some(record) = pane.update(cx, |pane, _| pane.take_record())
+                && let Some(store) = &workspace.sessions.borrow().store
+            {
+                store.record(record);
             }
             if workspace
                 .tabs
@@ -755,6 +842,7 @@ impl Workspace {
                 pane,
                 preview,
                 _preview: [preview_changed, preview_saved],
+                codex_badge: None,
                 ssh,
                 handle: cx.focus_handle(),
                 _focus: focus,
@@ -764,6 +852,56 @@ impl Workspace {
             },
         );
         Some(id)
+    }
+
+    fn restart_local(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let mut sessions = self.sessions.borrow_mut();
+        if sessions.shutting_down {
+            return;
+        }
+        let Some(worker) = sessions.active.remove(&id) else {
+            return;
+        };
+        self.views[&id]
+            .pane
+            .update(cx, |pane, _| pane.reconnecting = true);
+        let (done, joined) = async_channel::bounded(1);
+        sessions.retired.push((
+            id,
+            cx.background_spawn(async move {
+                worker.join();
+                let _ = done.try_send(());
+            }),
+        ));
+        cx.spawn_in(window, async move |workspace, cx| {
+            if joined.recv().await.is_err() {
+                return;
+            }
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                let Some(view) = workspace.views.get_mut(&id) else {
+                    return;
+                };
+                let mut sessions = workspace.sessions.borrow_mut();
+                sessions.retired.retain(|(owner, _)| *owner != id);
+                if sessions.shutting_down {
+                    return;
+                }
+                match view.pane.update(cx, |pane, cx| {
+                    pane.reconnecting = false;
+                    let result = pane.restart_local(window, cx);
+                    cx.notify();
+                    result
+                }) {
+                    Ok((changes, worker)) => {
+                        sessions.active.insert(id, worker);
+                        view._output = Self::watch_output(&view.pane, changes, cx);
+                    }
+                    Err(_) => workspace.error = Some("Unable to restart the local shell."),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn current_cwd(&self, cx: &App) -> Option<PathBuf> {
@@ -1027,6 +1165,11 @@ impl Workspace {
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(index) {
             self.active_tab = index;
+            for id in tab.layout.panes() {
+                if let Some(view) = self.views.get_mut(&id) {
+                    view.codex_badge = None;
+                }
+            }
             self.focus(tab.active, window, cx);
         }
     }
@@ -1153,7 +1296,7 @@ impl Workspace {
             PromptLevel::Warning,
             "Quit with unsaved file changes?",
             Some("Unsaved file edits will be discarded."),
-            &["Cancel", "Discard edits and quit"],
+            &[t("Cancel"), "Discard edits and quit"],
             cx,
         );
         cx.spawn(async move |workspace, cx| {
@@ -1218,22 +1361,25 @@ impl Workspace {
             )
         } else if whole_tab {
             (
-                "Close tab with running sessions?",
-                format!("Stops {} sessions, including commands and SSH.", ids.len()),
-                "Stop processes and close tab",
+                t("Close tab with running sessions?"),
+                tf(
+                    "Stops {0} sessions, including commands and SSH.",
+                    &[&ids.len().to_string()],
+                ),
+                t("Stop processes and close tab"),
             )
         } else {
             (
-                "Close running terminal session?",
-                "Stops the running command or SSH connection.".to_owned(),
-                "Stop processes and close session",
+                t("Close running terminal session?"),
+                t("Stops the running command or SSH connection.").to_owned(),
+                t("Stop processes and close session"),
             )
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             title,
             Some(&detail),
-            &["Cancel", action],
+            &[t("Cancel"), action],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -1341,7 +1487,7 @@ impl Render for Workspace {
                 .gap(px(12.))
                 .text_color(rgb(theme.text))
                 .child(crate::icons::icon("terminal", 30., theme.muted))
-                .child("Your terminal is ready.")
+                .child(t("Your terminal is ready."))
                 .child(
                     div()
                         .id("empty-new-tab")
@@ -1351,7 +1497,7 @@ impl Render for Workspace {
                         .cursor_pointer()
                         .bg(rgb(theme.accent))
                         .text_color(rgb(theme.terminal.background))
-                        .child("New terminal tab")
+                        .child(t("New terminal tab"))
                         .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                 )
                 .into_any_element()
@@ -1595,7 +1741,7 @@ impl Render for Workspace {
                     .px_2()
                     .text_sm()
                     .text_color(rgb(theme.warning))
-                    .child(error)
+                    .child(t(error))
             }))
     }
 }

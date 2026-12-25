@@ -231,3 +231,48 @@ pub fn save(data: &DataDir, workspace: &Workspace) -> Result<(), &'static str> {
         .map_err(|_| FAILED)?;
     if changed == 1 { Ok(()) } else { Err(FAILED) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_a_mixed_layout_from_legacy_rakit() {
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        let fixture = serde_json::json!({
+            "tabs": [{
+                "id": 1,
+                "layout": {
+                    "kind": "split", "id": 2, "axis": "x", "ratio": 0.5,
+                    "first": {"kind": "pane", "id": 3},
+                    "second": {"kind": "pane", "id": 4}
+                },
+                "activePane": 4, "name": "fixture", "pinned": true, "color": "blue", "zoomed": true
+            }],
+            "activeTab": 1,
+            "sshHosts": {"4": 42}
+        });
+        let connection = open(&data).unwrap();
+        connection
+            .execute(
+                "INSERT INTO terminal_workspace(id, version, data_json) VALUES (1, 1, ?1)",
+                [fixture.to_string()],
+            )
+            .unwrap();
+        let workspace = load(&data).unwrap().unwrap();
+        assert_eq!(workspace.ssh_hosts, BTreeMap::from([(4, 42)]));
+        save(&data, &workspace).unwrap();
+        let written: String = connection
+            .query_row(
+                "SELECT data_json FROM terminal_workspace WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+            fixture
+        );
+    }
+}

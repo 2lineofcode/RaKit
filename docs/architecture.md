@@ -98,7 +98,8 @@ Output terminal, secret, dan prompt agent tidak pernah masuk log atau disk. Path
 | Hotkey global, menu bar | Tidak ada di GPUI; adapter `objc2`/Carbon di `rakit-platform` |
 | Blur, menu native, notifikasi | API GPUI |
 | Askpass SSH | Binary yang sama dengan mode helper, diperiksa di `main` sebelum GPUI dimulai |
-| KaTeX, Mermaid di Notes | Diputuskan di Fase 5; WebView hanya kandidat terakhir |
+| Rumus dan Mermaid di preview Terminal | RaTeX dengan font KaTeX dan mermaid-rs-renderer di worker, gambar di memori |
+| Rumus dan Mermaid di Notes | Diverifikasi pada Fase 5 dengan perender Terminal sebagai kandidat |
 
 Swift hanya dipakai bila API Apple tidak bisa dijangkau dari Rust.
 

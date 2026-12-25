@@ -6,6 +6,7 @@ use crate::prefs::ui_text;
 use crate::{icons::icon, prefs::Prefs};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use rakit_core::i18n::t;
 use rakit_terminal::{completion, git};
 use std::{
     path::Path,
@@ -70,8 +71,8 @@ impl Pane {
             return;
         };
         let placeholder = match kind {
-            Kind::Folder => "Search directories…",
-            Kind::Branch => "Search branches…",
+            Kind::Folder => t("Search directories…"),
+            Kind::Branch => t("Search branches…"),
         };
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let events =
@@ -272,13 +273,13 @@ impl Pane {
         let found = picker.choices.len()
             - usize::from(picker.kind == Kind::Folder).min(picker.choices.len());
         let status = if picker.loading {
-            Some("Searching…".to_owned())
+            Some(t("Searching…").to_owned())
         } else if let Some(error) = &picker.error {
             Some(error.clone())
         } else if found == 0 {
             Some(match picker.kind {
-                Kind::Folder => "No matching folders".to_owned(),
-                Kind::Branch => "No matching branches".to_owned(),
+                Kind::Folder => t("No matching folders").to_owned(),
+                Kind::Branch => t("No matching branches").to_owned(),
             })
         } else {
             None
@@ -331,7 +332,7 @@ impl Pane {
             )
             .children(status.map(note))
             .children((found >= RESULTS).then(|| {
-                note("80 results; refine your search.".to_owned()).text_size(ui_text(10.))
+                note(t("80 results; refine your search.").to_owned()).text_size(ui_text(10.))
             }));
         Some(
             deferred(

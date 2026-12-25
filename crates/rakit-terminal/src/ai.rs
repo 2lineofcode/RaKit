@@ -122,15 +122,103 @@ use std::time::Duration;
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
-#[derive(Clone)]
-pub struct Provider {
-    endpoint: Url,
-    model: String,
-    key_file: Option<std::path::PathBuf>,
+mod codex;
+pub use codex::CodexSession;
+
+pub enum Provider {
+    Http(HttpProvider),
+    Codex {
+        session: std::sync::Arc<CodexSession>,
+        model: String,
+        effort: String,
+    },
 }
 
 impl Provider {
     pub fn from_environment() -> Result<Self, &'static str> {
+        HttpProvider::from_environment().map(Self::Http)
+    }
+
+    pub fn http(
+        base: &str,
+        model: String,
+        key: impl FnOnce(&str) -> Result<Option<zeroize::Zeroizing<String>>, &'static str>
+        + Send
+        + 'static,
+    ) -> Result<Self, &'static str> {
+        let account = Self::http_account(base)?;
+        let mut provider = HttpProvider::new(base, model, None)?;
+        provider.key = Some(Box::new(move || key(&account)));
+        Ok(Self::Http(provider))
+    }
+
+    pub fn http_account(base: &str) -> Result<String, &'static str> {
+        let url = HttpProvider::base_url(base)?;
+        Ok(url.as_str().trim_end_matches('/').to_owned())
+    }
+
+    pub async fn test_connection(self) -> Result<(), &'static str> {
+        match self {
+            Self::Codex { session, .. } => session.check_login().await,
+            Self::Http(mut provider) if provider.model.is_empty() => {
+                provider.test_model_list().await
+            }
+            Self::Http(provider) => provider
+                .complete(
+                    "Reply briefly.",
+                    "Reply with OK.",
+                    80,
+                    Duration::from_secs(15),
+                )
+                .await
+                .and_then(|answer| {
+                    if answer.truncated {
+                        Err("The AI response was cut off.")
+                    } else {
+                        Ok(())
+                    }
+                }),
+        }
+    }
+
+    pub async fn complete(
+        self,
+        instructions: &str,
+        details: &str,
+        tokens: u16,
+        timeout: Duration,
+    ) -> Result<Answer, &'static str> {
+        match self {
+            Self::Http(provider) => {
+                provider
+                    .complete(instructions, details, tokens, timeout)
+                    .await
+            }
+            Self::Codex {
+                session,
+                model,
+                effort,
+            } => {
+                session
+                    .complete(&model, &effort, instructions, details)
+                    .await
+            }
+        }
+    }
+}
+
+type KeyReader =
+    Box<dyn FnOnce() -> Result<Option<zeroize::Zeroizing<String>>, &'static str> + Send>;
+
+pub struct HttpProvider {
+    endpoint: Url,
+    model: String,
+    key_file: Option<std::path::PathBuf>,
+    key: Option<KeyReader>,
+}
+
+impl HttpProvider {
+    fn from_environment() -> Result<Self, &'static str> {
         let base = std::env::var("RAKIT_TERMINAL_AI_URL")
             .map_err(|_| "Set RAKIT_TERMINAL_AI_URL to configure Terminal AI.")?;
         let model = std::env::var("RAKIT_TERMINAL_AI_MODEL")
@@ -142,12 +230,8 @@ impl Provider {
         )
     }
 
-    fn new(
-        base: &str,
-        model: String,
-        key_file: Option<std::path::PathBuf>,
-    ) -> Result<Self, &'static str> {
-        let mut endpoint = Url::parse(base).map_err(|_| "Invalid Terminal AI URL.")?;
+    fn base_url(base: &str) -> Result<Url, &'static str> {
+        let endpoint = Url::parse(base).map_err(|_| "Invalid Terminal AI URL.")?;
         let loopback = endpoint.host_str().is_some_and(|host| {
             host.trim_matches(['[', ']'])
                 .parse::<std::net::IpAddr>()
@@ -162,7 +246,16 @@ impl Provider {
         {
             return Err("Use an HTTPS URL or a loopback HTTP URL for Terminal AI.");
         }
-        if model.trim().is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
+        Ok(endpoint)
+    }
+
+    fn new(
+        base: &str,
+        model: String,
+        key_file: Option<std::path::PathBuf>,
+    ) -> Result<Self, &'static str> {
+        let mut endpoint = Self::base_url(base)?;
+        if model.len() > 256 || model.chars().any(char::is_control) {
             return Err("Invalid Terminal AI model.");
         }
         endpoint
@@ -174,33 +267,91 @@ impl Provider {
             endpoint,
             model,
             key_file,
+            key: None,
         })
     }
 
+    async fn key(&mut self) -> Result<Option<zeroize::Zeroizing<String>>, &'static str> {
+        let key = self.key.take();
+        let key_file = self.key_file.take();
+        if key.is_some() || key_file.is_some() {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || {
+                    if let Some(read) = key {
+                        return read();
+                    }
+                    let path = key_file.ok_or("Unable to read the Terminal AI key.")?;
+                    if !path.is_absolute() {
+                        return Err("The Terminal AI key file path must be absolute.");
+                    }
+                    read_key(&path).map(Some)
+                }),
+            )
+            .await
+            .map_err(|_| "Reading the Terminal AI key timed out.")?
+            .map_err(|_| "Unable to read the Terminal AI key.")?
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn test_model_list(&mut self) -> Result<(), &'static str> {
+        let key = self.key().await?;
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| "Invalid Terminal AI URL.")?
+            .pop()
+            .pop()
+            .push("models");
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| "Unable to start the AI connection test.")?;
+        let mut request = client.get(endpoint).timeout(Duration::from_secs(15));
+        if let Some(key) = &key {
+            request = request.bearer_auth(key.as_str());
+        }
+        let mut response = request
+            .send()
+            .await
+            .map_err(|_| "Unable to reach the AI server.")?;
+        match response.status().as_u16() {
+            200 => {}
+            401 | 403 => return Err("The AI server requires authorization."),
+            _ => return Err("The AI server did not return a model list."),
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Unable to read the AI model list.")?
+        {
+            if chunk.len() > RESPONSE_LIMIT - body.len() {
+                return Err("The AI model list exceeds its size limit.");
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if serde_json::from_slice::<Value>(&body).is_ok_and(|value| value["data"].is_array()) {
+            Ok(())
+        } else {
+            Err("The AI server did not return a model list.")
+        }
+    }
+
     pub async fn complete(
-        self,
+        mut self,
         instructions: &str,
         details: &str,
         tokens: u16,
         timeout: Duration,
     ) -> Result<Answer, &'static str> {
-        let key = if let Some(path) = self.key_file {
-            if !path.is_absolute() {
-                return Err("The Terminal AI key file path must be absolute.");
-            }
-            // Read only a regular file on the request runtime's blocking pool.
-            Some(
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    tokio::task::spawn_blocking(move || read_key(&path)),
-                )
-                .await
-                .map_err(|_| "Reading the Terminal AI key timed out.")?
-                .map_err(|_| "Unable to read the Terminal AI key.")??,
-            )
-        } else {
-            None
-        };
+        if self.model.trim().is_empty() {
+            return Err("Invalid Terminal AI model.");
+        }
+        let key = self.key().await?;
         let client = Client::builder()
             .redirect(Policy::none())
             .no_proxy()
@@ -239,7 +390,7 @@ impl Provider {
                 .timeout(remaining)
                 .body(payload.to_string());
             if let Some(key) = &key {
-                request = request.bearer_auth(key);
+                request = request.bearer_auth(key.as_str());
             }
             let mut response = request
                 .send()
@@ -314,7 +465,7 @@ pub struct Answer {
     pub truncated: bool,
 }
 
-fn read_key(path: &std::path::Path) -> Result<String, &'static str> {
+fn read_key(path: &std::path::Path) -> Result<zeroize::Zeroizing<String>, &'static str> {
     use std::{
         fs::OpenOptions,
         io::Read,
@@ -330,7 +481,7 @@ fn read_key(path: &std::path::Path) -> Result<String, &'static str> {
     if !metadata.is_file() || metadata.mode() & 0o077 != 0 {
         return Err(error);
     }
-    let mut key = String::new();
+    let mut key = zeroize::Zeroizing::new(String::new());
     file.take(4097)
         .read_to_string(&mut key)
         .map_err(|_| error)?;
@@ -341,7 +492,7 @@ fn read_key(path: &std::path::Path) -> Result<String, &'static str> {
     if key.is_empty() || key.chars().any(char::is_control) {
         return Err(error);
     }
-    Ok(key.to_owned())
+    Ok(zeroize::Zeroizing::new(key.to_owned()))
 }
 
 #[cfg(test)]
@@ -367,9 +518,9 @@ mod tests {
             Some("git diff")
         );
         assert_eq!(suggestion("git diff; echo extra", "git status"), None);
-        assert!(Provider::new("http://example.invalid/v1", "fixture".into(), None).is_err());
+        assert!(HttpProvider::new("http://example.invalid/v1", "fixture".into(), None).is_err());
         assert!(
-            Provider::new(
+            HttpProvider::new(
                 "https://user:secret@example.invalid/v1",
                 "fixture".into(),
                 None
@@ -381,7 +532,7 @@ mod tests {
     #[test]
     fn loopback_retries_unsupported_fields_and_preserves_truncation() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let provider = Provider::new(
+        let provider = HttpProvider::new(
             &format!("http://{}/v1/", listener.local_addr().unwrap()),
             "fixture".into(),
             None,

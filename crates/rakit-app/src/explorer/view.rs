@@ -9,6 +9,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, Input};
+use rakit_core::i18n::{t, tf};
 use rakit_core::theme::Theme;
 use rakit_terminal::explorer::Entry;
 use std::{
@@ -511,19 +512,19 @@ impl Explorer {
             .child(
                 segment("timeline-tab", "rotate-ccw-clock", self.timeline)
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Command Timeline")
+                        gpui_kit::component::tooltip::Tooltip::new(t("Command Timeline"))
                             .build(window, cx)
                     })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Timeline))),
             )
             .child(div().flex_1())
             .child(
-                icon_button("hidden", eye, "Toggle hidden files", theme)
+                icon_button("hidden", eye, t("Toggle hidden files"), theme)
                     .mb(px(5.))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
             )
             .child(
-                icon_button("close-explorer", "x", "Close Explorer", theme)
+                icon_button("close-explorer", "x", t("Close Explorer"), theme)
                     .mb(px(5.))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             )
@@ -685,7 +686,7 @@ impl Explorer {
             items.push((label, enabled, separated, run));
         };
         item(
-            "New file",
+            t("New file"),
             usable,
             false,
             Box::new(|this, window, cx| this.start_naming(Naming::New, window, cx)),
@@ -693,14 +694,14 @@ impl Explorer {
         if entry.is_dir {
             let path = entry.path.clone();
             item(
-                "cd to directory",
+                t("cd to directory"),
                 usable,
                 true,
                 Box::new(move |_, _, cx| cx.emit(Event::Cd(path.clone()))),
             );
             let path = entry.path.clone();
             item(
-                "Open in new tab",
+                t("Open in new tab"),
                 usable && (!self.ssh_context || self.ssh_saved),
                 false,
                 Box::new(move |_, _, cx| cx.emit(Event::NewTab(path.clone()))),
@@ -708,13 +709,13 @@ impl Explorer {
         }
         let path = PathBuf::from(&entry.path);
         item(
-            "Reveal in Finder",
+            t("Reveal in Finder"),
             usable && !self.ssh_context,
             false,
             Box::new(move |_, _, cx| cx.reveal_path(&path)),
         );
         item(
-            "Rename",
+            t("Rename"),
             usable && !is_root,
             false,
             Box::new(|this, window, cx| this.start_naming(Naming::Rename, window, cx)),
@@ -726,7 +727,7 @@ impl Explorer {
             Box::new(|this, window, cx| this.delete(window, cx)),
         );
         item(
-            "Insert path",
+            t("Insert path"),
             usable,
             true,
             Box::new(|this, _, cx| this.insert_path(cx)),
@@ -734,8 +735,8 @@ impl Explorer {
         let copy = |text: String| -> Run {
             Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         };
-        item("Copy path", true, true, copy(entry.path.clone()));
-        item("Copy relative path", true, false, copy(relative));
+        item(t("Copy path"), true, true, copy(entry.path.clone()));
+        item(t("Copy relative path"), true, false, copy(relative));
         let rows = items
             .into_iter()
             .enumerate()
@@ -812,7 +813,7 @@ impl Explorer {
                 .into_any_element()
         };
         let Some(found) = &self.found else {
-            return vec![note("Searching…")];
+            return vec![note(t("Searching…"))];
         };
         let root = self.root.clone().unwrap_or_default();
         let mut rows: Vec<AnyElement> = found
@@ -861,9 +862,9 @@ impl Explorer {
             })
             .collect();
         if rows.is_empty() {
-            rows.push(note("No matching files."));
+            rows.push(note(t("No matching files.")));
         } else if found.limited {
-            rows.push(note("Search results are limited."));
+            rows.push(note(t("Search results are limited.")));
         }
         rows
     }
@@ -888,7 +889,7 @@ impl Explorer {
         };
         let status = self.error.clone().or_else(|| {
             if self.loading {
-                Some("Loading…".into())
+                Some(t("Loading…").into())
             } else if self.ssh_context && self.root.is_none() {
                 Some("Waiting for the SSH directory.".into())
             } else if self.root.is_none() {
@@ -896,7 +897,7 @@ impl Explorer {
             } else if limited {
                 Some("Showing partial results.".into())
             } else if self.searching && self.matches.is_some() && rows.is_empty() {
-                Some("No matches.".into())
+                Some(t("No matches.").into())
             } else {
                 None
             }
@@ -908,9 +909,9 @@ impl Explorer {
         let footer = self.selected.as_ref().map(|entry| {
             let size = match self.size {
                 None if entry.symlink => String::new(),
-                None => "Calculating size…".to_owned(),
+                None => t("Calculating size…").to_owned(),
                 Some((bytes, false)) => file_size(bytes),
-                Some((bytes, true)) => format!("Partial · {}", file_size(bytes)),
+                Some((bytes, true)) => tf("Partial · {0}", &[&file_size(bytes)]),
             };
             (entry.name.clone(), size)
         });
@@ -935,7 +936,7 @@ impl Explorer {
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(Input::new(&self.query).aria_label("Global Search"))
+                        .child(Input::new(&self.query).aria_label(t("Global Search")))
                         .child(
                             div()
                                 .flex()
@@ -971,10 +972,10 @@ impl Explorer {
                         .child(
                             div()
                                 .flex_1()
-                                .child(Input::new(&self.find).aria_label("Find in Explorer")),
+                                .child(Input::new(&self.find).aria_label(t("Find in Explorer"))),
                         )
                         .child(
-                            icon_button("close-find", "x", "Close search", theme)
+                            icon_button("close-find", "x", t("Close search"), theme)
                                 .size(px(22.))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.set_finding(false, window, cx)
@@ -1058,7 +1059,7 @@ impl Render for Explorer {
                     || {
                         div()
                             .p(px(8.))
-                            .child("No commands to show.")
+                            .child(t("No commands to show."))
                             .into_any_element()
                     },
                     |pane| pane.update(cx, |pane, cx| pane.render_timeline(cx)),

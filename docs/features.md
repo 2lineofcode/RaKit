@@ -38,7 +38,7 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 | Saved Commands dan template | terminal/README | 🟨 |
 | Command Palette dan Recent | terminal/README | 🟨 |
 | Quake: hotkey global, animasi, fullscreen, multi-monitor | terminal/README | 🟨 |
-| Notifikasi command panjang dan Codex, lampiran gambar agent | terminal/README | 🟨 |
+| Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18) | terminal/README | 🟨 |
 | Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | settings | 🟨 |
 | Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | settings | 🟨 |
 
@@ -46,21 +46,23 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 
 Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan validasi. Tes terisolasi mencakup beberapa alur, dan sidebar Timeline sudah dibuka lewat Ctrl+3 di jendela native.
 
-- Bahasa Indonesia: seluruh UI native masih berbahasa Inggris. Dikerjakan untuk seluruh aplikasi sekaligus.
-- Quake: hotkey bisa menutup panel yang kehilangan fokus. Quake memakai jendela utama dan masih perlu validasi di fullscreen Space aplikasi lain. Transisi buka memakai Off atau Slide; panel menutup langsung.
+- Bahasa Indonesia: Settings → General → Language menerapkan kamus RaKit pada UI Terminal yang sudah dipindahkan. Teks tanpa entri terjemahan memakai bahasa Inggris. Pemeriksaan visual tiap layar masih terbuka.
+- Quake: Off, Slide, Fade, dan Genie berlaku saat buka dan tutup. Reduce Motion mematikan transisi. Quake masih memakai jendela utama. Fokus panel, IME, fullscreen Space, dan multi-monitor menunggu verifikasi di jendela macOS.
 - Terminal Background: motif statis seperti RaKit lama.
 - Jendela: ukuran minimum 640 × 420 pt mengikuti RaKit lama. Ukuran, posisi, dan layar jendela normal dipulihkan dari profil aktif saat restart.
 - History menggabungkan riwayat RaKit dan ekor `HISTFILE` lokal di memori. Ctrl+R memakai pencarian fuzzy dan menampilkan direktori, durasi, serta exit code jika tersedia.
-- Block: jarak di dalam block mendekati saja karena daftar memakai tinggi baris seragam. Command Timeline ada di sidebar Explorer dengan pencarian, filter status, dan lompatan ke blok.
+- Block: daftar virtual memakai tinggi baris yang mengikuti jarak pembatas dan header RaKit. Command Timeline ada di sidebar Explorer dengan pencarian, filter status, dan lompatan ke blok. Seleksi dan penyalinan teks dibatasi ke pane asal, sesuai panduan Terminal lama.
 - Find: menghitung dan menavigasi hasil dari grid command yang sedang berjalan.
-- Settings: Customize mengubah nama, warna tema, dan 16 warna ANSI di slot Light/Dark dengan preview sebelum Apply. Option as Meta memakai sisi tombol dari event AppKit. Kedua jalur masih perlu diuji di jendela native. Fade dan Genie tersimpan dan memakai Slide saat Quake dibuka. General → Appearance memuat UI font size 90–120% dengan key `general.uiFontScale` dari RaKit lama. Composer dan grid tetap memakai ukuran font Terminal. Penulisan pengaturan tersedia di profil terisolasi. Bahasa, menu bar/Dock, font Notes, Network Tools, dan panel Settings AI masih terbuka.
+- Settings: Customize mengubah nama, warna tema, dan 16 warna ANSI di slot Light/Dark dengan preview sebelum Apply. Option as Meta memakai sisi tombol dari event AppKit. Kedua jalur masih perlu diuji di jendela native. Contoh input Shell (PS1) memuat teks prompt dari PTY Zsh terpisah dengan waktu tunggu terbatas. General → Appearance memuat UI font size 90–120% dengan key `general.uiFontScale` dari RaKit lama. Composer dan grid tetap memakai ukuran font Terminal. Penulisan pengaturan tersedia di profil terisolasi. Menu bar/Dock, font Notes, dan Network Tools mengikuti fase masing-masing.
 - Git memakai toolbar ringkas dari RaKit lama. History memiliki pilihan kolom pencarian dalam satu dropdown; Pull Requests memakai dropdown status dan tampilan penuh saat daftar kosong. Changes memakai tampilan pohon secara default dan file baru tampil dengan nomor baris. Tab dapat diganti dengan tombol panah saat bilah tab fokus. Daftar commit di History, Branches, dan Stashes meminta halaman berikutnya saat digulir mendekati akhir. Daftar commit dan branch mendukung multi-select dan navigasi keyboard. Aksi Rebase Onto, Squash/Fixup, dan Compare sudah tersambung ke backend Git.
 - Command Palette: fallback fuzzy memakai skor Skim. Grup SSH menampilkan host tersimpan beserta endpoint dan mendukung koneksi serta Recent. Profil terisolasi juga menyediakan aksi New SSH host. Grup Notes dan Database menunggu porting fitur masing-masing.
-- Output block: baris logis panjang mengikuti lebar pane hingga batas retensi blok. Find menuju baris visual yang memuat hasil. Seleksi lintas pane masih terbuka, dan command yang sedang berjalan memakai grid terminal.
+- Output block: baris logis panjang mengikuti lebar pane hingga batas retensi blok. Find menuju baris visual yang memuat hasil. Command yang sedang berjalan memakai grid terminal. Tautan HTTP(S) teks dan OSC 8 dapat dibuka dari klik atau menu konteks.
 - Composer: shortcut Ctrl+R dan Ctrl+Space mengikuti override. Option+. mengambil argumen terakhir saat Option as Meta aktif. Smart Select berlaku di composer dan output blok. Home/End menuju batas draft. Shift+End, Cmd+Shift+→, Ctrl+E, Cmd+Backspace, dan Cmd+Delete memakai batas baris logis sesuai RaKit lama. Ctrl+U dan Ctrl+K memotong baris logis untuk Ctrl+Y. Saran inline tampil di semua baris dan membungkus dari kiri; composer ikut membesar. Lebar bungkus dan saran yang tampil dari riwayat SSH belum diuji langsung. Composer menyusut dan naik kembali saat command berjalan dan selesai.
 - Explorer: Enter membuka preview file yang dipilih dari hasil ⌘F. Drop dari Finder ke folder menyalin file ke situ sebagai tambahan native.
 - Completion: heredoc menahan completion pada delimiter dan isi. Command substitution, backtick, dan process substitution memakai konteks perintah terdalam. Host untuk `ssh` diambil dari profil tersimpan, `~/.ssh/config` dan `known_hosts` di Mac ini. Di composer SSH, target Makefile dan alias Git dibaca dari server.
-- Preview file: mode Source memakai lipatan dari parser editor dan shortcut Cmd+Option+[ / Cmd+Option+]. Preview gambar lokal dan SSH menampilkan dimensi piksel, Fit, dan 100%, termasuk format BMP dan ICO. Tema sintaks bawaan komponen, KaTeX, dan diagram masih berbeda dari RaKit lama.
+- Preview file: mode Source memakai lipatan dari parser editor dan shortcut Cmd+Option+[ / Cmd+Option+]. Preview gambar lokal dan SSH menampilkan dimensi piksel, Fit, dan 100%, termasuk format BMP dan ICO. Warna sintaks mengikuti tema RaKit. Markdown memakai RaTeX dengan font KaTeX dan perender Mermaid native. Tata letak dan cakupan sintaks kedua perender perlu dibandingkan dengan RaKit lama.
+- Shell lokal: setelah shell yang sudah siap keluar, pane yang sama memulai PTY baru setelah cleanup. Draft dan blok tetap berada di pane. Output command tanpa prompt akhir disimpan di memori dengan status Unknown.
+- Notifikasi: command panjang dan event Codex memakai notifikasi sistem GPUI. Event Codex dari tab lain memberi badge serta toast saat jendela aktif. Settings → Terminal → Notifications menyediakan salin konfigurasi relay untuk SSH.
 - Tab: tab bisa difokus dan diurutkan melalui keyboard. Saat drag, pratinjau seukuran tab mengikuti pointer, target diberi garis, dan strip menggulir di tepinya. Escape membatalkan drag. Preview dan draft melekat pada pane. Menutup pane, tab, jendela, atau aplikasi meminta konfirmasi jika ada draft file.
 
 ## Fase 3: SSH
@@ -73,7 +75,7 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | Port forwarding loopback | ssh/README | ⬜ |
 | SFTP dua panel, antrean, remote ke remote | ssh/sftp | ⬜ |
 
-- Vault SSH dibuka lewat ⌥3, menu workspace, atau Command Palette. Daftar host dibaca sesuai urutan SQLite RaKit. Profil terisolasi mendukung tambah, edit, hapus, dan urutkan host. Host tersimpan mendukung split dan reconnect, serta askpass dari namespace Keychain native untuk password yang disimpan di profil itu. Kredensial lama tetap memakai prompt interaktif. Perubahan vault pada profil normal menunggu validasi. Layout lokal terakhir dipertahankan selama pane SSH terbuka.
+- Vault SSH dibuka lewat ⌥3, menu workspace, atau Command Palette. Daftar host dibaca sesuai urutan SQLite RaKit. Profil terisolasi mendukung tambah, edit, hapus, dan urutkan host. Host tersimpan mendukung split dan reconnect, serta askpass dari namespace Keychain native untuk password yang disimpan di profil itu. Kredensial lama tetap memakai prompt interaktif. Perubahan vault pada profil normal menunggu validasi. Layout campuran lokal dan SSH dipulihkan bersama tab dan split-nya. Koneksi SSH disambung kembali lewat tombol Reconnect.
 - SSH manual dari Terminal mendukung `ssh host` dan opsi interaktif yang dikenali. Autentikasi dan banner masuk lewat PTY. Setelah prompt Zsh atau Bash 4.4+ siap, composer dan command blocks kembali tersedia di pane yang sama. `exit` atau login gagal mengembalikan prompt lokal. Remote command, tunnel, multiplexing kustom, dan `command ssh` tetap mengikuti OpenSSH biasa.
 - Layar koneksi SSH menampilkan tahap yang diamati dan waktu berjalan. SSH manual dapat melaporkan pemeriksaan konfigurasi, pembukaan koneksi, dan startup shell remote. Tab dari vault melaporkan persiapan PTY dan pembukaan koneksi. Saat output autentikasi atau banner tiba, area terminal langsung terlihat dan tetap menerima input.
 - SSH manual dan host tersimpan memakai integrasi Zsh atau Bash 4.4+ dan channel privat dari koneksi pane. Di composer SSH, riwayat RaKit di SQLite dibedakan menurut shell, pengguna, dan host yang dilaporkan sesi terintegrasi. Ekor file history shell di server ditambahkan ke memori. Completion membaca katalog shell, path dan ref Git remote.
@@ -119,11 +121,11 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | AI Catatan dan AI SQL | notes, database | ⬜ |
 | Impor data, bundle, penandatanganan, pengganti RaKit | [data](data.md) | ⬜ |
 
-Terminal AI OpenAI-compatible diaktifkan lewat konfigurasi saat aplikasi diluncurkan. Isi `RAKIT_TERMINAL_AI_URL` dengan URL dasar API HTTPS (misalnya URL sampai `/v1`) atau HTTP untuk IP loopback. Isi `RAKIT_TERMINAL_AI_MODEL` dengan nama model. Bila diperlukan, `RAKIT_TERMINAL_AI_KEY_FILE` menunjuk file kredensial biasa dengan path absolut dan izin baca khusus pemilik. Aktifkan `RAKIT_TERMINAL_AI_HINTS=1` dan **Autosuggestions** untuk menerima saran command setelah prompt siap.
+Terminal AI mendukung OpenAI-compatible API dan Codex CLI di Settings → AI. API key ditangani oleh Keychain native. Untuk konfigurasi pengembangan lewat lingkungan, isi `RAKIT_TERMINAL_AI_URL` dengan URL dasar API HTTPS (misalnya URL sampai `/v1`) atau HTTP untuk IP loopback. Isi `RAKIT_TERMINAL_AI_MODEL` dengan nama model. Bila diperlukan, `RAKIT_TERMINAL_AI_KEY_FILE` menunjuk file kredensial biasa dengan path absolut dan izin baca khusus pemilik. Aktifkan `RAKIT_TERMINAL_AI_HINTS=1` dan **Autosuggestions** untuk menerima saran command setelah prompt siap.
 
 Ketik `?? ` di awal composer untuk bertanya. Konteks tambahan nonaktif pada awalnya. Saat konteks aktif, cuplikan command terakhir yang tersedia dapat disunting sebelum dikirim. **Explain error** di header dan menu blok gagal juga membuka peninjauan cuplikan. Saran otomatis hanya membawa nama command dan subcommand yang dikenal, exit code, penanda lingkungan, dan kategori hasil tetap. Jawaban tampil sebagai Markdown yang dapat disalin dalam pane. Tautan, gambar, dan HTML balasan dinonaktifkan. Konteks percakapan dibatasi pada direktori serta sesi yang sama.
 
-Cuplikan proyek lokal bisa diikutsertakan dengan persetujuan terpisah dan dibatasi pada file teks yang relevan. Panel Settings AI dan Codex CLI masih terbuka. Transport HTTP memiliki fixture loopback. Alur GPUI belum diuji manual.
+Cuplikan proyek lokal bisa diikutsertakan dengan persetujuan terpisah dan dibatasi pada file teks yang relevan. Codex App Server dipakai ulang untuk thread sementara pada sesi aplikasi. Transport HTTP dan Codex memiliki fixture lokal. Alur GPUI, provider dan Keychain sungguhan belum diuji.
 
 ## Di luar scope
 

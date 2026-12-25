@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
 use rakit_core::{
+    i18n,
     settings::{Cursor, Settings},
     theme::{self, Theme},
 };
@@ -14,18 +15,21 @@ use rakit_terminal::{Caret, Colors, Terminal};
 pub struct Prefs {
     pub settings: Settings,
     pub theme: Theme,
-    pub saving_ui_scale: bool,
+    pub saving_settings: bool,
+    pub codex: std::sync::Arc<rakit_terminal::ai::CodexSession>,
 }
 
 impl Global for Prefs {}
 
 impl Prefs {
     pub fn new(settings: Settings) -> Self {
+        i18n::set_language(i18n::Language::from_code(&settings.language));
         let theme = theme::resolve(&settings, true);
         Self {
             settings,
             theme,
-            saving_ui_scale: false,
+            saving_settings: false,
+            codex: Default::default(),
         }
     }
 
@@ -102,6 +106,35 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     // Kit controls, the code editor and Markdown follow RaKit's colors.
     let kit = KitTheme::global_mut(cx);
     kit.font_size = font_size;
+    let style = |color: u32| serde_json::json!({ "color": format!("#{color:06x}") });
+    let keyword = style(theme.syntax_keyword);
+    let number = style(theme.syntax_number);
+    let types = style(theme.syntax_type);
+    let string = style(theme.syntax_string);
+    let syntax = serde_json::json!({
+        "keyword": keyword,
+        "string": string,
+        "string.regex": string,
+        "number": number,
+        "constant": number,
+        "boolean": number,
+        "type": types,
+        "constructor": types,
+        "tag": types,
+        "property": types,
+        "attribute": types,
+        "function": style(theme.syntax_function),
+        "comment": { "color": format!("#{:06x}", theme.muted), "font_style": "italic" },
+        "comment_doc": { "color": format!("#{:06x}", theme.muted), "font_style": "italic" },
+        "emphasis": { "font_style": "italic" },
+        "emphasis.strong": { "font_weight": 700 },
+        "title": { "font_weight": 700 },
+    });
+    if let Ok(syntax) = serde_json::from_value(syntax) {
+        std::sync::Arc::make_mut(&mut kit.highlight_theme)
+            .style
+            .syntax = syntax;
+    }
     let colors = &mut kit.colors;
     let color = |value: u32| Hsla::from(rgb(value));
     colors.background = color(theme.terminal.background);

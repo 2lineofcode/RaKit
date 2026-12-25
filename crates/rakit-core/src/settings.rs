@@ -30,6 +30,8 @@ pub enum Cursor {
 pub struct Settings {
     pub theme: String,
     pub accent: String,
+    /// `en` or `id`, as in RaKit's Settings → General → App.
+    pub language: String,
     pub appearance_dark: String,
     pub appearance_light: String,
     pub custom_dark: Option<Value>,
@@ -65,7 +67,6 @@ pub struct Settings {
     pub quake_shortcut: String,
     pub quake_width: u64,
     pub quake_height: u64,
-    pub quake_animate: bool,
     pub long_command_seconds: u64,
     /// `none`, `left`, `right` or `both`; `option_as_meta` is true unless `none`.
     pub option_as_meta_mode: String,
@@ -77,6 +78,18 @@ pub struct Settings {
     pub tab_behavior: String,
     /// `off`, `slide`, `fade` or `genie`.
     pub quake_animation: String,
+    pub ai: AiSettings,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AiSettings {
+    pub enabled: bool,
+    pub codex: bool,
+    pub name: String,
+    pub url: String,
+    pub model: String,
+    pub codex_model: String,
+    pub effort: String,
 }
 
 impl Default for Settings {
@@ -103,6 +116,7 @@ impl Default for Settings {
             shell_input: false,
             notify_long_commands: true,
             window_opacity: 100,
+            language: "en".into(),
             ui_font_scale: 100,
             window_blur: false,
             window_blur_radius: 0,
@@ -117,7 +131,6 @@ impl Default for Settings {
             quake_shortcut: "Super+Shift+X".into(),
             quake_width: 60,
             quake_height: 60,
-            quake_animate: true,
             long_command_seconds: 10,
             option_as_meta_mode: "none".into(),
             pair_brackets: true,
@@ -126,6 +139,10 @@ impl Default for Settings {
             completions_while_typing: false,
             tab_behavior: "completions".into(),
             quake_animation: "slide".into(),
+            ai: AiSettings {
+                effort: "low".into(),
+                ..Default::default()
+            },
         }
     }
 }
@@ -212,6 +229,9 @@ impl Settings {
         if let Some(opacity @ 70..=100) = number("/general/windowOpacity") {
             settings.window_opacity = opacity;
         }
+        if let Some(language @ ("en" | "id")) = string("/general/language") {
+            settings.language = language.into();
+        }
         if let Some(scale @ 90..=120) = number("/general/uiFontScale") {
             settings.ui_font_scale = scale;
         }
@@ -265,10 +285,6 @@ impl Settings {
         if let Some(height @ 1..=100) = number("/terminal/quake/heightPercent") {
             settings.quake_height = height;
         }
-        settings.quake_animate = value
-            .pointer("/terminal/quake/animation")
-            .and_then(Value::as_str)
-            != Some("off");
         settings.shell_input = string("/terminal/inputType") == Some("shell");
         if let Some(enabled) = value
             .pointer("/terminal/notifications/longCommands")
@@ -306,6 +322,30 @@ impl Settings {
             string("/terminal/quake/animation")
         {
             settings.quake_animation = animation.into();
+        }
+        let ai_text = |key, max| {
+            string(key)
+                .filter(|text| text.len() <= max && !text.chars().any(char::is_control))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        settings.ai = AiSettings {
+            enabled: value
+                .pointer("/ai/enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            codex: string("/ai/provider") == Some("codexCli"),
+            name: ai_text("/ai/name", 128),
+            url: ai_text("/ai/serverUrl", 512),
+            model: ai_text("/ai/model", 256),
+            codex_model: ai_text("/ai/codexModel", 256),
+            effort: match string("/ai/codexReasoningEffort") {
+                Some(effort @ ("medium" | "high" | "xhigh" | "max")) => effort.into(),
+                _ => "low".into(),
+            },
+        };
+        if settings.ai.codex && value.pointer("/ai/codexModel").is_none() {
+            settings.ai.codex_model = settings.ai.model.clone();
         }
         settings
     }
@@ -386,6 +426,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(Settings::load(&data).ui_font_scale, 90);
+        assert_eq!(Settings::load(&data).language, "id");
         update(&data, "/general/uiFontScale", Value::from(120)).unwrap();
 
         let saved = Settings::load(&data);

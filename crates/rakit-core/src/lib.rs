@@ -1,4 +1,5 @@
 pub mod history;
+pub mod i18n;
 pub mod keybindings;
 pub mod layout;
 pub mod saved;

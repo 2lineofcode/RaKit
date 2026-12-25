@@ -1,4 +1,5 @@
 mod ai;
+pub(crate) use ai::{configured_provider as terminal_ai_provider, runtime as terminal_ai_runtime};
 mod attach;
 mod block_tools;
 mod blocks;
@@ -26,6 +27,7 @@ use gpui_kit::component::{
     Sizable,
     input::{Copy, InputEvent, InputState, Textarea, TextareaState},
 };
+use rakit_core::i18n::t;
 use rakit_core::{history::Record, theme::Theme};
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
 use std::cell::Cell;
@@ -61,6 +63,9 @@ pub struct Pane {
     marked: String,
     marked_selection: Range<usize>,
     input_busy: bool,
+    /// The CLI agent found in the PTY's foreground job, probed while a local command runs.
+    foreground_agent: Option<&'static str>,
+    probing_agent: bool,
     composer: Entity<TextareaState>,
     _submit: Subscription,
     ai: ai::Ai,
@@ -83,6 +88,8 @@ pub struct Pane {
     shell_mode: bool,
     ssh_startup: ssh_startup::StartupDisplay,
     prompt_revision: u64,
+    link_press: Option<(String, Point<Pixels>)>,
+    right_menu: bool,
     return_to_composer: bool,
     /// Screen rows of the running command, which only grow while it runs.
     live_rows: usize,
@@ -170,10 +177,40 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> std::io::Result<(async_channel::Receiver<()>, rakit_terminal::Worker)> {
         let (terminal, changes, worker) = self.terminal.restart_ssh(self.size, target)?;
+        self.replace_terminal(terminal, window, cx);
+        Ok((changes, worker))
+    }
+
+    pub fn local_restart_needed(&self) -> bool {
+        !self.reconnecting && self.terminal.local_restart_needed()
+    }
+
+    pub fn restart_local(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<(async_channel::Receiver<()>, rakit_terminal::Worker)> {
+        let (terminal, changes, worker) = self
+            .terminal
+            .restart_local(self.size, || rakit_core::DataDir::from_env().map(|_| ()))?;
+        self.replace_terminal(terminal, window, cx);
+        Ok((changes, worker))
+    }
+
+    fn replace_terminal(
+        &mut self,
+        terminal: Terminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_preview(window, cx);
         Prefs::get(cx).configure(&terminal);
         self.terminal = terminal;
         self.running = None;
+        self.ai = Default::default();
+        self.link_press = None;
+        self.right_menu = false;
+        self.history.menu = None;
         self.nav = None;
         self.menu = None;
         self.lookup = None;
@@ -193,7 +230,6 @@ impl Pane {
         if self.find_open {
             self.search_blocks(true, cx);
         }
-        Ok((changes, worker))
     }
 
     pub fn shell_context(&self) -> rakit_terminal::ShellContext {
@@ -315,7 +351,7 @@ impl Pane {
                 // RaKit caps the editor at 140px.
                 .auto_grow(1, 7)
                 .submit_on_enter(true)
-                .placeholder("Enter a command…")
+                .placeholder(t("Enter a command…"))
         });
         let submit = cx.subscribe_in(
             &composer,
@@ -361,7 +397,7 @@ impl Pane {
             this.keep_preview(cx);
             this.check_last_argument(cx);
         });
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find terminal output"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find terminal output")));
         let find_events = cx.subscribe(&find, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
             InputEvent::Change => {
@@ -372,7 +408,7 @@ impl Pane {
             _ => {}
         });
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search command history…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("Search command history…")));
         let search_events = cx.subscribe_in(
             &search,
             window,
@@ -401,7 +437,7 @@ impl Pane {
             },
         );
         let search_changes = cx.observe(&search, |this, _, cx| this.update_search(cx));
-        let timeline_query = Self::new_query("Search commands", window, cx);
+        let timeline_query = Self::new_query(t("Search commands"), window, cx);
         let timeline_events = cx.subscribe(&timeline_query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.history.timeline_cursor = None;
@@ -425,6 +461,8 @@ impl Pane {
             marked: String::new(),
             marked_selection: 0..0,
             input_busy: false,
+            foreground_agent: None,
+            probing_agent: false,
             composer,
             highlight: Default::default(),
             quiet: None,
@@ -442,6 +480,8 @@ impl Pane {
             shell_mode,
             ssh_startup: Default::default(),
             prompt_revision: 0,
+            link_press: None,
+            right_menu: false,
             return_to_composer: false,
             live_rows: 0,
             live_since: None,
@@ -643,7 +683,7 @@ impl Pane {
                 icon_button(
                     "use-terminal-input",
                     "terminal",
-                    "Use terminal input",
+                    t("Use terminal input"),
                     theme,
                 )
                 .size(px(18.))
@@ -760,11 +800,7 @@ impl Pane {
 
     fn click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let (row, x) = self.cell_at(event.position);
-        if event.modifiers.platform
-            && let Some(url) = self.terminal.url_at(row, x as usize)
-        {
-            cx.open_url(&url);
-        } else if event.click_count > 1 {
+        if event.click_count > 1 {
             self.terminal
                 .select_unit(row, x as usize, event.click_count > 2);
         } else {
@@ -910,17 +946,18 @@ impl Render for Pane {
         };
         let shell = self.terminal.shell_context();
         let attachment_error = self.attachment_error.clone();
-        let composer_error = self.composer_error;
+        let composer_error = self.composer_error.map(t);
         let message = self
             .terminal
             .status()
+            .map(t)
             .or(composer_error)
             .or(attachment_error.as_deref())
             .or(self
                 .attachment_upload
                 .is_some()
-                .then_some("Uploading images…"))
-            .or(self.input_busy.then_some("Input buffer is full."));
+                .then_some(t("Uploading images…")))
+            .or(self.input_busy.then_some(t("Input buffer is full.")));
         let (ssh_overlay, ssh_status) = self.render_ssh_startup(shell.ssh_startup, theme, cx);
         if shell.prompt_revision != self.prompt_revision {
             self.prompt_revision = shell.prompt_revision;
@@ -939,6 +976,7 @@ impl Render for Pane {
             self.search_blocks(false, cx);
         }
         self.update_ai(&shell, window, cx);
+        self.watch_foreground(cx);
         let composer_hidden = self.update_live(window, cx);
         let live_rows = (self.live() && self.live_rows > 0).then_some(self.live_rows);
         let below = live_rows.map(|rows| line_height * rows as f32 + LIVE_BOTTOM);
@@ -992,20 +1030,41 @@ impl Render for Pane {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
-                            this.report(event.position, Mouse::Press(2), event.modifiers);
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            let (row, col) = this.cell_at(event.position);
+                            let url = this.terminal.url_at(row, col as usize);
+                            this.right_menu = this.open_live_menu(url, event.position, window, cx);
+                            if !this.right_menu {
+                                this.report(event.position, Mouse::Press(2), event.modifiers);
+                            }
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseUpEvent, _, _| {
-                            this.report(event.position, Mouse::Release(2), event.modifiers);
+                            if !std::mem::take(&mut this.right_menu) {
+                                this.report(event.position, Mouse::Release(2), event.modifiers);
+                            }
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseUpEvent, _, _| {
-                            this.report(event.position, Mouse::Release(0), event.modifiers);
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            if let Some((url, origin)) = this.link_press.take() {
+                                if (event.position.x - origin.x).abs() <= px(3.)
+                                    && (event.position.y - origin.y).abs() <= px(3.)
+                                {
+                                    cx.open_url(&url);
+                                }
+                            } else {
+                                this.report(event.position, Mouse::Release(0), event.modifiers);
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, _| {
+                            this.link_press = None;
                         }),
                     )
                     .on_mouse_down(
@@ -1014,14 +1073,25 @@ impl Render for Pane {
                             this.focus.focus(window, cx);
                             // The live grid takes the arrows back from the blocks.
                             this.history.clear_selection();
-                            if !this.report(event.position, Mouse::Press(0), event.modifiers) {
+                            let (row, col) = this.cell_at(event.position);
+                            this.link_press = (event.click_count == 1
+                                && !event.modifiers.shift
+                                && !event.modifiers.alt
+                                && !event.modifiers.control)
+                                .then(|| this.terminal.url_at(row, col as usize))
+                                .flatten()
+                                .map(|url| (url, event.position));
+                            if this.link_press.is_some()
+                                || !this.report(event.position, Mouse::Press(0), event.modifiers)
+                            {
                                 this.click(event, cx);
                             }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         if event.pressed_button == Some(MouseButton::Left)
-                            && !this.report(event.position, Mouse::Drag(0), event.modifiers)
+                            && (this.link_press.is_some()
+                                || !this.report(event.position, Mouse::Drag(0), event.modifiers))
                         {
                             this.select(event.position, true);
                             cx.notify();
@@ -1172,7 +1242,7 @@ impl Render for Pane {
                     let label = if self.reconnecting {
                         "Reconnecting…"
                     } else {
-                        "Reconnect"
+                        t("Reconnect")
                     };
                     div()
                         .px(px(14.))
@@ -1183,7 +1253,7 @@ impl Render for Pane {
                         .child(
                             div()
                                 .flex_1()
-                                .child(self.terminal.status().unwrap_or_default()),
+                                .child(self.terminal.status().map(t).unwrap_or_default()),
                         )
                         .child(
                             gpui_kit::component::button::Button::new("ssh-reconnect")
@@ -1260,7 +1330,7 @@ impl Render for Pane {
                                     .line_height(composer_line)
                                     .appearance(false)
                                     .disabled(shell.busy)
-                                    .aria_label("Terminal command"),
+                                    .aria_label(t("Terminal command")),
                             )
                             .when(hint_rows > 0, |composer| {
                                 composer.child(div().h(composer_line * hint_rows as f32))
@@ -1269,6 +1339,7 @@ impl Render for Pane {
                     );
                 self.composer_slot.wrap(composer)
             }))
+            .children(self.block_menu(cx))
             .children(self.render_ai(theme, cx))
             .children(self.render_agent_bar(
                 shell.remote_cwd.as_deref().or(shell.cwd.as_deref()),

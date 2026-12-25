@@ -14,6 +14,7 @@ use gpui_kit::component::input::{
     OutdentInline,
 };
 use gpui_kit::component::tooltip::Tooltip;
+use rakit_core::i18n::t;
 use rakit_core::{
     DataDir,
     history::{self as stored_history, Entry, HistoryHost, LIMIT, Record, storable},
@@ -851,7 +852,7 @@ impl Pane {
         if scope.is_none() || run.scope != scope || !storable(&run.command) {
             return;
         }
-        self.queue_ai_hint(&run.command, run.cwd.as_deref(), &shell);
+        self.queue_ai_hint(&run.command, run.cwd.as_deref(), &shell, cx);
         let duration = run.started.elapsed().as_secs_f64() * 1000.;
         let entry = Entry {
             command: run.command.clone(),
@@ -1060,9 +1061,15 @@ impl Pane {
                             .invisible()
                             .group_hover("history-row", |actions| actions.visible())
                             .child(
-                                icon_button(("history-save", index), "save", "Save command", theme)
-                                    .size(px(24.))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                icon_button(
+                                    ("history-save", index),
+                                    "save",
+                                    t("Save command"),
+                                    theme,
+                                )
+                                .size(px(24.))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
                                         if this.search_open {
                                             if this.results(cx).get(index) != Some(&saved) {
                                                 return;
@@ -1075,13 +1082,14 @@ impl Pane {
                                             Box::new(crate::workspace::SaveCommand),
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 icon_button(
                                     ("history-forget", index),
                                     "x",
-                                    "Remove from history",
+                                    t("Remove from history"),
                                     theme,
                                 )
                                 .size(px(24.))
@@ -1133,165 +1141,166 @@ impl Pane {
                 .border_color(rgb(theme.line))
                 .font_family(".SystemUIFont")
         };
-        let panel =
-            if let Some(nav) = self.nav.as_ref() {
-                panel
-                    .left_0()
-                    .right_0()
-                    .h(px(240.).min(height * 0.35))
-                    .border_t_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(10.))
-                            .py(px(4.))
-                            .border_b_1()
-                            .border_color(rgb(theme.line))
-                            .font_family(".SystemUIFont")
-                            .text_size(ui_text(11.))
-                            .text_color(rgb(theme.secondary))
-                            .child("HISTORY")
-                            .child(
-                                icon_button("history-dismiss", "x", "Dismiss suggestions", theme)
-                                    .size(px(20.))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.history_cancel(&Escape, window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
-                    .child(
-                        footer()
-                            .py(px(5.))
-                            .text_size(ui_text(10.))
-                            .text_color(rgb(theme.muted))
-                            .child("↑ ↓ to navigate · Esc to dismiss"),
-                    )
-            } else if self.search_open {
-                let results = self.results(cx).to_vec();
-                let count = results.len();
-                let selected = self.search_index.min(count.saturating_sub(1));
-                let query = self.search.read(cx).value();
-                let step = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
-                    this.search_index = index;
-                    this.history_scroll
-                        .scroll_to_item(count.saturating_sub(index + 1));
-                    cx.stop_propagation();
-                    cx.notify();
-                };
-                panel
-                    .left_0()
-                    .w(self.history_width)
-                    .max_w_full()
-                    .max_h(px(260.).min(height * 0.5))
-                    .mb(px(2.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .shadow(vec![BoxShadow {
-                        color: rgba(0x00000044).into(),
-                        offset: point(px(0.), px(-6.)),
-                        blur_radius: px(24.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    // Older results sit higher up.
-                    .key_context(super::COMPOSER_KEYS)
-                    .capture_action(cx.listener(Self::search_shortcut))
-                    .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
-                        step(this, (selected + 1).min(count.saturating_sub(1)), cx)
-                    }))
-                    .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
-                        step(this, selected.saturating_sub(1), cx)
-                    }))
-                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                        cx.stop_propagation();
-                        this.close_search(window, cx);
-                    }))
-                    // Tab stays in the field.
-                    .capture_action(|_: &IndentInline, _, cx| cx.stop_propagation())
-                    .capture_action(|_: &OutdentInline, _, cx| cx.stop_propagation())
-                    .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        let key = &event.keystroke;
-                        if !key.modifiers.control
-                            || key.modifiers.platform
-                            || key.modifiers.alt
-                            || this.search.read(cx).is_composing()
-                        {
-                            return;
-                        }
-                        match key.key.as_str() {
-                            "p" => step(this, (selected + 1).min(count.saturating_sub(1)), cx),
-                            "n" => step(this, selected.saturating_sub(1), cx),
-                            "c" => {
-                                cx.stop_propagation();
-                                this.close_search(window, cx);
-                            }
-                            _ => {}
-                        }
-                    }))
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_search(cx)))
-                    // Its right edge resizes the panel.
-                    .child(
-                        div()
-                            .id("history-resize")
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right_0()
-                            .w(px(5.))
-                            .cursor_col_resize()
-                            .on_drag(HistoryResize(cx.entity_id()), |_, _, _, cx| {
-                                cx.new(|_| gpui::Empty)
-                            }),
-                    )
-                    .child(if results.is_empty() {
-                        div()
-                            .p(px(10.))
-                            .text_size(ui_text(11.))
-                            .text_color(rgb(theme.muted))
-                            .child(
-                                if self
-                                    .command_history
-                                    .search
-                                    .as_ref()
-                                    .is_some_and(|search| search.results.is_none())
-                                {
-                                    "Searching command history…"
-                                } else {
-                                    "No matching command history."
-                                },
-                            )
-                            .into_any_element()
-                    } else {
-                        self.history_rows(results, selected, &query, theme, cx)
-                            .into_any_element()
-                    })
-                    .child(
-                        footer()
-                            .gap(px(8.))
-                            .py(px(6.))
-                            .child(icon("search", 14., theme.muted))
-                            .child(
-                                div().flex_1().mx(px(-10.)).font_family("Menlo").child(
-                                    Input::new(&self.search)
-                                        .appearance(false)
-                                        .aria_label("Search command history"),
-                                ),
-                            )
-                            .child(
-                                icon_button("history-close", "x", "Dismiss suggestions", theme)
-                                    .size(px(24.))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_search(window, cx)
-                                    })),
-                            ),
-                    )
-            } else {
-                return None;
+        let panel = if let Some(nav) = self.nav.as_ref() {
+            panel
+                .left_0()
+                .right_0()
+                .h(px(240.).min(height * 0.35))
+                .border_t_1()
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .border_b_1()
+                        .border_color(rgb(theme.line))
+                        .font_family(".SystemUIFont")
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.secondary))
+                        .child("HISTORY")
+                        .child(
+                            icon_button("history-dismiss", "x", t("Dismiss suggestions"), theme)
+                                .size(px(20.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.history_cancel(&Escape, window, cx)
+                                })),
+                        ),
+                )
+                .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
+                .child(
+                    footer()
+                        .py(px(5.))
+                        .text_size(ui_text(10.))
+                        .text_color(rgb(theme.muted))
+                        .child("↑ ↓ to navigate · Esc to dismiss"),
+                )
+        } else if self.search_open {
+            let results = self.results(cx).to_vec();
+            let count = results.len();
+            let selected = self.search_index.min(count.saturating_sub(1));
+            let query = self.search.read(cx).value();
+            let step = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
+                this.search_index = index;
+                this.history_scroll
+                    .scroll_to_item(count.saturating_sub(index + 1));
+                cx.stop_propagation();
+                cx.notify();
             };
+            panel
+                .left_0()
+                .w(self.history_width)
+                .max_w_full()
+                .max_h(px(260.).min(height * 0.5))
+                .mb(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .shadow(vec![BoxShadow {
+                    color: rgba(0x00000044).into(),
+                    offset: point(px(0.), px(-6.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                // Older results sit higher up.
+                .key_context(super::COMPOSER_KEYS)
+                .capture_action(cx.listener(Self::search_shortcut))
+                .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                    step(this, (selected + 1).min(count.saturating_sub(1)), cx)
+                }))
+                .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                    step(this, selected.saturating_sub(1), cx)
+                }))
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.close_search(window, cx);
+                }))
+                // Tab stays in the field.
+                .capture_action(|_: &IndentInline, _, cx| cx.stop_propagation())
+                .capture_action(|_: &OutdentInline, _, cx| cx.stop_propagation())
+                .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if !key.modifiers.control
+                        || key.modifiers.platform
+                        || key.modifiers.alt
+                        || this.search.read(cx).is_composing()
+                    {
+                        return;
+                    }
+                    match key.key.as_str() {
+                        "p" => step(this, (selected + 1).min(count.saturating_sub(1)), cx),
+                        "n" => step(this, selected.saturating_sub(1), cx),
+                        "c" => {
+                            cx.stop_propagation();
+                            this.close_search(window, cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_search(cx)))
+                // Its right edge resizes the panel.
+                .child(
+                    div()
+                        .id("history-resize")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(5.))
+                        .cursor_col_resize()
+                        .on_drag(HistoryResize(cx.entity_id()), |_, _, _, cx| {
+                            cx.new(|_| gpui::Empty)
+                        }),
+                )
+                .child(if results.is_empty() {
+                    div()
+                        .p(px(10.))
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.muted))
+                        .child(
+                            if self
+                                .command_history
+                                .search
+                                .as_ref()
+                                .is_some_and(|search| search.results.is_none())
+                            {
+                                t("Searching command history…")
+                            } else {
+                                t("No matching command history.")
+                            },
+                        )
+                        .into_any_element()
+                } else {
+                    self.history_rows(results, selected, &query, theme, cx)
+                        .into_any_element()
+                })
+                .child(
+                    footer()
+                        .gap(px(8.))
+                        .py(px(6.))
+                        .child(icon("search", 14., theme.muted))
+                        .child(
+                            div().flex_1().mx(px(-10.)).font_family("Menlo").child(
+                                Input::new(&self.search)
+                                    .appearance(false)
+                                    .aria_label(t("Search command history")),
+                            ),
+                        )
+                        .child(
+                            icon_button("history-close", "x", t("Dismiss suggestions"), theme)
+                                .size(px(24.))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_search(window, cx)
+                                    }),
+                                ),
+                        ),
+                )
+        } else {
+            return None;
+        };
         // A zero-height anchor above the composer; the panel grows upwards over the output.
         let inset = if self.search_open { px(8.) } else { px(0.) };
         let anchor = div()
@@ -1359,7 +1368,7 @@ fn ago(elapsed: i64) -> String {
         }
     }
     match elapsed / 60_000 {
-        0 => "just now".into(),
+        0 => t("just now").into(),
         minutes => format!("{minutes} min ago"),
     }
 }

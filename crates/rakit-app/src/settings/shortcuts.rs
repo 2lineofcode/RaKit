@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
+use rakit_core::i18n::t;
 use rakit_core::{
     DataDir,
     keybindings::{self, Overrides},
@@ -36,7 +37,7 @@ pub(super) struct Shortcuts {
 
 impl Shortcuts {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsPanel>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search shortcuts")));
         let events = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -277,7 +278,7 @@ impl SettingsPanel {
                 keybindings::save(data, expected.as_deref(), &next)
             }
             (Some(data), _) if !data.is_isolated() => Err(READ_ONLY.to_owned()),
-            _ => Err("Reload keybindings before editing.".to_owned()),
+            _ => Err(t("Reload keybindings before editing.").to_owned()),
         };
         match saved {
             Ok(text) => {
@@ -358,25 +359,34 @@ impl SettingsPanel {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(div().flex_1().flex().items_center().child(
-                field(&self.shortcuts.query, "Search shortcuts", theme, window, cx).flex_1(),
-            ))
             .child(
-                icon_button("keybindings-open", "file-code", "Open file", theme)
+                div().flex_1().flex().items_center().child(
+                    field(
+                        &self.shortcuts.query,
+                        t("Search shortcuts"),
+                        theme,
+                        window,
+                        cx,
+                    )
+                    .flex_1(),
+                ),
+            )
+            .child(
+                icon_button("keybindings-open", "file-code", t("Open file"), theme)
                     .on_click(cx.listener(|this, _, _, cx| this.open_keybindings(cx))),
             )
             .child(
-                icon_button("keybindings-reload", "refresh", "Reload", theme).on_click(
+                icon_button("keybindings-reload", "refresh", t("Reload"), theme).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.shortcuts._load = Shortcuts::load(cx);
                     }),
                 ),
             );
         let groups = [
-            ("Workspace", "workspace:", "window"),
-            ("Terminal", "terminal:", "terminal"),
-            ("Notes", "notes:", "file-text"),
-            ("Database", "database:", "database"),
+            (t("Workspace"), "workspace:", "window"),
+            (t("Terminal"), "terminal:", "terminal"),
+            (t("Notes"), "notes:", "file-text"),
+            (t("Database"), "database:", "database"),
         ]
         .into_iter()
         .filter_map(|(title, prefix, glyph)| {
@@ -406,7 +416,7 @@ impl SettingsPanel {
                                 .text_size(ui_text(11.))
                                 .text_color(rgb(theme.muted))
                                 .child(if chord.is_empty() {
-                                    "Unassigned".to_owned()
+                                    t("Unassigned").to_owned()
                                 } else {
                                     chord.clone()
                                 }),
@@ -454,7 +464,7 @@ impl SettingsPanel {
                     .map(|problem| div().text_color(rgb(theme.error)).child(problem)),
             )
             .when(visible.is_empty(), |page| {
-                page.child(div().text_color(rgb(theme.muted)).child("No results."))
+                page.child(div().text_color(rgb(theme.muted)).child(t("No results.")))
             })
             .children(groups)
             .into_any_element()
@@ -487,7 +497,7 @@ impl SettingsPanel {
                 Some(chord) => recorder.child(keybindings::format_chord(chord)),
                 None => recorder
                     .text_color(rgb(theme.muted))
-                    .child("Press a shortcut"),
+                    .child(t("Press a shortcut")),
             });
         let dialog = modal(theme)
             .child(
@@ -497,7 +507,7 @@ impl SettingsPanel {
                     .justify_between()
                     .child(heading(editing.label.clone(), theme))
                     .child(
-                        icon_button("keybinding-close", "x", "Close", theme)
+                        icon_button("keybinding-close", "x", t("Close"), theme)
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     ),
             )
@@ -515,21 +525,22 @@ impl SettingsPanel {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        icon_button("keybinding-clear", "minus", "Clear shortcut", theme).on_click(
-                            cx.listener(|this, _, _, cx| this.save_shortcut(Some(None), cx)),
-                        ),
+                        icon_button("keybinding-clear", "minus", t("Clear shortcut"), theme)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.save_shortcut(Some(None), cx)),
+                            ),
                     )
                     .child(
-                        icon_button("keybinding-default", "discard", "Use default", theme)
+                        icon_button("keybinding-default", "discard", t("Use default"), theme)
                             .on_click(cx.listener(|this, _, _, cx| this.save_shortcut(None, cx))),
                     )
                     .child(div().flex_1())
                     .child(
-                        button("keybinding-cancel", "Cancel", theme)
+                        button("keybinding-cancel", t("Cancel"), theme)
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .child(
-                        primary("keybinding-apply", "Apply", ready, theme)
+                        primary("keybinding-apply", t("Apply"), ready, theme)
                             .on_click(cx.listener(|this, _, _, cx| this.apply_candidate(cx))),
                     ),
             );

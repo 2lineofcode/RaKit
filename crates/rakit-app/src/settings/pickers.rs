@@ -12,6 +12,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, MoveDown, MoveUp},
     slider::{Slider, SliderEvent, SliderState},
 };
+use rakit_core::i18n::t;
 use rakit_core::{
     settings::Settings,
     theme::{self, Preset, Theme},
@@ -71,7 +72,10 @@ impl SettingsPanel {
         };
         if id == "custom" {
             let name = custom.as_ref().and_then(|theme| theme.get("name"));
-            return name.and_then(Value::as_str).unwrap_or("Custom").to_owned();
+            return name
+                .and_then(Value::as_str)
+                .unwrap_or(t("Custom"))
+                .to_owned();
         }
         theme::presets(dark)
             .into_iter()
@@ -110,7 +114,7 @@ impl SettingsPanel {
     }
 
     pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (query, events) = Self::drawer_query("Search themes", window, cx);
+        let (query, events) = Self::drawer_query(t("Search themes"), window, cx);
         let settings = Prefs::get(cx).settings.clone();
         let dark = resolve_dark(&settings.theme, window);
         query.focus_handle(cx).focus(window, cx);
@@ -130,7 +134,7 @@ impl SettingsPanel {
     }
 
     pub(super) fn open_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (query, events) = Self::drawer_query("Search backgrounds", window, cx);
+        let (query, events) = Self::drawer_query(t("Search backgrounds"), window, cx);
         let settings = Prefs::get(cx).settings.clone();
         let value = settings.background_opacity as f32;
         let opacity = cx.new(|_| {
@@ -256,7 +260,7 @@ impl SettingsPanel {
                 let mut list = crate::background::choices();
                 list.retain(|(key, _)| key != "custom");
                 if Prefs::get(cx).settings.background_image.is_some() {
-                    list.insert(0, ("custom".into(), "Custom Image".into()));
+                    list.insert(0, ("custom".into(), t("Custom Image").into()));
                 }
                 list
             }
@@ -355,7 +359,7 @@ impl SettingsPanel {
                 .collect::<String>()
                 .into();
         }
-        let mut labels = vec![("/name".to_owned(), "Name".to_owned())];
+        let mut labels = vec![("/name".to_owned(), t("Name").to_owned())];
         if let Some(colors) = value["colors"].as_object() {
             labels.extend(
                 colors
@@ -463,7 +467,7 @@ impl SettingsPanel {
                     let small = std::fs::metadata(&path)
                         .is_ok_and(|file| file.is_file() && file.len() <= 8192);
                     let text = small.then(|| std::fs::read_to_string(path).ok()).flatten();
-                    theme::parse_file(&text.ok_or("Unable to read theme file.")?)
+                    theme::parse_file(&text.ok_or(t("Unable to read theme file."))?)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match read {
@@ -672,14 +676,18 @@ impl SettingsPanel {
                     .mb(px(10.))
                     .child(div().flex().gap(px(6.)).children(modes))
                     .child(
-                        field(&picker.query, "Search themes", theme, window, cx)
+                        field(&picker.query, t("Search themes"), theme, window, cx)
                             .h(px(28.))
                             .w(px(150.)),
                     ),
             )
             .child(choice_list(&picker.scroll, rows))
             .when(list.is_empty(), |body| {
-                body.child(div().text_color(rgb(theme.muted)).child("No themes found."))
+                body.child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child(t("No themes found.")),
+                )
             })
             .child(
                 div()
@@ -687,15 +695,15 @@ impl SettingsPanel {
                     .flex()
                     .gap(px(6.))
                     .my(px(10.))
-                    .child(button("theme-customize", "Customize", theme).on_click(
+                    .child(button("theme-customize", t("Customize"), theme).on_click(
                         cx.listener(|this, _, window, cx| this.customize_theme(window, cx)),
                     ))
                     .child(
-                        button("theme-import", "Import", theme).on_click(
+                        button("theme-import", t("Import"), theme).on_click(
                             cx.listener(|this, _, window, cx| this.import_theme(window, cx)),
                         ),
                     )
-                    .child(button("theme-export", "Export", theme).on_click(
+                    .child(button("theme-export", t("Export"), theme).on_click(
                         cx.listener(|this, _, window, cx| this.export_theme(window, cx)),
                     )),
             )
@@ -724,9 +732,9 @@ impl SettingsPanel {
             })
             .collect();
         let label = if settings.background_image.is_some() {
-            "Replace Image…"
+            t("Replace Image…")
         } else {
-            "Choose Image…"
+            t("Choose Image…")
         };
         div()
             .flex_1()
@@ -774,7 +782,7 @@ impl SettingsPanel {
                     .items_center()
                     .gap(px(10.))
                     .mb(px(10.))
-                    .child("Opacity")
+                    .child(t("Opacity"))
                     .child(
                         div().flex_1().child(
                             Slider::new(opacity)
@@ -791,7 +799,7 @@ impl SettingsPanel {
                     ),
             )
             .child(
-                field(&picker.query, "Search backgrounds", theme, window, cx)
+                field(&picker.query, t("Search backgrounds"), theme, window, cx)
                     .flex_none()
                     .h(px(28.))
                     .mb(px(10.)),
@@ -801,7 +809,7 @@ impl SettingsPanel {
                 body.child(
                     div()
                         .text_color(rgb(theme.muted))
-                        .child("No backgrounds found."),
+                        .child(t("No backgrounds found.")),
                 )
             })
     }
@@ -815,10 +823,10 @@ impl SettingsPanel {
     ) -> Option<AnyElement> {
         let themes = matches!(self.picker.as_ref()?.kind, Kind::Themes { .. });
         let (title, body) = if themes {
-            ("Themes", self.theme_body(theme, window, cx))
+            (t("Themes"), self.theme_body(theme, window, cx))
         } else {
             (
-                "Terminal Background",
+                t("Terminal Background"),
                 self.background_body(theme, window, cx).into_any_element(),
             )
         };
@@ -850,9 +858,11 @@ impl SettingsPanel {
                     .justify_between()
                     .mb(px(10.))
                     .child(heading(title, theme))
-                    .child(icon_button("picker-close", "x", "Close", theme).on_click(
-                        cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
-                    )),
+                    .child(
+                        icon_button("picker-close", "x", t("Close"), theme).on_click(
+                            cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
+                        ),
+                    ),
             )
             .children(
                 self.error
@@ -867,10 +877,10 @@ impl SettingsPanel {
                     .justify_end()
                     .gap(px(8.))
                     .pt(px(12.))
-                    .child(button("picker-cancel", "Cancel", theme).on_click(
+                    .child(button("picker-cancel", t("Cancel"), theme).on_click(
                         cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
                     ))
-                    .child(primary("picker-apply", "Apply", true, theme).on_click(
+                    .child(primary("picker-apply", t("Apply"), true, theme).on_click(
                         cx.listener(|this, _, window, cx| this.apply_picker(window, cx)),
                     )),
             );

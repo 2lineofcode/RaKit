@@ -102,3 +102,21 @@ Ukuran, warna, dan jarak diambil dari CSS RaKit lama. Ikonnya sama dengan RaKit 
 ## D17. Binary dicap SDK macOS 15
 
 **24 Desember 2026, atas permintaan pemilik proyek.** Tombol window harus seukuran RaKit lama (12pt, jarak 20pt). macOS 26 memilih ukuran itu dari versi SDK di binary, jadi `crates/rakit-app/build.rs` mencapnya 15.0. Akibatnya kontrol AppKit lain, termasuk dialog konfirmasi native, juga memakai rupa sebelum macOS 26.
+
+## D18. Lampiran gambar agent mengikuti Warp
+
+**26 Desember 2026, atas permintaan pemilik proyek.** Ini menyimpang dari RaKit lama, yang mengirim path atau file URL ke semua agent. Sekarang di sesi lokal, setiap gambar dimasukkan ke clipboard sistem, lalu RaKit mengirim Ctrl+V (`0x16`) ke PTY. Agent membaca gambar dari clipboard seperti saat pengguna menekan paste sendiri. Jeda 300 ms dipasang antar gambar. Cara ini diambil dari Warp (`use_agent_footer` di `app/src/terminal/view/use_agent_footer/mod.rs`); kodenya tidak disalin dan logikanya ditulis ulang.
+
+Dampaknya: clipboard pengguna ikut berganti. Tombol lampiran juga muncul untuk semua agent yang terdeteksi.
+
+Sesi SSH tetap memakai jalur upload dan path. Clipboard Mac tidak bisa dibaca agent di server. Agent yang dikenali lewat SSH memakai file URL untuk Codex dan OpenCode, dan path biasa untuk agent lain.
+
+Deteksi agent memakai command yang dilacak dari composer. Kalau command tidak dilacak, RaKit membaca proses foreground PTY lewat `tcgetpgrp` dan `ps -o args=`, sekali per detik selama command berjalan. Argumen proses hanya dipakai untuk mengenali nama agent dan tidak disimpan.
+
+## D19. Quake mengikuti pilihan animasi RaKit
+
+Quake menerapkan Off, Slide, Fade, dan Genie untuk transisi buka dan tutup. Genie memakai penyusutan persegi panjang seperti RaKit lama. Reduce Motion mematikan semua transisi. D16 tetap berlaku untuk gerak panel dan menu biasa.
+
+## D20. Perender Markdown Terminal berjalan di Rust
+
+Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-renderer untuk diagram. Keduanya berjalan di worker dan menghasilkan gambar di memori. Perender diagram membatasi ukuran keluaran dan menolak referensi gambar eksternal. Cakupan rumus dan diagram mengikuti pustaka native dan perlu dibandingkan dengan RaKit lama. Editor Notes dibahas pada fasenya.

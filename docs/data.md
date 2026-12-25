@@ -21,7 +21,7 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 2. Tes dan benchmark menggunakan `RAKIT_DATA_DIR` yang absolut dan terisolasi. Penjaga menguji symlink dan menolak pengalih yang menuju profil normal.
 3. Buktikan kompatibilitas melalui fixture dari skema dan format RaKit sebelum fitur boleh menulis ke profil normal. Siapkan cadangan sebelum penulisan pertama yang mengubah format.
 4. Skema awal mengikuti baseline 001 RaKit. Migrasi append-only harus punya jalur kembali yang teruji.
-5. Kredensial memakai namespace RaKit Native. Pengguna mengisikan kredensial di aplikasi baru. Tes menggunakan pengganti Keychain.
+5. Kredensial memakai namespace RaKit Native. Pengguna mengisikan kredensial di aplikasi baru. Kunci API Terminal dibedakan menurut profil dan URL dasar server. Tes tidak mengakses Keychain pengguna.
 
 ## Benturan saat dua aplikasi berjalan bersamaan
 
@@ -49,4 +49,4 @@ Penggantian aplikasi di akhir roadmap memerlukan paritas fitur, cadangan otomati
 | `rakit.sqlite3` (`terminal_workspace`) | Profil RaKit hanya dibaca; layout ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 | `rakit.sqlite3` (`terminal_history`) | Profil RaKit hanya dibaca; history lokal ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 
-Penulisan layout ke profil RaKit diaktifkan setelah kompatibilitas dua arah diuji pada tahap validasi. Layout yang berisi tab SSH tidak dipulihkan dan tidak ditimpa sampai SSH dipindahkan.
+Penulisan layout ke profil RaKit diaktifkan setelah kompatibilitas dua arah diuji pada tahap validasi. Layout dengan host SSH tetap memakai format v1. Pane dipulihkan dalam keadaan terputus dan host dibaca ulang saat Reconnect. Layout yang gagal dipulihkan tidak ditimpa.

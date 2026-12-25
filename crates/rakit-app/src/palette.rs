@@ -12,6 +12,7 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::input::{
     Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
 };
+use rakit_core::i18n::{t, tf};
 use rakit_core::{
     DataDir,
     keybindings::{self, Overrides},
@@ -231,13 +232,13 @@ impl Palette {
         self.scroll.scroll_to_item(0);
         let query = self.query.read(cx).value();
         let placeholder = if query.starts_with('@') {
-            "Search files…"
+            t("Search files…")
         } else if query.starts_with('>') {
-            "Search saved commands…"
+            t("Search saved commands…")
         } else if self.cwd.is_some() {
-            "Search… · @ Files · > Saved Commands"
+            t("Search… · @ Files · > Saved Commands")
         } else {
-            "Search… · > Saved Commands"
+            t("Search… · > Saved Commands")
         };
         self.query.update(cx, |query, cx| {
             query.set_placeholder(placeholder, window, cx)
@@ -277,7 +278,7 @@ impl Palette {
             return;
         }
         if query.len() > 256 || query.chars().any(char::is_control) {
-            self.files = Some(Err("Invalid Explorer search.".into()));
+            self.files = Some(Err(t("Invalid Explorer search.").into()));
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -391,7 +392,7 @@ impl Palette {
             .saved
             .iter()
             .map(|entry| Item {
-                category: Some("Saved Commands"),
+                category: Some(t("Saved Commands")),
                 detail: entry
                     .command
                     .split_whitespace()
@@ -411,19 +412,19 @@ impl Palette {
         if !saved_only {
             commands.push(item(
                 "new-saved-command",
-                "New saved command",
+                t("New saved command"),
                 "plus",
                 Target::NewSaved,
             ));
         }
         let mut groups = vec![Group {
-            label: "Saved Commands",
+            label: t("Saved Commands"),
             items: commands,
         }];
         if !saved_only {
             let mut hosts = self.hosts.clone();
             if self.data.as_ref().is_some_and(DataDir::is_isolated) {
-                hosts.push(action("new-ssh", "New SSH host", "plus"));
+                hosts.push(action("new-ssh", t("New SSH host"), "plus"));
             }
             groups.push(Group {
                 label: "SSH",
@@ -437,7 +438,7 @@ impl Palette {
             let mut go = vec![
                 page(
                     "page:terminal",
-                    "Terminal",
+                    t("Terminal"),
                     "terminal",
                     Choice::Action("terminal"),
                 ),
@@ -449,28 +450,28 @@ impl Palette {
                     shortcut: (!settings_chord.is_empty()).then_some(settings_chord),
                     ..page(
                         "page:settings",
-                        "Settings",
+                        t("Settings"),
                         "settings",
                         Choice::Action("settings"),
                     )
                 },
             ];
             if self.cwd.is_some() {
-                go.push(action("git-changes", "Open Git Changes", "terminal"));
+                go.push(action("git-changes", t("Open Git Changes"), "terminal"));
             }
             groups.push(Group {
-                label: "Go to",
+                label: t("Go to"),
                 items: go,
             });
             groups.push(Group {
-                label: "Appearance",
+                label: t("Appearance"),
                 items: vec![
-                    page("themes", "Change Theme", "settings", Choice::Themes),
+                    page("themes", t("Change Theme"), "settings", Choice::Themes),
                     Item {
-                        detail: "Terminal".into(),
+                        detail: t("Terminal").into(),
                         ..page(
                             "background-animation",
-                            "Terminal Background",
+                            t("Terminal Background"),
                             "terminal",
                             Choice::Background,
                         )
@@ -493,7 +494,7 @@ impl Palette {
             groups.insert(
                 0,
                 Group {
-                    label: "Recent",
+                    label: t("Recent"),
                     items: recent,
                 },
             );
@@ -501,7 +502,7 @@ impl Palette {
         }
         if !saved_only {
             groups.push(Group {
-                label: "Settings",
+                label: t("Settings"),
                 items: setting_items(&terms),
             });
         }
@@ -543,7 +544,7 @@ impl Palette {
                 item.category = None;
             }
             return vec![Group {
-                label: "Saved Commands",
+                label: t("Saved Commands"),
                 items: found,
             }];
         }
@@ -979,9 +980,9 @@ impl Palette {
         }
         if let Some(files) = raw.strip_prefix('@') {
             let note = match (&self.cwd, &self.files) {
-                (None, _) => Some("Explorer is available after the shell is ready.".to_owned()),
+                (None, _) => Some(t("Explorer is available after the shell is ready.").to_owned()),
                 (Some(cwd), _) if files.trim().is_empty() => Some(cwd.clone()),
-                (_, None) => Some("Searching…".to_owned()),
+                (_, None) => Some(t("Searching…").to_owned()),
                 (_, Some(Err(error))) => Some(error.clone()),
                 (_, Some(Ok(_))) if count == 0 => Some("No matching files.".to_owned()),
                 (_, Some(Ok((_, limited)))) => {
@@ -990,12 +991,12 @@ impl Palette {
             };
             children.extend(note.map(|note| status(note).into_any_element()));
         } else if self.loading && self.saved.is_empty() {
-            children.push(status("Loading…".into()).into_any_element());
+            children.push(status(t("Loading…").into()).into_any_element());
         } else if count == 0 {
             let note = if raw.starts_with('>') && self.saved.is_empty() {
-                "No saved commands."
+                t("No saved commands.")
             } else {
-                "No results."
+                t("No results.")
             };
             children.push(status(note.into()).into_any_element());
         }
@@ -1056,7 +1057,7 @@ impl Palette {
                         div().flex_1().mx(px(-10.)).text_size(ui_text(13.)).child(
                             Input::new(&self.query)
                                 .appearance(false)
-                                .aria_label("Search commands"),
+                                .aria_label(t("Search commands")),
                         ),
                     )
                     .child(
@@ -1154,7 +1155,7 @@ impl Palette {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(move |row| row.bg(rgb(theme.accent_soft)))
-                    .child("Edit saved command")
+                    .child(t("Edit saved command"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.menu = None;
@@ -1212,7 +1213,7 @@ impl Palette {
                         .child(title),
                 )
                 .child(
-                    icon_button("form-close", "x", "Close", theme)
+                    icon_button("form-close", "x", t("Close"), theme)
                         .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                 )
         };
@@ -1266,7 +1267,7 @@ impl Palette {
         let body = match &self.mode {
             Mode::List => return None,
             Mode::Edit(editor) if editor.deleting => body
-                .child(heading("Delete saved command?".into()))
+                .child(heading(t("Delete saved command?").into()))
                 .child(
                     div()
                         .text_color(rgb(theme.muted))
@@ -1276,7 +1277,7 @@ impl Palette {
                 .child(
                     actions()
                         .child(
-                            button("cancel-command", "Cancel")
+                            button("cancel-command", t("Cancel"))
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                         )
                         .child(
@@ -1292,22 +1293,22 @@ impl Palette {
                 let arguments = parsed.unwrap_or_default();
                 body.child(heading(
                     if id.is_some() {
-                        "Edit saved command"
+                        t("Edit saved command")
                     } else {
-                        "Save command"
+                        t("Save command")
                     }
                     .into(),
                 ))
                 .child(field(
-                    "Name".into(),
+                    t("Name").into(),
                     Input::new(&editor.name)
-                        .aria_label("Name")
+                        .aria_label(t("Name"))
                         .into_any_element(),
                 ))
                 .child(field(
-                    "Command".into(),
+                    t("Command").into(),
                     Textarea::new(&editor.command)
-                        .aria_label("Command")
+                        .aria_label(t("Command"))
                         .into_any_element(),
                 ))
                 .child(
@@ -1317,7 +1318,7 @@ impl Palette {
                         .justify_between()
                         .gap(px(12.))
                         .child(
-                            check("template".into(), editor.template, "Template arguments")
+                            check("template".into(), editor.template, t("Template arguments"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Mode::Edit(editor) = &mut this.mode {
                                         editor.template = !editor.template;
@@ -1326,7 +1327,7 @@ impl Palette {
                                     this.sync_fields(window, cx);
                                 })),
                         )
-                        .child(button("add-argument", "Add argument").on_click(
+                        .child(button("add-argument", t("Add argument")).on_click(
                             cx.listener(|this, _, window, cx| this.add_argument(window, cx)),
                         )),
                 )
@@ -1345,16 +1346,16 @@ impl Palette {
                             .border_color(rgb(theme.control_border))
                             .child(format!("{{{{{}}}}}", argument.name))
                             .child(field(
-                                "Default value".into(),
+                                t("Default value").into(),
                                 Input::new(&value)
-                                    .aria_label(format!("Default for {}", argument.name))
+                                    .aria_label(tf("Default for {0}", &[&argument.name]))
                                     .into_any_element(),
                             ))
                             .child(
                                 check(
                                     SharedString::from(format!("required-{}", argument.name)),
                                     argument.required,
-                                    "Required",
+                                    t("Required"),
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -1384,11 +1385,11 @@ impl Palette {
                             ))
                         }))
                         .child(
-                            button("cancel-command", "Cancel")
+                            button("cancel-command", t("Cancel"))
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                         )
                         .child(
-                            primary("save-command", "Save")
+                            primary("save-command", t("Save"))
                                 .when(problem.is_some(), |save| save.opacity(0.35))
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                         ),
@@ -1432,7 +1433,7 @@ impl Palette {
                             .child(
                                 div()
                                     .text_color(rgb(theme.secondary))
-                                    .child("Command preview"),
+                                    .child(t("Command preview")),
                             )
                             .child(
                                 div()
@@ -1452,12 +1453,12 @@ impl Palette {
                     .child(
                         actions()
                             .child(
-                                button("cancel-fill", "Cancel").on_click(
+                                button("cancel-fill", t("Cancel")).on_click(
                                     cx.listener(|this, _, window, cx| this.back(window, cx)),
                                 ),
                             )
                             .child(
-                                primary("insert-command", "Insert command")
+                                primary("insert-command", t("Insert command"))
                                     .on_click(cx.listener(|this, _, _, cx| this.insert_filled(cx))),
                             ),
                     )
@@ -1546,7 +1547,7 @@ fn setting_items(terms: &[&str]) -> Vec<Item> {
                 detail: if label.is_some() {
                     path.clone()
                 } else {
-                    "Settings".into()
+                    t("Settings").into()
                 },
                 ..item(
                     format!("setting:{destination}/{tab}/{}", label.unwrap_or_default()),

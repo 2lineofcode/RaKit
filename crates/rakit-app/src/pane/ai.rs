@@ -11,6 +11,7 @@ use gpui_kit::component::{
     input::{Textarea, TextareaState},
     text::{MarkdownExtensions, TextView},
 };
+use rakit_core::i18n::t;
 use rakit_core::{history::storable, theme::Theme};
 use rakit_terminal::{Block, ShellContext, ai};
 use std::{
@@ -97,6 +98,45 @@ pub(super) struct Ai {
     show_sources: bool,
 }
 
+pub(crate) fn provider(cx: &App) -> Result<ai::Provider, &'static str> {
+    let settings = &Prefs::get(cx).settings.ai;
+    if !settings.enabled {
+        return ai::Provider::from_environment();
+    }
+    configured_provider(settings, cx)
+}
+
+pub(crate) fn configured_provider(
+    settings: &rakit_core::settings::AiSettings,
+    cx: &App,
+) -> Result<ai::Provider, &'static str> {
+    if settings.codex {
+        return Ok(ai::Provider::Codex {
+            session: Prefs::get(cx).codex.clone(),
+            model: settings.codex_model.clone(),
+            effort: settings.effort.clone(),
+        });
+    }
+    ai::Provider::http(
+        &settings.url,
+        settings.model.clone(),
+        crate::ai_keychain::get,
+    )
+}
+
+pub(crate) fn runtime() -> Option<&'static Runtime> {
+    static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 impl Pane {
     pub(super) fn cancel_ai_hint(&mut self) {
         self.ai.queued = false;
@@ -113,7 +153,13 @@ impl Pane {
             .flatten()
     }
 
-    pub(super) fn queue_ai_hint(&mut self, command: &str, cwd: Option<&str>, shell: &ShellContext) {
+    pub(super) fn queue_ai_hint(
+        &mut self,
+        command: &str,
+        cwd: Option<&str>,
+        shell: &ShellContext,
+        cx: &App,
+    ) {
         self.cancel_ai_hint();
         let scope = Scope::from_shell(shell);
         if self.ai.scope != scope {
@@ -134,7 +180,9 @@ impl Pane {
             self.ai.recent.pop_front();
         }
         self.ai.recent.push_back((context, exit));
-        self.ai.queued = std::env::var("RAKIT_TERMINAL_AI_HINTS").as_deref() == Ok("1");
+        self.ai.queued = !shell.remote
+            && (Prefs::get(cx).settings.ai.enabled
+                || std::env::var("RAKIT_TERMINAL_AI_HINTS").as_deref() == Ok("1"));
     }
 
     pub(super) fn update_ai(
@@ -164,11 +212,9 @@ impl Pane {
         {
             return;
         }
-        let (Ok(provider), Some(scope), Some((previous, exit))) = (
-            ai::Provider::from_environment(),
-            &self.ai.scope,
-            self.ai.recent.back(),
-        ) else {
+        let (Ok(provider), Some(scope), Some((previous, exit))) =
+            (provider(cx), &self.ai.scope, self.ai.recent.back())
+        else {
             return;
         };
         let mut details = scope.environment().to_owned();
@@ -218,7 +264,7 @@ impl Pane {
             self.composer_error = Some("Ask AI requires an integrated shell prompt.");
             return true;
         }
-        if let Err(error) = ai::Provider::from_environment() {
+        if let Err(error) = provider(cx) {
             self.composer_error = Some(error);
             return true;
         }
@@ -268,7 +314,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = ai::Provider::from_environment() {
+        if let Err(error) = provider(cx) {
             self.composer_error = Some(error);
             cx.notify();
             return;
@@ -320,7 +366,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Ok(provider) = ai::Provider::from_environment() else {
+        let Ok(provider) = provider(cx) else {
             return;
         };
         let mut details = if request.remote {
@@ -383,14 +429,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
-        let Some(runtime) = RUNTIME.get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .ok()
-        }) else {
+        let Some(runtime) = runtime() else {
             self.composer_error = Some("Unable to start Terminal AI.");
             return;
         };
@@ -498,7 +537,7 @@ impl Pane {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child("Ask AI")
+                            .child(t("Ask AI"))
                             .child(
                                 button(
                                     "ai-context",
@@ -542,7 +581,7 @@ impl Pane {
                     panel
                         .child("Review terminal context before sending")
                         .child(Textarea::new(&editor).aria_label("Terminal context"))
-                        .child(button("send-ai", "Send to AI").on_click(cx.listener(
+                        .child(button("send-ai", t("Send to AI")).on_click(cx.listener(
                             move |pane, _, window, cx| {
                                 let mut request = request.clone();
                                 let text = editor.read(cx).value();
@@ -620,7 +659,7 @@ impl Pane {
                                         icon_button(
                                             "ai-copy-command",
                                             "copy",
-                                            "Copy command",
+                                            t("Copy command"),
                                             theme,
                                         )
                                         .on_click(
@@ -654,12 +693,12 @@ impl Pane {
                             )
                             .when(!sources.is_empty(), |panel| {
                                 panel
-                                    .child(button("ai-sources", "Sources").on_click(cx.listener(
-                                        |pane, _, _, cx| {
+                                    .child(button("ai-sources", t("Sources")).on_click(
+                                        cx.listener(|pane, _, _, cx| {
                                             pane.ai.show_sources = !pane.ai.show_sources;
                                             cx.notify();
-                                        },
-                                    )))
+                                        }),
+                                    ))
                                     .when(self.ai.show_sources, |panel| {
                                         panel.children(sources.iter().map(|source| {
                                             div().child(format!(
@@ -684,7 +723,7 @@ impl Pane {
                                         result.as_ref().map_or(true, |answer| answer.truncated),
                                         |row| {
                                             let request = request.clone();
-                                            row.child(button("retry-ai", "Retry").on_click(
+                                            row.child(button("retry-ai", t("Retry")).on_click(
                                                 cx.listener(move |pane, _, window, cx| {
                                                     pane.send_manual_ai(
                                                         request.clone(),
@@ -706,9 +745,9 @@ impl Pane {
                             button(
                                 "close-ai",
                                 if self.ai.response.is_some() {
-                                    "Close"
+                                    t("Close")
                                 } else {
-                                    "Cancel"
+                                    t("Cancel")
                                 },
                             )
                             .on_click(cx.listener(

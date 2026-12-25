@@ -13,6 +13,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, TextareaState},
     select::{SearchableVec, SelectEvent, SelectState},
 };
+use rakit_core::i18n::t;
 use rakit_terminal::{
     RemoteTarget,
     git::{self, branches::Branch, history, pulls},
@@ -252,14 +253,14 @@ impl GitPanel {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 6)
-                .placeholder("Commit message")
+                .placeholder(t("Commit message"))
         });
         let message_events = cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Git history…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search Git history…")));
         let events = cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter {
                 secondary: false,
@@ -417,8 +418,8 @@ impl GitPanel {
         }
         let placeholder = match tab {
             Tab::Stashes => "Search stashes…",
-            Tab::Branches => "Search branches…",
-            Tab::Pulls => "Search pull requests…",
+            Tab::Branches => t("Search branches…"),
+            Tab::Pulls => t("Search pull requests…"),
             _ => self.history_placeholder(),
         };
         self.search.update(cx, |search, cx| {
@@ -625,7 +626,7 @@ impl GitPanel {
             PromptLevel::Warning,
             title,
             Some(detail),
-            &["Cancel", "Continue"],
+            &[t("Cancel"), "Continue"],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -674,9 +675,9 @@ impl GitPanel {
 
     fn history_placeholder(&self) -> &'static str {
         if matches!(self.field, history::SearchField::Path) {
-            "Repository-relative file or folder"
+            t("Repository-relative file or folder")
         } else {
-            "Search Git history…"
+            t("Search Git history…")
         }
     }
 
@@ -1231,11 +1232,11 @@ impl GitPanel {
                             .update(cx, |input, cx| input.set_value(message, window, cx));
                         panel.rewrite_message.focus_handle(cx).focus(window, cx);
                         panel.ask =
-                            Some((Ask::Rewrite(action, selection), "Squash commit message"));
+                            Some((Ask::Rewrite(action, selection), t("Squash commit message")));
                     }
                     Ok((selection, _)) if action == "rebase" => panel.prompt_for(
                         Ask::Rewrite(action, selection),
-                        "Destination revision",
+                        t("Destination revision"),
                         "",
                         window,
                         cx,

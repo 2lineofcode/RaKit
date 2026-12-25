@@ -7,6 +7,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
+use rakit_core::i18n::t;
 
 #[derive(Clone)]
 pub(super) struct DragPane(pub EntityId);
@@ -718,9 +719,9 @@ impl Workspace {
                         .focus(move |handle| handle.border_color(rgb(theme.accent)))
                         .cursor_grab()
                         .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
+                            gpui_kit::component::tooltip::Tooltip::new(t(
                                 "Drag to move pane or use arrow keys",
-                            )
+                            ))
                             .build(window, cx)
                         })
                         .on_drag(DragPane(pane), move |_, _, _, cx| {
@@ -789,7 +790,7 @@ impl Workspace {
                     })),
                 )
                 .child(
-                    button("pane-close", "x", "Close pane and stop its processes").on_click(
+                    button("pane-close", "x", t("Close pane and stop its processes")).on_click(
                         cx.listener(move |this, _, window, cx| {
                             if let Some(tab) = this.tab_of(pane).map(|tab| tab.id) {
                                 this.request_close_in(tab, Some(pane), window, cx);

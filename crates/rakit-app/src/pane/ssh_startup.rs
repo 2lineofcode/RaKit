@@ -5,6 +5,7 @@ use crate::prefs::ui_text;
 use crate::{icons::icon, motion::Motion};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{Disableable, Sizable, button::Button};
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::{SshStage, SshStartup};
 use std::{
@@ -113,7 +114,7 @@ impl Pane {
         let cancel = Button::new("cancel-ssh-startup")
             .small()
             .outline()
-            .label("Cancel")
+            .label(t("Cancel"))
             .disabled(cancelling)
             .on_click(cx.listener(move |pane, _, window, cx| {
                 if pane.terminal.cancel_ssh_startup(started) {

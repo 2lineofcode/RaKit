@@ -28,3 +28,4 @@ Native macOS rewrite of RaKit in Rust and GPUI. Reply in Bahasa Indonesia, keep 
 - During porting, check compilation and record implementation status in [features](docs/features.md). During validation, run focused tests and verify each feature through its normal entry point before marking parity.
 - Report performance only from release builds, with the method and commit. Count all processes and use `phys_footprint`, not RSS.
 - Commit, push, real SSH access, and Keychain changes need explicit authorization.
+- Shell output may be condensed by RTK. If you need the full output, run `rtk bypass <command>`.

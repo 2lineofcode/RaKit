@@ -9,6 +9,7 @@ use crate::{
     icons::{icon, icon_button},
 };
 use gpui::{prelude::*, *};
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::git::history;
 
@@ -170,13 +171,13 @@ impl GitPanel {
                 })
                 .flatten();
             let author = if base.is_some() {
-                "Based on".to_owned()
+                t("Based on").to_owned()
             } else {
                 commit.author.clone()
             };
             let subject = base.map_or(commit.subject.as_str(), |(_, rest)| rest.trim_start());
             let subject = if subject.is_empty() {
-                "No commit message".to_owned()
+                t("No commit message").to_owned()
             } else {
                 subject.to_owned()
             };
@@ -285,7 +286,7 @@ impl GitPanel {
                 if stash {
                     "No stashes yet."
                 } else {
-                    "No commits yet."
+                    t("No commits yet.")
                 },
                 theme,
             ));
@@ -363,7 +364,7 @@ impl GitPanel {
             );
         }
         if rows.is_empty() {
-            rows.push(empty("No matching branches", theme));
+            rows.push(empty(t("No matching branches"), theme));
         }
         rows
     }
@@ -388,12 +389,12 @@ impl GitPanel {
                     .as_ref()
                     .map_or("—", |author| author.login.as_str());
                 let state = if pull.is_draft {
-                    "Draft"
+                    t("Draft")
                 } else {
                     match pull.state.as_str() {
-                        "OPEN" => "Open",
-                        "MERGED" => "Merged",
-                        _ => "Closed",
+                        "OPEN" => t("Open"),
+                        "MERGED" => t("Merged"),
+                        _ => t("Closed"),
                     }
                 };
                 let selected = self
@@ -540,9 +541,9 @@ impl GitPanel {
                 rows.push(if !self.lines.is_empty() {
                     self.inline_diff(theme, family.to_owned(), false)
                 } else if self.loading {
-                    empty("Loading Git diff…", theme)
+                    empty(t("Loading Git diff…"), theme)
                 } else {
-                    empty("No text changes to display.", theme)
+                    empty(t("No text changes to display."), theme)
                 });
             }
         }
@@ -616,18 +617,18 @@ impl GitPanel {
         if self.tab == Tab::Pulls {
             let Some(pull) = &self.pull else {
                 return placeholder(if self.loading && self.data.is_some() {
-                    "Loading pull request…"
+                    t("Loading pull request…")
                 } else {
-                    "Select a pull request to view its changes."
+                    t("Select a pull request to view its changes.")
                 });
             };
             let state = if pull.is_draft {
-                "Draft"
+                t("Draft")
             } else {
                 match pull.state.as_str() {
-                    "OPEN" => "Open",
-                    "MERGED" => "Merged",
-                    _ => "Closed",
+                    "OPEN" => t("Open"),
+                    "MERGED" => t("Merged"),
+                    _ => t("Closed"),
                 }
             };
             let mut children = vec![
@@ -658,7 +659,7 @@ impl GitPanel {
             return placeholder(match self.tab {
                 Tab::Stashes => "Select a stash to view its changes.",
                 Tab::Branches if self.tip.is_none() => "Select a branch to view its history.",
-                _ => "Select a commit to view its changes.",
+                _ => t("Select a commit to view its changes."),
             });
         };
         let short: String = commit.hash.chars().take(8).collect();
@@ -686,7 +687,7 @@ impl GitPanel {
             heading()
                 .child(div().font_family(family.clone()).child(short))
                 .child(
-                    icon_button("copy-hash", "copy", "Copy commit hash", theme)
+                    icon_button("copy-hash", "copy", t("Copy commit hash"), theme)
                         .size(px(22.))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()))
@@ -707,7 +708,7 @@ impl GitPanel {
                         .flex()
                         .flex_col()
                         .gap(px(3.))
-                        .child(meta("Author", commit.author.clone()))
+                        .child(meta(t("Author"), commit.author.clone()))
                         .child(meta("Author date", date::long(commit.timestamp)))
                         .when(!commit.refs.is_empty(), |list| {
                             list.child(meta("Refs", commit.refs.join(", ")))
@@ -770,9 +771,9 @@ impl GitPanel {
                     };
                     item(
                         if staged {
-                            "Unstage changes"
+                            t("Unstage changes")
                         } else {
-                            "Stage changes"
+                            t("Stage changes")
                         },
                         true,
                         false,
@@ -781,7 +782,7 @@ impl GitPanel {
                 }
                 if working {
                     item(
-                        "Stash changes…",
+                        t("Stash changes…"),
                         true,
                         false,
                         Box::new(|panel, window, cx| {
@@ -796,7 +797,7 @@ impl GitPanel {
                     );
                     let files: Vec<_> = self.marked.clone();
                     item(
-                        "Discard changes",
+                        t("Discard changes"),
                         true,
                         false,
                         Box::new(move |panel, window, cx| {
@@ -816,9 +817,9 @@ impl GitPanel {
                 paths.dedup();
                 item(
                     if paths.len() == 1 {
-                        "Copy file path"
+                        t("Copy file path")
                     } else {
-                        "Copy file paths"
+                        t("Copy file paths")
                     },
                     true,
                     staged || working,
@@ -846,16 +847,16 @@ impl GitPanel {
                 let single = count == 1;
                 item(
                     if single {
-                        "Copy commit hash"
+                        t("Copy commit hash")
                     } else {
-                        "Copy commit hashes"
+                        t("Copy commit hashes")
                     },
                     count > 0,
                     false,
                     copy(hashes.replace(',', "\n")),
                 );
                 item(
-                    "Copy commit info",
+                    t("Copy commit info"),
                     count > 0,
                     false,
                     copy(
@@ -909,20 +910,20 @@ impl GitPanel {
                 };
                 if commit.stash {
                     item(
-                        "Apply Stash",
+                        t("Apply Stash"),
                         true,
                         true,
                         act("Apply stash?", "stash-apply", ""),
                     );
                     item(
-                        "Delete Stash",
+                        t("Delete Stash"),
                         true,
                         false,
                         act("Delete stash?", "stash-delete", ""),
                     );
                 } else {
                     item(
-                        "Check Out Revision…",
+                        t("Check Out Revision…"),
                         single,
                         true,
                         act("Check out revision?", "checkout", ""),
@@ -948,7 +949,7 @@ impl GitPanel {
                     item("Revert Revision…", bounded, false, rewrite("revert"));
                     item("Rebase Onto…", bounded, false, rewrite("rebase"));
                     item(
-                        "Edit Commit Message…",
+                        t("Edit Commit Message…"),
                         single,
                         true,
                         ask("New commit message", "reword", self.message_text.clone()),
@@ -967,16 +968,16 @@ impl GitPanel {
                         rewrite("fixup"),
                     );
                     item(
-                        "Create New Branch…",
+                        t("Create New Branch…"),
                         single,
                         true,
-                        ask("New branch name", "branch", String::new()),
+                        ask(t("New branch name"), "branch", String::new()),
                     );
                     item(
-                        "Create New Tag…",
+                        t("Create New Tag…"),
                         single,
                         false,
-                        ask("New tag name", "tag", String::new()),
+                        ask("New tag name", t("tag"), String::new()),
                     );
                     item(
                         "Copy Patch",
@@ -1042,10 +1043,10 @@ impl GitPanel {
                         item("Pull", true, false, run("pull"));
                         item("Push", true, false, run("push"));
                         item(
-                            "Rename…",
+                            t("Rename…"),
                             true,
                             true,
-                            ask("New branch name", "rename", branch.name.clone()),
+                            ask(t("New branch name"), "rename", branch.name.clone()),
                         );
                     } else if !branch.remote {
                         item("Check Out", true, false, run("checkout"));
@@ -1054,7 +1055,7 @@ impl GitPanel {
                         "New Branch from Here…",
                         true,
                         false,
-                        ask("New branch name", "create", String::new()),
+                        ask(t("New branch name"), "create", String::new()),
                     );
                     if !branch.current {
                         item(
@@ -1066,7 +1067,7 @@ impl GitPanel {
                     }
                     if !branch.current && !branch.remote {
                         item(
-                            "Delete…",
+                            t("Delete…"),
                             true,
                             false,
                             confirmed("Delete branch?", "delete"),

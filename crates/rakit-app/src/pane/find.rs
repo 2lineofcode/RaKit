@@ -6,6 +6,7 @@ use crate::prefs::ui_text;
 use crate::{icons::icon, prefs::Prefs};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, Input};
+use rakit_core::i18n::t;
 use rakit_terminal::Block;
 use regex::{Regex, RegexBuilder};
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
@@ -219,12 +220,12 @@ impl Pane {
         let query = self.find.read(cx).value();
         let count = search.matches.len();
         let status = if query.is_empty() {
-            "No matches".into()
+            t("No matches").into()
         } else if search.invalid {
-            "Invalid regular expression.".into()
+            t("Invalid regular expression.").into()
         } else if !blocks {
             match self.found {
-                Some((0, _)) => "No matches".into(),
+                Some((0, _)) => t("No matches").into(),
                 Some((count, current)) => {
                     let count = if count > LIMIT {
                         format!("{LIMIT}+")
@@ -236,7 +237,7 @@ impl Pane {
                 None => String::new(),
             }
         } else if count == 0 {
-            "No matches".into()
+            t("No matches").into()
         } else {
             let more = if search.truncated { "+" } else { "" };
             format!("{}/{count}{more}", search.index + 1)
@@ -266,9 +267,9 @@ impl Pane {
         };
         let scopable = blocks && !self.history.picked().is_empty();
         let scope_label = if self.history.picked().len() > 1 {
-            "Find in selected blocks"
+            t("Find in selected blocks")
         } else {
-            "Search selected block"
+            t("Search selected block")
         };
         let steps = !blocks || count > 0;
         Some(
@@ -301,7 +302,7 @@ impl Pane {
                         .child(
                             Input::new(&self.find)
                                 .appearance(false)
-                                .aria_label("Find terminal output"),
+                                .aria_label(t("Find terminal output")),
                         ),
                 )
                 .child(
@@ -313,14 +314,19 @@ impl Pane {
                         .child(status),
                 )
                 .child(
-                    button("find-regex", "Use regular expression", search.regex, true)
-                        .child(glyph("regex", search.regex))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change_search(|search| search.regex = !search.regex, cx)
-                        })),
+                    button(
+                        "find-regex",
+                        t("Use regular expression"),
+                        search.regex,
+                        true,
+                    )
+                    .child(glyph("regex", search.regex))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change_search(|search| search.regex = !search.regex, cx)
+                    })),
                 )
                 .child(
-                    button("find-case", "Match case", search.sensitive, true)
+                    button("find-case", t("Match case"), search.sensitive, true)
                         .child(glyph("case-sensitive", search.sensitive))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.change_search(|search| search.sensitive = !search.sensitive, cx)
@@ -342,17 +348,17 @@ impl Pane {
                     })),
                 )
                 .child(
-                    button("find-previous", "Previous match", false, steps)
+                    button("find-previous", t("Previous match"), false, steps)
                         .child(glyph("chevron-up", false))
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                 )
                 .child(
-                    button("find-next", "Next match", false, steps)
+                    button("find-next", t("Next match"), false, steps)
                         .child(glyph("chevron-down", false))
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
                 )
                 .child(
-                    button("find-close", "Close search", false, true)
+                    button("find-close", t("Close search"), false, true)
                         .child(glyph("x", false))
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 )

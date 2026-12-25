@@ -12,6 +12,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
 };
+use rakit_core::i18n::t;
 use rakit_core::{
     DataDir,
     ssh::{self, Host},
@@ -298,7 +299,7 @@ impl Vault {
         .detach();
         Self {
             hosts: Vec::new(),
-            status: Some("Loading SSH hosts…"),
+            status: Some(t("Loading SSH hosts…")),
             search,
             selected: 0,
             writable: false,
@@ -318,11 +319,11 @@ impl Vault {
         let empty = Host::default();
         let host = host.unwrap_or(&empty);
         let fields = [
-            ("Name", host.label.clone()),
-            ("Host", host.address.clone()),
-            ("Username", host.username.clone()),
+            (t("Name"), host.label.clone()),
+            (t("Host"), host.address.clone()),
+            (t("Username"), host.username.clone()),
             (
-                "Port",
+                t("Port"),
                 host.port.map(|port| port.to_string()).unwrap_or_default(),
             ),
         ]
@@ -393,7 +394,7 @@ impl Vault {
         } else if let Ok(port @ 1..) = port.parse::<u16>() {
             Some(port)
         } else {
-            self.status = Some("SSH port must be between 1 and 65535.");
+            self.status = Some(t("SSH port must be between 1 and 65535."));
             cx.notify();
             return;
         };
@@ -424,7 +425,7 @@ impl Vault {
             PromptLevel::Warning,
             "Remove SSH host?",
             Some(&host.label),
-            &["Cancel", "Remove"],
+            &[t("Cancel"), t("Remove")],
             cx,
         );
         cx.spawn_in(window, async move |vault, cx| {
@@ -505,12 +506,12 @@ impl Vault {
             .gap(px(8.))
             .p(px(12.))
             .child(if editor.id == 0 {
-                "New SSH host"
+                t("New SSH host")
             } else {
                 "Edit SSH host"
             })
             .children(
-                ["Name", "Host", "Username", "Port"]
+                [t("Name"), t("Host"), t("Username"), t("Port")]
                     .into_iter()
                     .zip(&editor.fields)
                     .map(|(label, input)| {
@@ -527,16 +528,16 @@ impl Vault {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().w(px(72.)).child("Password"))
+                    .child(div().w(px(72.)).child(t("Password")))
                     .child(
                         div()
                             .flex_1()
-                            .child(Input::new(input).aria_label("Password")),
+                            .child(Input::new(input).aria_label(t("Password"))),
                     )
             }))
             .children(editor.has_password.then(|| {
                 Checkbox::new("clear-ssh-password")
-                    .label("Remove saved password")
+                    .label(t("Remove saved password"))
                     .checked(editor.clear_password)
                     .on_click(cx.listener(|vault, checked: &bool, _, cx| {
                         if let Some(editor) = &mut vault.editor {
@@ -554,11 +555,11 @@ impl Vault {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        icon_button("save-host", "check", "Save host", theme)
+                        icon_button("save-host", "check", t("Save host"), theme)
                             .on_click(cx.listener(|vault, _, window, cx| vault.save(window, cx))),
                     )
                     .child(
-                        icon_button("cancel-host", "x", "Cancel", theme).on_click(cx.listener(
+                        icon_button("cancel-host", "x", t("Cancel"), theme).on_click(cx.listener(
                             |vault, _, window, cx| {
                                 if !vault.pending {
                                     vault.close_editor(window, cx);
@@ -762,13 +763,15 @@ impl Render for Vault {
                             )
                             .when(self.writable && self.editor.is_none(), |bar| {
                                 bar.child(
-                                    icon_button("new-ssh-host", "plus", "New SSH host", theme)
+                                    icon_button("new-ssh-host", "plus", t("New SSH host"), theme)
                                         .on_click(cx.listener(|vault, _, window, cx| {
                                             vault.start_edit(None, window, cx)
                                         })),
                                 )
                             })
-                            .child(icon_button("close-ssh", "x", "Close", theme).on_click(close)),
+                            .child(
+                                icon_button("close-ssh", "x", t("Close"), theme).on_click(close),
+                            ),
                     )
                     .children(self.render_editor(cx))
                     .when(self.editor.is_none(), |panel| {
@@ -851,7 +854,7 @@ impl Render for Vault {
                                                 icon_button(
                                                     "edit-ssh-host",
                                                     "pencil",
-                                                    "Edit host",
+                                                    t("Edit host"),
                                                     theme,
                                                 )
                                                 .on_click(cx.listener(
@@ -865,7 +868,7 @@ impl Render for Vault {
                                                 icon_button(
                                                     "remove-ssh-host",
                                                     "trash",
-                                                    "Remove host",
+                                                    t("Remove host"),
                                                     theme,
                                                 )
                                                 .on_click(cx.listener(

@@ -9,6 +9,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline};
+use rakit_core::i18n::{t, tf};
 use rakit_core::{DataDir, ssh};
 use rakit_terminal::{
     ShellContext,
@@ -649,12 +650,12 @@ impl Pane {
                     .text_size(ui_text(10.))
                     .text_color(rgb(theme.muted))
                     .child(if Prefs::get(cx).settings.completions_while_typing {
-                        "↑ ↓ Navigate"
+                        t("↑ ↓ Navigate")
                     } else {
                         "↑ ↓ Navigate · ↵ Select"
                     })
                     .child(
-                        icon_button("completions-close", "x", "Dismiss suggestions", theme)
+                        icon_button("completions-close", "x", t("Dismiss suggestions"), theme)
                             .size(px(20.))
                             .on_click(cx.listener(|this, _, _, cx| this.close_menu(cx))),
                     ),
@@ -724,12 +725,12 @@ fn describe(item: &Suggestion) -> (StyledText, Option<String>) {
         .collect();
     let detail = match kind {
         _ if item.is_dir || path || kind == "command" => None,
-        "variable" => Some("Environment variable".to_owned()),
-        "git_alias" => Some(format!("Alias for {}", item.detail)),
-        "branch" => Some("Branch".to_owned()),
+        "variable" => Some(t("Environment variable").to_owned()),
+        "git_alias" => Some(tf("Alias for {0}", &[&item.detail])),
+        "branch" => Some(t("Branch").to_owned()),
         // A saved host is described by its name.
         "ssh" if !item.detail.is_empty() && item.detail != item.value => Some(item.detail.clone()),
-        "ssh" => Some("SSH host".to_owned()),
+        "ssh" => Some(t("SSH host").to_owned()),
         "option" | "subcommand" | "argument" | "tag" => Some(item.detail.clone()),
         _ => None,
     };

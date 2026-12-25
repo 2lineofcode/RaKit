@@ -7,6 +7,7 @@ mod presets;
 use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
 use rakit_core::DataDir;
+use rakit_core::i18n::t;
 use std::{f64::consts::TAU, fmt::Write as _, path::PathBuf, sync::Arc};
 
 const SOURCE_BYTES: u64 = 20 * 1024 * 1024;
@@ -100,7 +101,7 @@ pub fn import(source: PathBuf) -> Result<String, &'static str> {
     }
     let metadata = std::fs::metadata(&source).map_err(|_| FAILED)?;
     if !metadata.is_file() || metadata.len() > SOURCE_BYTES {
-        return Err("Unable to read the image. Choose a file up to 20 MiB.");
+        return Err(t("Unable to read the image. Choose a file up to 20 MiB."));
     }
     let id = uuid::Uuid::new_v4().to_string();
     let target = data.root().join(format!("terminal-background-{id}.jpg"));

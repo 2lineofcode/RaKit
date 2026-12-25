@@ -26,6 +26,9 @@ pub struct Theme {
     pub secondary: u32,
     pub heading: u32,
     pub control_border: u32,
+    pub syntax_keyword: u32,
+    pub syntax_type: u32,
+    pub syntax_function: u32,
     pub syntax_string: u32,
     pub syntax_number: u32,
     /// Text on an accent background.
@@ -103,6 +106,9 @@ fn full(entry: &Value, dark: bool) -> Option<Theme> {
         secondary: color("secondary")?,
         heading: color("heading")?,
         control_border: color("control-border")?,
+        syntax_keyword: color("syntax-keyword")?,
+        syntax_type: color("syntax-type")?,
+        syntax_function: color("syntax-function")?,
         syntax_string: color("syntax-string")?,
         syntax_number: color("syntax-number")?,
         accent_contrast: 0,
@@ -139,8 +145,11 @@ fn compact(entry: &Value, dark: bool) -> Option<Theme> {
         secondary: mix(background, text, 0.8),
         heading: text,
         control_border: mix(background, text, 0.25),
-        syntax_string: ansi[2],
-        syntax_number: ansi[3],
+        syntax_keyword: readable(ansi[5], background),
+        syntax_type: readable(ansi[6], background),
+        syntax_function: readable(ansi[4], background),
+        syntax_string: readable(ansi[2], background),
+        syntax_number: readable(ansi[3], background),
         accent_contrast: 0,
         terminal: TerminalColors {
             foreground: text,
@@ -192,8 +201,7 @@ pub fn resolve(settings: &Settings, system_dark: bool) -> Theme {
     theme
 }
 
-/// Black or white, whichever reads better on `color`.
-fn contrast(color: u32) -> u32 {
+fn luminance(color: u32) -> f32 {
     let linear = |shift: u32| {
         let value = ((color >> shift) & 255) as f32 / 255.;
         if value <= 0.04045 {
@@ -202,11 +210,29 @@ fn contrast(color: u32) -> u32 {
             ((value + 0.055) / 1.055).powf(2.4)
         }
     };
-    if 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) > 0.179 {
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+/// Black or white, whichever reads better on `color`.
+fn contrast(color: u32) -> u32 {
+    if luminance(color) > 0.179 {
         0x000000
     } else {
         0xffffff
     }
+}
+
+fn readable(color: u32, background: u32) -> u32 {
+    let target = contrast(background);
+    let background_luminance = luminance(background);
+    (0..=100)
+        .map(|step| mix(color, target, step as f32 / 100.))
+        .find(|&candidate| {
+            let value = luminance(candidate);
+            (value.max(background_luminance) + 0.05) / (value.min(background_luminance) + 0.05)
+                >= 4.5
+        })
+        .unwrap_or(target)
 }
 
 /// Theme ids and names available for one mode, in catalog order.
@@ -397,7 +423,8 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
                 "secondary" => theme.secondary,
                 "text" => theme.text,
                 "heading" => theme.heading,
-                "accent" | "syntax-keyword" => theme.accent,
+                "accent" => theme.accent,
+                "syntax-keyword" => theme.syntax_keyword,
                 "selection" => theme.accent_soft,
                 "cursor" => theme.cursor,
                 "success" | "success-border" => theme.success,
@@ -405,8 +432,8 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
                 "error" | "danger-hover" | "danger-border" => theme.error,
                 "danger-bg" | "warning-bg" => theme.raised,
                 "syntax-number" => theme.syntax_number,
-                "syntax-type" => ansi[6],
-                "syntax-function" => ansi[4],
+                "syntax-type" => theme.syntax_type,
+                "syntax-function" => theme.syntax_function,
                 _ => theme.warning,
             };
             (role.to_owned(), hex(color))

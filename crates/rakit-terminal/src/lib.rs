@@ -13,7 +13,7 @@ mod shell;
 pub mod ssh;
 pub use blocks::{Block, OutputLine, Span};
 pub use remote_tools::RemoteTarget;
-pub use shell::{ShellContext, SshStage, SshStartup};
+pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
 
 use alacritty_terminal::{
     event::{Event, EventListener},
@@ -30,7 +30,7 @@ use alacritty_terminal::{
 use async_channel::{Receiver, Sender};
 use polling::{Events, PollMode, Poller};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::{
     io::{self, Read, Write},
     os::fd::BorrowedFd,
@@ -125,6 +125,8 @@ impl EventListener for Replies {
 
 struct Shared {
     shell_mode: AtomicBool,
+    /// The PTY master descriptor while the I/O thread owns it; -1 otherwise.
+    pty_fd: AtomicI32,
     grid: Mutex<Term<Replies>>,
     size: Mutex<Option<Size>>,
     poller: Poller,
@@ -206,6 +208,7 @@ pub struct Frame {
 
 enum SshLaunch {
     Saved(ssh::Target),
+    Disconnected,
     #[cfg(test)]
     Raw(CommandBuilder),
 }
@@ -216,7 +219,7 @@ impl Terminal {
         cwd: Option<PathBuf>,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
-        Self::start_process(size, cwd, None, blocks::Blocks::default(), prepare)
+        Self::start_process(size, cwd, None, blocks::Blocks::default(), false, prepare)
     }
 
     pub fn start_ssh(size: Size, target: ssh::Target) -> io::Result<(Self, Receiver<()>, Worker)> {
@@ -225,8 +228,36 @@ impl Terminal {
             None,
             Some(SshLaunch::Saved(target)),
             blocks::Blocks::default(),
+            false,
             || Ok(()),
         )
+    }
+
+    pub fn disconnected_ssh(size: Size) -> io::Result<(Self, Receiver<()>, Worker)> {
+        Self::start_process(
+            size,
+            None,
+            Some(SshLaunch::Disconnected),
+            Default::default(),
+            false,
+            || Ok(()),
+        )
+    }
+
+    pub fn restart_local(
+        &self,
+        size: Size,
+        prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        let cwd = self.shell_context().cwd.map(PathBuf::from);
+        let blocks = self.shared.blocks.lock().unwrap().clone();
+        Self::start_process(size, cwd, None, blocks, true, prepare)
+    }
+
+    pub fn local_restart_needed(&self) -> bool {
+        !self.ssh
+            && self.status() == Some("Shell exited.")
+            && self.shell_context().prompt_revision > 0
     }
 
     pub fn restart_ssh(
@@ -240,6 +271,7 @@ impl Terminal {
             None,
             Some(SshLaunch::Saved(target)),
             blocks,
+            false,
             || Ok(()),
         )
     }
@@ -253,6 +285,7 @@ impl Terminal {
         cwd: Option<PathBuf>,
         remote: Option<SshLaunch>,
         blocks: blocks::Blocks,
+        fallback_cwd: bool,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
         let ssh = remote.is_some();
@@ -261,12 +294,14 @@ impl Terminal {
         let replies = Arc::new(Mutex::new(Vec::new()));
         let colors = Arc::new(Mutex::new(Colors::default()));
         let mut context = ShellContext::default();
-        if ssh {
+        let disconnected = matches!(&remote, Some(SshLaunch::Disconnected));
+        if ssh && !disconnected {
             context.busy = true;
             context.ssh_stage(SshStage::PreparingTerminal);
         }
         let shared = Arc::new(Shared {
             shell_mode: AtomicBool::new(ssh),
+            pty_fd: AtomicI32::new(-1),
             grid: Mutex::new(Term::new(
                 Config {
                     scrolling_history: 20_000,
@@ -278,7 +313,7 @@ impl Terminal {
             size: Mutex::new(None),
             poller: Poller::new()?,
             replies,
-            status: Mutex::new(None),
+            status: Mutex::new(disconnected.then_some("SSH disconnected.")),
             shell_context: Mutex::new(context),
             id: uuid::Uuid::new_v4(),
             remote_sockets: Mutex::new(None),
@@ -293,6 +328,17 @@ impl Terminal {
             input,
             ssh,
         };
+        if disconnected {
+            commands.close();
+            return Ok((
+                terminal.clone(),
+                changes,
+                Worker {
+                    thread: None,
+                    terminal,
+                },
+            ));
+        }
         let thread = thread::Builder::new()
             .name("rakit-pty".into())
             .spawn(move || {
@@ -301,7 +347,8 @@ impl Terminal {
                 } else if prepare().is_err() {
                     Err("The development data path is invalid.")
                 } else {
-                    run_shell(&shared, size, cwd.as_deref(), remote, &commands, &changed)
+                    let cwd = cwd.as_deref().filter(|path| !fallback_cwd || path.is_dir());
+                    run_shell(&shared, size, cwd, remote, &commands, &changed)
                 };
                 let exited = if ssh {
                     "SSH connection closed."
@@ -394,6 +441,28 @@ impl Terminal {
 
     pub fn shell_context(&self) -> ShellContext {
         self.shared.shell_context.lock().unwrap().clone()
+    }
+
+    /// The program that owns the PTY's foreground job, as `ps` reports its arguments.
+    /// Blocking (spawns `ps`); call it from a background task only.
+    pub fn foreground_command(&self) -> Option<String> {
+        let fd = self.shared.pty_fd.load(Ordering::Acquire);
+        if fd < 0 {
+            return None;
+        }
+        let group = unsafe { libc::tcgetpgrp(fd) };
+        if group <= 0 {
+            return None;
+        }
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-o", "args=", "-p"])
+            .arg(group.to_string())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     pub fn cancel_ssh_startup(&self, started: Instant) -> bool {
@@ -631,6 +700,14 @@ impl Terminal {
         const LIMIT: usize = 2048;
         let term = self.shared.grid.lock().unwrap();
         let point = visible_point(&term, row, col);
+        if let Some(link) = term.grid()[point.line][point.column].hyperlink() {
+            let uri = link.uri();
+            return (uri.len() <= LIMIT
+                && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
+                && reqwest::Url::parse(uri)
+                    .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host()))
+            .then(|| uri.to_owned());
+        }
         let start = term.line_search_left(point);
         let end = term.line_search_right(point);
         let columns = term.columns();
@@ -918,6 +995,7 @@ fn run_shell(
     let mut read = pair.master.try_clone_reader().map_err(|_| failed)?;
     let mut write = pair.master.take_writer().map_err(|_| failed)?;
     let fd = pair.master.as_raw_fd().ok_or(failed)?;
+    shared.pty_fd.store(fd, Ordering::Release);
     // The cloned PTY descriptors share the open-file status flags.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -936,6 +1014,7 @@ fn run_shell(
     }
     let ssh = remote.is_some();
     let (mut shell, mut integration) = match remote {
+        Some(SshLaunch::Disconnected) => unreachable!("disconnected sessions have no worker"),
         Some(SshLaunch::Saved(target)) => {
             let (shell, integration) = shell::Integration::for_ssh(target)
                 .map_err(|_| "Failed to prepare SSH integration.")?;
@@ -1090,6 +1169,7 @@ fn run_shell(
                             .is_some_and(|progress| !progress.has_output);
                         let mut startup_output = false;
                         let mut boundaries = Vec::new();
+                        let mut duration = None;
                         integration.decoder.feed(
                             &bytes[..count],
                             |chunk| match chunk {
@@ -1102,8 +1182,6 @@ fn run_shell(
                                         && (grid.grid().cursor.point != cursor
                                             || output.contains(&b'\n'));
                                 }
-                                shell::Chunk::Busy | shell::Chunk::Ready
-                                    if shared.shell_mode.load(Ordering::Acquire) => {}
                                 shell::Chunk::SshStart => observing_startup = true,
                                 shell::Chunk::SshEnter(session) => {
                                     remote_session = session;
@@ -1111,6 +1189,9 @@ fn run_shell(
                                 }
                                 shell::Chunk::Busy => {
                                     running = Some(Instant::now());
+                                    if shared.shell_mode.load(Ordering::Acquire) {
+                                        return;
+                                    }
                                     boundaries.push(false);
                                     // The prompt and echoed draft are shown by the block header.
                                     if shared.command.lock().unwrap().is_some() {
@@ -1119,6 +1200,11 @@ fn run_shell(
                                 }
                                 shell::Chunk::Ready => {
                                     let started = running.take();
+                                    let elapsed = started.map(|at| at.elapsed());
+                                    duration = Some(elapsed);
+                                    if shared.shell_mode.load(Ordering::Acquire) {
+                                        return;
+                                    }
                                     if started.is_none() && !first_prompt {
                                         return;
                                     }
@@ -1140,7 +1226,7 @@ fn run_shell(
                                             cwd: cwd.clone(),
                                             remote_session,
                                             exit_status: None,
-                                            seconds: started.map(|at| at.elapsed().as_secs_f64()),
+                                            seconds: elapsed.map(|duration| duration.as_secs_f64()),
                                             lines,
                                         });
                                     }
@@ -1166,6 +1252,9 @@ fn run_shell(
                         if boundaries.last() == Some(&true) {
                             cwd = context.remote_cwd.clone().or_else(|| context.cwd.clone());
                             remote_session = context.remote_session;
+                        }
+                        if let Some(duration) = duration {
+                            context.command_duration = duration;
                         }
                         *current = context;
                         drop(current);
@@ -1217,8 +1306,25 @@ fn run_shell(
         if parser.sync_bytes_count() != 0 {
             parser.stop_sync(&mut *grid);
         }
+        if !commands.is_closed()
+            && let Some(started) = running
+            && let Some(command) = shared.command.lock().unwrap().take()
+        {
+            let palette = *shared.colors.lock().unwrap();
+            let lines = blocks::capture(&mut grid, &palette);
+            shared.blocks.lock().unwrap().push(blocks::Block {
+                id: 0,
+                command,
+                cwd,
+                remote_session,
+                exit_status: None,
+                seconds: Some(started.elapsed().as_secs_f64()),
+                lines,
+            });
+        }
         Ok(())
     })();
+    shared.pty_fd.store(-1, Ordering::Release);
     let _ = shared.poller.delete(fd);
     let cleanup = child
         .finish()
@@ -1243,6 +1349,74 @@ fn write_pending(write: &mut impl Write, bytes: &[u8], offset: &mut usize) -> io
 mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::Instant};
+
+    #[test]
+    fn shell_input_reports_command_duration_without_command_blocks() {
+        let (terminal, _, worker) =
+            Terminal::start(Size { cols: 80, rows: 24 }, None, || Ok(())).unwrap();
+        terminal.set_shell_mode(true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminal.shell_context().prompt_revision == 0 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(terminal.send(b"sleep 0.05\r"));
+        loop {
+            let shell = terminal.shell_context();
+            if let Some(duration) = shell.command_duration {
+                assert!(duration >= Duration::from_millis(30));
+                assert_eq!(shell.exit_status, Some(0));
+                assert!(terminal.blocks().is_empty());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        worker.join();
+    }
+
+    #[test]
+    fn replaces_an_exited_local_shell_and_keeps_its_blocks() {
+        let size = Size { cols: 80, rows: 24 };
+        let (terminal, changes, worker) = Terminal::start(size, None, || Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let wait_for = |test: &dyn Fn() -> bool| {
+            while !test() {
+                assert!(Instant::now() < deadline);
+                let _ = changes.try_recv();
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&|| terminal.shell_context().prompt_revision > 0);
+        terminal.submit("printf 'before exit'; exit").unwrap();
+        wait_for(&|| terminal.local_restart_needed());
+        worker.join();
+        let (replacement, _, worker) = terminal.restart_local(size, || Ok(())).unwrap();
+        assert!(!replacement.local_restart_needed());
+        assert!(replacement.blocks().iter().any(|block| {
+            block.exit_status.is_none() && block.command == "printf 'before exit'; exit"
+        }));
+        worker.join();
+    }
+
+    #[test]
+    fn resolves_http_osc8_labels_only() {
+        let (terminal, _, worker) = Terminal::disconnected_ssh(Size { cols: 50, rows: 5 }).unwrap();
+        {
+            let mut grid = terminal.shared.grid.lock().unwrap();
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *grid,
+                b"\x1b]8;;https://example.com\x07label\x1b]8;;\x07 \x1b]8;;file:///tmp/x\x07local\x1b]8;;\x07",
+            );
+        }
+        assert_eq!(
+            terminal.url_at(0, 2).as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(terminal.url_at(0, 7), None);
+        worker.join();
+    }
 
     #[test]
     fn manual_ssh_restores_the_local_prompt_after_remote_commands() {
@@ -1412,6 +1586,7 @@ exec /bin/sh -c "$remote"
             None,
             Some(SshLaunch::Raw(command)),
             blocks::Blocks::default(),
+            false,
             || Ok(()),
         )
         .unwrap();
@@ -1444,6 +1619,7 @@ exec /bin/sh -c "$remote"
             None,
             Some(SshLaunch::Raw(command)),
             blocks::Blocks::default(),
+            false,
             || Ok(()),
         )
         .unwrap();
@@ -1475,6 +1651,31 @@ exec /bin/sh -c "$remote"
             Some((2, None))
         );
         assert_eq!(terminal.find("(", None, true, false, 10), None);
+    }
+
+    #[test]
+    fn foreground_command_names_the_running_job() {
+        let (terminal, _, worker) =
+            Terminal::start(Size { cols: 80, rows: 24 }, None, || Ok(())).unwrap();
+        terminal.set_shell_mode(true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while terminal.shell_context().prompt_revision == 0 {
+            assert!(Instant::now() < deadline, "shell prompt did not appear");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(terminal.send(b"sleep 30\r"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            // Until the job takes the terminal, the probe still names the idle shell.
+            if let Some(command) = terminal.foreground_command().filter(|c| c == "sleep 30") {
+                break command;
+            }
+            assert!(Instant::now() < deadline, "foreground job was not reported");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(found, "sleep 30");
+        assert!(terminal.send(&[0x03]));
+        drop(worker);
     }
 
     #[test]

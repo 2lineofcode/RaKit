@@ -8,11 +8,15 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use gpui::{App, Global, Window};
 use objc2::{MainThreadMarker, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
+    NSAnimationContext, NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+use rakit_core::i18n::t;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::time::Duration;
+
+const ANIMATION: Duration = Duration::from_millis(200);
 
 struct Quake {
     manager: GlobalHotKeyManager,
@@ -27,7 +31,9 @@ impl Global for Quake {}
 /// What the window looked like before it was presented.
 struct Saved {
     frame: NSRect,
+    min_size: NSSize,
     level: NSWindowLevel,
+    alpha: f64,
     behavior: NSWindowCollectionBehavior,
 }
 
@@ -66,23 +72,57 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
         eprintln!("{error}");
     }
     cx.spawn(async move |cx| {
-        let mut saved = None;
+        let mut saved: Option<Saved> = None;
         while let Ok(id) = receiver.recv().await {
-            let Some((size, animate)) = cx.update(|cx| {
+            let Some((size, animation)) = cx.update(|cx| {
                 if cx.global::<Quake>().registered.map(|key| key.id()) != Some(id) {
                     return None;
                 }
                 let settings = &Prefs::get(cx).settings;
                 Some((
                     (settings.quake_width, settings.quake_height),
-                    settings.quake_animate,
+                    settings.quake_animation.clone(),
                 ))
             }) else {
                 continue;
             };
             // AppKit resizes call back into GPUI, so no app state is borrowed here.
-            if toggle(&native, &mut saved, size, animate) {
+            if native.attachedSheet().is_some()
+                || native.styleMask().contains(NSWindowStyleMask::FullScreen)
+            {
+                continue;
+            }
+            let animation =
+                if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+                    "off"
+                } else {
+                    animation.as_str()
+                };
+            if native.isVisible()
+                && let Some(previous) = saved.take()
+            {
+                if animation != "off" {
+                    let (frame, fades) = endpoint(native.frame(), animation);
+                    native.setMinSize(NSSize::new(1., 1.));
+                    animate(&native, frame, fades.then_some(0.));
+                    cx.background_executor().timer(ANIMATION).await;
+                }
+                if let Some(main) = MainThreadMarker::new() {
+                    NSApplication::sharedApplication(main).hide(None);
+                }
+                native.setLevel(previous.level);
+                native.setCollectionBehavior(previous.behavior);
+                native.setFrame_display(previous.frame, false);
+                native.setAlphaValue(previous.alpha);
+                native.setMinSize(previous.min_size);
+            } else if present(&native, &mut saved, size, animation) {
                 cx.update(|cx| cx.activate(true));
+                if animation != "off" {
+                    cx.background_executor().timer(ANIMATION).await;
+                    if let Some(previous) = &saved {
+                        native.setMinSize(previous.min_size);
+                    }
+                }
             }
         }
     })
@@ -110,38 +150,24 @@ pub fn apply(cx: &mut App) -> Option<&'static str> {
     }
     let next = next?;
     if quake.manager.register(next).is_err() {
-        return Some("Quake hotkey is unavailable. Choose a different shortcut.");
+        return Some(t(
+            "Quake hotkey is unavailable. Choose a different shortcut.",
+        ));
     }
     quake.registered = Some(next);
     None
 }
 
-/// Present or dismiss the window; true requests app activation for keyboard input.
-fn toggle(
+/// Present the Quake window on the screen under the pointer.
+fn present(
     window: &NSWindow,
     saved: &mut Option<Saved>,
     (width, height): (u64, u64),
-    animate: bool,
+    animation: &str,
 ) -> bool {
     let Some(main_thread) = MainThreadMarker::new() else {
         return false;
     };
-    if window.attachedSheet().is_some()
-        || window.styleMask().contains(NSWindowStyleMask::FullScreen)
-    {
-        return false;
-    }
-    if window.isVisible()
-        && let Some(previous) = saved.take()
-    {
-        // Hide before restoring the regular geometry and Space association.
-        // AppKit can then return focus to the previous application.
-        NSApplication::sharedApplication(main_thread).hide(None);
-        window.setLevel(previous.level);
-        window.setCollectionBehavior(previous.behavior);
-        window.setFrame_display(previous.frame, false);
-        return false;
-    }
     let pointer = NSEvent::mouseLocation();
     let screen = NSScreen::screens(main_thread)
         .iter()
@@ -170,7 +196,9 @@ fn toggle(
     );
     saved.get_or_insert_with(|| Saved {
         frame: window.frame(),
+        min_size: window.minSize(),
         level: window.level(),
+        alpha: window.alphaValue(),
         behavior: window.collectionBehavior(),
     });
     window.setLevel(NSStatusWindowLevel);
@@ -179,28 +207,67 @@ fn toggle(
             | NSWindowCollectionBehavior::FullScreenAuxiliary
             | NSWindowCollectionBehavior::CanJoinAllApplications,
     );
-    let animate =
-        animate && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-    if animate {
-        let collapsed = size.height.min(28.);
-        window.setFrame_display(
-            NSRect::new(
-                NSPoint::new(
-                    target.origin.x,
-                    area.origin.y + area.size.height - collapsed,
-                ),
-                NSSize::new(size.width, collapsed),
-            ),
-            false,
-        );
+    let (initial, fades) = endpoint(target, animation);
+    let alpha = saved.as_ref().map_or(1., |previous| previous.alpha);
+    if animation != "off" {
+        window.setMinSize(NSSize::new(1., 1.));
     }
+    window.setFrame_display(initial, false);
+    window.setAlphaValue(if fades { 0. } else { alpha });
     window.makeKeyAndOrderFront(None);
-    if animate {
-        // SAFETY: NSWindow's animator proxy accepts the NSWindow setters.
-        let animator: Retained<NSWindow> = unsafe { msg_send![window, animator] };
-        animator.setFrame_display(target, true);
-    } else {
-        window.setFrame_display(target, true);
+    if animation != "off" {
+        animate(window, target, fades.then_some(alpha));
     }
     true
+}
+
+fn endpoint(mut frame: NSRect, animation: &str) -> (NSRect, bool) {
+    let size = match animation {
+        "slide" => NSSize::new(frame.size.width, frame.size.height.min(28.)),
+        // shortcut: rectangular collapse matches RaKit; use a compositor for a curved warp.
+        "genie" => NSSize::new(
+            frame.size.width * 0.45,
+            (frame.size.height * 0.18).max(40.).min(frame.size.height),
+        ),
+        _ => frame.size,
+    };
+    frame.origin.x += (frame.size.width - size.width) / 2.;
+    frame.origin.y += frame.size.height - size.height;
+    frame.size = size;
+    (frame, matches!(animation, "fade" | "genie"))
+}
+
+fn animate(window: &NSWindow, frame: NSRect, alpha: Option<f64>) {
+    NSAnimationContext::beginGrouping();
+    NSAnimationContext::currentContext().setDuration(ANIMATION.as_secs_f64());
+    // SAFETY: NSWindow's animator proxy accepts these NSWindow setters.
+    let animator: Retained<NSWindow> = unsafe { msg_send![window, animator] };
+    animator.setFrame_display(frame, true);
+    if let Some(alpha) = alpha {
+        animator.setAlphaValue(alpha);
+    }
+    NSAnimationContext::endGrouping();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quake_endpoints_keep_the_top_center() {
+        let frame = NSRect::new(NSPoint::new(10., 20.), NSSize::new(1000., 500.));
+        assert_eq!(endpoint(frame, "fade"), (frame, true));
+        let (slide, fades) = endpoint(frame, "slide");
+        assert!(!fades);
+        assert_eq!(
+            slide,
+            NSRect::new(NSPoint::new(10., 492.), NSSize::new(1000., 28.))
+        );
+        let (genie, fades) = endpoint(frame, "genie");
+        assert!(fades);
+        assert_eq!(
+            genie,
+            NSRect::new(NSPoint::new(285., 430.), NSSize::new(450., 90.))
+        );
+    }
 }

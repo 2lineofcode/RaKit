@@ -1,3 +1,4 @@
+mod ai_keychain;
 mod background;
 mod explorer;
 mod git;
@@ -45,14 +46,12 @@ fn main() {
     let frame_data = data.clone();
     let keys = keybindings::load(&data);
     let (restored, mut notice) = match layout::load(&data) {
-        // Saving would drop the SSH mapping while SSH panes are not ported.
-        Ok(Some(saved)) if !saved.ssh_hosts.is_empty() => (
-            None,
-            Some("Saved SSH tabs are kept unchanged until SSH is ported."),
-        ),
         Ok(saved) => (saved, None),
         Err(error) => (None, Some(error)),
     };
+    let has_saved_ssh = restored
+        .as_ref()
+        .is_some_and(|layout| !layout.ssh_hosts.is_empty());
     let history_data = data.clone();
     let quake_default = !data.is_isolated();
     // RaKit's own profile stays read-only until layout compatibility is verified.
@@ -66,6 +65,7 @@ fn main() {
     gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
+            cx.set_app_identity("dev.rakit.native.dev", "RaKit Native");
             cx.set_reduce_motion(
                 objc2_app_kit::NSWorkspace::sharedWorkspace()
                     .accessibilityDisplayShouldReduceMotion(),
@@ -73,6 +73,11 @@ fn main() {
             gpui_kit::init(cx);
             pane::bind_composer(cx);
             cx.set_global(Prefs::new(settings));
+            cx.on_app_quit(|cx| {
+                let codex = Prefs::get(cx).codex.clone();
+                cx.spawn(async move |_| codex.close().await)
+            })
+            .detach();
             cx.set_global(History::default());
             let stored =
                 cx.background_spawn(async move { rakit_core::history::load(&history_data) });
@@ -101,12 +106,19 @@ fn main() {
                 disabled: false,
                 items: vec![MenuItem::action("Quit RaKit Native", Quit)],
             }]);
-            let load_frame = {
+            let load_initial = {
                 let data = frame_data.clone();
-                cx.background_spawn(async move { window_frame::load(&data) })
+                cx.background_spawn(async move {
+                    let hosts = if has_saved_ssh {
+                        rakit_core::ssh::hosts(&data).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (window_frame::load(&data), hosts)
+                })
             };
             cx.spawn(async move |cx| {
-                let frame = load_frame.await;
+                let (frame, restored_hosts) = load_initial.await;
                 let (display_id, bounds) = cx.update(|cx| {
                     frame
                         .and_then(|frame| window_frame::fit(frame, cx))
@@ -137,7 +149,14 @@ fn main() {
                                     window_frame::remember(window, &frames, cx);
                                 })
                                 .detach();
-                                Workspace::new(sessions, restored, notice, window, cx)
+                                Workspace::new(
+                                    sessions,
+                                    restored,
+                                    restored_hosts,
+                                    notice,
+                                    window,
+                                    cx,
+                                )
                             });
                             let weak = workspace.downgrade();
                             window.on_window_should_close(cx, move |window, cx| {

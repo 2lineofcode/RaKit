@@ -14,6 +14,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::{Block, OutputLine};
 use std::{
@@ -39,13 +40,24 @@ enum Row {
     /// Lines the filter left out.
     FilterGap(usize),
     Output(usize, usize, usize),
+    OutputGap(usize),
     Gap(usize),
     LiveGap,
     LiveMeta,
+    LiveOutputGap,
     LiveCommand(usize),
 }
 
 impl Row {
+    fn height(self, line: Pixels, sticky: bool) -> Pixels {
+        match self {
+            Self::Gap(block) => px(if block == 0 { 11. } else { 21. }),
+            Self::LiveGap => px(11.),
+            Self::OutputGap(_) | Self::LiveOutputGap => px(if sticky { 10. } else { 4. }),
+            _ => line,
+        }
+    }
+
     /// The finished block this row belongs to; none for the running command.
     fn block(self) -> Option<usize> {
         match self {
@@ -54,8 +66,9 @@ impl Row {
             | Self::Filter(b)
             | Self::FilterGap(b)
             | Self::Output(b, _, _)
+            | Self::OutputGap(b)
             | Self::Gap(b) => Some(b),
-            Self::LiveGap | Self::LiveMeta | Self::LiveCommand(_) => None,
+            Self::LiveGap | Self::LiveMeta | Self::LiveOutputGap | Self::LiveCommand(_) => None,
         }
     }
 }
@@ -67,9 +80,118 @@ pub(super) struct Menu {
     position: Point<Pixels>,
     /// A path's own menu, which replaces the block actions.
     path: Option<std::path::PathBuf>,
+    live: Option<LiveMenu>,
     /// The row the arrow keys are on.
     cursor: usize,
     restore: Option<FocusHandle>,
+}
+
+#[derive(Clone)]
+struct LiveMenu {
+    url: Option<String>,
+    selection: Option<Arc<str>>,
+    paste: bool,
+}
+
+struct BlockScroll {
+    list: ListState,
+    bounds: RefCell<Vec<Pixels>>,
+    layout: Cell<Option<(u64, Pixels, bool)>>,
+    pending: Cell<Option<(usize, ScrollStrategy)>>,
+}
+
+impl Default for BlockScroll {
+    fn default() -> Self {
+        Self {
+            list: ListState::new(0, ListAlignment::Bottom, px(180.)),
+            bounds: RefCell::new(vec![px(0.)]),
+            layout: Cell::default(),
+            pending: Cell::default(),
+        }
+    }
+}
+
+impl BlockScroll {
+    fn sync(&self, rows: &[Row], revision: u64, line: Pixels, sticky: bool) {
+        let key = (revision, line, sticky);
+        if self.layout.replace(Some(key)) != Some(key) {
+            let mut bounds = self.bounds.borrow_mut();
+            bounds.clear();
+            bounds.push(px(0.));
+            let mut y = px(0.);
+            bounds.extend(rows.iter().map(|row| {
+                y += row.height(line, sticky);
+                y
+            }));
+            let count = self.list.item_count();
+            if count != rows.len() {
+                let anchor = self.list.logical_scroll_top();
+                self.list.reset(rows.len());
+                self.list.scroll_to(anchor);
+            } else {
+                self.list.remeasure();
+            }
+        }
+        if let Some((row, strategy)) = self.pending.take() {
+            let (start, end) = self.span(row, row);
+            let viewport = self.list.viewport_bounds().size.height;
+            let top = match strategy {
+                ScrollStrategy::Bottom => end - viewport,
+                ScrollStrategy::Center => (start + end - viewport) / 2.,
+                _ => start,
+            };
+            self.scroll_to(top);
+        }
+    }
+
+    fn span(&self, start: usize, end: usize) -> (Pixels, Pixels) {
+        let bounds = self.bounds.borrow();
+        let total = *bounds.last().unwrap_or(&px(0.));
+        (
+            bounds.get(start).copied().unwrap_or(total),
+            bounds.get(end.saturating_add(1)).copied().unwrap_or(total),
+        )
+    }
+
+    fn content_height(&self) -> Pixels {
+        self.bounds.borrow().last().copied().unwrap_or_default()
+    }
+
+    fn max_top(&self) -> Pixels {
+        (self.content_height() - self.list.viewport_bounds().size.height).max(px(0.))
+    }
+
+    fn top(&self) -> Pixels {
+        let offset = self.list.logical_scroll_top();
+        (self.span(offset.item_ix, offset.item_ix).0 + offset.offset_in_item).min(self.max_top())
+    }
+
+    fn row_at(&self, top: Pixels) -> ListOffset {
+        let bounds = self.bounds.borrow();
+        let item_ix = bounds.partition_point(|&y| y <= top).saturating_sub(1);
+        ListOffset {
+            item_ix,
+            offset_in_item: top - bounds[item_ix],
+        }
+    }
+
+    fn scroll_to(&self, top: Pixels) {
+        self.list
+            .scroll_to(self.row_at(top.clamp(px(0.), self.max_top())));
+    }
+
+    fn scroll_to_item(&self, row: usize, strategy: ScrollStrategy) {
+        self.pending.set(Some((row, strategy)));
+    }
+
+    fn scroll_to_bottom(&self) {
+        self.pending.set(None);
+        self.list.scroll_to_end();
+    }
+
+    fn at_bottom(&self) -> bool {
+        self.top() + self.list.viewport_bounds().size.height + px(1.) >= self.content_height()
+    }
 }
 
 #[derive(Default)]
@@ -80,11 +202,12 @@ pub(super) struct BlockList {
     rows: Vec<Row>,
     /// The running command and its context line.
     pub(super) live: Option<(String, String)>,
-    scroll: UniformListScrollHandle,
+    scroll: BlockScroll,
+    row_revision: u64,
     /// Find matches by block, command or output, and line.
     marks: HashMap<(u64, bool, usize), Marks>,
     links: RefCell<OutputLinks>,
-    menu: Option<Menu>,
+    pub(super) menu: Option<Menu>,
     /// Text selected across the finished blocks.
     pub(super) selection: Option<Selection>,
     /// The block whose output was just copied.
@@ -158,6 +281,7 @@ impl BlockList {
 
     fn rebuild(&mut self) {
         let cols = self.cols;
+        self.row_revision = self.row_revision.wrapping_add(1);
         self.rows.clear();
         for (index, block) in self.blocks.iter().enumerate() {
             self.rows.push(Row::Gap(index));
@@ -182,6 +306,9 @@ impl BlockList {
                     Some(filter) => filter.lines(block),
                     None => (0..block.lines.len()).collect(),
                 };
+                if !lines.is_empty() {
+                    self.rows.push(Row::OutputGap(index));
+                }
                 let mut next = 0;
                 for line in lines {
                     if line != next {
@@ -199,6 +326,7 @@ impl BlockList {
             self.rows.push(Row::LiveMeta);
             self.rows
                 .extend((0..command.lines().count()).map(Row::LiveCommand));
+            self.rows.push(Row::LiveOutputGap);
         }
     }
 
@@ -225,8 +353,7 @@ impl BlockList {
     }
 
     fn at_bottom(&self) -> bool {
-        let handle = self.scroll.0.borrow().base_handle.clone();
-        handle.offset().y <= -handle.max_offset().y.abs() + px(1.)
+        self.scroll.at_bottom()
     }
 
     /// The filter narrowing a block, if its bar is open.
@@ -282,15 +409,14 @@ impl BlockList {
         ) else {
             return;
         };
-        let handle = self.scroll.0.borrow().base_handle.clone();
-        let line = self.line.get().max(px(1.));
-        let top = -handle.offset().y / line;
-        let height = handle.bounds().size.height / line;
-        if first as f32 >= top && (last + 1) as f32 <= top + height {
+        let top = self.scroll.top();
+        let height = self.scroll.list.viewport_bounds().size.height;
+        let (start, end) = self.scroll.span(first, last);
+        if start >= top && end <= top + height {
             return;
         }
         self.away.set(true);
-        if (first as f32) < top || (last - first + 1) as f32 > height {
+        if start < top || end - start > height {
             self.scroll.scroll_to_item(first, ScrollStrategy::Top);
         } else {
             self.scroll.scroll_to_item(last, ScrollStrategy::Bottom);
@@ -742,9 +868,9 @@ impl Pane {
             )
             .when(shown && sticky_enabled, |row| {
                 let label = if sticky_off {
-                    "Show sticky header in pane"
+                    t("Show sticky header in pane")
                 } else {
-                    "Hide sticky header in pane"
+                    t("Hide sticky header in pane")
                 };
                 row.child(
                     action("block-sticky", "pin", label)
@@ -761,7 +887,7 @@ impl Pane {
                 |row| {
                     let block = block.clone();
                     row.child(
-                        action("block-explain", "lightbulb", "Explain error").on_click(
+                        action("block-explain", "lightbulb", t("Explain error")).on_click(
                             cx.listener(move |pane, _, window, cx| {
                                 cx.stop_propagation();
                                 pane.explain_ai(&block, window, cx);
@@ -772,7 +898,7 @@ impl Pane {
             )
             .when(shown || filtering, |row| {
                 row.child(
-                    action("block-filter", "filter", "Filter block output")
+                    action("block-filter", "filter", t("Filter block output"))
                         .when(filtering, |button| button.bg(rgb(theme.accent_soft)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -783,7 +909,7 @@ impl Pane {
             .when(shown, |row| {
                 let corner = menu_button.clone();
                 row.child(
-                    action("block-menu", "ellipsis", "Block actions")
+                    action("block-menu", "ellipsis", t("Block actions"))
                         .relative()
                         .child(
                             canvas(
@@ -804,9 +930,9 @@ impl Pane {
                         "block-copy",
                         if copied { "check" } else { "copy" },
                         if copied {
-                            "Output copied"
+                            t("Output copied")
                         } else {
-                            "Copy output"
+                            t("Copy output")
                         },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -875,6 +1001,7 @@ impl Pane {
             block: id,
             position,
             path,
+            live: None,
             cursor: 0,
             restore: window.focused(cx),
         });
@@ -893,6 +1020,34 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.open_block_menu(id, position, Some(path), window, cx);
+    }
+
+    pub(super) fn open_live_menu(
+        &mut self,
+        url: Option<String>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let live = LiveMenu {
+            url,
+            selection: self.terminal.copy().map(Into::into),
+            paste: self.terminal.bracketed_paste(),
+        };
+        if live.url.is_none() && live.selection.is_none() && !live.paste {
+            return false;
+        }
+        self.history.menu = Some(Menu {
+            block: 0,
+            position,
+            path: None,
+            live: Some(live),
+            cursor: 0,
+            restore: window.focused(cx),
+        });
+        self.focus.focus(window, cx);
+        cx.notify();
+        true
     }
 
     fn close_block_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -915,12 +1070,42 @@ impl Pane {
                 run,
             });
         };
+        if let Some(live) = &menu.live {
+            if let Some(url) = live.url.clone() {
+                item(
+                    t("Open link in browser"),
+                    true,
+                    false,
+                    Box::new(move |_, _, cx| cx.open_url(&url)),
+                );
+            }
+            if let Some(text) = &live.selection {
+                let text = text.clone();
+                item(
+                    t("Copy selection"),
+                    true,
+                    false,
+                    Box::new(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                    }),
+                );
+            }
+            if live.paste {
+                item(
+                    t("Paste"),
+                    true,
+                    false,
+                    Box::new(|pane, _, cx| pane.paste_clipboard(cx)),
+                );
+            }
+            return items;
+        }
         if let Some(path) = menu.path.clone() {
             let folder = path.is_dir();
             let shown = path.clone();
             if !folder && let Some(file) = path.to_str().map(str::to_owned) {
                 item(
-                    "Preview file",
+                    t("Preview file"),
                     true,
                     false,
                     Box::new(move |_, window, cx| {
@@ -932,13 +1117,17 @@ impl Pane {
                 );
             }
             item(
-                if folder { "Open folder" } else { "Open file" },
+                if folder {
+                    t("Open folder")
+                } else {
+                    t("Open file")
+                },
                 true,
                 false,
                 Box::new(move |_, _, cx| cx.open_with_system(&path)),
             );
             item(
-                "Show in Finder",
+                t("Show in Finder"),
                 true,
                 false,
                 Box::new(move |_, _, cx| cx.reveal_path(&shown)),
@@ -966,7 +1155,7 @@ impl Pane {
         {
             let block = (*block).clone();
             item(
-                "Explain error",
+                t("Explain error"),
                 true,
                 false,
                 Box::new(move |this, window, cx| this.explain_ai(&block, window, cx)),
@@ -986,24 +1175,24 @@ impl Pane {
         };
         let selected = self.selected_text();
         item(
-            "Copy selection",
+            t("Copy selection"),
             selected.is_some(),
             false,
             copy(selected.unwrap_or_default()),
         );
         item(
-            "Copy command",
+            t("Copy command"),
             chosen.iter().all(|block| !block.command.is_empty()),
             false,
             copy(commands),
         );
-        item("Copy output", true, false, copy(outputs));
-        item("Copy command and output", true, false, copy(both));
+        item(t("Copy output"), true, false, copy(outputs));
+        item(t("Copy command and output"), true, false, copy(both));
         item(
             if self.history.sticky_off {
-                "Show sticky header in pane"
+                t("Show sticky header in pane")
             } else {
-                "Hide sticky header in pane"
+                t("Hide sticky header in pane")
             },
             // Filled in by the view, which knows the setting.
             true,
@@ -1011,7 +1200,7 @@ impl Pane {
             Box::new(|this, _, _| this.history.sticky_off = !this.history.sticky_off),
         );
         item(
-            "Jump to command start",
+            t("Jump to command start"),
             true,
             false,
             Box::new(move |this, _, _| this.history.scroll_to(id)),
@@ -1021,7 +1210,7 @@ impl Pane {
             .map(|block| block.command.clone())
             .filter(|command| !many && !command.is_empty());
         item(
-            "Save command",
+            t("Save command"),
             saved.is_some(),
             false,
             Box::new(move |_, window, cx| {
@@ -1033,9 +1222,9 @@ impl Pane {
         );
         item(
             if many {
-                "Reuse selected commands"
+                t("Reuse selected commands")
             } else {
-                "Reuse command"
+                t("Reuse command")
             },
             self.composer_ready() && !reusable.is_empty(),
             true,
@@ -1046,9 +1235,9 @@ impl Pane {
         );
         item(
             if self.history.bookmarked(id) {
-                "Remove block bookmark"
+                t("Remove block bookmark")
             } else {
-                "Bookmark block"
+                t("Bookmark block")
             },
             true,
             false,
@@ -1057,9 +1246,9 @@ impl Pane {
         let filtering = self.history.filter(id).is_some();
         item(
             if filtering {
-                "Hide block filter"
+                t("Hide block filter")
             } else {
-                "Filter block output"
+                t("Filter block output")
             },
             true,
             true,
@@ -1067,9 +1256,9 @@ impl Pane {
         );
         item(
             if many {
-                "Find in selected blocks"
+                t("Find in selected blocks")
             } else {
-                "Find in block"
+                t("Find in block")
             },
             true,
             false,
@@ -1198,7 +1387,7 @@ impl Pane {
         cx.notify();
     }
 
-    fn block_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn block_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.history.menu.clone()?;
         let theme = Prefs::get(cx).theme;
         let items = self.enabled_items(&menu, cx);
@@ -1373,14 +1562,14 @@ impl Pane {
                 let (edge, fill) =
                     block.map_or((rgba(0), None), |block| self.block_paint(block, theme));
                 div()
-                    .h((height - px(1.)) / 2.)
+                    .h(px(10.))
                     .w_full()
                     .border_l_2()
                     .border_color(edge)
                     .when_some(fill, |half, fill| half.bg(fill))
             };
             return base
-                .child(half(position.checked_sub(1)))
+                .children(position.checked_sub(1).map(|previous| half(Some(previous))))
                 .child(div().w_full().h(px(1.)).bg(rgb(theme.line)))
                 .child(half(Some(position)));
         }
@@ -1392,7 +1581,7 @@ impl Pane {
             .border_color(edge)
             .when_some(fill, |row, fill| row.bg(fill));
         // The filter bar lies over these rows, so they take no clicks.
-        if matches!(row, Row::Filter(_)) {
+        if matches!(row, Row::Filter(_) | Row::OutputGap(_)) {
             return element;
         }
         let element = element
@@ -1414,7 +1603,7 @@ impl Pane {
                 if block.command.is_empty() {
                     return element
                         .text_color(rgb(theme.muted))
-                        .child("Background output");
+                        .child(t("Background output"));
                 }
                 let text = block
                     .command
@@ -1531,7 +1720,7 @@ impl Pane {
         match row {
             Row::LiveGap => element
                 .px_0()
-                .child(div().mt(height / 2.).w_full().h(px(1.)).bg(rgb(theme.line))),
+                .child(div().w_full().h(px(1.)).bg(rgb(theme.line))),
             Row::LiveMeta => element
                 .cursor_pointer()
                 .on_click(jump)
@@ -1599,7 +1788,7 @@ impl Pane {
             .command
             .lines()
             .next()
-            .unwrap_or("Background output")
+            .unwrap_or(t("Background output"))
             .to_owned();
         let filtering = self.history.filter(id).is_some();
         let (edge, fill) = self.block_paint(block, theme);
@@ -1649,16 +1838,23 @@ impl Pane {
                         .invisible()
                         .group_hover("pinned", |button| button.visible())
                         .child(
-                            icon_button("block-jump", "chevron-up", "Jump to command start", theme)
-                                .w(px(28.))
-                                .h(px(18.))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .bg(rgb(theme.panel))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            icon_button(
+                                "block-jump",
+                                "chevron-up",
+                                t("Jump to command start"),
+                                theme,
+                            )
+                            .w(px(28.))
+                            .h(px(18.))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.panel))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.history.scroll_to(id);
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         )
                 })),
         )
@@ -1678,21 +1874,27 @@ impl Pane {
         let size = prefs.font_size();
         let count = self.history.rows.len();
         self.history.line.set(line_height);
-        let settled = self
-            .history
-            .scroll
-            .0
-            .borrow()
-            .deferred_scroll_to_item
-            .is_none();
-        if settled && self.history.at_bottom() {
-            self.history.away.set(false);
+        let pin = sticky_headers && !self.history.sticky_off;
+        let scroll = &self.history.scroll;
+        scroll.sync(
+            &self.history.rows,
+            self.history.row_revision,
+            line_height,
+            pin,
+        );
+        if !self.history.away.get() {
+            scroll.scroll_to_bottom();
         }
-        let jump = self.history.away.get() && !self.history.at_bottom();
-        // Pin the header of the block whose own header has scrolled above the viewport.
-        let offset = self.history.scroll.0.borrow().base_handle.offset().y;
-        let first = ((-offset / line_height).max(0.) as usize).min(count.saturating_sub(1));
-        let sticky = (sticky_headers && !self.history.sticky_off && offset < px(0.))
+        let top = scroll.top();
+        let offset = scroll.row_at(top);
+        let first = offset.item_ix.min(count.saturating_sub(1));
+        let jump = self.history.away.get() && !scroll.at_bottom();
+        let header_above = match self.history.rows.get(first) {
+            None | Some(Row::Gap(_) | Row::LiveGap) => false,
+            Some(Row::Meta(_) | Row::LiveMeta) => offset.offset_in_item > px(0.),
+            _ => true,
+        };
+        let sticky = (pin && top > px(0.) && header_above)
             .then(|| self.pinned_header(first, line_height, cx))
             .flatten();
         // Unless pinned, the filter bar lies over the rows kept for it.
@@ -1719,7 +1921,7 @@ impl Pane {
                 Some(
                     div()
                         .absolute()
-                        .top(line_height * at as f32 + offset)
+                        .top(scroll.span(at, at).0 - top)
                         .left_0()
                         .w_full()
                         .pl(px(14.))
@@ -1728,18 +1930,26 @@ impl Pane {
                 )
             })
             .collect();
-        let list = uniform_list(
-            "command-blocks",
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|index| this.block_row(index, line_height, cx))
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.history.scroll)
+        let pane = cx.entity().downgrade();
+        scroll.list.set_scroll_handler(move |_, _, cx| {
+            let pane = pane.clone();
+            // The list's scroll state becomes readable after this callback returns.
+            cx.defer(move |cx| {
+                let _ = pane.update(cx, |pane, cx| {
+                    pane.history.away.set(!pane.history.at_bottom());
+                    cx.notify();
+                });
+            });
+        });
+        let pane = cx.entity();
+        let list = list(scroll.list.clone(), move |index, _, cx| {
+            pane.update(cx, |pane, cx| {
+                let height = pane.history.rows[index].height(line_height, pin);
+                pane.block_row(index, height, cx).into_any_element()
+            })
+        })
         .w_full()
-        .h(line_height * count as f32)
+        .h(scroll.content_height())
         .max_h_full()
         .min_h_0();
         let list = div()
@@ -1765,38 +1975,35 @@ impl Pane {
             .map(|area| match below {
                 // The pane's own background shows through above the live grid.
                 Some(_) => area.overflow_hidden(),
-                None => area.bg(rgb(theme.terminal.background)).pb(px(8.)).children(
-                    crate::background::layer(!self.history.blocks.is_empty(), cx),
-                ),
+                None => area
+                    .bg(rgb(theme.terminal.background))
+                    .pb(px(10.))
+                    .children(crate::background::layer(
+                        !self.history.blocks.is_empty(),
+                        cx,
+                    )),
             })
             .id("block-list")
             // The list hides the pane behind it from the mouse, so it takes drops itself.
             .on_drop(cx.listener(Self::drop_external))
             .on_drop(cx.listener(Self::drop_explorer))
-            // The list has scrolled by now; see whether it still follows the output.
-            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                this.history.away.set(!this.history.at_bottom());
-                cx.notify();
-            }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let dragging = this.history.selection.is_some_and(|s| s.dragging)
                     && event.pressed_button == Some(MouseButton::Left);
                 if !dragging {
                     return;
                 }
-                let handle = this.history.scroll.0.borrow().base_handle.clone();
-                let (bounds, offset) = (handle.bounds(), handle.offset());
+                let scroll = &this.history.scroll;
+                let bounds = scroll.list.viewport_bounds();
                 let step = if event.position.y < bounds.top() + line_height {
-                    line_height
-                } else if event.position.y > bounds.bottom() - line_height {
                     -line_height
+                } else if event.position.y > bounds.bottom() - line_height {
+                    line_height
                 } else {
                     return;
                 };
-                let lowest = -handle.max_offset().y.abs();
-                let y = (offset.y + step).clamp(lowest, px(0.));
-                handle.set_offset(point(offset.x, y));
-                this.history.away.set(y > lowest);
+                scroll.scroll_to(scroll.top() + step);
+                this.history.away.set(!scroll.at_bottom());
                 cx.notify();
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -1845,7 +2052,6 @@ impl Pane {
                     .child("Jump to bottom ↓")
                     .rise_in("jump-bottom-slide")
             }))
-            .children(self.block_menu(cx))
             .into_any_element()
     }
 }
@@ -1863,6 +2069,25 @@ struct Item {
 mod tests {
     // Not `*`: GPUI's prelude has its own `test`.
     use super::{Arc, Block, Match, Row, breaks, match_row, row_end};
+
+    #[test]
+    fn block_spacing_keeps_the_scroll_anchor_in_the_same_logical_row() {
+        let rows = [
+            Row::Gap(0),
+            Row::Meta(0),
+            Row::Command(0, 0, 0),
+            Row::OutputGap(0),
+            Row::Output(0, 0, 0),
+        ];
+        let scroll = super::BlockScroll::default();
+        let line = gpui::px(18.);
+        scroll.sync(&rows, 1, line, true);
+        let (start, end) = scroll.span(4, 4);
+        assert_eq!((start, end), (gpui::px(57.), gpui::px(75.)));
+        assert_eq!(scroll.row_at(start + gpui::px(3.)).item_ix, 4);
+        scroll.sync(&rows, 1, line, false);
+        assert_eq!(scroll.span(4, 4).0, gpui::px(51.));
+    }
 
     #[test]
     fn wraps_by_screen_columns() {

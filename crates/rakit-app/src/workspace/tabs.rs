@@ -15,6 +15,7 @@ use gpui_kit::component::{
     input::{Escape, Input, InputEvent, InputState},
     tooltip::Tooltip,
 };
+use rakit_core::i18n::t;
 use rakit_core::{DataDir, theme::Theme};
 use std::{rc::Rc, time::Duration};
 
@@ -162,6 +163,13 @@ impl Workspace {
         tab.name
             .clone()
             .or_else(|| self.cwd_label(tab, cx))
+            .or_else(|| {
+                self.views[&tab.active]
+                    .ssh
+                    .as_ref()
+                    .filter(|host| !host.label.is_empty())
+                    .map(|host| host.label.clone())
+            })
             .unwrap_or_else(|| "~".into())
     }
 
@@ -201,7 +209,7 @@ impl Workspace {
         let name = self.tabs[index].name.clone().unwrap_or_default();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Use automatic title")
+                .placeholder(t("Use automatic title"))
                 .default_value(name)
         });
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
@@ -291,19 +299,23 @@ impl Workspace {
                         div()
                             .text_size(ui_text(15.))
                             .text_color(rgb(theme.heading))
-                            .child("Rename tab"),
+                            .child(t("Rename tab")),
                     )
-                    .child(icon_button("rename-dismiss", "x", "Close", theme).on_click(
-                        cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
-                    )),
+                    .child(
+                        icon_button("rename-dismiss", "x", t("Close"), theme).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.finish_rename(false, window, cx)
+                            }),
+                        ),
+                    ),
             )
             .child(
                 div()
                     .mb(px(6.))
                     .text_color(rgb(theme.secondary))
-                    .child("Tab name"),
+                    .child(t("Tab name")),
             )
-            .child(Input::new(&rename.input).aria_label("Tab name"))
+            .child(Input::new(&rename.input).aria_label(t("Tab name")))
             .child(
                 div()
                     .flex()
@@ -311,7 +323,7 @@ impl Workspace {
                     .gap(px(8.))
                     .mt(px(18.))
                     .child(
-                        button("rename-cancel", "Cancel")
+                        button("rename-cancel", t("Cancel"))
                             .border_color(rgb(theme.control_border))
                             .bg(rgb(theme.control))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -319,7 +331,7 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        button("rename-save", "Save")
+                        button("rename-save", t("Save"))
                             .border_color(rgb(theme.accent))
                             .bg(rgb(theme.accent))
                             .text_color(rgb(theme.terminal.background))
@@ -348,7 +360,7 @@ impl Workspace {
         icon_button(
             ("tab-close", id as usize),
             "x",
-            "Close tab and stop its sessions",
+            t("Close tab and stop its sessions"),
             theme,
         )
         .w(px(22.))
@@ -465,6 +477,21 @@ impl Workspace {
         if vertical || title != full {
             item = item.tooltip(tooltip(full.clone().into()));
         }
+        let badge = tab
+            .layout
+            .panes()
+            .iter()
+            .find_map(|pane| self.views[pane].codex_badge);
+        let item = item.children(badge.filter(|_| !shown).map(|title| {
+            div()
+                .id("codex-tab-badge")
+                .absolute()
+                .top(px(3.))
+                .right(px(4.))
+                .text_color(rgb(theme.accent))
+                .child("●")
+                .tooltip(tooltip(title.into()))
+        }));
         let item = item
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {
@@ -696,7 +723,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|drag| drag.target == PaneTarget::Insert(end));
         let full = self.sessions.borrow().active.len() >= super::MAX_PANES;
-        icon_button("new-terminal", "plus", "New terminal tab (⌘T)", theme)
+        icon_button("new-terminal", "plus", t("New terminal tab (⌘T)"), theme)
             .border_1()
             .border_color(if target {
                 rgb(theme.accent).into()
@@ -730,8 +757,8 @@ impl Workspace {
             return;
         }
         let id = tab.id;
-        let previous = if vertical { "up" } else { "left" };
-        let next = if vertical { "down" } else { "right" };
+        let previous = if vertical { t("up") } else { "left" };
+        let next = if vertical { t("down") } else { "right" };
         match key.key.as_str() {
             "f2" if !modifiers.alt => self.start_rename(id, window, cx),
             "menu" | "f10" if key.key == "menu" || modifiers.shift => {
@@ -918,9 +945,9 @@ impl Workspace {
                 "panel-left-open"
             },
             if collapsed {
-                "Expand terminal tabs"
+                t("Expand terminal tabs")
             } else {
-                "Collapse terminal tabs"
+                t("Collapse terminal tabs")
             },
             theme,
         )
@@ -1100,20 +1127,20 @@ impl Workspace {
                 },
                 Entry {
                     shortcut: "⇧⌘+",
-                    ..entry("Git Changes", |this, window, cx| {
+                    ..entry(t("Git Changes"), |this, window, cx| {
                         this.toggle_git(window, cx)
                     })
                 },
                 Entry {
                     shortcut: "⌘P",
                     separated: true,
-                    ..entry("Command Palette", |this, window, cx| {
+                    ..entry(t("Command Palette"), |this, window, cx| {
                         this.open_palette("", window, cx)
                     })
                 },
                 Entry {
                     shortcut: "⌘,",
-                    ..entry("Settings", |this, window, cx| {
+                    ..entry(t("Settings"), |this, window, cx| {
                         this.open_settings(window, cx)
                     })
                 },
@@ -1145,7 +1172,7 @@ impl Workspace {
         };
         let mut entries = vec![
             entry(
-                if pinned { "Unpin tab" } else { "Pin tab" },
+                if pinned { t("Unpin tab") } else { t("Pin tab") },
                 move |this, _, _| {
                     this.reorder(|tabs| {
                         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1156,16 +1183,16 @@ impl Workspace {
             ),
             Entry {
                 separated: true,
-                ..entry("Copy tab title", move |_, _, cx| {
+                ..entry(t("Copy tab title"), move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(title.clone()))
                 })
             },
-            entry("Rename tab", move |this, window, cx| {
+            entry(t("Rename tab"), move |this, window, cx| {
                 this.start_rename(id, window, cx)
             }),
             Entry {
                 enabled: tab.name.is_some(),
-                ..entry("Reset tab name", move |this, _, _| {
+                ..entry(t("Reset tab name"), move |this, _, _| {
                     if let Some(index) = this.index_of(id) {
                         this.tabs[index].name = None;
                     }
@@ -1176,9 +1203,9 @@ impl Workspace {
                 enabled: before.is_some(),
                 ..entry(
                     if vertical {
-                        "Move tab up"
+                        t("Move tab up")
                     } else {
-                        "Move tab left"
+                        t("Move tab left")
                     },
                     move_to(before),
                 )
@@ -1187,24 +1214,24 @@ impl Workspace {
                 enabled: after.is_some(),
                 ..entry(
                     if vertical {
-                        "Move tab down"
+                        t("Move tab down")
                     } else {
-                        "Move tab right"
+                        t("Move tab right")
                     },
                     move_to(after),
                 )
             },
             Entry {
                 separated: true,
-                ..entry("Close tab", move |this, window, cx| {
+                ..entry(t("Close tab"), move |this, window, cx| {
                     this.request_close_in(id, None, window, cx)
                 })
             },
             entry(
                 if sticky {
-                    "Hide sticky command headers"
+                    t("Hide sticky command headers")
                 } else {
-                    "Show sticky command headers"
+                    t("Show sticky command headers")
                 },
                 |_, window, cx| window.dispatch_action(Box::new(super::StickyAll), cx),
             ),
@@ -1239,7 +1266,7 @@ impl Workspace {
         }
         let pane = tab.active;
         if self.views[&pane].ssh.is_some() {
-            entries.push(entry("Reconnect SSH", move |this, window, cx| {
+            entries.push(entry(t("Reconnect SSH"), move |this, window, cx| {
                 this.reconnect_ssh(pane, window, cx);
             }));
         }

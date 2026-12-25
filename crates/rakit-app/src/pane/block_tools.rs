@@ -12,6 +12,7 @@ use gpui_kit::component::{
     input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveToStart, MoveUp},
     tooltip::Tooltip,
 };
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::Block;
 use regex::{Regex, RegexBuilder};
@@ -106,11 +107,11 @@ impl Status {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All statuses",
-            Self::Failed => "Failed",
-            Self::Success => "Success",
-            Self::Running => "Running…",
-            Self::Unknown => "Unknown",
+            Self::All => t("All statuses"),
+            Self::Failed => t("Failed"),
+            Self::Success => t("Success"),
+            Self::Running => t("Running…"),
+            Self::Unknown => t("Unknown"),
         }
     }
 
@@ -190,7 +191,7 @@ impl Pane {
             .cloned()
             .unwrap_or_default();
         filter.enabled = true;
-        let query = Self::new_query("Filter block output", window, cx);
+        let query = Self::new_query(t("Filter block output"), window, cx);
         query.update(cx, |field, cx| {
             field.set_value(filter.query.clone(), window, cx)
         });
@@ -300,7 +301,7 @@ impl Pane {
         let theme = Prefs::get(cx).theme;
         let invalid = filter.pattern().is_err();
         let status = if invalid {
-            "Invalid regular expression.".to_owned()
+            t("Invalid regular expression.").to_owned()
         } else {
             let shown = filter.lines(block).len();
             format!("{shown}/{} lines", block.lines.len())
@@ -316,7 +317,7 @@ impl Pane {
                 .bg(rgb(theme.control))
                 .child(input.appearance(false))
         };
-        let context = field(Input::new(&fields.context).aria_label("Context lines"))
+        let context = field(Input::new(&fields.context).aria_label(t("Context lines")))
             .ml(px(3.))
             .pl(px(5.))
             .w(px(62.))
@@ -329,7 +330,7 @@ impl Pane {
             .child(
                 toggle(
                     "filter-regex",
-                    "Use regular expression",
+                    t("Use regular expression"),
                     filter.regex,
                     theme,
                 )
@@ -339,14 +340,14 @@ impl Pane {
                 })),
             )
             .child(
-                toggle("filter-case", "Match case", filter.sensitive, theme)
+                toggle("filter-case", t("Match case"), filter.sensitive, theme)
                     .child(glyph("case-sensitive", filter.sensitive, theme))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply_filter(id, |f| f.sensitive = !f.sensitive, cx)
                     })),
             )
             .child(
-                toggle("filter-invert", "Invert filter", filter.invert, theme)
+                toggle("filter-invert", t("Invert filter"), filter.invert, theme)
                     .child(glyph("exclude", filter.invert, theme))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply_filter(id, |f| f.invert = !f.invert, cx)
@@ -363,7 +364,7 @@ impl Pane {
                     .child(status),
             )
             .child(
-                toggle("filter-copy", "Copy filtered output", false, theme)
+                toggle("filter-copy", t("Copy filtered output"), false, theme)
                     .when(invalid, |button| button.opacity(0.4))
                     .child(glyph("copy", false, theme))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -373,7 +374,7 @@ impl Pane {
                     })),
             )
             .child(
-                toggle("filter-close", "Close filter", false, theme)
+                toggle("filter-close", t("Close filter"), false, theme)
                     .child(glyph("x", false, theme))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.close_filter(id, window, cx)),
@@ -402,7 +403,7 @@ impl Pane {
                     this.close_filter(id, window, cx);
                 }))
                 .child(
-                    field(Input::new(&fields.query).aria_label("Filter block output"))
+                    field(Input::new(&fields.query).aria_label(t("Filter block output")))
                         .flex_1()
                         .min_w(px(180.)),
                 )
@@ -423,7 +424,7 @@ impl Pane {
             block: None,
             command: command.clone(),
             detail: detail(
-                "Running…".into(),
+                t("Running…").into(),
                 self.terminal.shell_context().cwd.as_deref(),
             ),
             status: Status::Running,
@@ -436,9 +437,9 @@ impl Pane {
             .filter(|block| !block.command.is_empty())
             .map(|block| {
                 let mut outcome = match block.exit_status {
-                    Some(0) => "Success".to_owned(),
+                    Some(0) => t("Success").to_owned(),
                     Some(code) => format!("Exit {code}"),
-                    None => "Exit status unknown".to_owned(),
+                    None => t("Exit status unknown").to_owned(),
                 };
                 if let Some(seconds) = block.seconds {
                     outcome = format!("{outcome} · {}", duration(seconds));
@@ -491,9 +492,9 @@ impl Pane {
         let entries = self.timeline_entries(cx);
         let empty = entries.is_empty().then(|| {
             if self.history.blocks.is_empty() && self.history.live.is_none() {
-                "No commands to show."
+                t("No commands to show.")
             } else {
-                "No matching commands."
+                t("No matching commands.")
             }
         });
         let cursor = self.history.timeline_cursor;
@@ -621,13 +622,12 @@ impl Pane {
                     .border_b_1()
                     .border_color(rgb(theme.line))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.timeline_query).aria_label("Search commands")),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.timeline_query).aria_label(t("Search commands")),
+                        ),
                     )
                     .child(
-                        toggle("timeline-filter", "Filter by status", filtered, theme)
+                        toggle("timeline-filter", t("Filter by status"), filtered, theme)
                             .h(px(26.))
                             .child(glyph("filter", filtered, theme))
                             .on_click(cx.listener(|this, _, _, cx| {

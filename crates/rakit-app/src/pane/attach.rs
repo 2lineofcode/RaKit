@@ -4,8 +4,10 @@ use super::Pane;
 use crate::icons::{icon, icon_button, short_path};
 use crate::prefs::ui_text;
 use gpui::{
-    AnyElement, ClipboardEntry, Context, PathPromptOptions, Window, div, prelude::*, px, rgb,
+    AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
+    Window, div, prelude::*, px, rgb,
 };
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use std::{
     fs::OpenOptions,
@@ -13,6 +15,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 const BATCH_LIMIT: usize = 16 * 1024 * 1024;
@@ -74,8 +77,14 @@ fn agent_name(command: &str) -> Option<&'static str> {
     let mut words = command
         .split_whitespace()
         .skip_while(|word| word.contains('='));
-    let executable = words.next()?.rsplit('/').next()?;
-    let argument = words.next();
+    let executable = words.next()?;
+    agent_named(executable, words.next())
+}
+
+/// The agent for an executable path and its first argument. Process arguments may hold any
+/// characters (prompts, JSON), so they are not checked for shell operators.
+fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'static str> {
+    let executable = executable.rsplit('/').next()?;
     if executable == "codex" && matches!(argument, Some("login" | "logout"))
         || executable == "claude" && argument == Some("auth")
     {
@@ -89,7 +98,7 @@ fn agent_name(command: &str) -> Option<&'static str> {
         "copilot" => "Copilot CLI",
         "amp" => "Amp",
         "auggie" => "Auggie",
-        "agent" | "cursor-agent" => "Cursor",
+        "agent" | "cursor-agent" => t("Cursor"),
         "droid" => "Droid",
         "pi" => "Pi",
         "omp" => "Oh My Pi",
@@ -110,13 +119,46 @@ enum PathFormat {
     Path,
 }
 
-fn path_format(agent: &str, remote: bool) -> Option<PathFormat> {
-    match agent {
-        "Antigravity" => Some(PathFormat::Path),
-        "Claude Code" if remote => Some(PathFormat::Path),
-        "Codex" | "OpenCode" => Some(PathFormat::FileUrl),
-        _ => None,
+/// The agent named by a process's arguments (`ps -o args=`), for agents launched through
+/// Node, Bun, Python or Deno wrappers as well as native executables.
+fn agent_from_process(args: &str) -> Option<&'static str> {
+    let mut words = args.split_whitespace();
+    let executable = words.next()?.rsplit('/').next()?;
+    if !matches!(executable, "node" | "bun" | "deno" | "python" | "python3") {
+        return agent_named(executable, words.next());
     }
+    let script = words.find(|word| !word.starts_with('-'))?;
+    let mut parts = script.rsplit('/');
+    let mut name = parts.next()?;
+    if matches!(name, "cli.js" | "index.js" | "main.js") {
+        name = parts.next()?;
+    }
+    let name = match name.strip_suffix(".js").unwrap_or(name) {
+        "claude-code" => "claude",
+        other => other,
+    };
+    agent_named(name, words.next())
+}
+
+/// How an SSH agent receives an image path, which only the remote machine can read.
+fn remote_format(agent: &str) -> PathFormat {
+    match agent {
+        "Codex" | "OpenCode" => PathFormat::FileUrl,
+        _ => PathFormat::Path,
+    }
+}
+
+/// The clipboard image format for an image kind from `image_kind`.
+fn clipboard_format(kind: u8) -> Option<ImageFormat> {
+    Some(match kind {
+        0 => ImageFormat::Png,
+        1 => ImageFormat::Jpeg,
+        2 => ImageFormat::Gif,
+        3 => ImageFormat::Webp,
+        4 => ImageFormat::Tiff,
+        5 => ImageFormat::Bmp,
+        _ => return None,
+    })
 }
 
 fn is_image(path: &Path) -> bool {
@@ -162,15 +204,70 @@ fn frames(paths: &[PathBuf], format: PathFormat) -> Option<String> {
 }
 
 impl Pane {
-    /// The agent currently running, if it can take input.
-    fn agent(&self) -> Option<&'static str> {
-        let running = self.running.as_ref()?;
+    /// The CLI agent in the foreground, from the command RaKit started or the PTY's job.
+    fn detected_agent(&self) -> Option<&'static str> {
         let shell = self.terminal.shell_context();
-        (shell.busy
-            && (!shell.remote || self.remote_tools().is_some())
-            && self.terminal.bracketed_paste())
-        .then(|| agent_name(running.command()))
-        .flatten()
+        if !shell.busy || shell.remote && self.remote_tools().is_none() {
+            return None;
+        }
+        if let Some(running) = self.running.as_ref() {
+            return agent_name(running.command());
+        }
+        // Commands typed outside the composer have no tracked command; only local jobs are probed.
+        (!shell.remote).then_some(self.foreground_agent).flatten()
+    }
+
+    /// The agent that can take input now.
+    fn agent(&self) -> Option<&'static str> {
+        self.detected_agent()
+            .filter(|_| self.terminal.bracketed_paste())
+    }
+
+    /// Keep `foreground_agent` in step with the PTY's job while a local command runs.
+    pub(super) fn watch_foreground(&mut self, cx: &mut Context<Self>) {
+        let shell = self.terminal.shell_context();
+        if !shell.busy || shell.remote {
+            if self.foreground_agent.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        if self.probing_agent {
+            return;
+        }
+        self.probing_agent = true;
+        let terminal = self.terminal.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let probe = cx
+                    .background_executor()
+                    .spawn({
+                        let terminal = terminal.clone();
+                        async move { terminal.foreground_command() }
+                    })
+                    .await;
+                let agent = probe.as_deref().and_then(agent_from_process);
+                let keep = this.update(cx, |pane, cx| {
+                    let shell = pane.terminal.shell_context();
+                    if !shell.busy || shell.remote {
+                        pane.foreground_agent = None;
+                        pane.probing_agent = false;
+                        cx.notify();
+                        return false;
+                    }
+                    if pane.foreground_agent != agent {
+                        pane.foreground_agent = agent;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        })
+        .detach();
     }
 
     /// RaKit's bar under a running CLI agent: its name, attach and folder.
@@ -180,12 +277,11 @@ impl Pane {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let running = self.running.as_ref()?;
         let shell = self.terminal.shell_context();
         if !shell.busy {
             return None;
         }
-        let name = agent_name(running.command())?;
+        let name = self.detected_agent()?;
         let item = |icon_name, color: u32, label: String| {
             div()
                 .flex()
@@ -197,13 +293,11 @@ impl Pane {
                 .child(icon(icon_name, 14., color))
                 .child(div().truncate().child(label))
         };
-        let attach = path_format(name, shell.remote).map(|_| {
-            icon_button("attach-image", "attach", "Attach image", theme)
-                .size(px(26.))
-                .border_1()
-                .border_color(rgb(theme.control_border))
-                .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx)))
-        });
+        let attach = icon_button("attach-image", "attach", t("Attach image"), theme)
+            .size(px(26.))
+            .border_1()
+            .border_color(rgb(theme.control_border))
+            .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx)));
         Some(
             div()
                 .flex()
@@ -217,24 +311,29 @@ impl Pane {
                 .bg(rgb(theme.panel))
                 .text_size(ui_text(11.))
                 .child(item("terminal", theme.accent, name.to_owned()))
-                .children(attach.map(|attach| {
+                .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.))
                         .child(div().w(px(1.)).h(px(16.)).bg(rgb(theme.line)))
-                        .child(attach)
-                }))
+                        .child(attach),
+                )
                 .children(cwd.map(|cwd| item("folder", theme.muted, short_path(cwd)).ml_auto()))
                 .into_any_element(),
         )
     }
 
     pub(super) fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {
-        let Some(agent) = self.agent() else {
+        // Remote paths go out as bracketed paste, so the agent must accept it; the local
+        // clipboard route only presses Ctrl+V.
+        let Some(agent) = self.detected_agent() else {
             return false;
         };
         if let Some(remote) = self.remote_tools() {
+            if self.agent() != Some(agent) {
+                return false;
+            }
             let images: Vec<_> = paths
                 .iter()
                 .filter(|path| is_image(path))
@@ -250,12 +349,85 @@ impl Pane {
             }
             return self.upload_attachment(remote, agent, move || path_images(images), cx);
         }
-        let Some(frames) = path_format(agent, false).and_then(|format| frames(paths, format))
-        else {
+        let images: Vec<_> = paths
+            .iter()
+            .filter(|path| is_image(path))
+            .cloned()
+            .collect();
+        if images.is_empty() {
             return false;
-        };
-        self.input(frames.as_bytes(), cx);
+        }
+        if images.len() > 16 {
+            self.attachment_error = Some("Select up to 16 supported images.".into());
+            cx.notify();
+            return true;
+        }
+        self.paste_local_images(agent, images, cx);
         true
+    }
+
+    /// Put each image on the clipboard and press the agent's paste key, as a user would.
+    /// Agents read the clipboard on Ctrl+V; the pause lets each one read before the next image.
+    fn paste_local_images(
+        &mut self,
+        agent: &'static str,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let job = cx.background_spawn(async move { path_images(paths) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let images = result.and_then(|images| {
+                    images
+                        .into_iter()
+                        .map(|(kind, bytes)| {
+                            clipboard_format(kind)
+                                .map(|format| (format, bytes))
+                                .ok_or_else(|| "Unsupported attachment format.".to_owned())
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                match images {
+                    Ok(images) => this.paste_images(agent, images, cx),
+                    Err(error) => {
+                        this.attachment_error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn paste_images(
+        &mut self,
+        agent: &'static str,
+        images: Vec<(ImageFormat, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            for (format, bytes) in images {
+                let pasted = this.update(cx, |this, cx| {
+                    if this.detected_agent() != Some(agent) {
+                        return false;
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                        format, bytes,
+                    )));
+                    this.input(&[0x16], cx);
+                    true
+                });
+                if !matches!(pasted, Ok(true)) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     fn upload_attachment(
@@ -265,9 +437,7 @@ impl Pane {
         load: impl FnOnce() -> Result<Vec<(u8, Vec<u8>)>, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(format) = path_format(agent, true) else {
-            return false;
-        };
+        let format = remote_format(agent);
         if self.attachment_upload.is_some() {
             return true;
         }
@@ -314,7 +484,7 @@ impl Pane {
                 }
                 // These agents read the image from the clipboard on Ctrl+V.
                 ClipboardEntry::Image(image) => {
-                    let agent = self.agent();
+                    let agent = self.detected_agent();
                     if let (Some(remote), Some(agent)) = (self.remote_tools(), agent) {
                         let image = image.clone();
                         if self.upload_attachment(
@@ -339,9 +509,7 @@ impl Pane {
                     if self.in_ssh() {
                         continue;
                     }
-                    if agent.is_some_and(|name| {
-                        name == "Claude Code" || path_format(name, false).is_some()
-                    }) {
+                    if agent.is_some() {
                         self.input(&[0x16], cx);
                         return;
                     }
@@ -361,7 +529,7 @@ impl Pane {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach image".into()),
+            prompt: Some(t("Attach image").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -373,5 +541,47 @@ impl Pane {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_agents_from_process_arguments() {
+        assert_eq!(agent_from_process("codex --yolo"), Some("Codex"));
+        assert_eq!(agent_from_process("/opt/bin/codex"), Some("Codex"));
+        assert_eq!(agent_from_process("codex login"), None);
+        assert_eq!(agent_from_process("/bin/zsh -l"), None);
+        assert_eq!(
+            agent_from_process("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
+            Some("Claude Code")
+        );
+        assert_eq!(
+            agent_from_process("node --no-warnings /x/gemini.js chat"),
+            Some("Gemini CLI")
+        );
+        assert_eq!(agent_from_process("node server.js"), None);
+        // A prompt can hold shell operators; the process name still decides.
+        assert_eq!(
+            agent_from_process("/Users/me/.local/bin/codex fix a & b; c > out"),
+            Some("Codex")
+        );
+    }
+
+    #[test]
+    fn remote_agents_get_the_path_they_can_read() {
+        assert!(matches!(remote_format("Codex"), PathFormat::FileUrl));
+        assert!(matches!(remote_format("OpenCode"), PathFormat::FileUrl));
+        assert!(matches!(remote_format("Claude Code"), PathFormat::Path));
+        assert!(matches!(remote_format("Aider"), PathFormat::Path));
+    }
+
+    #[test]
+    fn clipboard_formats_follow_image_kinds() {
+        assert!(matches!(clipboard_format(0), Some(ImageFormat::Png)));
+        assert!(matches!(clipboard_format(1), Some(ImageFormat::Jpeg)));
+        assert!(clipboard_format(6).is_none());
     }
 }

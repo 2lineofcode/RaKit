@@ -5,6 +5,7 @@ pub(crate) mod view;
 use crate::{prefs::Prefs, preview::FilePreview};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
+use rakit_core::i18n::t;
 use rakit_core::{DataDir, settings};
 use rakit_terminal::{
     RemoteTarget,
@@ -129,7 +130,7 @@ impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("name, or folder/"));
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search files…"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search files…")));
         let preview = cx.new(FilePreview::new);
         let events = [
             cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
@@ -827,15 +828,15 @@ impl Explorer {
             ("Permanently delete this remote entry?", "Delete")
         } else {
             (
-                "Move to Trash. Restore manually from Trash if needed.",
-                "Move to Trash",
+                t("Move to Trash. Restore manually from Trash if needed."),
+                t("Move to Trash"),
             )
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             title,
             Some(&entry.path),
-            &["Cancel", button],
+            &[t("Cancel"), button],
             cx,
         );
         let scope = self.scope.clone();

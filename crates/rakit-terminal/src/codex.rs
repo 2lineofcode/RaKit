@@ -8,7 +8,7 @@ use std::{
 };
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
-const SETUP: &str = include_str!("codex/notify.toml");
+pub const SETUP: &str = include_str!("codex/notify.toml");
 const INVALID: &str = "Unable to merge the Codex configuration. Check config.toml.";
 const WRITE: &str = "Unable to save the Codex configuration.";
 const MAX_CONFIG: usize = 256 * 1024;

@@ -1,6 +1,8 @@
 //! The file preview docked right of the terminals, as in RaKit: rendered Markdown
 //! or an editor with line numbers, and images.
 
+mod visuals;
+
 use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::{
@@ -14,6 +16,7 @@ use gpui_kit::component::{
     input::{Editor, EditorState, FoldRange},
     text::TextView,
 };
+use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::{RemoteTarget, explorer};
 use std::{
@@ -101,6 +104,7 @@ pub struct FilePreview {
     /// Unsaved edits of files that were left: path to the text they were made on, and theirs.
     drafts: HashMap<String, (String, String)>,
     rendered: bool,
+    visuals: visuals::Preview,
     actual_size: bool,
     expanded: bool,
     share: f32,
@@ -161,6 +165,7 @@ impl FilePreview {
             hidden: false,
             drafts: HashMap::new(),
             rendered: true,
+            visuals: Default::default(),
             actual_size: false,
             expanded: false,
             share: SHARE,
@@ -680,7 +685,7 @@ impl FilePreview {
             PromptLevel::Warning,
             "Discard unsaved changes?",
             Some(&file_name(&open.path)),
-            &["Cancel", "Discard"],
+            &[t("Cancel"), "Discard"],
             cx,
         );
         let request = self.request;
@@ -786,7 +791,7 @@ impl FilePreview {
                         .child(if matches!(open.source, Source::Remote(_)) {
                             "SSH · Read-only"
                         } else {
-                            "Read-only"
+                            t("Read-only")
                         }),
                 )
             })
@@ -810,10 +815,10 @@ impl FilePreview {
                         .border_color(rgb(theme.control_border))
                         .rounded(px(4.))
                         .overflow_hidden()
-                        .child(mode("preview-mode", "Preview", self.rendered).on_click(
+                        .child(mode("preview-mode", t("Preview"), self.rendered).on_click(
                             cx.listener(|this, _, window, cx| this.set_rendered(true, window, cx)),
                         ))
-                        .child(mode("raw-mode", "Raw", !self.rendered).on_click(
+                        .child(mode("raw-mode", t("Raw"), !self.rendered).on_click(
                             cx.listener(|this, _, window, cx| this.set_rendered(false, window, cx)),
                         )),
                 )
@@ -849,9 +854,9 @@ impl FilePreview {
                         "screen-full"
                     },
                     if self.expanded {
-                        "Restore preview"
+                        t("Restore preview")
                     } else {
-                        "Expand preview"
+                        t("Expand preview")
                     },
                     theme,
                 )
@@ -859,7 +864,7 @@ impl FilePreview {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
             )
             .child(
-                icon_button("close-preview", "x", "Close preview", theme)
+                icon_button("close-preview", "x", t("Close preview"), theme)
                     .size(px(26.))
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
@@ -883,7 +888,7 @@ impl FilePreview {
                 if let Some(Err(_)) = decoded {
                     return div()
                         .p(px(12.))
-                        .child("Unsupported or invalid image.")
+                        .child(t("Unsupported or invalid image."))
                         .into_any_element();
                 }
                 (img(path), decoded.and_then(Result::ok))
@@ -893,7 +898,7 @@ impl FilePreview {
                     .flex_1()
                     .p(px(12.))
                     .text_color(rgb(theme.muted))
-                    .child("Loading…")
+                    .child(t("Loading…"))
                     .into_any_element();
             }
         };
@@ -944,7 +949,7 @@ impl FilePreview {
                             .border_color(rgb(theme.control_border))
                             .rounded(px(4.))
                             .overflow_hidden()
-                            .child(view("fit-image", "Fit", false))
+                            .child(view("fit-image", t("Fit"), false))
                             .child(view("actual-image", "100%", true)),
                     ),
             )
@@ -986,7 +991,7 @@ impl FilePreview {
                 .when(self.remote_read.is_some(), |body| {
                     body.p(px(12.))
                         .text_color(rgb(theme.muted))
-                        .child("Loading…")
+                        .child(t("Loading…"))
                 })
                 .into_any_element();
         };
@@ -1001,6 +1006,7 @@ impl FilePreview {
                 .line_height(relative(1.6))
                 .child(
                     TextView::markdown(("markdown-preview", self.request), text)
+                        .markdown_extensions(self.visuals.extensions(theme))
                         .selectable(true)
                         .scrollable(true)
                         // As RaKit: only web and mail addresses leave the app.
@@ -1027,7 +1033,7 @@ impl FilePreview {
                     .bordered(false)
                     .readonly(!open.editable)
                     .h(relative(1.))
-                    .aria_label("File preview"),
+                    .aria_label(t("File preview")),
             )
             .into_any_element()
     }
@@ -1054,6 +1060,12 @@ impl Render for FilePreview {
             return div().into_any_element();
         }
         let theme = Prefs::get(cx).theme;
+        if self.rendered
+            && self.open.as_ref().is_some_and(|open| open.markdown)
+            && let Some(text) = self.text(cx)
+        {
+            self.visuals.prepare(text, theme, cx);
+        }
         let Some(open) = &self.open else {
             return div().into_any_element();
         };

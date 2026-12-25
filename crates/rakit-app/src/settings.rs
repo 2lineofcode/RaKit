@@ -1,5 +1,6 @@
 //! RaKit's Settings dialog. Changes apply at once and are saved in isolated profiles.
 
+mod ai;
 mod pickers;
 mod shortcuts;
 
@@ -14,6 +15,7 @@ use gpui_kit::component::{
     input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
     slider::{Slider, SliderEvent, SliderState},
 };
+use rakit_core::i18n::{self, t, tf};
 use rakit_core::{
     DataDir,
     settings::{self, FONTS, Settings},
@@ -23,7 +25,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// RaKit's settings that exist here, searched here and in the palette.
-pub const SETTINGS: [(&str, &str, &[&str]); 6] = [
+pub const SETTINGS: [(&str, &str, &[&str]); 7] = [
     (
         "General",
         "Appearance",
@@ -31,6 +33,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 6] = [
             "Appearance mode",
             "Color theme",
             "Accent color",
+            "Language",
             "Window opacity",
             "Window Blur Radius",
             "UI font size",
@@ -86,6 +89,20 @@ pub const SETTINGS: [(&str, &str, &[&str]); 6] = [
             "Codex notifications",
             "Long command notifications",
             "Minimum command duration",
+        ],
+    ),
+    (
+        "AI",
+        "",
+        &[
+            "Enable AI integration",
+            "Provider",
+            "Name",
+            "Server URL",
+            "Model",
+            "Reasoning effort",
+            "API key",
+            "Test connection",
         ],
     ),
     ("Keyboard Shortcuts", "", &["Keyboard Shortcuts"]),
@@ -168,12 +185,15 @@ impl Number {
 
     fn error(&self) -> String {
         if self.tenths {
-            format!(
-                "Enter a number from {} to {} in increments of 0.1.",
-                self.min, self.max
+            tf(
+                "Enter a number from {0} to {1} in increments of 0.1.",
+                &[&self.min.to_string(), &self.max.to_string()],
             )
         } else {
-            format!("Enter a whole number from {} to {}.", self.min, self.max)
+            tf(
+                "Enter a whole number from {0} to {1}.",
+                &[&self.min.to_string(), &self.max.to_string()],
+            )
         }
     }
 }
@@ -204,7 +224,11 @@ fn choice<const N: usize>(
 }
 
 fn switch(pointer: &'static str, value: bool) -> Choice {
-    choice(pointer, value, [(json!(false), "Off"), (json!(true), "On")])
+    choice(
+        pointer,
+        value,
+        [(json!(false), t("Off")), (json!(true), "On")],
+    )
 }
 
 const MODIFIERS: [(&str, &str); 4] = [
@@ -235,26 +259,34 @@ fn choices(cx: &App) -> Vec<Choice> {
         .quake_shortcut
         .rsplit_once('+')
         .unwrap_or(("Super+Shift", "X"));
-    vec![
+    let mut choices = vec![
         choice(
             "/general/theme",
             s.theme.clone(),
             [
-                (json!("system"), "System"),
-                (json!("dark"), "Dark"),
-                (json!("light"), "Light"),
+                (json!("system"), t("System")),
+                (json!("dark"), t("Dark")),
+                (json!("light"), t("Light")),
             ],
         ),
         choice(
             "/general/accentColor",
             s.accent.clone(),
             [
-                (json!("blue"), "Blue"),
-                (json!("purple"), "Purple"),
-                (json!("pink"), "Pink"),
-                (json!("orange"), "Orange"),
-                (json!("green"), "Green"),
-                (json!("teal"), "Teal"),
+                (json!("blue"), t("Blue")),
+                (json!("purple"), t("Purple")),
+                (json!("pink"), t("Pink")),
+                (json!("orange"), t("Orange")),
+                (json!("green"), t("Green")),
+                (json!("teal"), t("Teal")),
+            ],
+        ),
+        choice(
+            "/general/language",
+            s.language.clone(),
+            [
+                (json!("en"), "English (EN)"),
+                (json!("id"), "Bahasa Indonesia (ID)"),
             ],
         ),
         Choice {
@@ -270,18 +302,18 @@ fn choices(cx: &App) -> Vec<Choice> {
             "/terminal/fontWeight",
             u64::from(s.font_weight),
             [
-                (json!(400), "Normal"),
-                (json!(500), "Medium"),
-                (json!(700), "Bold"),
+                (json!(400), t("Normal")),
+                (json!(500), t("Medium")),
+                (json!(700), t("Bold")),
             ],
         ),
         choice(
             "/terminal/thinStrokes",
             s.thin_strokes.clone(),
             [
-                (json!("off"), "Off"),
-                (json!("highDpi"), "On high-DPI displays"),
-                (json!("always"), "Always"),
+                (json!("off"), t("Off")),
+                (json!("highDpi"), t("On high-DPI displays")),
+                (json!("always"), t("Always")),
             ],
         ),
         switch("/terminal/notifications/codex", s.notify_codex),
@@ -294,16 +326,19 @@ fn choices(cx: &App) -> Vec<Choice> {
                 settings::Cursor::Underline => "underline",
             },
             [
-                (json!("bar"), "Bar"),
-                (json!("block"), "Block"),
-                (json!("underline"), "Underline"),
+                (json!("bar"), t("Bar")),
+                (json!("block"), t("Block")),
+                (json!("underline"), t("Underline")),
             ],
         ),
         switch("/terminal/cursorBlink", s.cursor_blink),
         choice(
             "/terminal/inputType",
             if s.shell_input { "shell" } else { "rakit" },
-            [(json!("rakit"), "RaKit"), (json!("shell"), "Shell (PS1)")],
+            [
+                (json!("rakit"), "RaKit"),
+                (json!("shell"), t("Shell (PS1)")),
+            ],
         ),
         choice(
             "/terminal/tabLayout",
@@ -313,18 +348,18 @@ fn choices(cx: &App) -> Vec<Choice> {
                 "horizontal"
             },
             [
-                (json!("horizontal"), "Horizontal"),
-                (json!("vertical"), "Vertical"),
+                (json!("horizontal"), t("Horizontal")),
+                (json!("vertical"), t("Vertical")),
             ],
         ),
         choice(
             "/terminal/optionAsMeta",
             s.option_as_meta_mode.clone(),
             [
-                (json!("none"), "None"),
-                (json!("left"), "Left Option"),
-                (json!("right"), "Right Option"),
-                (json!("both"), "Both Option keys"),
+                (json!("none"), t("None")),
+                (json!("left"), t("Left Option")),
+                (json!("right"), t("Right Option")),
+                (json!("both"), t("Both Option keys")),
             ],
         ),
         switch("/terminal/stickyHeaders", s.sticky_headers),
@@ -335,7 +370,7 @@ fn choices(cx: &App) -> Vec<Choice> {
             s.tab_behavior.clone(),
             [
                 (json!("completions"), "Open completions menu"),
-                (json!("autosuggestions"), "Accept autosuggestion"),
+                (json!("autosuggestions"), t("Accept autosuggestion")),
             ],
         ),
         switch(
@@ -372,13 +407,15 @@ fn choices(cx: &App) -> Vec<Choice> {
             "/terminal/quake/animation",
             s.quake_animation.clone(),
             [
-                (json!("off"), "Off"),
-                (json!("slide"), "Slide"),
-                (json!("fade"), "Fade"),
-                (json!("genie"), "Genie"),
+                (json!("off"), t("Off")),
+                (json!("slide"), t("Slide")),
+                (json!("fade"), t("Fade")),
+                (json!("genie"), t("Genie")),
             ],
         ),
-    ]
+    ];
+    ai::append_choices(&mut choices, &s.ai);
+    choices
 }
 
 /// The open list of a select.
@@ -393,6 +430,11 @@ pub struct SettingsPanel {
     error: Option<SharedString>,
     /// Whether Codex already has the relay; unknown until checked.
     codex: Option<bool>,
+    ai: ai::Panel,
+    prompt_preview: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        Option<String>,
+    )>,
     focus: FocusHandle,
     destination: &'static str,
     tab: &'static str,
@@ -417,6 +459,14 @@ pub struct SettingsPanel {
     _events: Vec<Subscription>,
 }
 
+impl Drop for SettingsPanel {
+    fn drop(&mut self) {
+        if let Some((stop, _)) = &self.prompt_preview {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 impl EventEmitter<Event> for SettingsPanel {}
 
 impl SettingsPanel {
@@ -433,7 +483,7 @@ impl SettingsPanel {
         })
         .detach();
         let settings = Prefs::get(cx).settings.clone();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search settings")));
         let slider = |min: f32, max: f32, value: f32, cx: &mut Context<Self>| {
             cx.new(|_| {
                 SliderState::new()
@@ -497,7 +547,7 @@ impl SettingsPanel {
                     if valid {
                         this.set("/terminal/wordCharAllowlist", text.into(), cx);
                     } else {
-                        this.error = Some("Invalid terminal word characters.".into());
+                        this.error = Some(t("Invalid terminal word characters.").into());
                         cx.notify();
                     }
                 }
@@ -536,6 +586,8 @@ impl SettingsPanel {
             data: DataDir::from_env().ok(),
             error: None,
             codex: None,
+            ai: ai::Panel::new(&settings.ai, window, cx),
+            prompt_preview: None,
             focus,
             destination: "General",
             tab: "Appearance",
@@ -599,11 +651,15 @@ impl SettingsPanel {
     }
 
     fn set(&mut self, pointer: &str, value: Value, cx: &mut Context<Self>) {
-        self.write(vec![(pointer, value)], cx);
+        if pointer.starts_with("/ai/") {
+            self.write_ai(vec![(pointer.to_owned(), value)], cx);
+        } else {
+            self.write(vec![(pointer, value)], cx);
+        }
     }
 
     fn set_ui_scale(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
-        if Prefs::get(cx).saving_ui_scale {
+        if Prefs::get(cx).saving_settings {
             return;
         }
         let Some(data) = self.data.clone().filter(DataDir::is_isolated) else {
@@ -611,14 +667,14 @@ impl SettingsPanel {
             self.sync(window, cx);
             return;
         };
-        cx.global_mut::<Prefs>().saving_ui_scale = true;
+        cx.global_mut::<Prefs>().saving_settings = true;
         let write =
             cx.background_spawn(async move { settings::update(&data, UI_FONT_SCALE, value) });
         let panel = cx.entity();
         cx.spawn_in(window, async move |_, cx| {
             let result = write.await;
             let _ = cx.update(|window, cx| {
-                cx.global_mut::<Prefs>().saving_ui_scale = false;
+                cx.global_mut::<Prefs>().saving_settings = false;
                 panel.update(cx, |this, cx| {
                     match result {
                         Ok(updated) => {
@@ -638,7 +694,7 @@ impl SettingsPanel {
 
     /// Save changes and apply them; false leaves the preferences as they were.
     fn write(&mut self, changes: Vec<(&str, Value)>, cx: &mut Context<Self>) -> bool {
-        if Prefs::get(cx).saving_ui_scale {
+        if Prefs::get(cx).saving_settings {
             return false;
         }
         // shortcut: one small file written on the main thread on each change; move it
@@ -655,7 +711,12 @@ impl SettingsPanel {
         match written {
             Ok(updated) => {
                 self.error = None;
+                let language_changed = Prefs::get(cx).settings.language != updated.language;
+                i18n::set_language(i18n::Language::from_code(&updated.language));
                 cx.global_mut::<Prefs>().settings = updated;
+                if language_changed {
+                    cx.refresh_windows();
+                }
                 cx.emit(Event::Changed);
                 true
             }
@@ -667,7 +728,7 @@ impl SettingsPanel {
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
-        if Prefs::get(cx).saving_ui_scale {
+        if Prefs::get(cx).saving_settings {
             return;
         }
         self.confirm_restore = false;
@@ -983,10 +1044,11 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let note: SharedString = note.into();
-        let revealed = self.reveal.is_some_and(|(name, _)| name == label);
+        let label = t(label);
+        let revealed = self.reveal.is_some_and(|(name, _)| t(name) == label);
         let pending = self
             .reveal
-            .is_some_and(|(name, pending)| pending && name == label);
+            .is_some_and(|(name, pending)| pending && t(name) == label);
         let panel = cx.entity().downgrade();
         let scroll = self.scroll.clone();
         div()
@@ -1393,10 +1455,6 @@ impl SettingsPanel {
     /// RaKit's sample of the composer below the input type.
     fn input_example(&self, theme: Theme, cx: &App) -> Option<AnyElement> {
         let settings = &Prefs::get(cx).settings;
-        // shortcut: the shell mode sample needs the user's rendered PS1.
-        if settings.shell_input {
-            return None;
-        }
         let chip = |glyph: &'static str, text: &'static str| {
             div()
                 .flex()
@@ -1423,7 +1481,7 @@ impl SettingsPanel {
                         .mb(px(5.))
                         .text_size(ui_text(11.))
                         .text_color(rgb(theme.muted))
-                        .child("Input example"),
+                        .child(t("Input example")),
                 )
                 .child(
                     div()
@@ -1438,20 +1496,29 @@ impl SettingsPanel {
                         .border_1()
                         .border_color(rgb(theme.line))
                         .bg(rgb(theme.panel))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(6.))
-                                .child(chip("folder", "~/Projects/RaKit"))
-                                .child(chip("git-branch", "main"))
-                                .child(chip("file", "3 · +24 −6")),
-                        )
+                        .when(!settings.shell_input, |sample| {
+                            sample.child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.))
+                                    .child(chip("folder", "~/Projects/RaKit"))
+                                    .child(chip("git-branch", "main"))
+                                    .child(chip("file", "3 · +24 −6")),
+                            )
+                        })
                         .child(
                             div()
                                 .font_family(SharedString::from(settings.font_family.clone()))
                                 .text_size(px(f32::from(settings.font_size)))
                                 .text_color(rgb(theme.muted))
-                                .child("Enter a command…"),
+                                .child(if settings.shell_input {
+                                    self.prompt_preview
+                                        .as_ref()
+                                        .and_then(|(_, text)| text.clone())
+                                        .unwrap_or_else(|| t("Loading…").to_owned())
+                                } else {
+                                    t("Enter a command…").to_owned()
+                                }),
                         ),
                 )
                 .into_any_element(),
@@ -1468,6 +1535,7 @@ impl SettingsPanel {
     ) -> Vec<Div> {
         let settings = Prefs::get(cx).settings.clone();
         match (self.destination, self.tab) {
+            ("AI", _) => self.ai_page(choices, theme, window, cx),
             ("General", _) => {
                 let preset = if theme.dark {
                     &settings.appearance_dark
@@ -1481,21 +1549,26 @@ impl SettingsPanel {
                     .on_click(cx.listener(|this, _, window, cx| this.open_themes(window, cx)))
                     .into_any_element();
                 let mut rows = vec![
-                    self.row(theme, "Appearance mode", "", mode, cx),
-                    self.row(theme, "Color theme", "", picker, cx),
+                    self.row(theme, t("Appearance mode"), "", mode, cx),
+                    self.row(theme, t("Color theme"), "", picker, cx),
                 ];
                 // RaKit's accent applies to its own two palettes only.
                 if preset.starts_with("rakit-") {
                     let swatches = self.swatches(theme, cx);
-                    rows.push(self.row(theme, "Accent color", "", swatches, cx));
+                    rows.push(self.row(theme, t("Accent color"), "", swatches, cx));
                 }
                 let opacity = self.range(&self.opacity, "%", theme, cx);
-                rows.push(self.row(theme, "Window opacity", "", opacity, cx));
+                rows.push(self.row(theme, t("Window opacity"), "", opacity, cx));
                 let blur = self.range(&self.blur, " px", theme, cx);
-                rows.push(self.row(theme, "Window Blur Radius", "", blur, cx));
-                let scale = self.number(UI_FONT_SCALE, "UI font size", theme, window, cx);
-                rows.push(self.row(theme, "UI font size", "", scale, cx));
-                vec![section(theme, "color-mode", "Appearance", rows)]
+                rows.push(self.row(theme, t("Window Blur Radius"), "", blur, cx));
+                let scale = self.number(UI_FONT_SCALE, t("UI font size"), theme, window, cx);
+                rows.push(self.row(theme, t("UI font size"), "", scale, cx));
+                let language = self.select(choices, "/general/language", 166., theme, cx);
+                let app = vec![self.row(theme, t("Language"), "", language, cx)];
+                vec![
+                    section(theme, "color-mode", t("Appearance"), rows),
+                    section(theme, "window", t("App"), app),
+                ]
             }
             ("Terminal", "Appearance") => {
                 let layout = self.select(choices, "/terminal/tabLayout", 166., theme, cx);
@@ -1505,47 +1578,48 @@ impl SettingsPanel {
                     .into_any_element();
                 let sticky = self.check(choices, "/terminal/stickyHeaders", theme, cx);
                 let scrollback =
-                    self.number("/terminal/scrollback", "Scrollback", theme, window, cx);
+                    self.number("/terminal/scrollback", t("Scrollback"), theme, window, cx);
                 let appearance = vec![
-                    self.row(theme, "Terminal tab layout", "", layout, cx),
-                    self.row(theme, "Terminal Background", "", background, cx),
-                    self.row(theme, "Show sticky command headers", "", sticky, cx),
+                    self.row(theme, t("Terminal tab layout"), "", layout, cx),
+                    self.row(theme, t("Terminal Background"), "", background, cx),
+                    self.row(theme, t("Show sticky command headers"), "", sticky, cx),
                     self.row(
                         theme,
-                        "Scrollback",
-                        "Reducing this discards older lines.",
+                        t("Scrollback"),
+                        t("Reducing this discards older lines."),
                         scrollback,
                         cx,
                     ),
                 ];
                 let font = self.select(choices, "/terminal/fontFamily", 166., theme, cx);
                 let weight = self.select(choices, "/terminal/fontWeight", 166., theme, cx);
-                let size = self.number("/terminal/fontSize", "Font size", theme, window, cx);
-                let height = self.number("/terminal/lineHeight", "Line height", theme, window, cx);
+                let size = self.number("/terminal/fontSize", t("Font size"), theme, window, cx);
+                let height =
+                    self.number("/terminal/lineHeight", t("Line height"), theme, window, cx);
                 let strokes = self.select(choices, "/terminal/thinStrokes", 166., theme, cx);
                 let ligatures = self.check(choices, "/terminal/fontLigatures", theme, cx);
                 let typography = vec![
                     self.row(
                         theme,
-                        "Terminal font",
-                        "Fira Code and JetBrains Mono must be installed on this Mac.",
+                        t("Terminal font"),
+                        t("Fira Code and JetBrains Mono must be installed on this Mac."),
                         font,
                         cx,
                     ),
-                    self.row(theme, "Font weight", "", weight, cx),
-                    self.row(theme, "Font size", "", size, cx),
-                    self.row(theme, "Line height", "", height, cx),
+                    self.row(theme, t("Font weight"), "", weight, cx),
+                    self.row(theme, t("Font size"), "", size, cx),
+                    self.row(theme, t("Line height"), "", height, cx),
                     self.row(
                         theme,
-                        "Thin strokes",
-                        "Uses a lighter font weight when available.",
+                        t("Thin strokes"),
+                        t("Uses a lighter font weight when available."),
                         strokes,
                         cx,
                     ),
                     self.row(
                         theme,
-                        "Show ligatures in terminal",
-                        "Requires a font with ligatures.",
+                        t("Show ligatures in terminal"),
+                        t("Requires a font with ligatures."),
                         ligatures,
                         cx,
                     ),
@@ -1553,34 +1627,34 @@ impl SettingsPanel {
                 let style = self.radios(choices, "/terminal/cursorStyle", theme, cx);
                 let blink = self.check(choices, "/terminal/cursorBlink", theme, cx);
                 let cursor = vec![
-                    self.row(theme, "Cursor type", "", style, cx),
-                    self.row(theme, "Blinking cursor", "", blink, cx),
+                    self.row(theme, t("Cursor type"), "", style, cx),
+                    self.row(theme, t("Blinking cursor"), "", blink, cx),
                 ];
                 let kind = self.select(choices, "/terminal/inputType", 166., theme, cx);
                 let mut input = vec![self.row(
                     theme,
-                    "Input type",
-                    "Applies to new terminal tabs and SSH connections.",
+                    t("Input type"),
+                    t("Applies to new terminal tabs and SSH connections."),
                     kind,
                     cx,
                 )];
                 input.extend(self.input_example(theme, cx));
                 vec![
-                    section(theme, "color-mode", "Appearance", appearance),
-                    section(theme, "hierarchy", "Typography", typography),
-                    section(theme, "cursor", "Cursor", cursor),
-                    section(theme, "pencil", "Input", input),
+                    section(theme, "color-mode", t("Appearance"), appearance),
+                    section(theme, "hierarchy", t("Typography"), typography),
+                    section(theme, "cursor", t("Cursor"), cursor),
+                    section(theme, "pencil", t("Input"), input),
                 ]
             }
             ("Terminal", "Input") => {
                 let pair = self.check(choices, "/terminal/pairBrackets", theme, cx);
                 let meta = self.select(choices, "/terminal/optionAsMeta", 166., theme, cx);
                 let editing = vec![
-                    self.row(theme, "Pair quotes and brackets", "", pair, cx),
+                    self.row(theme, t("Pair quotes and brackets"), "", pair, cx),
                     self.row(
                         theme,
-                        "Option as Meta",
-                        "Option keys send Meta shortcuts.",
+                        t("Option as Meta"),
+                        t("Option keys send Meta shortcuts."),
                         meta,
                         cx,
                     ),
@@ -1595,12 +1669,12 @@ impl SettingsPanel {
                     format!("Open completions with {completions}.")
                 };
                 let suggestions = vec![
-                    self.row(theme, "Autosuggestions", "", suggestions, cx),
+                    self.row(theme, t("Autosuggestions"), "", suggestions, cx),
                     self.row(theme, "Tab key behavior", note, tab, cx),
-                    self.row(theme, "Completions while typing", "", typing, cx),
+                    self.row(theme, t("Completions while typing"), "", typing, cx),
                 ];
                 let smart = self.check(choices, "/terminal/smartSelect", theme, cx);
-                let words = field(&self.words, "Word characters", theme, window, cx)
+                let words = field(&self.words, t("Word characters"), theme, window, cx)
                     .flex_none()
                     .w(px(166.))
                     .on_mouse_down_out(self.blur_on_press(&self.words))
@@ -1609,23 +1683,23 @@ impl SettingsPanel {
                 let selection = vec![
                     self.row(
                         theme,
-                        "Smart Select",
-                        "Double-click selects whole URLs and paths.",
+                        t("Smart Select"),
+                        t("Double-click selects whole URLs and paths."),
                         smart,
                         cx,
                     ),
                     self.row(
                         theme,
-                        "Word characters",
-                        "Used when Smart Select is off.",
+                        t("Word characters"),
+                        t("Used when Smart Select is off."),
                         words,
                         cx,
                     ),
                 ];
                 vec![
-                    section(theme, "pencil", "Editing", editing),
-                    section(theme, "lightbulb", "Suggestions", suggestions),
-                    section(theme, "case-sensitive", "Selection", selection),
+                    section(theme, "pencil", t("Editing"), editing),
+                    section(theme, "lightbulb", t("Suggestions"), suggestions),
+                    section(theme, "case-sensitive", t("Selection"), selection),
                 ]
             }
             ("Terminal", "Quake") => {
@@ -1640,32 +1714,32 @@ impl SettingsPanel {
                 let animation = self.select(choices, "/terminal/quake/animation", 166., theme, cx);
                 let width = self.number(
                     "/terminal/quake/widthPercent",
-                    "Quake width",
+                    t("Quake width"),
                     theme,
                     window,
                     cx,
                 );
                 let height = self.number(
                     "/terminal/quake/heightPercent",
-                    "Quake height",
+                    t("Quake height"),
                     theme,
                     window,
                     cx,
                 );
                 let rows = vec![
-                    self.row(theme, "Quake mode", "", enabled, cx),
-                    self.row(theme, "Global hotkey", "", hotkey, cx),
-                    self.row(theme, "Quake animation", "", animation, cx),
-                    self.row(theme, "Quake width", "", width, cx),
-                    self.row(theme, "Quake height", "", height, cx),
+                    self.row(theme, t("Quake mode"), "", enabled, cx),
+                    self.row(theme, t("Global hotkey"), "", hotkey, cx),
+                    self.row(theme, t("Quake animation"), "", animation, cx),
+                    self.row(theme, t("Quake width"), "", width, cx),
+                    self.row(theme, t("Quake height"), "", height, cx),
                 ];
                 vec![section(theme, "dock", "Quake", rows)]
             }
             _ => {
                 let setup = match self.codex {
-                    None => "Checking…",
-                    Some(true) => "Configured",
-                    Some(false) => "Set up locally",
+                    None => t("Checking…"),
+                    Some(true) => t("Configured"),
+                    Some(false) => t("Set up locally"),
                 };
                 let codex = div()
                     .flex()
@@ -1673,33 +1747,41 @@ impl SettingsPanel {
                     .items_center()
                     .gap(px(8.))
                     .when(settings.notify_codex, |controls| {
-                        controls.child(
-                            button("codex-setup", setup, theme)
-                                .when(self.codex != Some(false), |button| button.opacity(0.55))
-                                .on_click(cx.listener(|this, _, _, cx| this.setup_codex(cx))),
-                        )
+                        controls
+                            .child(
+                                button("codex-setup", setup, theme)
+                                    .when(self.codex != Some(false), |button| button.opacity(0.55))
+                                    .on_click(cx.listener(|this, _, _, cx| this.setup_codex(cx))),
+                            )
+                            .child(button("codex-copy-ssh", t("Copy for SSH"), theme).on_click(
+                                |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        rakit_terminal::codex::SETUP.to_owned(),
+                                    ));
+                                },
+                            ))
                     })
                     .child(self.check(choices, "/terminal/notifications/codex", theme, cx))
                     .into_any_element();
                 let note = if settings.notify_codex && self.codex == Some(true) {
-                    "Restart Codex. Trust the approval hook in /hooks."
+                    t("Restart Codex. Trust the approval hook in /hooks.")
                 } else {
                     ""
                 };
                 let long = self.check(choices, "/terminal/notifications/longCommands", theme, cx);
                 let seconds = self.number(
                     "/terminal/notifications/longCommandSeconds",
-                    "Minimum command duration",
+                    t("Minimum command duration"),
                     theme,
                     window,
                     cx,
                 );
                 let rows = vec![
-                    self.row(theme, "Codex notifications", note, codex, cx),
-                    self.row(theme, "Long command notifications", "", long, cx),
-                    self.row(theme, "Minimum command duration", "", seconds, cx),
+                    self.row(theme, t("Codex notifications"), note, codex, cx),
+                    self.row(theme, t("Long command notifications"), "", long, cx),
+                    self.row(theme, t("Minimum command duration"), "", seconds, cx),
                 ];
-                vec![section(theme, "bell", "Notifications", rows)]
+                vec![section(theme, "bell", t("Notifications"), rows)]
             }
         }
     }
@@ -1772,7 +1854,7 @@ impl SettingsPanel {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.heading))
                                 .bg(rgba((theme.accent << 8) | 0x14))
-                                .child(format!("{destination} › {tab}")),
+                                .child(format!("{} › {}", t(destination), t(tab))),
                         )
                     })
                     .children(rows)
@@ -1802,12 +1884,10 @@ impl SettingsPanel {
             return None;
         }
         let dialog = modal(theme)
-            .child(heading("Restore default settings?", theme))
-            .child(
-                div().mt(px(14.)).line_height(ui_text(20.)).child(
-                    "Resets all app preferences. Keeps custom shortcuts, hosts, and history.",
-                ),
-            )
+            .child(heading(t("Restore default settings?"), theme))
+            .child(div().mt(px(14.)).line_height(ui_text(20.)).child(t(
+                "Resets all app preferences. Keeps custom shortcuts, hosts, and history.",
+            )))
             .child(
                 div()
                     .mt(px(22.))
@@ -1815,11 +1895,11 @@ impl SettingsPanel {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        button("restore-cancel", "Cancel", theme)
+                        button("restore-cancel", t("Cancel"), theme)
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .child(
-                        button("restore-confirm", "Restore defaults", theme)
+                        button("restore-confirm", t("Restore defaults"), theme)
                             .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
                     ),
             );
@@ -1877,7 +1957,7 @@ fn overlay(id: &'static str, dialog: Div, cx: &mut Context<SettingsPanel>) -> An
 
 fn background_name(settings: &Settings) -> String {
     if settings.background == "custom" {
-        return "Custom Image".into();
+        return t("Custom Image").into();
     }
     crate::background::choices()
         .into_iter()
@@ -1888,6 +1968,27 @@ fn background_name(settings: &Settings) -> String {
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
+        let needs_preview = self.destination == "Terminal"
+            && self.tab == "Appearance"
+            && Prefs::get(cx).settings.shell_input
+            && self.search.read(cx).value().is_empty();
+        if needs_preview && self.prompt_preview.is_none() {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.prompt_preview = Some((stop.clone(), None));
+            let task = cx.background_spawn(async move { rakit_terminal::preview_prompt(&stop) });
+            cx.spawn(async move |panel, cx| {
+                let preview = task.await;
+                let _ = panel.update(cx, |panel, cx| {
+                    if let Some((_, text)) = panel.prompt_preview.as_mut() {
+                        *text = Some(preview.unwrap_or_else(|| {
+                            t("Unable to preview the shell prompt.").to_owned()
+                        }));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let viewport = window.viewport_size();
         let choices = choices(cx);
         // A chosen search result clears the search once a window is at hand.
@@ -1942,7 +2043,7 @@ impl Render for SettingsPanel {
                         })
                     }
                 })
-                .child(name)
+                .child(t(name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.search
                         .update(cx, |search, cx| search.set_value("", window, cx));
@@ -1979,7 +2080,7 @@ impl Render for SettingsPanel {
                                 })
                         }
                     })
-                    .child(tab)
+                    .child(t(tab))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show(destination, tab, None, cx);
                         this.focus.focus(window, cx);
@@ -2013,7 +2114,7 @@ impl Render for SettingsPanel {
             .py(px(14.))
             .border_b_1()
             .border_color(rgb(theme.line))
-            .child(div().flex_1().child(heading("Settings", theme)))
+            .child(div().flex_1().child(heading(t("Settings"), theme)))
             .when(!shortcuts, |header| {
                 header
                     .child(
@@ -2036,12 +2137,12 @@ impl Render for SettingsPanel {
                                 div().flex_1().text_size(ui_text(11.)).child(
                                     Input::new(&self.search)
                                         .appearance(false)
-                                        .aria_label("Search settings"),
+                                        .aria_label(t("Search settings")),
                                 ),
                             ),
                     )
                     .child(
-                        icon_button("settings-restore", "discard", "Restore defaults", theme)
+                        icon_button("settings-restore", "discard", t("Restore defaults"), theme)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_restore = true;
                                 this.focus.focus(window, cx);
@@ -2050,7 +2151,7 @@ impl Render for SettingsPanel {
                     )
             })
             .child(
-                icon_button("settings-close", "x", "Close", theme)
+                icon_button("settings-close", "x", t("Close"), theme)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             );
         let sidebar = div()
@@ -2127,7 +2228,7 @@ impl Render for SettingsPanel {
                     }))
                     .children(body)
                     .when(empty, |list| {
-                        list.child(div().text_color(rgb(theme.muted)).child("No results."))
+                        list.child(div().text_color(rgb(theme.muted)).child(t("No results.")))
                     }),
             );
         let dialog = div()
