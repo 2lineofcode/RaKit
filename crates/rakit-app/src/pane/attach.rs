@@ -1,8 +1,9 @@
 //! Image attachments for recognized CLI agents running in the foreground.
 
 use super::Pane;
+use crate::agent_send::Host;
 use crate::icons::{icon, short_path};
-use crate::prefs::ui_text;
+use crate::prefs::{Prefs, ui_text};
 use crate::workspace::{ToggleExplorer, ToggleGit};
 use gpui::{
     AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
@@ -107,7 +108,7 @@ fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'static str>
         "goose" => "Goose",
         "agy" | "antigravity" => "Antigravity",
         "hermes" => "Hermes",
-        "vibe" => "Mistral Vibe",
+        "vibe" | "vibe-acp" => "Mistral Vibe",
         "grok" => "Grok Build",
         "kiro" | "kiro-cli" => "Kiro CLI",
         "muse" => "Muse Code",
@@ -154,6 +155,19 @@ fn agent_from_process(args: &str) -> Option<&'static str> {
         other => other,
     };
     agent_named(name, words.next())
+}
+
+/// A command the user listed, run directly or as the script of a shell or interpreter.
+fn custom_agent(args: &str, commands: &str) -> Option<&'static str> {
+    args.split_whitespace()
+        .take(2)
+        .map(|word| word.rsplit('/').next().unwrap_or(word))
+        .any(|word| {
+            commands
+                .split([' ', ','])
+                .any(|command| !command.is_empty() && command == word)
+        })
+        .then_some("CLI Agent")
 }
 
 /// How an SSH agent receives an image path, which only the remote machine can read.
@@ -221,7 +235,7 @@ fn frames(paths: &[PathBuf], format: PathFormat) -> Option<String> {
 
 impl Pane {
     /// The CLI agent in the foreground, from the command RaKit started or the PTY's job.
-    pub(super) fn detected_agent(&self) -> Option<&'static str> {
+    pub fn detected_agent(&self) -> Option<&'static str> {
         let shell = self.terminal.shell_context();
         if !shell.busy || shell.remote && self.remote_tools().is_none() {
             return None;
@@ -234,10 +248,41 @@ impl Pane {
             .or((!shell.remote).then_some(self.foreground_agent).flatten())
     }
 
+    /// For the tab of a pane running an agent: its logo and what its hooks report.
+    pub fn tab_agent(&self) -> Option<(&'static str, Option<rakit_terminal::AgentStatus>)> {
+        let name = self.detected_agent()?;
+        Some((agent_icon(name), self.terminal.shell_context().agent.status))
+    }
+
+    /// Forget a status that no later hook would clear, once the user has seen it.
+    pub fn acknowledge_agent(&self) {
+        self.terminal.acknowledge_agent();
+    }
+
     /// The agent that can take input now.
     fn agent(&self) -> Option<&'static str> {
         self.detected_agent()
             .filter(|_| self.terminal.bracketed_paste())
+    }
+
+    /// Where the agent that can take pasted text runs: this Mac or an SSH session. `None`
+    /// when there is no such agent, so nothing is ever typed into a shell.
+    pub fn agent_host(&self) -> Option<Host> {
+        self.agent()?;
+        if self.in_ssh() {
+            self.remote_tools().map(Some)
+        } else {
+            Some(None)
+        }
+    }
+
+    /// Send a bracketed paste from `agent_send::frame` to the agent's input.
+    pub fn insert_into_agent(&mut self, frame: Vec<u8>, cx: &mut Context<Self>) -> bool {
+        if self.agent().is_none() || !self.terminal.send(&frame) {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// Keep `foreground_agent` in step with the PTY's job while a local command runs.
@@ -263,8 +308,11 @@ impl Pane {
                         async move { terminal.foreground_command() }
                     })
                     .await;
-                let agent = probe.as_deref().and_then(agent_from_process);
                 let keep = this.update(cx, |pane, cx| {
+                    let commands = &Prefs::get(cx).settings.agent_commands;
+                    let agent = probe.as_deref().and_then(|args| {
+                        agent_from_process(args).or_else(|| custom_agent(args, commands))
+                    });
                     let shell = pane.terminal.shell_context();
                     if !shell.busy || shell.remote {
                         pane.foreground_agent = None;
@@ -295,7 +343,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let shell = self.terminal.shell_context();
-        if !shell.busy {
+        if !shell.busy || !Prefs::get(cx).settings.agent_bar {
             return None;
         }
         let name = self.detected_agent()?;
@@ -636,6 +684,21 @@ mod tests {
             agent_from_process("/Users/me/.local/bin/codex fix a & b; c > out"),
             Some("Codex")
         );
+    }
+
+    #[test]
+    fn listed_commands_count_as_agents() {
+        let list = "aider, my-agent";
+        assert_eq!(
+            custom_agent("/opt/bin/aider --model x", list),
+            Some("CLI Agent")
+        );
+        assert_eq!(
+            custom_agent("bash /Users/me/bin/my-agent", list),
+            Some("CLI Agent")
+        );
+        assert_eq!(custom_agent("vim aider.rs", list), None);
+        assert_eq!(custom_agent("aider", ""), None);
     }
 
     #[test]

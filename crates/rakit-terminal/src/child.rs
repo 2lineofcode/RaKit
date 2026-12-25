@@ -6,7 +6,7 @@ unsafe extern "C" {
     fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
 }
 
-pub(crate) fn kill_session(sid: u32) -> Result<(), String> {
+pub fn kill_session(sid: u32) -> Result<(), String> {
     let sid = sid as libc::pid_t;
     if sid <= 1 || sid == unsafe { libc::getsid(0) } {
         return Err("Unsafe process session identity.".into());

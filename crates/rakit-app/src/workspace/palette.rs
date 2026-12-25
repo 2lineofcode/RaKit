@@ -97,6 +97,18 @@ impl Workspace {
                 }
             }
             Choice::Action(name) => match name {
+                "terminal" => self.close_network(window, cx),
+                "ping" | "trace" | "scan" | "ipscan" | "ports" => {
+                    let tab = ["ping", "trace", "scan", "ipscan", "ports"]
+                        .iter()
+                        .position(|key| *key == name)
+                        .unwrap_or(0);
+                    self.network
+                        .0
+                        .clone()
+                        .update(cx, |tools, cx| tools.show_tab(tab, window, cx));
+                    self.open_network(window, cx);
+                }
                 "settings" => self.open_settings(window, cx),
                 "git-changes" => self.toggle_git(window, cx),
                 "ssh" => self.open_ssh(window, cx),

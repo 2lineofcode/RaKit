@@ -34,5 +34,7 @@ ratex-types = "=0.1.16"
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 
 rakit-core = { path = "../rakit-core" }
+rakit-ssh = { path = "../rakit-ssh" }
+rakit-network = { path = "../rakit-network" }
 rakit-terminal = { path = "../rakit-terminal" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }

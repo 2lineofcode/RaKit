@@ -36,7 +36,7 @@
   "terminal:maximize": ["Toggle pane maximization", "cmd+shift+enter"],
   "terminal:focus": ["Focus terminal input", "cmd+l"],
   "terminal:focus-pane": ["Focus pane or expand preview", "cmd+enter"],
-  "terminal:font-increase": ["Increase terminal font size", "cmd+=", "cmd+plus"],
+  "terminal:font-increase": ["Increase terminal font size", "cmd+="],
   "terminal:font-decrease": ["Decrease terminal font size", "cmd+-"],
   "terminal:explorer": ["Toggle Explorer", "cmd+b"],
   "terminal:files": ["Explorer", "ctrl+1"],

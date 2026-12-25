@@ -17,6 +17,7 @@ use gpui_kit::component::{
 };
 use rakit_core::i18n::t;
 use rakit_core::{DataDir, theme::Theme};
+use rakit_terminal::AgentStatus;
 use std::{rc::Rc, time::Duration};
 
 /// RaKit's accent colors for tabs: name, label, dark and light.
@@ -112,6 +113,7 @@ type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 struct Entry {
     label: SharedString,
     shortcut: &'static str,
+    icon: Option<&'static str>,
     enabled: bool,
     separated: bool,
     /// A color swatch: its shade and whether it is the tab's color.
@@ -126,6 +128,7 @@ fn entry(
     Entry {
         label: label.into(),
         shortcut: "",
+        icon: None,
         enabled: true,
         separated: false,
         swatch: None,
@@ -157,6 +160,34 @@ impl Workspace {
             .shell_context()
             .cwd
             .map(|cwd| short_path(&cwd))
+    }
+
+    /// The logo of the agent in this tab, the active pane first, and the most urgent status.
+    fn tab_agent(&self, tab: &Tab, cx: &App) -> (Option<&'static str>, Option<AgentStatus>) {
+        let mut panes = tab.layout.panes();
+        panes.sort_by_key(|pane| *pane != tab.active);
+        let agents: Vec<_> = panes
+            .iter()
+            .filter_map(|pane| self.views[pane].pane.read(cx).tab_agent())
+            .collect();
+        let urgency = |status: &AgentStatus| match status {
+            AgentStatus::Blocked => 0,
+            AgentStatus::Working => 1,
+            AgentStatus::Failed => 2,
+            AgentStatus::Done => 3,
+            AgentStatus::Cancelled => 4,
+        };
+        (
+            // Agents without a logo keep the usual icon.
+            agents
+                .iter()
+                .map(|(logo, _)| *logo)
+                .find(|logo| *logo != "terminal"),
+            agents
+                .iter()
+                .filter_map(|(_, status)| *status)
+                .min_by_key(urgency),
+        )
     }
 
     pub(super) fn title(&self, tab: &Tab, cx: &App) -> String {
@@ -406,6 +437,16 @@ impl Workspace {
         } else {
             full.clone()
         };
+        // The agent's logo and state replace the folder icon and the busy dot.
+        let (logo, status) = self.tab_agent(tab, cx);
+        let glyph = logo.unwrap_or(glyph);
+        let mark = status.map(|status| match status {
+            AgentStatus::Working => theme.accent,
+            AgentStatus::Blocked => theme.warning,
+            AgentStatus::Done => theme.success,
+            AgentStatus::Failed => theme.error,
+            AgentStatus::Cancelled => theme.muted,
+        });
         let busy = tab
             .layout
             .panes()
@@ -477,21 +518,6 @@ impl Workspace {
         if vertical || title != full {
             item = item.tooltip(tooltip(full.clone().into()));
         }
-        let badge = tab
-            .layout
-            .panes()
-            .iter()
-            .find_map(|pane| self.views[pane].codex_badge);
-        let item = item.children(badge.filter(|_| !shown).map(|title| {
-            div()
-                .id("codex-tab-badge")
-                .absolute()
-                .top(px(3.))
-                .right(px(4.))
-                .text_color(rgb(theme.accent))
-                .child("●")
-                .tooltip(tooltip(title.into()))
-        }));
         let item = item
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {
@@ -596,7 +622,9 @@ impl Workspace {
                 .child(
                     dot(
                         4.,
-                        if busy {
+                        if let Some(color) = mark {
+                            color
+                        } else if busy {
                             theme.success
                         } else if shown {
                             theme.accent
@@ -666,8 +694,8 @@ impl Workspace {
         });
         let item = item.children(line);
         match monogram {
-            Some(letters) => {
-                item.child(
+            Some(letters) => item
+                .child(
                     div()
                         .relative()
                         .text_size(ui_text(10.))
@@ -675,8 +703,10 @@ impl Workspace {
                         .text_color(rgb(color.unwrap_or(text)))
                         .child(letters),
                 )
-                .children(busy.then(|| dot(5., theme.success).absolute().top(px(6.)).right(px(5.))))
-            }
+                .children(
+                    mark.or(busy.then_some(theme.success))
+                        .map(|color| dot(5., color).absolute().top(px(6.)).right(px(5.))),
+                ),
             None => item.child(
                 div()
                     .relative()
@@ -706,7 +736,10 @@ impl Workspace {
                                 if shown && folder { theme.accent } else { text },
                             )),
                     )
-                    .children(busy.then(|| dot(5., theme.success)))
+                    .children(
+                        mark.or(busy.then_some(theme.success))
+                            .map(|color| dot(5., color)),
+                    )
                     .child(label)
                     .child(self.close_button(id, group, cx).mr(px(6.))),
             ),
@@ -1002,8 +1035,12 @@ impl Workspace {
         let theme = Prefs::get(cx).theme;
         let explorer = self.explorer_visible;
         let menu_open = self.menu.as_ref().is_some_and(|menu| menu.tab.is_none());
-        let tabs = (!vertical).then(|| self.tab_list(false, false, cx));
-        let plus = (!vertical).then(|| self.new_tab_button(cx).mt(px(8.)).ml(px(2.)));
+        // Network Tools and the SSH page replace the terminals, so their tabs leave
+        // the title bar and the menu button leads back.
+        let secondary = self.network_visible || self.ssh_page.is_some();
+        let terminal = !secondary;
+        let tabs = (terminal && !vertical).then(|| self.tab_list(false, false, cx));
+        let plus = (terminal && !vertical).then(|| self.new_tab_button(cx).mt(px(8.)).ml(px(2.)));
         div()
             .relative()
             .h(px(TITLE_HEIGHT))
@@ -1023,7 +1060,7 @@ impl Workspace {
                     .h(px(1.))
                     .bg(rgb(theme.line)),
             )
-            .child(
+            .children(terminal.then(|| {
                 div()
                     .id("toggle-explorer")
                     .size(px(28.))
@@ -1056,8 +1093,8 @@ impl Workspace {
                     ))
                     .tooltip(tooltip("Toggle Explorer (⌘B)".into()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx)))
+            }))
             .children(tabs.map(|tabs| tabs.mt(px(5.))))
             .children(plus)
             .child(
@@ -1072,13 +1109,25 @@ impl Workspace {
                         }
                     }),
             )
-            .child(
+            .children(secondary.then(|| {
+                icon_button("back-to-terminal", "x", "Back to Terminal", theme)
+                    .mt(px(6.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.network_visible {
+                            this.close_network(window, cx)
+                        } else {
+                            this.close_ssh(window, cx)
+                        }
+                    }))
+            }))
+            .children(terminal.then(|| {
                 icon_button("app-menu", "ellipsis", "Workspace menu (⌥`)", theme)
                     .mt(px(6.))
                     .when(menu_open, |trigger| trigger.bg(rgb(theme.accent_soft)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx)))
+            }))
     }
 
     pub(super) fn toggle_app_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1122,17 +1171,22 @@ impl Workspace {
         let Some((id, _)) = menu.tab else {
             return vec![
                 Entry {
-                    shortcut: "⌥3",
-                    ..entry("SSH", |this, window, cx| this.open_ssh(window, cx))
+                    shortcut: "⌥1",
+                    icon: Some("menu-network"),
+                    ..entry(t("Network Tools"), |this, window, cx| {
+                        this.open_network(window, cx)
+                    })
                 },
                 Entry {
-                    shortcut: "⇧⌘+",
-                    ..entry(t("Git Changes"), |this, window, cx| {
-                        this.toggle_git(window, cx)
+                    shortcut: "⌥3",
+                    icon: Some("menu-ssh"),
+                    ..entry(t("SSH workspace"), |this, window, cx| {
+                        this.open_ssh(window, cx)
                     })
                 },
                 Entry {
                     shortcut: "⌘P",
+                    icon: Some("list-selection"),
                     separated: true,
                     ..entry(t("Command Palette"), |this, window, cx| {
                         this.open_palette("", window, cx)
@@ -1140,6 +1194,7 @@ impl Workspace {
                 },
                 Entry {
                     shortcut: "⌘,",
+                    icon: Some("menu-settings"),
                     ..entry(t("Settings"), |this, window, cx| {
                         this.open_settings(window, cx)
                     })
@@ -1358,7 +1413,7 @@ impl Workspace {
                     .child(
                         row.flex()
                             .items_center()
-                            .gap(px(12.))
+                            .gap(px(9.))
                             .px(px(8.))
                             .py(px(5.))
                             .when(wide, |row| row.h(px(32.)))
@@ -1367,9 +1422,16 @@ impl Workspace {
                                 row.bg(rgb(theme.accent_soft))
                             })
                             .when(!enabled, |row| row.opacity(0.4).cursor_default())
+                            // The pointer moves the one highlight, as focus does in RaKit.
                             .when(enabled, |row| {
-                                row.hover(move |row| row.bg(rgb(theme.accent_soft)))
+                                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    if *hovered && let Some(menu) = &mut this.menu {
+                                        menu.highlight = number;
+                                        cx.notify();
+                                    }
+                                }))
                             })
+                            .children(item.icon.map(|name| icon(name, 18., theme.text)))
                             .child(div().flex_1().child(item.label))
                             .child(
                                 div()

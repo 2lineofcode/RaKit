@@ -691,6 +691,7 @@ impl Pane {
                 .on_click(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             }))
             .children(self.ai_hint_spinner(theme, cx))
+            .children(self.ai_chips(theme, cx))
             .children(message.map(|message| {
                 div()
                     .text_color(rgb(theme.warning))
@@ -786,6 +787,22 @@ impl Pane {
 
     fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.typed(cx);
+        // Some agents report nothing when interrupted.
+        if bytes == b"\x03"
+            && let Some(token) = self.terminal.interrupt_agent()
+        {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(rakit_terminal::CANCEL_WINDOW)
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.terminal.settle_agent_interrupt(token) {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let scrolled = self.terminal.is_scrolled();
         let busy = !self.terminal.send(bytes);
         if scrolled || busy != self.input_busy {

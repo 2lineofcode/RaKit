@@ -21,11 +21,12 @@ use rakit_core::{
     settings::{self, FONTS, Settings},
     theme::Theme,
 };
+use rakit_terminal::agent::hooks;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// RaKit's settings that exist here, searched here and in the palette.
-pub const SETTINGS: [(&str, &str, &[&str]); 7] = [
+pub const SETTINGS: [(&str, &str, &[&str]); 10] = [
     (
         "General",
         "Appearance",
@@ -86,7 +87,9 @@ pub const SETTINGS: [(&str, &str, &[&str]); 7] = [
         "Terminal",
         "Notifications",
         &[
-            "Codex notifications",
+            "Agent notifications",
+            "Claude Code status hooks",
+            "Codex status hooks",
             "Long command notifications",
             "Minimum command duration",
         ],
@@ -104,6 +107,31 @@ pub const SETTINGS: [(&str, &str, &[&str]); 7] = [
             "API key",
             "Test connection",
         ],
+    ),
+    (
+        "Network Tools",
+        "Ping",
+        &[
+            "Ping interval",
+            "Ping notifications",
+            "Consecutive misses",
+            "Resume Ping on startup",
+        ],
+    ),
+    (
+        "Network Tools",
+        "Traceroute",
+        &[
+            "Maximum hops",
+            "Probe timeout",
+            "Save trace history",
+            "Clear history",
+        ],
+    ),
+    (
+        "Network Tools",
+        "Port Scan",
+        &["Connection timeout", "Concurrent connections"],
     ),
     ("Keyboard Shortcuts", "", &["Keyboard Shortcuts"]),
 ];
@@ -126,7 +154,7 @@ struct Number {
 
 const UI_FONT_SCALE: &str = "/general/uiFontScale";
 
-const NUMBERS: [Number; 7] = [
+const NUMBERS: [Number; 13] = [
     number(UI_FONT_SCALE, "%", 90., 120.),
     number("/terminal/scrollback", "lines", 100., 20_000.),
     number("/terminal/fontSize", "px", 10., 24.),
@@ -142,6 +170,12 @@ const NUMBERS: [Number; 7] = [
         5.,
         3600.,
     ),
+    number("/ping/intervalSeconds", "seconds", 1., 60.),
+    number("/ping/notificationMisses", "", 1., 300.),
+    number("/portScan/timeoutMs", "ms", 100., 5000.),
+    number("/portScan/concurrency", "", 1., 128.),
+    number("/traceroute/maxHops", "", 1., 30.),
+    number("/traceroute/waitSeconds", "seconds", 1., 5.),
 ];
 
 const fn number(pointer: &'static str, unit: &'static str, min: f64, max: f64) -> Number {
@@ -166,6 +200,12 @@ impl Number {
             }
             "/terminal/quake/widthPercent" => settings.quake_width.to_string(),
             "/terminal/quake/heightPercent" => settings.quake_height.to_string(),
+            "/ping/intervalSeconds" => settings.ping_interval_seconds.to_string(),
+            "/ping/notificationMisses" => settings.ping_notification_misses.to_string(),
+            "/portScan/timeoutMs" => settings.port_scan_timeout_ms.to_string(),
+            "/portScan/concurrency" => settings.port_scan_concurrency.to_string(),
+            "/traceroute/maxHops" => settings.trace_max_hops.to_string(),
+            "/traceroute/waitSeconds" => settings.trace_wait_seconds.to_string(),
             _ => settings.long_command_seconds.to_string(),
         }
     }
@@ -260,6 +300,9 @@ fn choices(cx: &App) -> Vec<Choice> {
         .rsplit_once('+')
         .unwrap_or(("Super+Shift", "X"));
     let mut choices = vec![
+        switch("/ping/notifications", s.ping_notifications),
+        switch("/ping/resumeOnStartup", s.ping_resume_on_startup),
+        switch("/traceroute/saveHistory", s.trace_save_history),
         choice(
             "/general/theme",
             s.theme.clone(),
@@ -364,6 +407,7 @@ fn choices(cx: &App) -> Vec<Choice> {
         ),
         switch("/terminal/stickyHeaders", s.sticky_headers),
         switch("/terminal/pairBrackets", s.pair_brackets),
+        switch("/terminal/agentBar", s.agent_bar),
         switch("/terminal/autosuggestions", s.autosuggestions),
         choice(
             "/terminal/tabBehavior",
@@ -418,6 +462,8 @@ fn choices(cx: &App) -> Vec<Choice> {
     choices
 }
 
+const HOOK_AGENTS: [hooks::Agent; 2] = [hooks::Agent::Claude, hooks::Agent::Codex];
+
 /// The open list of a select.
 struct Menu {
     id: &'static str,
@@ -430,6 +476,8 @@ pub struct SettingsPanel {
     error: Option<SharedString>,
     /// Whether Codex already has the relay; unknown until checked.
     codex: Option<bool>,
+    /// Whether Claude Code and Codex have the status hooks; unknown until checked.
+    hooks: Option<[bool; 2]>,
     ai: ai::Panel,
     prompt_preview: Option<(
         std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -448,10 +496,12 @@ pub struct SettingsPanel {
     blur: Entity<SliderState>,
     numbers: Vec<Entity<InputState>>,
     words: Entity<InputState>,
+    agents: Entity<InputState>,
     menu: Option<Menu>,
     /// Where each select was last painted, to anchor its list.
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     confirm_restore: bool,
+    confirm_clear_trace: bool,
     picker: Option<pickers::Picker>,
     /// Opened from the palette for a picker alone.
     picker_only: bool,
@@ -482,6 +532,7 @@ impl SettingsPanel {
             });
         })
         .detach();
+        Self::check_hooks(cx);
         let settings = Prefs::get(cx).settings.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search settings")));
         let slider = |min: f32, max: f32, value: f32, cx: &mut Context<Self>| {
@@ -507,6 +558,10 @@ impl SettingsPanel {
         let words = cx.new(|cx| InputState::new(window, cx));
         words.update(cx, |input, cx| {
             input.set_value(settings.word_chars.clone(), window, cx)
+        });
+        let agents = cx.new(|cx| InputState::new(window, cx).placeholder("aider my-agent"));
+        agents.update(cx, |input, cx| {
+            input.set_value(settings.agent_commands.clone(), window, cx)
         });
         // A panel replaced while a drawer previews must not keep the preview.
         cx.on_release(|this, cx| this.drop_preview(cx)).detach();
@@ -552,6 +607,17 @@ impl SettingsPanel {
                     }
                 }
             }),
+            cx.subscribe_in(&agents, window, |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let text = input.read(cx).value().to_string();
+                    if text == Prefs::get(cx).settings.agent_commands {
+                        return;
+                    }
+                    if text.len() <= 256 && !text.chars().any(char::is_control) {
+                        this.set("/terminal/agentCommands", text.into(), cx);
+                    }
+                }
+            }),
             cx.observe_global_in::<Prefs>(window, |this, window, cx| this.sync(window, cx)),
         ];
         for (at, input) in numbers.iter().enumerate() {
@@ -586,6 +652,7 @@ impl SettingsPanel {
             data: DataDir::from_env().ok(),
             error: None,
             codex: None,
+            hooks: None,
             ai: ai::Panel::new(&settings.ai, window, cx),
             prompt_preview: None,
             focus,
@@ -599,9 +666,11 @@ impl SettingsPanel {
             blur,
             numbers,
             words,
+            agents,
             menu: None,
             bounds: Rc::default(),
             confirm_restore: false,
+            confirm_clear_trace: false,
             picker: None,
             picker_only: false,
             shortcuts: shortcuts::Shortcuts::new(window, cx),
@@ -616,7 +685,10 @@ impl SettingsPanel {
             .iter()
             .zip(&self.numbers)
             .map(|(field, input)| (input, field.text(&settings)))
-            .chain([(&self.words, settings.word_chars.clone())]);
+            .chain([
+                (&self.words, settings.word_chars.clone()),
+                (&self.agents, settings.agent_commands.clone()),
+            ]);
         for (input, text) in fields.collect::<Vec<_>>() {
             if input.read(cx).value() != text.as_str() && !input.focus_handle(cx).is_focused(window)
             {
@@ -739,6 +811,29 @@ impl SettingsPanel {
         self.applied(written, cx);
     }
 
+    fn clear_trace_history(&mut self, cx: &mut Context<Self>) {
+        self.confirm_clear_trace = false;
+        cx.notify();
+        let Some(data) = self.data.clone() else {
+            self.error = Some(READ_ONLY.into());
+            return;
+        };
+        let done = cx.background_spawn(async move {
+            rakit_network::traceroute::remove_history(&data, None)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                match done {
+                    Ok(()) => cx.emit(Event::Changed),
+                    Err(error) => this.error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn setup_codex(&mut self, cx: &mut Context<Self>) {
         if self.codex != Some(false) {
             return;
@@ -765,12 +860,86 @@ impl SettingsPanel {
         .detach();
     }
 
+    fn check_hooks(cx: &mut Context<Self>) {
+        let checked = cx.background_spawn(async move { HOOK_AGENTS.map(hooks::is_installed) });
+        cx.spawn(async move |this, cx| {
+            let installed = checked.await;
+            let _ = this.update(cx, |this, cx| {
+                this.hooks = Some(installed);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_hooks(&mut self, agent: hooks::Agent, install: bool, cx: &mut Context<Self>) {
+        // docs/data.md: a development profile never edits the user's agent setup.
+        if self.data.as_ref().is_none_or(DataDir::is_isolated) {
+            self.error = Some(t("Hook setup is disabled in development profiles.").into());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        let done = cx.background_spawn(async move {
+            if install {
+                hooks::install(agent)
+            } else {
+                hooks::remove(agent)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = done {
+                    this.error = Some(t(error).into());
+                }
+                Self::check_hooks(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The install and remove buttons for one agent's status hooks.
+    fn hook_controls(&self, index: usize, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let agent = HOOK_AGENTS[index];
+        let installed = self.hooks.map(|hooks| hooks[index]);
+        let label = match installed {
+            None => t("Checking…"),
+            Some(true) => t("Installed"),
+            Some(false) => t("Install hooks"),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                button(("hooks-install", index), label, theme)
+                    .when(installed != Some(false), |button| button.opacity(0.55))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if installed == Some(false) {
+                            this.change_hooks(agent, true, cx);
+                        }
+                    })),
+            )
+            // Removal is offered even for a partial install.
+            .child(
+                button(("hooks-remove", index), t("Remove hooks"), theme).on_click(
+                    cx.listener(move |this, _, _, cx| this.change_hooks(agent, false, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// Close whatever is on top; the dialog itself last.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.menu.take().is_some() {
         } else if self.confirm_restore {
             self.confirm_restore = false;
+        } else if self.confirm_clear_trace {
+            self.confirm_clear_trace = false;
         } else if self.shortcuts.editing() {
             self.shortcuts.stop_editing();
         } else if self.picker.is_some() {
@@ -1535,6 +1704,46 @@ impl SettingsPanel {
     ) -> Vec<Div> {
         let settings = Prefs::get(cx).settings.clone();
         match (self.destination, self.tab) {
+            ("Network Tools", tab) => {
+                let fields: &[(&str, &str, bool)] = match tab {
+                    "Ping" => &[
+                        ("Ping interval", "/ping/intervalSeconds", false),
+                        ("Ping notifications", "/ping/notifications", true),
+                        ("Consecutive misses", "/ping/notificationMisses", false),
+                        ("Resume Ping on startup", "/ping/resumeOnStartup", true),
+                    ],
+                    "Traceroute" => &[
+                        ("Maximum hops", "/traceroute/maxHops", false),
+                        ("Probe timeout", "/traceroute/waitSeconds", false),
+                        ("Save trace history", "/traceroute/saveHistory", true),
+                    ],
+                    _ => &[
+                        ("Connection timeout", "/portScan/timeoutMs", false),
+                        ("Concurrent connections", "/portScan/concurrency", false),
+                    ],
+                };
+                let mut rows: Vec<_> = fields
+                    .iter()
+                    .map(|&(label, path, is_switch)| {
+                        let control = if is_switch {
+                            self.check(choices, path, theme, cx)
+                        } else {
+                            self.number(path, t(label), theme, window, cx)
+                        };
+                        self.row(theme, t(label), "", control, cx)
+                    })
+                    .collect();
+                if tab == "Traceroute" {
+                    let clear = button("clear-trace-history", t("Clear history"), theme)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_clear_trace = true;
+                            cx.notify();
+                        }))
+                        .into_any_element();
+                    rows.push(self.row(theme, t("Trace history"), "", clear, cx));
+                }
+                vec![section(theme, "server", t(tab), rows)]
+            }
             ("AI", _) => self.ai_page(choices, theme, window, cx),
             ("General", _) => {
                 let preset = if theme.dark {
@@ -1696,8 +1905,25 @@ impl SettingsPanel {
                         cx,
                     ),
                 ];
+                let bar = self.check(choices, "/terminal/agentBar", theme, cx);
+                let commands = field(&self.agents, t("Extra agent commands"), theme, window, cx)
+                    .flex_none()
+                    .w(px(166.))
+                    .on_mouse_down_out(self.blur_on_press(&self.agents))
+                    .into_any_element();
+                let agents = vec![
+                    self.row(theme, t("Show the agent bar"), "", bar, cx),
+                    self.row(
+                        theme,
+                        t("Extra agent commands"),
+                        t("Command names to treat as CLI agents, separated by spaces."),
+                        commands,
+                        cx,
+                    ),
+                ];
                 vec![
                     section(theme, "pencil", t("Editing"), editing),
+                    section(theme, "terminal", t("CLI agents"), agents),
                     section(theme, "lightbulb", t("Suggestions"), suggestions),
                     section(theme, "case-sensitive", t("Selection"), selection),
                 ]
@@ -1776,8 +2002,24 @@ impl SettingsPanel {
                     window,
                     cx,
                 );
+                let claude_hooks = self.hook_controls(0, theme, cx);
+                let codex_hooks = self.hook_controls(1, theme, cx);
                 let rows = vec![
-                    self.row(theme, t("Codex notifications"), note, codex, cx),
+                    self.row(theme, t("Agent notifications"), note, codex, cx),
+                    self.row(
+                        theme,
+                        t("Claude Code status hooks"),
+                        t("Adds hooks to ~/.claude/settings.json. A backup is kept."),
+                        claude_hooks,
+                        cx,
+                    ),
+                    self.row(
+                        theme,
+                        t("Codex status hooks"),
+                        t("Adds hooks to ~/.codex/hooks.json. Restart Codex, then trust them in /hooks."),
+                        codex_hooks,
+                        cx,
+                    ),
                     self.row(theme, t("Long command notifications"), "", long, cx),
                     self.row(theme, t("Minimum command duration"), "", seconds, cx),
                 ];
@@ -1880,6 +2122,31 @@ impl SettingsPanel {
 
     /// The confirmation before every preference returns to its default.
     fn confirm(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.confirm_clear_trace {
+            let dialog = modal(theme)
+                .child(heading(t("Clear trace history?"), theme))
+                .child(div().mt(px(14.)).line_height(ui_text(20.)).child(t(
+                    "Saved traceroute results are removed. Settings and hosts are kept.",
+                )))
+                .child(
+                    div()
+                        .mt(px(22.))
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            button("clear-trace-cancel", t("Cancel"), theme).on_click(
+                                cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
+                            ),
+                        )
+                        .child(
+                            button("clear-trace-confirm", t("Clear history"), theme).on_click(
+                                cx.listener(|this, _, _, cx| this.clear_trace_history(cx)),
+                            ),
+                        ),
+                );
+            return Some(overlay("clear-trace-backdrop", dialog, cx));
+        }
         if !self.confirm_restore {
             return None;
         }
@@ -2053,6 +2320,7 @@ impl Render for SettingsPanel {
         };
         let general = segment("General", cx);
         let terminal = segment("Terminal", cx);
+        let network = segment("Network Tools", cx);
         let keyboard = segment("Keyboard Shortcuts", cx);
         let tabs: Vec<_> = SETTINGS
             .iter()
@@ -2171,6 +2439,7 @@ impl Render for SettingsPanel {
                     .child(general)
                     .child(div().my(px(4.)).h(px(1.)).bg(rgb(theme.line)))
                     .child(terminal)
+                    .child(network)
                     .child(keyboard),
             )
             .child(div().flex_1())

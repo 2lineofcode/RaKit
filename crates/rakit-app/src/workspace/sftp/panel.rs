@@ -1,0 +1,806 @@
+//! One file panel: heading, path bar, virtualized list and footer.
+
+use super::model::{self, Sort};
+use super::{Action, LEFT, SftpView};
+use crate::icons::{icon, icon_button};
+use crate::prefs::ui_text;
+use crate::workspace::{FindTerminal, HiddenFiles};
+use gpui::{prelude::*, *};
+use gpui_kit::component::input::Input;
+use rakit_core::{
+    i18n::{t, tf},
+    theme::Theme,
+};
+
+const ROW: f32 = 30.;
+
+/// Files dragged from one panel onto the other.
+#[derive(Clone)]
+pub(super) struct FileDrag {
+    panel: usize,
+    epoch: u64,
+    names: Vec<String>,
+}
+
+struct DragPreview {
+    label: String,
+    theme: Theme,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(self.theme.raised))
+            .text_color(rgb(self.theme.text))
+            .text_size(ui_text(12.))
+            .child(self.label.clone())
+    }
+}
+
+/// An icon button that dims and ignores clicks while disabled.
+fn tool(
+    id: (&'static str, usize),
+    glyph: &'static str,
+    label: &'static str,
+    enabled: bool,
+    theme: Theme,
+    cx: &mut Context<SftpView>,
+    click: impl Fn(&mut SftpView, &ClickEvent, &mut Window, &mut Context<SftpView>) + 'static,
+) -> Stateful<Div> {
+    icon_button(id, glyph, label, theme)
+        .border_1()
+        .border_color(transparent_black())
+        .map(|button| {
+            if enabled {
+                button
+                    .tab_index(0)
+                    .focus_visible(move |button| button.border_color(rgb(theme.accent)))
+                    .on_click(cx.listener(click))
+            } else {
+                button.opacity(0.35).cursor_default()
+            }
+        })
+}
+
+impl SftpView {
+    fn transfer_label(&self, index: usize) -> &'static str {
+        t(if self.left_remote {
+            "Transfer"
+        } else if index == LEFT {
+            "Upload"
+        } else {
+            "Download"
+        })
+    }
+
+    fn drop_files(
+        &mut self,
+        target: usize,
+        drag: &FileDrag,
+        folder: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Navigation or a reconnect since the drag started cancels it.
+        if drag.panel == target || self.panels[drag.panel].epoch != drag.epoch {
+            return;
+        }
+        let Some(directory) = &self.panels[target].directory else {
+            return;
+        };
+        let destination = folder.map_or_else(
+            || directory.path.clone(),
+            |folder| model::join(&directory.path, folder),
+        );
+        self.act(
+            drag.panel,
+            Action::Transfer,
+            drag.names.clone(),
+            Some(destination),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn render_panel(
+        &self,
+        index: usize,
+        width: Pixels,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let panel = &self.panels[index];
+        let remote = self.is_remote(index);
+        let busy = self.panel_busy(index);
+        let open = panel.directory.is_some();
+        let title = if !remote {
+            t("Local").to_owned()
+        } else {
+            panel
+                .directory
+                .as_ref()
+                .map_or_else(|| t("Remote").to_owned(), |d| d.label.clone())
+        };
+        let identity = if panel.filtering {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&panel.query).aria_label(t("Filter files")))
+        } else {
+            div().flex_1().min_w_0().flex().child(
+                div()
+                    .id(("sftp-identity", index))
+                    .track_focus(&panel.identity)
+                    .min_w_0()
+                    .h(px(28.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(move |item| item.border_color(rgb(theme.accent)))
+                    .cursor_pointer()
+                    .hover(move |item| item.bg(rgb(theme.raised)))
+                    .child(icon(
+                        if remote { "server" } else { "vm" },
+                        16.,
+                        theme.accent,
+                    ))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(icon("chevron-down", 12., theme.muted))
+                    .when(!busy, |item| {
+                        item.on_click(cx.listener(move |view, _, window, cx| {
+                            view.choose_host(index, window, cx)
+                        }))
+                    }),
+            )
+        };
+        let heading = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .min_h(px(38.))
+            .px(px(8.))
+            .child(identity)
+            .child(
+                tool(
+                    ("sftp-filter", index),
+                    if panel.filtering { "x" } else { "search" },
+                    t(if panel.filtering {
+                        "Close filter"
+                    } else {
+                        "Filter files"
+                    }),
+                    true,
+                    theme,
+                    cx,
+                    move |view, _, window, cx| view.toggle_filter(index, window, cx),
+                )
+                .track_focus(&panel.filter_toggle),
+            )
+            .child(
+                tool(
+                    ("sftp-hidden", index),
+                    "eye",
+                    t(if panel.hidden {
+                        "Hide hidden files"
+                    } else {
+                        "Show hidden files"
+                    }),
+                    open,
+                    theme,
+                    cx,
+                    move |view, _, _, cx| view.toggle_hidden(index, cx),
+                )
+                .when(panel.hidden, |button| button.bg(rgb(theme.accent_soft))),
+            )
+            .child(tool(
+                ("sftp-mkdir", index),
+                "new-folder",
+                t("New folder"),
+                open && !busy,
+                theme,
+                cx,
+                move |view, _, window, cx| {
+                    view.act(index, Action::Mkdir, Vec::new(), None, window, cx)
+                },
+            ))
+            .when(remote && panel.loading, |bar| {
+                bar.child(tool(
+                    ("sftp-cancel-connect", index),
+                    "x",
+                    t("Disconnect"),
+                    true,
+                    theme,
+                    cx,
+                    move |view, _, _, cx| view.disconnect(index, cx),
+                ))
+            })
+            .child(tool(
+                ("sftp-actions", index),
+                "ellipsis",
+                t("Actions"),
+                open && !busy,
+                theme,
+                cx,
+                move |view, event, window, cx| {
+                    view.open_menu(index, event.position(), None, false, window, cx)
+                },
+            ));
+
+        let path = panel.directory.as_ref().map_or("", |d| d.path.as_str());
+        let arrow = |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+            div()
+                .id((id, index))
+                .flex_none()
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(transparent_black())
+                .aria_label(label)
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                })
+                .child(icon(glyph, 16., theme.secondary))
+                .map(|button| {
+                    if enabled {
+                        button
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .hover(move |item| item.bg(rgb(theme.raised)))
+                            .focus_visible(move |item| item.border_color(rgb(theme.accent)))
+                    } else {
+                        button.opacity(0.35)
+                    }
+                })
+        };
+        let can_back = !busy && !panel.back.is_empty();
+        let can_forward = !busy && !panel.forward.is_empty();
+        let can_up = !busy && open && path != "/";
+        let parent = model::parent(path);
+        let root_label = match &panel.directory {
+            Some(directory) if !remote => directory
+                .label
+                .rsplit('/')
+                .find(|part| !part.is_empty())
+                .unwrap_or("/")
+                .to_owned(),
+            _ => "/".into(),
+        };
+        let crumb = |depth: usize, label: String, target: String, cx: &mut Context<Self>| {
+            div()
+                .id(("sftp-crumb", index * 10_000 + depth))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .px(px(4.))
+                .py(px(3.))
+                .rounded(px(3.))
+                .border_1()
+                .border_color(transparent_black())
+                .text_color(rgb(theme.secondary))
+                .when(open && !busy, |item| {
+                    item.tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |item| item.bg(rgb(theme.raised)))
+                        .focus_visible(move |item| item.border_color(rgb(theme.accent)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.navigate(index, target.clone(), cx)
+                        }))
+                })
+                .child(if depth == 0 {
+                    icon("folder", 14., theme.accent)
+                } else {
+                    icon("chevron-right", 12., theme.muted)
+                })
+                .child(label)
+        };
+        let mut crumbs = vec![crumb(0, root_label, "/".into(), cx)];
+        let mut walked = String::new();
+        for (depth, part) in path.split('/').filter(|part| !part.is_empty()).enumerate() {
+            walked.push('/');
+            walked.push_str(part);
+            crumbs.push(crumb(depth + 1, part.to_owned(), walked.clone(), cx));
+        }
+        let path_bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .min_h(px(34.))
+            .px(px(8.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .text_size(ui_text(11.))
+            .child(
+                arrow("sftp-back", "chevron-left", t("Back"), can_back).when(can_back, |button| {
+                    button.on_click(cx.listener(move |view, _, _, cx| view.travel(index, true, cx)))
+                }),
+            )
+            .child(
+                arrow("sftp-forward", "chevron-right", t("Forward"), can_forward).when(
+                    can_forward,
+                    |button| {
+                        button.on_click(
+                            cx.listener(move |view, _, _, cx| view.travel(index, false, cx)),
+                        )
+                    },
+                ),
+            )
+            .child(
+                arrow("sftp-up", "chevron-up", t("Parent folder"), can_up).when(can_up, |button| {
+                    button.on_click(
+                        cx.listener(move |view, _, _, cx| view.navigate(index, parent.clone(), cx)),
+                    )
+                }),
+            )
+            .child(
+                div()
+                    .id(("sftp-breadcrumb", index))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .track_scroll(&panel.path_scroll)
+                    .children(crumbs),
+            )
+            .child(tool(
+                ("sftp-refresh", index),
+                "refresh",
+                t("Refresh"),
+                open && !busy,
+                theme,
+                cx,
+                move |view, _, _, cx| view.refresh(index, cx),
+            ));
+
+        // The Modified column gives way in narrow panels.
+        let modified = width > px(380.);
+        let active = panel.focus.contains_focused(window, cx);
+        let column = |id: &'static str, sort: Sort, label: &'static str, cx: &mut Context<Self>| {
+            let mark = match (panel.sort == sort, panel.descending) {
+                (false, _) => "",
+                (true, false) => " ↑",
+                (true, true) => " ↓",
+            };
+            div()
+                .id((id, index))
+                .tab_index(0)
+                .px(px(8.))
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |item| item.border_color(rgb(theme.accent)))
+                .cursor_pointer()
+                .text_color(rgb(theme.secondary))
+                .child(format!("{}{mark}", t(label)))
+                .on_click(cx.listener(move |view, _, _, cx| view.sort_by(index, sort, cx)))
+        };
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(ROW))
+            .bg(rgb(theme.panel))
+            .font_weight(FontWeight::MEDIUM)
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .text_size(ui_text(11.))
+            .child(column("sftp-sort-name", Sort::Name, "Name", cx).flex_1())
+            .child(
+                column("sftp-sort-size", Sort::Size, "Size", cx)
+                    .w(px(84.))
+                    .flex()
+                    .justify_end(),
+            )
+            .when(modified, |header| {
+                header
+                    .child(column("sftp-sort-modified", Sort::Modified, "Modified", cx).w(px(104.)))
+            });
+
+        let count = panel.rows.len();
+        let body = if count == 0 {
+            let empty = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.))
+                .pt(px(32.))
+                .text_color(rgb(theme.muted));
+            let text_button = |id: &'static str, label: &'static str| {
+                super::parts::small_button((id, index), label, theme)
+            };
+            let hidden_files = !panel.hidden
+                && panel
+                    .directory
+                    .as_ref()
+                    .is_some_and(|d| d.entries.iter().any(|e| e.name.starts_with('.')));
+            if busy {
+                empty.child(t("Loading…"))
+            } else if !open {
+                empty
+                    .child(icon("folder", 40., theme.muted))
+                    .child(t(if remote {
+                        "Connect to host"
+                    } else {
+                        "Select a local folder"
+                    }))
+                    .child(
+                        text_button(
+                            "sftp-pick",
+                            t(if remote {
+                                "Select host"
+                            } else {
+                                "Select folder"
+                            }),
+                        )
+                        .px(px(12.))
+                        .py(px(7.))
+                        .rounded(px(5.))
+                        .bg(rgb(theme.accent))
+                        .text_color(rgb(theme.terminal.background))
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                if view.is_remote(index) {
+                                    view.choose_host(index, window, cx)
+                                } else {
+                                    view.open_local(true, cx)
+                                }
+                            },
+                        )),
+                    )
+            } else {
+                let filtered = !panel.query.read(cx).value().is_empty();
+                empty
+                    .child(t(if filtered {
+                        "No matching files"
+                    } else if hidden_files {
+                        "No visible files"
+                    } else {
+                        "Folder is empty"
+                    }))
+                    .when(hidden_files, |empty| {
+                        empty.child(
+                            text_button("sftp-show-hidden", t("Show hidden files")).on_click(
+                                cx.listener(move |view, _, _, cx| view.toggle_hidden(index, cx)),
+                            ),
+                        )
+                    })
+            }
+            .into_any_element()
+        } else {
+            uniform_list(
+                ("sftp-files", index),
+                count,
+                cx.processor(
+                    move |view: &mut Self, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|row| view.render_row(index, row, modified, active, theme, cx))
+                            .collect()
+                    },
+                ),
+            )
+            .track_scroll(&panel.scroll)
+            .flex_1()
+            .into_any_element()
+        };
+        let list = div()
+            .id(("sftp-list", index))
+            .track_focus(&panel.list)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_2()
+            .border_color(transparent_black())
+            .when(busy, |list| list.opacity(0.6))
+            .on_key_down(
+                cx.listener(move |view, event, window, cx| view.list_key(index, event, window, cx)),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.panels[index].selected.clear();
+                view.panels[index].anchor = None;
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.open_menu(index, event.position, None, true, window, cx)
+                }),
+            )
+            .drag_over::<FileDrag>(move |list, drag, _, _| {
+                if drag.panel != index && open {
+                    list.border_color(rgb(theme.accent))
+                        .bg(rgb(theme.accent_soft))
+                } else {
+                    list
+                }
+            })
+            .on_drop(cx.listener(move |view, drag: &FileDrag, window, cx| {
+                view.drop_files(index, drag, None, window, cx)
+            }))
+            // Scroll while a drag hovers near either edge.
+            .on_drag_move(
+                cx.listener(move |view, event: &DragMoveEvent<FileDrag>, _, cx| {
+                    let (bounds, at) = (event.bounds, event.event.position);
+                    if !bounds.contains(&at) {
+                        return;
+                    }
+                    let step = if at.y < bounds.top() + px(24.) {
+                        px(6.)
+                    } else if at.y > bounds.bottom() - px(24.) {
+                        px(-6.)
+                    } else {
+                        return;
+                    };
+                    let handle = view.panels[index].scroll.0.borrow().base_handle.clone();
+                    let mut offset = handle.offset();
+                    offset.y = (offset.y + step).min(px(0.)).max(-handle.max_offset().y);
+                    handle.set_offset(offset);
+                    cx.notify();
+                }),
+            )
+            .child(body);
+
+        let items = panel.items();
+        let can_transfer = !busy && self.connected() && panel.can_transfer(&items);
+        let mut summary = tf("{0} items", &[&count.to_string()]);
+        if !items.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&tf("{0} selected", &[&items.len().to_string()]));
+        }
+        let footer = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .min_h(px(32.))
+            .px(px(10.))
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .text_size(ui_text(10.))
+            .text_color(rgb(theme.muted))
+            .child(summary)
+            .child(
+                super::parts::small_button(("sftp-send", index), "", theme)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icon(
+                        if index == LEFT {
+                            "cloud-upload"
+                        } else {
+                            "cloud-download"
+                        },
+                        15.,
+                        theme.secondary,
+                    ))
+                    .child(self.transfer_label(index))
+                    .map(|button| {
+                        if can_transfer {
+                            button.on_click(cx.listener(move |view, _, window, cx| {
+                                let items = view.panels[index].items();
+                                view.act(index, Action::Transfer, items, None, window, cx)
+                            }))
+                        } else {
+                            button.opacity(0.35).cursor_default()
+                        }
+                    }),
+            );
+
+        div()
+            .id(("sftp-panel", index))
+            .track_focus(&panel.focus)
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let modifiers = event.keystroke.modifiers;
+                let key = event.keystroke.key.as_str();
+                if event.is_held || view.modal.is_some() {
+                    return;
+                }
+                if key == "f6" && !modifiers.platform && !modifiers.control && !modifiers.alt {
+                    view.switch_panel(index, window, cx);
+                } else if modifiers.platform && !modifiers.control && !modifiers.alt {
+                    // Fallbacks for when the shortcuts are rebound.
+                    if modifiers.shift && matches!(key, "." | ">") {
+                        view.toggle_hidden(index, cx);
+                    } else if !modifiers.shift && key == "f" {
+                        view.open_filter(index, window, cx);
+                    } else {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(move |view, _: &FindTerminal, window, cx| {
+                view.open_filter(index, window, cx)
+            }))
+            .on_action(
+                cx.listener(move |view, _: &HiddenFiles, _, cx| view.toggle_hidden(index, cx)),
+            )
+            .child(heading)
+            .child(path_bar)
+            .child(header)
+            .child(list)
+            .child(footer)
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        row: usize,
+        modified: bool,
+        active: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panel = &self.panels[index];
+        let entry = panel
+            .directory
+            .as_ref()
+            .zip(panel.rows.get(row))
+            .map(|(directory, &i)| &directory.entries[i]);
+        let Some(entry) = entry else {
+            return div().h(px(ROW)).into_any_element();
+        };
+        let name = entry.name.clone();
+        let selected = panel.selected.contains(&name);
+        let cursor = active && panel.cursor.as_ref() == Some(&name);
+        let folder = entry.kind == "folder";
+        let drag = (!self.panel_busy(index)
+            && self.connected()
+            && matches!(entry.kind.as_str(), "file" | "folder"))
+        .then(|| FileDrag {
+            panel: index,
+            epoch: panel.epoch,
+            names: if selected {
+                panel.items()
+            } else {
+                vec![name.clone()]
+            },
+        })
+        .filter(|drag| panel.can_transfer(&drag.names));
+        let label = if entry.kind == "link" {
+            format!("{name} ↗")
+        } else {
+            name.clone()
+        };
+        let view = cx.entity().downgrade();
+        let click = name.clone();
+        let menu = name.clone();
+        let target = name.clone();
+        div()
+            .id(("sftp-row", row))
+            .w_full()
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(transparent_black())
+            .text_size(ui_text(11.))
+            .text_color(rgb(theme.muted))
+            .hover(move |item| item.bg(rgb(theme.raised)))
+            .when(selected, |item| {
+                item.bg(rgb(if active {
+                    theme.accent_soft
+                } else {
+                    theme.raised
+                }))
+            })
+            .when(cursor, |item| item.border_color(rgb(theme.accent)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_color(rgb(if name.starts_with('.') {
+                        theme.muted
+                    } else {
+                        theme.text
+                    }))
+                    .child(if folder {
+                        icon("folder", 16., theme.accent)
+                    } else {
+                        icon("file", 16., theme.secondary)
+                    })
+                    .child(div().truncate().child(label)),
+            )
+            .child(
+                div()
+                    .w(px(84.))
+                    .flex_none()
+                    .px(px(8.))
+                    .flex()
+                    .justify_end()
+                    .child(if folder {
+                        "—".into()
+                    } else {
+                        model::size(entry.size)
+                    }),
+            )
+            .when(modified, |item| {
+                item.child(
+                    div()
+                        .w(px(104.))
+                        .flex_none()
+                        .px(px(8.))
+                        .truncate()
+                        .child(model::date(entry.modified)),
+                )
+            })
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let modifiers = event.modifiers();
+                view.panels[index].list.focus(window, cx);
+                view.choose(
+                    index,
+                    &click,
+                    modifiers.platform || modifiers.control,
+                    modifiers.shift,
+                );
+                if event.click_count() == 2 {
+                    view.open_entry(index, &click, window, cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.open_menu(index, event.position, Some(&menu), false, window, cx)
+                }),
+            )
+            .when_some(drag, |item, drag| {
+                item.on_drag(drag, move |drag, _, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.panels[drag.panel].selected = drag.names.iter().cloned().collect();
+                        cx.notify();
+                    });
+                    let label = match drag.names.as_slice() {
+                        [name] => name.clone(),
+                        names => tf("{0} items", &[&names.len().to_string()]),
+                    };
+                    cx.new(|_| DragPreview { label, theme })
+                })
+            })
+            .when(folder, |item| {
+                item.drag_over::<FileDrag>(move |item, drag, _, _| {
+                    if drag.panel != index {
+                        item.border_color(rgb(theme.accent))
+                            .bg(rgb(theme.accent_soft))
+                    } else {
+                        item
+                    }
+                })
+                .on_drop(cx.listener(move |view, drag: &FileDrag, window, cx| {
+                    view.drop_files(index, drag, Some(&target), window, cx)
+                }))
+            })
+            .into_any_element()
+    }
+}

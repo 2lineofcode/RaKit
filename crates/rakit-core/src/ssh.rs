@@ -323,6 +323,31 @@ pub fn move_host(data: &DataDir, id: i64, down: bool) -> Result<Vec<Host>, &'sta
     })
 }
 
+/// Move host `id` to the position `target` holds now.
+pub fn place_host(data: &DataDir, id: i64, target: i64) -> Result<Vec<Host>, &'static str> {
+    change(data, |connection| {
+        let mut hosts = list(connection)?;
+        let position = |wanted| {
+            hosts
+                .iter()
+                .position(|host| host.id == wanted)
+                .ok_or("SSH host not found.")
+        };
+        let (from, to) = (position(id)?, position(target)?);
+        let host = hosts.remove(from);
+        hosts.insert(to, host);
+        let mut update = connection
+            .prepare("UPDATE ssh_hosts SET sort_order = ?1 WHERE id = ?2")
+            .map_err(|_| WRITE_FAILED)?;
+        for (order, host) in hosts.iter().enumerate() {
+            update
+                .execute(params![order as i64, host.id])
+                .map_err(|_| WRITE_FAILED)?;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

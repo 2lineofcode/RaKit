@@ -38,7 +38,7 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 | Saved Commands dan template | terminal/README | 🟨 |
 | Command Palette dan Recent | terminal/README | 🟨 |
 | Quake: hotkey global, animasi, fullscreen, multi-monitor | terminal/README | 🟨 |
-| Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18); bar agent (D21) | terminal/README | 🟨 |
+| Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18); bar agent (D21); status agent, kirim konteks ke agent, dan command agent tambahan | terminal/README | 🟨 |
 | Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | settings | 🟨 |
 | Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | settings | 🟨 |
 
@@ -72,9 +72,14 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 | Vault host, Keychain, askpass, urutan host | ssh/README | 🟨 |
 | Terminal SSH, integrasi Bash/Zsh, SSH manual, reconnect | ssh/README | 🟨 |
 | History, completion, Explorer, Git, dan lampiran gambar lewat SSH | ssh/README, terminal/README | 🟨 |
-| Port forwarding loopback | ssh/README | ⬜ |
-| SFTP dua panel, antrean, remote ke remote | ssh/sftp | ⬜ |
+| Port forwarding loopback | ssh/README | 🟨 |
+| SFTP dua panel, antrean, remote ke remote | ssh/sftp | 🟨 |
 
+- Lampiran gambar SSH dikompres seperti RaKit lama sebelum diunggah. ⌥3 membuka dan menutup halaman SSH. "Buka di SSH" dari Network Tools mengisi pencarian jika alamatnya sudah tersimpan. Batas 16 MiB per batch masih dihitung dari ukuran asli, sebelum kompresi. ⌥3 dan "Buka di SSH" baru diperiksa lewat kompilasi.
+- Halaman SSH memakai tab Host, SFTP, dan Port Forwarding; Tab Host memiliki kartu, drag handle dengan Alt+↑/↓, pencarian termasuk port eksplisit, serta draft dan konfirmasi Remove yang bertahan saat halaman ditutup. Baru diperiksa lewat kompilasi.
+- Port Forwarding memuat daftar tunnel, New/Edit, Start/Stop, urutan, dan konfirmasi Remove. Tunnel hanya disimpan di profil terisolasi. Selisih: Escape pada dropdown host menutup seluruh dialog. Belum diuji ke server sungguhan.
+- SFTP memuat dua panel Local/Remote, operasi file, drag antar-panel, preview transfer, dan antrean. Selisih: context menu dibuat di aplikasi (bukan menu native), peran aksesibilitas tabel belum ada, dan tooltip belum menampilkan shortcut. Belum diuji di jendela native atau ke server sungguhan.
+- Saat Quit, GPUI memberi waktu pendek (sekitar 200 ms) untuk menghentikan transfer dan tunnel. Sisa proses `ssh` perlu diperiksa pada tahap validasi.
 - Vault SSH dibuka lewat ⌥3, menu workspace, atau Command Palette. Daftar host dibaca sesuai urutan SQLite RaKit. Profil terisolasi mendukung tambah, edit, hapus, dan urutkan host. Host tersimpan mendukung split dan reconnect, serta askpass dari namespace Keychain native untuk password yang disimpan di profil itu. Kredensial lama tetap memakai prompt interaktif. Perubahan vault pada profil normal menunggu validasi. Layout campuran lokal dan SSH dipulihkan bersama tab dan split-nya. Koneksi SSH disambung kembali lewat tombol Reconnect.
 - SSH manual dari Terminal mendukung `ssh host` dan opsi interaktif yang dikenali. Autentikasi dan banner masuk lewat PTY. Setelah prompt Zsh atau Bash 4.4+ siap, composer dan command blocks kembali tersedia di pane yang sama. `exit` atau login gagal mengembalikan prompt lokal. Remote command, tunnel, multiplexing kustom, dan `command ssh` tetap mengikuti OpenSSH biasa.
 - Layar koneksi SSH menampilkan tahap yang diamati dan waktu berjalan. SSH manual dapat melaporkan pemeriksaan konfigurasi, pembukaan koneksi, dan startup shell remote. Tab dari vault melaporkan persiapan PTY dan pembukaan koneksi. Saat output autentikasi atau banner tiba, area terminal langsung terlihat dan tetap menerima input.
@@ -86,10 +91,12 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 
 | Fitur | Acuan | Status |
 | --- | --- | --- |
-| Ping dan riwayat insiden | network-tools/ping-history | ⬜ |
-| Traceroute, Port Scan, IP Scanner, Local Ports | network-tools/ | ⬜ |
+| Ping dan riwayat insiden | network-tools/ping-history | 🟨 |
+| Traceroute, Port Scan, IP Scanner, Local Ports | network-tools/ | 🟨 |
 | System Monitor: metrik, pohon proses, aksi proses | system-monitor | ⬜ |
 | Menu bar: popup, latency, network speed | settings | ⬜ |
+
+Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat sudah dipindahkan beserta kirim host antar-alat, dari dan ke halaman SSH, riwayat host bersama di SQLite, serta Settings → Network Tools. Menulis host, riwayat, dan pengaturan hanya berjalan di profil terisolasi. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Selisih dari RaKit lama: resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit di profil terisolasi.
 
 ## Fase 5: Notes
 

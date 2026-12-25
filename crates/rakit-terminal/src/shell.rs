@@ -1,4 +1,7 @@
-use crate::completion::ShellCatalog;
+use crate::{
+    agent::{AgentState, Event},
+    completion::ShellCatalog,
+};
 use portable_pty::CommandBuilder;
 use std::{ffi::OsStr, fs, io, path::Path, sync::Arc, time::Instant};
 use tempfile::TempDir;
@@ -50,9 +53,7 @@ pub struct ShellContext {
     /// Unreported until the first local prompt. An empty path disables import.
     local_history_file: Option<String>,
     local_history_default: bool,
-    /// Counts of Codex approval requests and finished turns.
-    pub codex_approvals: u64,
-    pub codex_turns: u64,
+    pub agent: AgentState,
 }
 
 impl ShellContext {
@@ -191,7 +192,7 @@ impl Integration {
             askpass: None,
             decoder: Decoder::new(&token)
                 .with_remote(&remote)
-                .with_codex(&notify_token),
+                .with_agents(&notify_token),
         })
     }
 }
@@ -398,11 +399,19 @@ fn remote_bootstrap(token: &str, cwd: Option<&str>) -> String {
     format!("sh -c {}", quote(&script))
 }
 
+#[derive(Clone, Copy)]
+enum Notice {
+    /// The older Codex relay.
+    Relay(Event),
+    Hook(Event),
+}
+
 pub(crate) struct Decoder {
     prefix: Vec<u8>,
     remote: Vec<u8>,
-    /// The frame written by the Codex relay; it has its own token.
-    codex: Vec<u8>,
+    /// Starts every agent frame; `notices` are the whole frames under this pane's own token.
+    notify: Vec<u8>,
+    notices: Vec<(Vec<u8>, Notice)>,
     pending: Vec<u8>,
 }
 
@@ -411,13 +420,27 @@ impl Decoder {
         Self {
             prefix: format!("{OSC}{token};").into_bytes(),
             remote: Vec::new(),
-            codex: Vec::new(),
+            notify: Vec::new(),
+            notices: Vec::new(),
             pending: Vec::new(),
         }
     }
 
-    fn with_codex(mut self, token: &str) -> Self {
-        self.codex = format!("\x1b]777;rakit-notify;codex;{token};").into_bytes();
+    fn with_agents(mut self, token: &str) -> Self {
+        self.notify = b"\x1b]777;rakit-notify;".to_vec();
+        self.notices = [("approval", Event::Blocked), ("turn-complete", Event::Done)]
+            .into_iter()
+            .map(|(name, event)| {
+                let frame = format!("codex;{token};{name}\x07");
+                (frame.into_bytes(), Notice::Relay(event))
+            })
+            .chain(["claude", "codex"].into_iter().flat_map(|agent| {
+                Event::ALL.map(|(name, event)| {
+                    let frame = format!("agent;{token};{agent};{name}\x07");
+                    (frame.into_bytes(), Notice::Hook(event))
+                })
+            }))
+            .collect();
         self
     }
 
@@ -449,31 +472,34 @@ impl Decoder {
                 .filter_map(|(remote, prefix)| find(prefix).map(|start| (start, remote, prefix)))
                 .min_by_key(|&(start, _, _)| start);
             if let Some(start) =
-                find(&self.codex).filter(|&at| shell.is_none_or(|(s, _, _)| at < s))
+                find(&self.notify).filter(|&at| shell.is_none_or(|(s, _, _)| at < s))
             {
-                let payload = &pending[start + self.codex.len()..];
-                let known: [(&[u8], bool); 2] =
-                    [(b"approval\x07", true), (b"turn-complete\x07", false)];
-                if let Some((frame, approval)) =
-                    known.iter().find(|(frame, _)| payload.starts_with(frame))
+                let payload = &pending[start + self.notify.len()..];
+                if let Some((frame, notice)) = self
+                    .notices
+                    .iter()
+                    .find(|(frame, _)| payload.starts_with(frame))
                 {
                     emit(Chunk::Output(&pending[..start]));
-                    if *approval {
-                        context.codex_approvals += 1;
-                    } else {
-                        context.codex_turns += 1;
+                    match *notice {
+                        Notice::Relay(event) => context.agent.relay(event),
+                        Notice::Hook(event) => context.agent.apply(event),
                     }
                     pending = &payload[frame.len()..];
                     continue;
                 }
-                if known.iter().any(|(frame, _)| frame.starts_with(payload)) {
+                if self
+                    .notices
+                    .iter()
+                    .any(|(frame, _)| frame.starts_with(payload))
+                {
                     emit(Chunk::Output(&pending[..start]));
                     let retain = pending.len() - start;
                     self.pending.drain(..self.pending.len() - retain);
                     return;
                 }
                 // Not a frame after all: pass the prefix through.
-                let end = start + self.codex.len();
+                let end = start + self.notify.len();
                 emit(Chunk::Output(&pending[..end]));
                 pending = &pending[end..];
                 continue;
@@ -518,7 +544,7 @@ impl Decoder {
                 return;
             }
         }
-        let tail = [&self.prefix, &self.remote, &self.codex]
+        let tail = [&self.prefix, &self.remote, &self.notify]
             .iter()
             .filter_map(|prefix| {
                 (1..prefix.len().min(pending.len() + 1))
@@ -620,6 +646,7 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
     context.ssh_startup = None;
     context.busy = false;
     context.executing = false;
+    context.agent.clear();
     context.exit_status = exit_status;
     context.prompt_revision = context.prompt_revision.saturating_add(1);
     true
@@ -887,7 +914,7 @@ fn remote_frames_cannot_restore_local_context() {
 fn codex_frames_are_counted_across_every_split() {
     let input = b"a\x1b]777;rakit-notify;codex;n;approval\x07b\x1b]777;rakit;test;busy\x07c\x1b]777;rakit-notify;codex;n;turn-complete\x07d\x1b]777;rakit-notify;codex;n;nope\x07";
     for split in 0..=input.len() {
-        let mut decoder = Decoder::new("test").with_codex("n");
+        let mut decoder = Decoder::new("test").with_agents("n");
         let mut context = ShellContext::default();
         let mut output = Vec::new();
         for part in [&input[..split], &input[split..]] {
@@ -903,7 +930,7 @@ fn codex_frames_are_counted_across_every_split() {
         }
         output.extend(decoder.finish());
         assert_eq!(
-            (context.codex_approvals, context.codex_turns),
+            (context.agent.blocked, context.agent.done),
             (1, 1),
             "{split}"
         );

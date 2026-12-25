@@ -1,0 +1,18 @@
+[package]
+name = "rakit-ssh"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rakit-core = { path = "../rakit-core" }
+rakit-terminal = { path = "../rakit-terminal" }
+libc = "0.2"
+portable-pty = "0.9"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"

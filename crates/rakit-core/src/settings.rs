@@ -44,6 +44,10 @@ pub struct Settings {
     pub scrollback: usize,
     pub option_as_meta: bool,
     pub word_chars: String,
+    /// Names of the user's own commands to treat as CLI agents, separated by spaces.
+    pub agent_commands: String,
+    /// The bar under a running CLI agent.
+    pub agent_bar: bool,
     pub sticky_headers: bool,
     pub vertical_tabs: bool,
     pub vertical_tabs_collapsed: bool,
@@ -79,6 +83,15 @@ pub struct Settings {
     /// `off`, `slide`, `fade` or `genie`.
     pub quake_animation: String,
     pub ai: AiSettings,
+    pub ping_interval_seconds: u64,
+    pub ping_notifications: bool,
+    pub ping_notification_misses: u64,
+    pub ping_resume_on_startup: bool,
+    pub port_scan_timeout_ms: u64,
+    pub port_scan_concurrency: u64,
+    pub trace_max_hops: u64,
+    pub trace_wait_seconds: u64,
+    pub trace_save_history: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,6 +108,15 @@ pub struct AiSettings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ping_interval_seconds: 1,
+            ping_notifications: true,
+            ping_notification_misses: 10,
+            ping_resume_on_startup: true,
+            port_scan_timeout_ms: 500,
+            port_scan_concurrency: 128,
+            trace_max_hops: 30,
+            trace_wait_seconds: 1,
+            trace_save_history: true,
             theme: "system".into(),
             accent: "orange".into(),
             appearance_dark: "aura".into(),
@@ -109,6 +131,8 @@ impl Default for Settings {
             scrollback: 20_000,
             option_as_meta: false,
             word_chars: "-.~/\\".into(),
+            agent_commands: String::new(),
+            agent_bar: true,
             sticky_headers: true,
             vertical_tabs: false,
             vertical_tabs_collapsed: false,
@@ -209,6 +233,11 @@ impl Settings {
         {
             settings.word_chars = chars.into();
         }
+        if let Some(commands) = string("/terminal/agentCommands")
+            .filter(|c| c.len() <= 256 && !c.chars().any(char::is_control))
+        {
+            settings.agent_commands = commands.into();
+        }
         if let Some(sticky) = value
             .pointer("/terminal/stickyHeaders")
             .and_then(Value::as_bool)
@@ -296,12 +325,28 @@ impl Settings {
             settings.long_command_seconds = seconds;
         }
         let flag = |pointer: &str| value.pointer(pointer).and_then(Value::as_bool);
+        for (path, field, range) in [
+            ("/ping/intervalSeconds", &mut settings.ping_interval_seconds, 1..=60),
+            ("/ping/notificationMisses", &mut settings.ping_notification_misses, 1..=300),
+            ("/portScan/timeoutMs", &mut settings.port_scan_timeout_ms, 100..=5000),
+            ("/portScan/concurrency", &mut settings.port_scan_concurrency, 1..=128),
+            ("/traceroute/maxHops", &mut settings.trace_max_hops, 1..=30),
+            ("/traceroute/waitSeconds", &mut settings.trace_wait_seconds, 1..=5),
+        ] {
+            if let Some(value) = number(path).filter(|value| range.contains(value)) {
+                *field = value;
+            }
+        }
         if let Some(mode @ ("none" | "left" | "right" | "both")) = string("/terminal/optionAsMeta")
         {
             settings.option_as_meta_mode = mode.into();
         }
         for (pointer, field) in [
+            ("/ping/notifications", &mut settings.ping_notifications),
+            ("/ping/resumeOnStartup", &mut settings.ping_resume_on_startup),
+            ("/traceroute/saveHistory", &mut settings.trace_save_history),
             ("/terminal/pairBrackets", &mut settings.pair_brackets),
+            ("/terminal/agentBar", &mut settings.agent_bar),
             ("/terminal/smartSelect", &mut settings.smart_select),
             ("/terminal/autosuggestions", &mut settings.autosuggestions),
             (

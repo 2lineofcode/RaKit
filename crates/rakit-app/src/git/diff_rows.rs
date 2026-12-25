@@ -101,6 +101,56 @@ fn hunk(line: &str) -> Option<(u32, u32, u32, u32)> {
     Some((old, old_count, new, new_count))
 }
 
+/// The lines a hunk covers and how many it adds and removes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hunk {
+    pub old_start: u32,
+    pub new_start: u32,
+    /// Lines of the changed side.
+    pub lines: u32,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl Hunk {
+    pub fn start(&self) -> u32 {
+        self.new_start.max(1)
+    }
+
+    /// Inclusive; a hunk with no lines left names the line before it.
+    pub fn end(&self) -> u32 {
+        (self.new_start + self.lines.saturating_sub(1)).max(1)
+    }
+}
+
+/// Each hunk header's row index with what it covers.
+pub fn hunks(rows: &[Row]) -> Vec<(usize, Hunk)> {
+    let mut found: Vec<(usize, Hunk)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        match row {
+            Row::Hunk(text) => {
+                if let Some((old_start, _, new_start, lines)) = hunk(text) {
+                    let hunk = Hunk {
+                        old_start,
+                        new_start,
+                        lines,
+                        added: 0,
+                        removed: 0,
+                    };
+                    found.push((index, hunk));
+                }
+            }
+            Row::Lines(old, new) => {
+                if let Some((_, hunk)) = found.last_mut() {
+                    hunk.removed += usize::from(old.as_ref().is_some_and(|cell| cell.changed));
+                    hunk.added += usize::from(new.as_ref().is_some_and(|cell| cell.changed));
+                }
+            }
+        }
+    }
+    found
+}
+
 /// `None` when the text is not a well formed, bounded unified diff.
 pub fn rows(text: &str) -> Option<Vec<Row>> {
     if text.len() > 256 * 1024 || text.contains('\0') {
@@ -169,7 +219,23 @@ pub fn rows(text: &str) -> Option<Vec<Row>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, rows};
+    use super::{Row, hunks, rows};
+
+    #[test]
+    fn counts_each_hunk_on_its_own() {
+        let found = rows("@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n@@ -9 +9,0 @@\n-x\n").unwrap();
+        let found = hunks(&found);
+        let first = found[0].1;
+        assert_eq!(
+            (first.start(), first.end(), first.added, first.removed),
+            (1, 3, 2, 1)
+        );
+        let second = found[1].1;
+        assert_eq!(
+            (second.start(), second.end(), second.added, second.removed),
+            (9, 9, 0, 1)
+        );
+    }
 
     #[test]
     fn pairs_a_replaced_line_and_marks_the_word() {

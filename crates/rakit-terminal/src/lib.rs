@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod ai;
 
 mod blocks;
@@ -11,6 +12,9 @@ mod remote_history;
 mod remote_tools;
 mod shell;
 pub mod ssh;
+mod attachment_image;
+pub use agent::{AgentStatus, CANCEL_WINDOW};
+pub use child::kill_session;
 pub use blocks::{Block, OutputLine, Span};
 pub use remote_tools::RemoteTarget;
 pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
@@ -521,6 +525,29 @@ impl Terminal {
         self.scroll(Scroll::Bottom);
         let _ = self.shared.poller.notify();
         true
+    }
+
+    /// Note a Ctrl+C sent to a working agent; confirm it after `CANCEL_WINDOW`.
+    pub fn interrupt_agent(&self) -> Option<u64> {
+        self.shared.shell_context.lock().unwrap().agent.interrupt()
+    }
+
+    /// Whether that interrupt cancelled the turn.
+    pub fn settle_agent_interrupt(&self, token: u64) -> bool {
+        self.shared
+            .shell_context
+            .lock()
+            .unwrap()
+            .agent
+            .settle(token)
+    }
+
+    /// Forget a status that no later hook would clear.
+    pub fn acknowledge_agent(&self) {
+        let mut context = self.shared.shell_context.lock().unwrap();
+        if !context.agent.tracked {
+            context.agent.status = None;
+        }
     }
 
     pub fn submit(&self, draft: &str) -> Result<(), &'static str> {

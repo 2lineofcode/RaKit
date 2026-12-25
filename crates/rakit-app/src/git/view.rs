@@ -522,7 +522,7 @@ impl GitPanel {
     }
 
     /// The right side: the chosen file's header, the files of a commit, and the diff.
-    fn editor(&self, theme: Theme, family: String) -> Div {
+    fn editor(&self, theme: Theme, family: String, cx: &mut Context<Self>) -> Div {
         let count = self
             .rows
             .as_ref()
@@ -564,6 +564,7 @@ impl GitPanel {
                 t("Diff preview")
             }),
         };
+        let header = header.children(self.send_actions(theme, cx));
         let body = if count == 0 {
             let note = if self.loading {
                 t("Loading Git changes…")
@@ -595,10 +596,21 @@ impl GitPanel {
                         .map(|(index, _)| index)
                 })
                 .flatten();
+            let places = self.hunk_places();
+            let panel = cx.entity().downgrade();
             let list = uniform_list("git-diff", count, move |range: Range<usize>, _, _| {
                 range
                     .map(|index| match rows.as_ref() {
-                        Some(rows) => diff_line(&rows[index], theme),
+                        Some(rows) => {
+                            match (&rows[index], places.iter().find(|(row, ..)| *row == index)) {
+                                (diff_rows::Row::Hunk(text), Some((_, place, commented))) => {
+                                    super::send::hunk_row(
+                                        index, text, place, *commented, &panel, theme,
+                                    )
+                                }
+                                (row, _) => diff_line(row, theme),
+                            }
+                        }
                         // A plain file, numbered.
                         None => div()
                             .h(LINE)
@@ -1112,7 +1124,7 @@ impl Render for GitPanel {
                 .children(rows.into_iter().flatten())
         });
         let right = if self.tab == Tab::Changes {
-            self.editor(theme, family).into_any_element()
+            self.editor(theme, family, cx).into_any_element()
         } else {
             self.detail(theme, family, cx)
         };

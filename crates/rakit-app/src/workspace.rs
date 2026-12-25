@@ -1,7 +1,10 @@
 mod palette;
 mod panes;
+mod send;
+mod sftp;
 mod ssh;
 mod tabs;
+mod tunnels;
 
 pub(crate) use ssh::endpoint as ssh_endpoint;
 
@@ -66,6 +69,7 @@ actions!(
         HiddenFiles,
         TogglePreview,
         OpenSettings,
+        OpenNetwork,
         StickyAll,
         SaveCommand,
         OpenWorkspaceMenu,
@@ -116,23 +120,20 @@ fn notify(tag: &'static str, title: &'static str, cx: &App) {
     });
 }
 
-/// Announce what Codex asked for since the last look, at most once a second each.
-fn notify_codex(
-    seen: &mut CodexSeen,
+/// Announce what an agent asked for since the last look, at most once a second each.
+fn notify_agent(
+    seen: &mut AgentSeen,
     shell: &rakit_terminal::ShellContext,
+    agent: Option<&str>,
     hidden_tab: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Option<&'static str> {
+) {
     use gpui_kit::component::{WindowExt, notification::Notification};
 
-    let counts = [shell.codex_approvals, shell.codex_turns];
-    let kinds = [
-        (t("Codex approval needed"), "codex-approval"),
-        (t("Codex turn completed"), "codex-turn"),
-    ];
-    let mut badge = None;
-    for (index, (title, tag)) in kinds.into_iter().enumerate() {
+    let counts = [shell.agent.blocked, shell.agent.done, shell.agent.failed];
+    let tags = ["agent-blocked", "agent-done", "agent-failed"];
+    for (index, tag) in tags.into_iter().enumerate() {
         let previous = std::mem::replace(&mut seen.counts[index], counts[index]);
         if counts[index] <= previous || !Prefs::get(cx).settings.notify_codex {
             continue;
@@ -141,23 +142,36 @@ fn notify_codex(
             continue;
         }
         seen.at[index] = Some(Instant::now());
-        if hidden_tab {
-            badge.get_or_insert(title);
-            if window.is_window_active() {
-                window.push_notification(Notification::info(title), cx);
-            }
+        let title = agent_title(agent, index);
+        if hidden_tab && window.is_window_active() {
+            window.push_notification(Notification::info(title), cx);
         }
         if !window.is_window_active() {
             notify(tag, title, cx);
         }
     }
-    badge
+}
+
+/// The notification for a waiting (0), finished (1) or failed (2) agent.
+fn agent_title(agent: Option<&str>, kind: usize) -> &'static str {
+    match (agent, kind) {
+        (Some("Claude Code"), 0) => t("Claude Code needs your input"),
+        (Some("Claude Code"), 1) => t("Claude Code finished"),
+        (Some("Claude Code"), _) => t("Claude Code stopped with an error"),
+        (Some("Codex"), 0) => t("Codex approval needed"),
+        (Some("Codex"), 1) => t("Codex turn completed"),
+        (_, 0) => t("Agent needs your input"),
+        (_, 1) => t("Agent finished"),
+        _ => t("Agent stopped with an error"),
+    }
 }
 
 #[derive(Default)]
-struct CodexSeen {
-    counts: [u64; 2],
-    at: [Option<Instant>; 2],
+struct AgentSeen {
+    counts: [u64; 3],
+    at: [Option<Instant>; 3],
+    /// What the tab showed last, to redraw it only on a change.
+    tab: Option<(&'static str, Option<rakit_terminal::AgentStatus>)>,
 }
 
 pub(crate) fn composer_shortcut(action: &str) -> Option<Box<dyn Action>> {
@@ -223,6 +237,7 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "terminal:explorer" => bind!(ToggleExplorer),
                 "terminal:files" => bind!(ShowFiles),
                 "workspace:settings" => bind!(OpenSettings),
+                "workspace:network" => bind!(OpenNetwork),
                 "terminal:sticky-all" => bind!(StickyAll),
                 "terminal:search" => bind!(GlobalSearch),
                 "terminal:hidden-files" => bind!(HiddenFiles),
@@ -350,7 +365,6 @@ struct View {
     pane: Entity<Pane>,
     preview: Entity<crate::preview::FilePreview>,
     _preview: [Subscription; 2],
-    codex_badge: Option<&'static str>,
     ssh: Option<rakit_core::ssh::Host>,
     /// The keyboard focus of the pane's move handle.
     handle: FocusHandle,
@@ -411,7 +425,13 @@ pub struct Workspace {
     _explorer: Subscription,
     /// Present only while visible; dropping it cancels Git work.
     git: Option<Entity<GitPanel>>,
+    /// Unsent review comments outlive the Git dialog.
+    git_review: crate::git::SharedReview,
+    /// Created on first use and kept, so its transfers and tunnels keep running.
     ssh: Option<Entity<ssh::Vault>>,
+    /// Set while the SSH page is open: the tab and pane it covers.
+    ssh_page: Option<Option<(u32, EntityId)>>,
+    ssh_focus: FocusHandle,
     next_id: u32,
     saved: String,
     /// The tab context menu or the app menu.
@@ -429,12 +449,15 @@ pub struct Workspace {
     rename: Option<tabs::Rename>,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    network: (Entity<crate::network::NetworkTools>, Subscription, Subscription),
+    network_visible: bool,
     _appearance: Subscription,
 }
 
 impl Workspace {
     pub fn new(
         sessions: Rc<RefCell<Sessions>>,
+        data: DataDir,
         restored: Option<layout::Workspace>,
         restored_hosts: Vec<rakit_core::ssh::Host>,
         notice: Option<&'static str>,
@@ -491,9 +514,20 @@ impl Workspace {
         });
         // Closing the last tab hides the app; coming back opens a new one.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
+            this.network.0.update(cx, |tools, cx| {
+                tools.set_visible(this.network_visible, window, cx);
+            });
             if window.is_window_active() && this.tabs.is_empty() {
                 this.new_tab(window, cx);
             }
+        });
+        let network = cx.new(|cx| crate::network::NetworkTools::new(data, cx));
+        let network_events = cx.subscribe_in(&network, window, |this, _, _: &crate::network::Close, window, cx| {
+            this.close_network(window, cx);
+        });
+        let network_ssh = cx.subscribe_in(&network, window, |this, _, event: &crate::network::ConnectSsh, window, cx| {
+            this.close_network(window, cx);
+            this.offer_ssh_host(event.0.clone(), window, cx);
         });
         let mut workspace = Self {
             tabs: Vec::new(),
@@ -507,7 +541,10 @@ impl Workspace {
             _explorer: inserted,
             explorer_visible: false,
             git: None,
+            git_review: Default::default(),
             ssh: None,
+            ssh_page: None,
+            ssh_focus: cx.focus_handle(),
             next_id: 1,
             saved: String::new(),
             menu: None,
@@ -522,6 +559,8 @@ impl Workspace {
             rename: None,
             palette: None,
             settings: None,
+            network: (network, network_events, network_ssh),
+            network_visible: false,
             _appearance: appearance,
         };
         if let Some(restored) = restored {
@@ -766,7 +805,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let mut codex = CodexSeen::default();
+        let mut seen = AgentSeen::default();
         let mut prompt_revision = 0;
         let cwd = cx.observe_in(&pane, window, move |workspace, pane, window, cx| {
             let hidden_tab = workspace
@@ -781,10 +820,12 @@ impl Workspace {
             {
                 notify_finished(duration, exit, cx);
             }
-            if let Some(title) = notify_codex(&mut codex, &shell, hidden_tab, window, cx)
-                && let Some(view) = workspace.views.get_mut(&id)
-            {
-                view.codex_badge = Some(title);
+            let (agent, tab) = {
+                let pane = pane.read(cx);
+                (pane.detected_agent(), pane.tab_agent())
+            };
+            notify_agent(&mut seen, &shell, agent, hidden_tab, window, cx);
+            if std::mem::replace(&mut seen.tab, tab) != tab {
                 cx.notify();
             }
             if pane.read(cx).local_restart_needed() {
@@ -828,13 +869,23 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let preview_saved =
-            cx.subscribe(&preview, |this, preview, _: &crate::preview::Event, cx| {
-                if this.explorer.read(cx).preview == preview {
-                    this.explorer
-                        .update(cx, |explorer, cx| explorer.refresh_marks(cx));
+        let preview_saved = cx.subscribe_in(
+            &preview,
+            window,
+            |this, preview, event: &crate::preview::Event, window, cx| match event {
+                crate::preview::Event::Saved => {
+                    if this.explorer.read(cx).preview == *preview {
+                        this.explorer
+                            .update(cx, |explorer, cx| explorer.refresh_marks(cx));
+                    }
                 }
-            });
+                crate::preview::Event::SendToAgent(host, text) => {
+                    if let Err(error) = this.send_to_agent(host, text, window, cx) {
+                        preview.update(cx, |preview, cx| preview.send_failed(error, cx));
+                    }
+                }
+            },
+        );
         self.views.insert(
             id,
             View {
@@ -842,7 +893,6 @@ impl Workspace {
                 pane,
                 preview,
                 _preview: [preview_changed, preview_saved],
-                codex_badge: None,
                 ssh,
                 handle: cx.focus_handle(),
                 _focus: focus,
@@ -920,29 +970,49 @@ impl Workspace {
             Some(_) => None,
             None => {
                 let panel = cx.new(|cx| GitPanel::new(window, cx));
-                cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-                    crate::git::Event::Close => {
-                        this.git = None;
-                        if let Some(tab) = this.tabs.get(this.active_tab) {
-                            this.focus(tab.active, window, cx);
+                let review = self.git_review.clone();
+                panel.update(cx, |panel, _| panel.review = review);
+                cx.subscribe_in(
+                    &panel,
+                    window,
+                    |this, panel, event, window, cx| match event {
+                        crate::git::Event::SendToAgent { host, text, review } => {
+                            match this.send_to_agent(host, text, window, cx) {
+                                Ok(()) => {
+                                    if *review {
+                                        panel.update(cx, |panel, _| panel.review_sent());
+                                    }
+                                    this.git = None;
+                                    cx.notify();
+                                }
+                                Err(error) => {
+                                    panel.update(cx, |panel, cx| panel.send_failed(error, cx));
+                                }
+                            }
                         }
-                        cx.notify();
-                    }
-                    crate::git::Event::Updated => {
-                        this.explorer
-                            .update(cx, |explorer, cx| explorer.refresh_marks(cx));
-                        if let Some(pane) = this
-                            .tabs
-                            .get(this.active_tab)
-                            .and_then(|tab| this.views.get(&tab.active))
-                            .map(|view| &view.pane)
-                        {
-                            pane.update(cx, |pane, cx| {
-                                pane.refresh_git(pane.shell_context().cwd, cx)
-                            });
+                        crate::git::Event::Close => {
+                            this.git = None;
+                            if let Some(tab) = this.tabs.get(this.active_tab) {
+                                this.focus(tab.active, window, cx);
+                            }
+                            cx.notify();
                         }
-                    }
-                })
+                        crate::git::Event::Updated => {
+                            this.explorer
+                                .update(cx, |explorer, cx| explorer.refresh_marks(cx));
+                            if let Some(pane) = this
+                                .tabs
+                                .get(this.active_tab)
+                                .and_then(|tab| this.views.get(&tab.active))
+                                .map(|view| &view.pane)
+                            {
+                                pane.update(cx, |pane, cx| {
+                                    pane.refresh_git(pane.shell_context().cwd, cx)
+                                });
+                            }
+                        }
+                    },
+                )
                 .detach();
                 Some(panel)
             }
@@ -1082,6 +1152,23 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.network_visible = true;
+        self.network.0.update(cx, |tools, cx| {
+            tools.set_visible(true, window, cx);
+            tools.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.network_visible {
+            self.network_visible = false;
+            self.network.0.update(cx, |tools, cx| tools.set_visible(false, window, cx));
+            self.focus_active(window, cx);
+        }
+    }
+
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         prefs::apply_appearance(window, cx);
         if let Some(error) = crate::quake::apply(cx) {
@@ -1090,12 +1177,19 @@ impl Workspace {
         for view in self.views.values() {
             view.pane.read(cx).configure(cx);
         }
+        self.network
+            .0
+            .clone()
+            .update(cx, |tools, cx| tools.apply_settings(cx));
         cx.refresh_windows();
     }
 
     fn focus(&self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_explorer(window, cx);
-        if let Some(view) = self.views.get(&id) {
+        // Closing an overlay above the SSH page gives the keyboard back to it.
+        if self.ssh_page == Some(self.ssh_anchor()) {
+            self.ssh_focus.focus(window, cx);
+        } else if let Some(view) = self.views.get(&id) {
             let preview = view.preview.read(cx);
             let focus = preview
                 .covers_terminal()
@@ -1148,6 +1242,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_network(window, cx);
         let tab = self.id();
         self.tabs.push(Tab {
             id: tab,
@@ -1163,11 +1258,12 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_network(window, cx);
         if let Some(tab) = self.tabs.get(index) {
             self.active_tab = index;
             for id in tab.layout.panes() {
-                if let Some(view) = self.views.get_mut(&id) {
-                    view.codex_badge = None;
+                if let Some(view) = self.views.get(&id) {
+                    view.pane.read(cx).acknowledge_agent();
                 }
             }
             self.focus(tab.active, window, cx);
@@ -1474,9 +1570,18 @@ impl Render for Workspace {
             self.revealed = revealed;
             self.tab_scroll.scroll_to_item(self.active_tab);
         }
+        if self.ssh_page.is_some_and(|over| over != self.ssh_anchor()) {
+            self.ssh_page = None;
+        }
         let theme = Prefs::get(cx).theme;
         let vertical = Prefs::get(cx).settings.vertical_tabs;
         let preview = self.explorer.read(cx).preview.clone();
+        // The preview and Git Changes offer "Send to agent" only while one can take it.
+        let agent = self.agent_host(cx);
+        if let Some(git) = &self.git {
+            git.update(cx, |git, _| git.agent = agent.clone());
+        }
+        preview.update(cx, |preview, _| preview.agent = agent);
         let panel = self.panel(cx).unwrap_or_else(|| {
             div()
                 .flex_1()
@@ -1546,7 +1651,28 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &OpenSsh, window, cx| this.open_ssh(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenNetwork, window, cx| {
+                    if this.network_visible {
+                        this.close_network(window, cx);
+                    } else {
+                        this.open_network(window, cx);
+                    }
+                }),
+            )
+            // Host actions from outside Network Tools, such as the SSH host list.
+            .on_action(cx.listener(|this, action: &crate::network::OpenHost, window, cx| {
+                this.open_network(window, cx);
+                this.network.0.clone().update(cx, |tools, cx| tools.open_host(action, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenSsh, window, cx| {
+                // ⌥3 toggles, as in RaKit.
+                if this.ssh_page.is_some() {
+                    this.close_ssh(window, cx)
+                } else {
+                    this.open_ssh(window, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &SaveCommand, window, cx| {
                 let command = this
                     .tabs
@@ -1710,7 +1836,8 @@ impl Render for Workspace {
                 this.open_palette(">", window, cx)
             }))
             .child(self.title_bar(vertical, window, cx))
-            .child(
+            .children(self.network_visible.then(|| self.network.0.clone()))
+            .children((!self.network_visible && self.ssh_page.is_none()).then(|| {
                 div()
                     .flex()
                     .flex_1()
@@ -1728,11 +1855,11 @@ impl Render for Workspace {
                             .child(panel)
                             .children(shield)
                     }))
-                    .child(preview),
-            )
+                    .child(preview)
+            }))
+            .children(self.ssh_page.and(self.ssh.clone()))
             .children(self.popup_menu(cx))
             .children(self.git.clone())
-            .children(self.ssh.clone())
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
             .children(self.rename_dialog(cx))

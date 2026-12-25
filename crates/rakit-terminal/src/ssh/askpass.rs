@@ -79,7 +79,7 @@ pub struct Broker {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Broker {
-    pub(crate) fn start(
+    pub fn start(
         password: Zeroizing<Vec<u8>>,
         command: &mut CommandBuilder,
     ) -> Result<Self, String> {

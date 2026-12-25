@@ -5,8 +5,10 @@ mod diff_rows;
 mod graph;
 mod history_view;
 mod selection;
+mod send;
 mod view;
 
+use crate::agent_send::Host;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     IndexPath,
@@ -45,9 +47,17 @@ const PULL_STATES: [(&str, &str); 4] = [
 type ChoiceState = SelectState<SearchableVec<SharedString>>;
 type ChoiceEvent = SelectEvent<SearchableVec<SharedString>>;
 
+pub use send::SharedReview;
+
 pub enum Event {
     Close,
     Updated,
+    /// Text for the CLI agent's input; `review` marks the pending comments.
+    SendToAgent {
+        host: Host,
+        text: String,
+        review: bool,
+    },
 }
 
 impl EventEmitter<Event> for GitPanel {}
@@ -155,6 +165,7 @@ enum Ask {
     Commit(&'static str, String),
     Branch(&'static str, Branch),
     Rewrite(&'static str, String),
+    Comment(send::Place),
 }
 
 struct Opened {
@@ -222,6 +233,9 @@ pub struct GitPanel {
     pull: Option<pulls::Pull>,
     /// The file of a commit whose diff is open.
     file: Option<usize>,
+    /// Where the CLI agent that would take context runs, when there is one.
+    pub agent: Option<Host>,
+    pub review: SharedReview,
 }
 
 impl Drop for GitPanel {
@@ -374,6 +388,8 @@ impl GitPanel {
             pull_state: "open",
             pull: None,
             file: None,
+            agent: None,
+            review: Default::default(),
         }
     }
 
@@ -472,6 +488,7 @@ impl GitPanel {
         match ask {
             Ask::Branch(..) => &self.catalog_focus,
             Ask::Commit(..) | Ask::Rewrite(..) => &self.commits_focus,
+            Ask::Comment(..) => &self.focus,
         }
         .focus(window, cx);
     }
@@ -491,6 +508,12 @@ impl GitPanel {
     fn show_diff(&mut self, text: &str) {
         self.lines = diff_lines(text);
         self.rows = Arc::new(diff_rows::rows(text));
+    }
+
+    /// Show why text could not reach the agent.
+    pub fn send_failed(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
     }
 
     /// Run a read against the active pane.
@@ -804,6 +827,10 @@ impl GitPanel {
             Ask::Commit(action, hash) => self.commit_action(action, hash, "", text, cx),
             Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),
             Ask::Rewrite(..) => unreachable!(),
+            Ask::Comment(place) => {
+                self.add_comment(place, text);
+                cx.notify();
+            }
         }
     }
 

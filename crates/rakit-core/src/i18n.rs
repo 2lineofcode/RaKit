@@ -62,6 +62,15 @@ pub fn t(text: &'static str) -> &'static str {
     }
 }
 
+/// Translate text only known at run time, such as a backend error.
+pub fn translate(text: &str) -> String {
+    match language() {
+        Language::English => text,
+        Language::Indonesian => dictionary().get(text).copied().unwrap_or(text),
+    }
+    .to_owned()
+}
+
 /// Translate a string with `{0}`, `{1}`, … placeholders and fill them in.
 pub fn tf(text: &'static str, args: &[&str]) -> String {
     let mut out = t(text).to_owned();

@@ -1,35 +1,85 @@
-//! Saved SSH hosts and the raw OpenSSH terminal tab.
+//! The SSH workspace (Host, SFTP, Port Forwarding) and the OpenSSH terminal tab.
+//!
+//! The page is created on first use and then kept, so drafts, transfers and
+//! tunnels survive closing it.
 
+use super::sftp::SftpView;
+use super::tunnels::TunnelsView;
 use super::{MAX_PANES, Workspace};
+use crate::network::{HostTool, OpenHost};
 use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
+    motion::Motion,
     prefs::Prefs,
 };
 use crate::{pane::Pane, ssh_keychain::Keychain};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
+    menu::DropdownMenu,
 };
-use rakit_core::i18n::t;
+use rakit_core::i18n::{t, tf};
 use rakit_core::{
     DataDir,
     ssh::{self, Host},
+    theme::Theme,
 };
+use std::collections::HashMap;
+
+/// Sent by the SFTP and Port Forwarding views to open a host in a terminal tab.
+pub(super) struct ConnectInTerminal(pub i64);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Hosts,
+    Sftp,
+    Tunnels,
+}
+
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Hosts, "Host"),
+    (Tab::Sftp, "SFTP"),
+    (Tab::Tunnels, "Port Forwarding"),
+];
+
+// Indexes into a host's focus handles.
+const GRIP: usize = 0;
+const CONNECT: usize = 1;
+const EDIT: usize = 2;
+const REMOVE: usize = 3;
 
 pub(super) struct Vault {
     workspace: WeakEntity<Workspace>,
+    tab: Tab,
+    tab_focus: [FocusHandle; 3],
+    sftp: Entity<SftpView>,
+    tunnels: Entity<TunnelsView>,
     hosts: Vec<Host>,
+    ready: bool,
     status: Option<&'static str>,
     search: Entity<InputState>,
-    selected: usize,
+    /// The one host whose controls take part in Tab order.
+    current: Option<i64>,
+    handles: HashMap<i64, [FocusHandle; 4]>,
     writable: bool,
     pending: bool,
     editor: Option<Editor>,
+    removing: Option<Host>,
+    create_pending: bool,
+    /// An address from a network tool, waiting for the hosts to load.
+    offered: Option<String>,
+    cancel_focus: FocusHandle,
+    /// Where the keyboard returns when a dialog closes.
+    opener: Option<FocusHandle>,
+    /// The page's own focus; holding it means "restore the last control".
     focus: FocusHandle,
+    last_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
-    _search: Subscription,
+    _events: [Subscription; 3],
 }
 
 struct Editor {
@@ -39,6 +89,26 @@ struct Editor {
     has_password: bool,
     clear_password: bool,
     _submit: Vec<Subscription>,
+}
+
+#[derive(Clone)]
+struct DragHost {
+    id: i64,
+    label: SharedString,
+}
+
+impl Render for DragHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Prefs::get(cx).theme;
+        div()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(theme.raised))
+            .text_color(rgb(theme.text))
+            .text_size(ui_text(12.))
+            .child(self.label.clone())
+    }
 }
 
 impl Workspace {
@@ -203,22 +273,57 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn open_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the SSH page was opened over; a change means the user moved on.
+    pub(super) fn ssh_anchor(&self) -> Option<(u32, EntityId)> {
+        self.tabs
+            .get(self.active_tab)
+            .map(|tab| (tab.id, tab.active))
+    }
+
+    fn vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Vault> {
         if let Some(vault) = &self.ssh {
-            vault
-                .read(cx)
-                .search
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
-            return;
+            return vault.clone();
         }
         let workspace = cx.entity().downgrade();
-        let vault = cx.new(|cx| Vault::new(workspace, window, cx));
-        self.ssh = Some(vault);
+        let focus = self.ssh_focus.clone();
+        let vault = cx.new(|cx| Vault::new(workspace, focus, window, cx));
+        self.ssh = Some(vault.clone());
+        vault
+    }
+
+    /// Opens a new-host draft for an address found by a network tool.
+    pub(super) fn offer_ssh_host(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_ssh(window, cx);
+        self.vault(window, cx).update(cx, |vault, cx| {
+            vault.tab = Tab::Hosts;
+            vault.offered = Some(address);
+            cx.notify();
+        });
+    }
+
+    pub(super) fn open_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vault = self.vault(window, cx);
+        if self.ssh_page == Some(self.ssh_anchor()) {
+            vault.update(cx, |vault, cx| {
+                if vault.tab == Tab::Hosts && vault.editor.is_none() && vault.removing.is_none() {
+                    vault.search.focus_handle(cx).focus(window, cx);
+                }
+            });
+        } else {
+            self.close_network(window, cx);
+            self.ssh_page = Some(self.ssh_anchor());
+            self.ssh_focus.focus(window, cx);
+            vault.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
+    /// Command Palette entry: connect to `host`, or start a new one.
     pub(super) fn choose_ssh_host(
         &mut self,
         host: Option<i64>,
@@ -226,19 +331,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_ssh(window, cx);
-        if let Some(vault) = &self.ssh {
-            vault.update(cx, |vault, cx| match host {
+        let vault = self.vault(window, cx);
+        vault.update(cx, |vault, cx| {
+            vault.tab = Tab::Hosts;
+            match host {
                 Some(id) => vault.connect(id, window, cx),
-                None => vault.start_edit(None, window, cx),
-            });
-        }
+                None => {
+                    vault.create_pending = true;
+                    cx.notify();
+                }
+            }
+        });
     }
 
-    fn close_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ssh = None;
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            self.focus(tab.active, window, cx);
-        }
+    pub(super) fn close_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ssh_page = None;
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -247,37 +355,84 @@ impl Workspace {
         let Some(pane) = self.spawn_session(None, Some(host), window, cx) else {
             return false;
         };
-        self.ssh = None;
+        self.ssh_page = None;
         self.show_new_tab(pane, Some(label), window, cx);
         true
     }
 }
 
 impl Vault {
-    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts"));
-        search.read(cx).focus_handle(cx).focus(window, cx);
-        let events = cx.subscribe_in(
-            &search,
-            window,
-            move |vault, _, event, window, cx| match event {
-                InputEvent::Change => {
-                    vault.selected = 0;
-                    vault.scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
-                InputEvent::PressEnter {
-                    secondary: false,
-                    shift: false,
-                } => {
-                    let host = vault.visible(cx).nth(vault.selected).cloned();
-                    if let Some(host) = host {
-                        vault.connect(host.id, window, cx);
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find a host…")));
+        let searched =
+            cx.subscribe_in(
+                &search,
+                window,
+                move |vault, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        cx.stop_active_drag(window);
+                        vault.current = None;
+                        vault.scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
                     }
-                }
-                _ => {}
-            },
-        );
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => {
+                        if let Some(id) = vault.current_host(cx) {
+                            vault.connect(id, window, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            );
+        let sftp = cx.new(|cx| SftpView::new(window, cx));
+        let tunnels = cx.new(|cx| TunnelsView::new(window, cx));
+        let from_sftp = cx.subscribe_in(&sftp, window, |vault, _, event, window, cx| {
+            let ConnectInTerminal(id) = event;
+            vault.connect(*id, window, cx);
+        });
+        let from_tunnels = cx.subscribe_in(&tunnels, window, |vault, _, event, window, cx| {
+            let ConnectInTerminal(id) = event;
+            vault.connect(*id, window, cx);
+        });
+        let mut vault = Self {
+            workspace,
+            tab: Tab::Hosts,
+            tab_focus: std::array::from_fn(|_| cx.focus_handle()),
+            sftp,
+            tunnels,
+            hosts: Vec::new(),
+            ready: false,
+            status: None,
+            search,
+            current: None,
+            handles: HashMap::new(),
+            writable: false,
+            pending: false,
+            editor: None,
+            removing: None,
+            create_pending: false,
+            offered: None,
+            cancel_focus: cx.focus_handle(),
+            opener: None,
+            focus,
+            last_focus: None,
+            scroll: ScrollHandle::new(),
+            _events: [searched, from_sftp, from_tunnels],
+        };
+        vault.load(cx);
+        vault
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.ready = false;
+        self.status = None;
         let task = cx.background_spawn(async {
             let data = DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?;
             let writable = data.is_isolated();
@@ -288,58 +443,64 @@ impl Vault {
             let _ = vault.update(cx, |vault, cx| {
                 match result {
                     Ok((hosts, writable)) => {
+                        vault.ready = true;
                         vault.writable = writable;
-                        vault.hosts = hosts;
-                        vault.status = None;
+                        vault.create_pending &= writable;
+                        vault.set_hosts(hosts, cx);
                     }
-                    Err(error) => vault.status = Some(error),
+                    Err(error) => {
+                        vault.create_pending = false;
+                        vault.status = Some(error);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
-        Self {
-            hosts: Vec::new(),
-            status: Some(t("Loading SSH hosts…")),
-            search,
-            selected: 0,
-            writable: false,
-            pending: false,
-            editor: None,
-            focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            _search: events,
-            workspace,
+    }
+
+    fn set_hosts(&mut self, hosts: Vec<Host>, cx: &mut Context<Self>) {
+        self.handles
+            .retain(|id, _| hosts.iter().any(|host| host.id == *id));
+        for host in &hosts {
+            self.handles
+                .entry(host.id)
+                .or_insert_with(|| std::array::from_fn(|_| cx.focus_handle()));
         }
+        self.sftp.update(cx, |view, cx| view.set_hosts(&hosts, cx));
+        self.tunnels
+            .update(cx, |view, cx| view.set_hosts(&hosts, cx));
+        self.hosts = hosts;
     }
 
     fn start_edit(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.writable || self.pending {
+        if !self.writable || self.pending || self.editor.is_some() || self.removing.is_some() {
             return;
         }
+        self.opener = window.focused(cx);
         let empty = Host::default();
         let host = host.unwrap_or(&empty);
         let fields = [
-            (t("Name"), host.label.clone()),
-            (t("Host"), host.address.clone()),
+            (t("Optional display name"), host.label.clone()),
+            ("server.example.com", host.address.clone()),
             (t("Username"), host.username.clone()),
             (
-                t("Port"),
+                "22",
                 host.port.map(|port| port.to_string()).unwrap_or_default(),
             ),
         ]
-        .map(|(label, value)| {
+        .map(|(placeholder, value)| {
             cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(label)
+                    .placeholder(placeholder)
                     .default_value(value)
             })
         });
         let password = (host.credential_ref.is_none() || host.has_native_password()).then(|| {
             let placeholder = if host.has_native_password() {
-                "Leave blank to keep saved password"
+                t("Leave blank to keep the saved password")
             } else {
-                "Optional"
+                t("Enter SSH password")
             };
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -377,10 +538,29 @@ impl Vault {
         cx.notify();
     }
 
-    fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor = None;
+    fn ask_remove(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.writable || self.pending || self.editor.is_some() {
+            return;
+        }
+        self.opener = window.focused(cx);
         self.status = None;
-        self.search.focus_handle(cx).focus(window, cx);
+        self.removing = Some(host);
+        self.cancel_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Discard the open dialog, including any unsaved password input.
+    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.editor = None;
+        self.removing = None;
+        self.status = None;
+        match self.opener.take() {
+            Some(opener) if opener != self.focus => opener.focus(window, cx),
+            _ => self.search.focus_handle(cx).focus(window, cx),
+        }
         cx.notify();
     }
 
@@ -395,7 +575,7 @@ impl Vault {
         } else if let Ok(port @ 1..) = port.parse::<u16>() {
             Some(port)
         } else {
-            self.status = Some(t("SSH port must be between 1 and 65535."));
+            self.status = Some("SSH port must be between 1 and 65535.");
             cx.notify();
             return;
         };
@@ -418,39 +598,19 @@ impl Vault {
         });
     }
 
-    fn remove(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending {
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.removing.as_ref().map(|host| host.id) else {
             return;
-        }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Remove SSH host?",
-            Some(&host.label),
-            &[t("Cancel"), t("Remove")],
-            cx,
-        );
-        cx.spawn_in(window, async move |vault, cx| {
-            if answer.await == Ok(1) {
-                let _ = vault.update_in(cx, |vault, window, cx| {
-                    vault.write(window, cx, move |data| {
-                        ssh::remove(data, host.id, &Keychain)
-                    });
-                });
-            }
-        })
-        .detach();
+        };
+        self.write(window, cx, move |data| ssh::remove(data, id, &Keychain));
     }
 
-    fn reorder_host(
-        &mut self,
-        index: usize,
-        id: i64,
-        down: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.selected = index;
-        self.write(window, cx, move |data| ssh::move_host(data, id, down));
+    /// Move `id` to where `target` is now.
+    fn place_host(&mut self, id: i64, target: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if id != target {
+            self.current = Some(id);
+            self.write(window, cx, move |data| ssh::place_host(data, id, target));
+        }
     }
 
     fn write(
@@ -462,7 +622,6 @@ impl Vault {
         if self.pending || !self.writable {
             return;
         }
-        let selected_id = self.visible(cx).nth(self.selected).map(|host| host.id);
         self.pending = true;
         self.status = None;
         let task = cx.background_spawn(async move {
@@ -474,19 +633,16 @@ impl Vault {
                 vault.pending = false;
                 match result {
                     Ok(hosts) => {
-                        if vault.editor.is_some() {
-                            vault.close_editor(window, cx);
-                        }
-                        vault.hosts = hosts;
-                        let selected = selected_id
-                            .and_then(|id| vault.visible(cx).position(|host| host.id == id));
-                        vault.selected = selected.unwrap_or_else(|| {
-                            vault
-                                .selected
-                                .min(vault.visible(cx).count().saturating_sub(1))
-                        });
-                        if selected.is_some() {
-                            vault.scroll.scroll_to_item(vault.selected);
+                        vault.set_hosts(hosts, cx);
+                        if vault.editor.is_some() || vault.removing.is_some() {
+                            // Leave the keyboard alone if the page is closed or elsewhere.
+                            if vault.focus.contains_focused(window, cx) {
+                                vault.close_dialog(window, cx);
+                            } else {
+                                vault.editor = None;
+                                vault.removing = None;
+                                vault.last_focus = None;
+                            }
                         }
                     }
                     Err(error) => vault.status = Some(error),
@@ -498,106 +654,117 @@ impl Vault {
         cx.notify();
     }
 
-    fn render_editor(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = self.editor.as_ref()?;
-        let theme = Prefs::get(cx).theme;
-        let form = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(12.))
-            .child(if editor.id == 0 {
-                t("New SSH host")
-            } else {
-                "Edit SSH host"
-            })
-            .children(
-                [t("Name"), t("Host"), t("Username"), t("Port")]
-                    .into_iter()
-                    .zip(&editor.fields)
-                    .map(|(label, input)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().w(px(72.)).child(label))
-                            .child(div().flex_1().child(Input::new(input).aria_label(label)))
-                    }),
-            )
-            .children(editor.password.as_ref().map(|input| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(px(72.)).child(t("Password")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(input).aria_label(t("Password"))),
-                    )
-            }))
-            .children(editor.has_password.then(|| {
-                Checkbox::new("clear-ssh-password")
-                    .label(t("Remove saved password"))
-                    .checked(editor.clear_password)
-                    .on_click(cx.listener(|vault, checked: &bool, _, cx| {
-                        if let Some(editor) = &mut vault.editor {
-                            editor.clear_password = *checked;
-                            cx.notify();
-                        }
-                    }))
-            }))
-            .children(
-                self.status
-                    .map(|status| div().text_color(rgb(theme.secondary)).child(status)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        icon_button("save-host", "check", t("Save host"), theme)
-                            .on_click(cx.listener(|vault, _, window, cx| vault.save(window, cx))),
-                    )
-                    .child(
-                        icon_button("cancel-host", "x", t("Cancel"), theme).on_click(cx.listener(
-                            |vault, _, window, cx| {
-                                if !vault.pending {
-                                    vault.close_editor(window, cx);
-                                }
-                            },
-                        )),
-                    ),
-            );
-        Some(form)
-    }
-
     fn visible(&self, cx: &App) -> impl Iterator<Item = &Host> {
         let query = self.search.read(cx).value().trim().to_lowercase();
         self.hosts.iter().filter(move |host| {
-            host.label.to_lowercase().contains(&query)
-                || endpoint(host).to_lowercase().contains(&query)
+            let port = host.port.map(|port| port.to_string()).unwrap_or_default();
+            format!("{} {} {} {port}", host.label, host.address, host.username)
+                .to_lowercase()
+                .contains(&query)
         })
     }
 
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        let count = self.visible(cx).count();
-        if count > 0 {
-            self.selected = if down {
-                (self.selected + 1).min(count - 1)
+    fn current_host(&self, cx: &App) -> Option<i64> {
+        self.visible(cx)
+            .find(|host| Some(host.id) == self.current)
+            .or_else(|| self.visible(cx).next())
+            .map(|host| host.id)
+    }
+
+    fn focus_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.visible(cx).nth(index).map(|host| host.id) else {
+            return;
+        };
+        self.current = Some(id);
+        if let Some(handles) = self.handles.get(&id) {
+            handles[CONNECT].focus(window, cx);
+        }
+        self.scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
+    /// Keys on a focused host control: move between hosts, or reorder on the handle.
+    fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<i64> = self.visible(cx).map(|host| host.id).collect();
+        let focused = rows.iter().enumerate().find_map(|(index, id)| {
+            let handles = self.handles.get(id)?;
+            let control = handles
+                .iter()
+                .position(|handle| handle.is_focused(window))?;
+            Some((index, control))
+        });
+        let Some((index, control)) = focused else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.alt && control == GRIP && matches!(key, "up" | "down") {
+            cx.stop_propagation();
+            let other = if key == "up" {
+                index.checked_sub(1)
             } else {
-                self.selected.saturating_sub(1)
+                Some(index + 1)
             };
-            self.scroll.scroll_to_item(self.selected);
-            cx.notify();
+            if let Some(&target) = other.and_then(|other| rows.get(other))
+                && !event.is_held
+            {
+                self.place_host(rows[index], target, window, cx);
+            }
+            return;
+        }
+        if modifiers.modified() {
+            return;
+        }
+        let next = match key {
+            "up" => index.saturating_sub(1),
+            "down" => (index + 1).min(rows.len() - 1),
+            "home" => 0,
+            "end" => rows.len() - 1,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.focus_row(next, window, cx);
+    }
+
+    fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_active_drag(window);
+        self.tab = TABS[index].0;
+        self.tab_focus[index].focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_active_drag(window);
+        let _ = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.close_ssh(window, cx));
+    }
+
+    /// Escape: a drag first, then the dialog, then the page.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.stop_active_drag(window) {
+            return;
+        }
+        if self.tab == Tab::Tunnels && self.tunnels.update(cx, |view, cx| view.dismiss(window, cx))
+        {
+            return;
+        }
+        if self.tab == Tab::Sftp && self.sftp.update(cx, |view, cx| view.dismiss(window, cx)) {
+            return;
+        }
+        if self.tab == Tab::Hosts && (self.editor.is_some() || self.removing.is_some()) {
+            self.close_dialog(window, cx);
+        } else {
+            self.close_page(window, cx);
         }
     }
 
     fn connect(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.editor.is_some() {
+        if self.pending {
             return;
         }
         self.pending = true;
+        self.status = None;
         let task = cx.background_spawn(async move { read_host(id) });
         cx.spawn_in(window, async move |vault, cx| {
             let host = task.await;
@@ -620,6 +787,652 @@ impl Vault {
         })
         .detach();
     }
+
+    fn render_tabs(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .items_end()
+            .gap(px(4.))
+            .h(px(38.))
+            .px(px(12.))
+            .bg(rgb(theme.frame))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(rgb(theme.line)),
+            )
+            .children(TABS.iter().enumerate().map(|(index, &(tab, label))| {
+                let selected = tab == self.tab;
+                div()
+                    .id(("ssh-tab", index))
+                    .track_focus(&self.tab_focus[index].clone().tab_stop(selected))
+                    .relative()
+                    .h(px(33.))
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .rounded_t(px(7.))
+                    .border_1()
+                    .border_b_0()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .text_size(ui_text(11.))
+                    .map(|item| {
+                        if selected {
+                            item.border_color(rgb(theme.line))
+                                .bg(rgb(theme.surface))
+                                .text_color(rgb(theme.accent))
+                        } else {
+                            item.text_color(rgb(theme.muted)).hover(move |item| {
+                                item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
+                            })
+                        }
+                    })
+                    .focus_visible(move |item| item.border_color(rgb(theme.accent)))
+                    .child(t(label))
+                    .on_click(
+                        cx.listener(move |vault, _, window, cx| {
+                            vault.select_tab(index, window, cx)
+                        }),
+                    )
+                    .on_key_down(cx.listener(move |vault, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        let count = TABS.len();
+                        let next = match event.keystroke.key.as_str() {
+                            "left" => (index + count - 1) % count,
+                            "right" => (index + 1) % count,
+                            "home" => 0,
+                            "end" => count - 1,
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        vault.select_tab(next, window, cx);
+                    }))
+            }))
+    }
+
+    fn render_hosts(
+        &mut self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let rows: Vec<Host> = self.visible(cx).cloned().collect();
+        for host in &rows {
+            if self.handles[&host.id]
+                .iter()
+                .any(|handle| handle.is_focused(window))
+            {
+                self.current = Some(host.id);
+            }
+        }
+        let current = self.current_host(cx);
+        let modal = self.editor.is_some() || self.removing.is_some();
+        let can_add = self.writable && self.ready && !self.pending;
+        let mut parts = Vec::new();
+        if !self.hosts.is_empty() {
+            parts.push(
+                toolbar()
+                    .child(search_box(&self.search, t("Search SSH hosts"), theme))
+                    .when(can_add, |bar| {
+                        bar.child(add_button("new-ssh-host", t("New host"), theme).on_click(
+                            cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
+                        ))
+                    })
+                    .child(div().flex_1())
+                    .child(count_badge(
+                        tf("{0} hosts", &[&rows.len().to_string()]),
+                        theme,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            let title = if !self.ready {
+                t(if self.status.is_some() {
+                    "The SSH vault is unavailable."
+                } else {
+                    "Loading SSH hosts…"
+                })
+            } else if self.hosts.is_empty() {
+                t("No saved hosts.")
+            } else {
+                t("No matching hosts")
+            };
+            let action = if !self.ready {
+                self.status.is_some().then(|| {
+                    button("retry-ssh-hosts", t("Retry"), false, theme)
+                        .on_click(cx.listener(|vault, _, _, cx| vault.load(cx)))
+                })
+            } else if !self.hosts.is_empty() {
+                Some(
+                    button("clear-ssh-search", t("Clear search"), false, theme).on_click(
+                        cx.listener(|vault, _, window, cx| {
+                            vault
+                                .search
+                                .update(cx, |search, cx| search.set_value("", window, cx));
+                            vault.search.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        }),
+                    ),
+                )
+            } else {
+                can_add.then(|| {
+                    button("first-ssh-host", t("New host"), true, theme).on_click(
+                        cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
+                    )
+                })
+            };
+            parts.push(
+                empty_state("server", title, theme)
+                    .children(action)
+                    .into_any_element(),
+            );
+            return parts;
+        }
+        let order: Vec<i64> = self.hosts.iter().map(|host| host.id).collect();
+        let sortable = self.writable && !modal && self.hosts.len() > 1;
+        let cards = rows.into_iter().map(|host| {
+            let id = host.id;
+            let handles = &self.handles[&id];
+            let tab_stop = !modal && current == Some(id);
+            let handle = |control: usize| handles[control].clone().tab_stop(tab_stop);
+            let focused = handles.iter().any(|handle| handle.is_focused(window));
+            let mut address = endpoint(&host);
+            // The card shows an explicit port even when it is the default.
+            if host.port == Some(22) {
+                address.push_str(":22");
+            }
+            let drag = DragHost {
+                id,
+                label: host.label.clone().into(),
+            };
+            let from = order.iter().position(|other| *other == id);
+            let positions = order.clone();
+            let edit = host.clone();
+            let remove = host.clone();
+            let ring = move |item: StyleRefinement| item.border_color(rgb(theme.accent));
+            div()
+                .id(("ssh-host", id as usize))
+                .flex_none()
+                .min_h(px(44.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(4.))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .hover(move |row| row.bg(rgb(theme.raised)))
+                .when(focused, |row| row.bg(rgb(theme.raised)))
+                .when(sortable, |row| {
+                    row.drag_over::<DragHost>(move |row, drag, _, _| {
+                        let source = positions.iter().position(|other| *other == drag.id);
+                        let row = row.border_color(rgb(theme.accent));
+                        if source < from {
+                            row.border_b_2()
+                        } else {
+                            row.border_t_2()
+                        }
+                    })
+                    .on_drop(cx.listener(
+                        move |vault, drag: &DragHost, window, cx| {
+                            vault.place_host(drag.id, id, window, cx)
+                        },
+                    ))
+                })
+                .when(self.writable, |row| {
+                    row.child(
+                        icon_button(
+                            ("ssh-grip", id as usize),
+                            "gripper",
+                            t("Drag to reorder · Alt+↑/↓"),
+                            theme,
+                        )
+                        .w(px(16.))
+                        .h(px(26.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(ring)
+                        .track_focus(&handle(GRIP))
+                        .when(sortable, |grip| {
+                            grip.cursor_grab()
+                                .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        }),
+                    )
+                })
+                .child(
+                    div()
+                        .id(("ssh-connect", id as usize))
+                        .track_focus(&handle(CONNECT))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(ring)
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(px(22.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("server", 16., theme.muted)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .line_height(px(15.))
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(rgb(theme.heading))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(host.label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(ui_text(11.))
+                                        .text_color(rgb(theme.muted))
+                                        .child(address),
+                                ),
+                        )
+                        .child(icon("arrow-right", 14., theme.muted))
+                        .on_click(
+                            cx.listener(move |vault, _, window, cx| vault.connect(id, window, cx)),
+                        ),
+                )
+                .child({
+                    let address = host.address.clone();
+                    Button::new(("ssh-host-tools", id as usize))
+                        .ghost()
+                        .w(px(26.))
+                        .h(px(26.))
+                        .p_0()
+                        .child(icon("ellipsis", 15., theme.secondary))
+                        .tooltip(t("Open in another tool"))
+                        .dropdown_menu(move |menu, _, _| {
+                            [
+                                (HostTool::Ping, "Ping"),
+                                (HostTool::Traceroute, "Traceroute"),
+                                (HostTool::PortScan, "Port Scan"),
+                            ]
+                            .into_iter()
+                            .fold(menu, |menu, (tool, label)| {
+                                menu.menu(t(label), Box::new(OpenHost(tool, address.clone())))
+                            })
+                        })
+                })
+                .when(self.writable, |row| {
+                    row.child(
+                        icon_button(("ssh-edit", id as usize), "pencil", t("Edit host"), theme)
+                            .size(px(26.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus_visible(ring)
+                            .track_focus(&handle(EDIT))
+                            .on_click(cx.listener(move |vault, _, window, cx| {
+                                vault.start_edit(Some(&edit), window, cx)
+                            })),
+                    )
+                    .child(
+                        icon_button(
+                            ("ssh-remove", id as usize),
+                            "trash",
+                            t("Remove host"),
+                            theme,
+                        )
+                        .size(px(26.))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(ring)
+                        .track_focus(&handle(REMOVE))
+                        .on_click(cx.listener(
+                            move |vault, _, window, cx| {
+                                vault.ask_remove(remove.clone(), window, cx)
+                            },
+                        )),
+                    )
+                })
+        });
+        parts.push(
+            div()
+                .id("ssh-host-list")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .pb(px(12.))
+                .border_t_1()
+                .border_color(rgb(theme.line))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .on_key_down(cx.listener(Self::list_key))
+                .children(cards)
+                .into_any_element(),
+        );
+        parts
+    }
+
+    fn render_dialog(
+        &self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let status = self
+            .status
+            .map(|status| div().text_color(rgb(theme.warning)).child(t(status)));
+        let cancel = button("cancel-ssh-dialog", t("Cancel"), false, theme)
+            .on_click(cx.listener(|vault, _, window, cx| vault.close_dialog(window, cx)));
+        let panel = if let Some(editor) = &self.editor {
+            let [name, host, username, port] = &editor.fields;
+            let title = t(if editor.id == 0 {
+                "New host"
+            } else {
+                "Edit host"
+            });
+            dialog(window, theme)
+                .child(
+                    dialog_heading(title, theme).child(
+                        icon_button("close-ssh-dialog", "x", t("Close"), theme)
+                            .size(px(23.))
+                            .on_click(
+                                cx.listener(|vault, _, window, cx| vault.close_dialog(window, cx)),
+                            ),
+                    ),
+                )
+                .child(field(t("Name"), name, theme))
+                .child(field(t("Host"), host, theme))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(12.))
+                        .child(field(t("Username"), username, theme).flex_1().min_w_0())
+                        .child(field(t("Port"), port, theme).w(px(110.))),
+                )
+                .children(
+                    editor
+                        .password
+                        .as_ref()
+                        .map(|input| field(t("Password"), input, theme)),
+                )
+                .children(editor.has_password.then(|| {
+                    Checkbox::new("clear-ssh-password")
+                        .label(t("Remove saved password"))
+                        .checked(editor.clear_password)
+                        .on_click(cx.listener(|vault, checked: &bool, _, cx| {
+                            if let Some(editor) = &mut vault.editor {
+                                editor.clear_password = *checked;
+                                cx.notify();
+                            }
+                        }))
+                }))
+                .child(note(t("Stored in macOS Keychain."), theme))
+                .children(status)
+                .child(
+                    actions().child(cancel).child(
+                        button(
+                            "save-ssh-host",
+                            t(if self.pending {
+                                "Saving…"
+                            } else {
+                                "Save host"
+                            }),
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|vault, _, window, cx| vault.save(window, cx))),
+                    ),
+                )
+        } else {
+            let host = self.removing.as_ref()?;
+            dialog(window, theme)
+                .child(dialog_heading(t("Remove host?"), theme))
+                .child(host.label.clone())
+                .child(note(t("Also removes the saved password."), theme))
+                .children(status)
+                .child(
+                    actions()
+                        .child(cancel.track_focus(&self.cancel_focus.clone().tab_stop(true)))
+                        .child(
+                            button("confirm-ssh-remove", t("Remove host"), false, theme)
+                                .text_color(rgb(theme.error))
+                                .on_click(
+                                    cx.listener(|vault, _, window, cx| vault.remove(window, cx)),
+                                ),
+                        ),
+                )
+        };
+        Some(
+            backdrop().child(
+                panel
+                    .on_mouse_down_out(
+                        cx.listener(|vault, _, window, cx| vault.close_dialog(window, cx)),
+                    )
+                    .dialog_in("ssh-dialog"),
+            ),
+        )
+    }
+}
+
+/// A focusable text button; Enter and Space click it.
+pub(super) fn button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .border_1()
+        .cursor_pointer()
+        .text_size(ui_text(12.))
+        .map(|button| {
+            if primary {
+                button
+                    .h(px(34.))
+                    .px(px(12.))
+                    .rounded(px(5.))
+                    .border_color(rgb(theme.accent))
+                    .bg(rgb(theme.accent))
+                    .text_color(rgb(theme.terminal.background))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|button| button.opacity(0.9))
+            } else {
+                button
+                    .h(px(30.))
+                    .px(px(11.))
+                    .rounded(px(4.))
+                    .border_color(rgb(theme.control_border))
+                    .bg(rgb(theme.control))
+                    .hover(move |button| button.bg(rgb(theme.raised)))
+            }
+        })
+        .focus_visible(move |button| button.border_color(rgb(theme.text)))
+        .child(label)
+}
+
+/// The toolbar above a list: search, add button, and a count on the right.
+pub(super) fn toolbar() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_h(px(54.))
+        .p(px(12.))
+}
+
+pub(super) fn search_box(input: &Entity<InputState>, label: &'static str, theme: Theme) -> Div {
+    div()
+        .w(px(286.))
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .pl(px(8.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.panel))
+        .text_size(ui_text(11.))
+        .child(icon("search", 13., theme.secondary))
+        .child(
+            div().flex_1().child(
+                Input::new(input)
+                    .small()
+                    .appearance(false)
+                    .aria_label(label),
+            ),
+        )
+}
+
+pub(super) fn add_button(id: &'static str, label: &'static str, theme: Theme) -> Stateful<Div> {
+    icon_button(id, "plus", label, theme)
+        .tab_index(0)
+        .size(px(30.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.control))
+}
+
+pub(super) fn count_badge(text: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .h(px(20.))
+        .px(px(7.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.control))
+        .text_size(ui_text(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.accent))
+        .child(text.into())
+}
+
+/// The dimmed layer behind a dialog, covering its positioned parent.
+pub(super) fn backdrop() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x00000066))
+}
+
+/// A dialog panel to put inside [`backdrop`].
+pub(super) fn dialog(window: &Window, theme: Theme) -> Div {
+    div()
+        .w(px(410.).min(window.viewport_size().width - px(40.)))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(16.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(rgb(theme.control_border))
+        .bg(rgb(theme.frame))
+        .shadow_lg()
+}
+
+pub(super) fn dialog_heading(title: &'static str, theme: Theme) -> Div {
+    div().flex().items_center().mb(px(10.)).child(
+        div()
+            .flex_1()
+            .text_size(ui_text(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme.heading))
+            .child(title),
+    )
+}
+
+pub(super) fn note(text: &'static str, theme: Theme) -> Div {
+    div()
+        .text_size(ui_text(11.))
+        .text_color(rgb(theme.muted))
+        .child(text)
+}
+
+/// The right-aligned buttons at the bottom of a dialog.
+pub(super) fn actions() -> Div {
+    div().flex().justify_end().gap(px(8.)).mt(px(12.))
+}
+
+/// A labelled input inside a dialog.
+pub(super) fn field(label: &'static str, input: &Entity<InputState>, theme: Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(ui_text(11.))
+                .text_color(rgb(theme.secondary))
+                .child(label),
+        )
+        .child(Input::new(input).text_size(ui_text(12.)).aria_label(label))
+}
+
+/// A centred icon and title; add actions as children.
+pub(super) fn empty_state(glyph: &'static str, title: &'static str, theme: Theme) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .px(px(12.))
+        .pt(px(24.))
+        .pb(px(60.))
+        .child(
+            div()
+                .size(px(48.))
+                .mb(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(12.))
+                .bg(rgb(theme.accent_soft))
+                .child(icon(glyph, 26., theme.accent)),
+        )
+        .child(
+            div()
+                .text_size(ui_text(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.heading))
+                .child(title),
+        )
 }
 
 pub(super) fn read_host(id: i64) -> Result<Host, &'static str> {
@@ -643,250 +1456,115 @@ pub(crate) fn endpoint(host: &Host) -> String {
 impl Render for Vault {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
-        let viewport = window.viewport_size();
-        let rows: Vec<_> = self.visible(cx).cloned().collect();
-        let note = self.status.or_else(|| {
-            rows.is_empty().then_some(if self.hosts.is_empty() {
-                "No saved SSH hosts."
-            } else {
-                "No matching SSH hosts."
-            })
-        });
-        let workspace = self.workspace.clone();
-        let close = cx.listener(move |_, _: &ClickEvent, window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| workspace.close_ssh(window, cx));
-        });
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000044))
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|vault, event: &KeyDownEvent, window, cx| {
-                if !vault.writable
-                    || vault.editor.is_some()
-                    || !event.keystroke.modifiers.alt
-                    || !matches!(event.keystroke.key.as_str(), "up" | "down")
-                {
+        if self.ready
+            && let Some(address) = self.offered.take()
+        {
+            cx.defer_in(window, |vault, window, cx| {
+                let saved = vault
+                    .hosts
+                    .iter()
+                    .any(|host| host.address.eq_ignore_ascii_case(&address));
+                if saved {
+                    vault
+                        .search
+                        .update(cx, |search, cx| search.set_value(address, window, cx));
+                } else {
+                    let host = Host {
+                        label: address.clone(),
+                        address,
+                        ..Host::default()
+                    };
+                    vault.start_edit(Some(&host), window, cx);
+                }
+            });
+        }
+        if self.create_pending && self.ready {
+            self.create_pending = false;
+            cx.defer_in(window, |vault, window, cx| {
+                vault.start_edit(None, window, cx);
+            });
+        }
+        if self.focus.is_focused(window) {
+            // Just opened, or returning from an overlay: restore the last control.
+            let restore = self.last_focus.clone();
+            cx.defer_in(window, move |vault, window, cx| {
+                if !vault.focus.is_focused(window) {
                     return;
                 }
-                let id = vault.visible(cx).nth(vault.selected).map(|host| host.id);
-                if let Some(id) = id {
+                match restore {
+                    Some(handle) => handle.focus(window, cx),
+                    None if vault.tab == Tab::Hosts => {
+                        vault.search.focus_handle(cx).focus(window, cx)
+                    }
+                    None => {
+                        let index = TABS.iter().position(|(tab, _)| *tab == vault.tab);
+                        vault.tab_focus[index.unwrap_or(0)].focus(window, cx);
+                    }
+                }
+            });
+        } else if self.focus.contains_focused(window, cx) {
+            self.last_focus = window.focused(cx);
+        }
+        let body = match self.tab {
+            Tab::Hosts => self.render_hosts(theme, window, cx),
+            Tab::Sftp => vec![self.sftp.clone().into_any_element()],
+            Tab::Tunnels => vec![self.tunnels.clone().into_any_element()],
+        };
+        let dialog = (self.tab == Tab::Hosts)
+            .then(|| self.render_dialog(theme, window, cx))
+            .flatten();
+        // Load errors have their own empty state; dialogs show their own status.
+        let status = self.status.filter(|_| self.ready && dialog.is_none());
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme.surface))
+            .text_color(rgb(theme.text))
+            .text_size(ui_text(12.))
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|vault, _: &super::ClosePane, window, cx| vault.close_page(window, cx)),
+            )
+            .on_action(
+                cx.listener(|vault, _: &super::CloseTab, window, cx| vault.close_page(window, cx)),
+            )
+            .capture_key_down(cx.listener(|vault, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    vault.reorder_host(
-                        vault.selected,
-                        id,
-                        event.keystroke.key == "down",
-                        window,
-                        cx,
-                    );
+                    vault.dismiss(window, cx);
                 }
             }))
             .capture_action(cx.listener(|vault, _: &Escape, window, cx| {
                 cx.stop_propagation();
-                if vault.editor.is_some() {
-                    if !vault.pending {
-                        vault.close_editor(window, cx);
-                    }
-                    return;
-                }
-                let _ = vault
-                    .workspace
-                    .update(cx, |workspace, cx| workspace.close_ssh(window, cx));
+                vault.dismiss(window, cx);
             }))
-            .capture_action(cx.listener(|vault, _: &MoveUp, _, cx| {
-                if vault.editor.is_some() {
-                    return;
+            // Only Search moves into the list; other inputs keep their arrows.
+            .capture_action(cx.listener(|vault, _: &MoveUp, window, cx| {
+                if vault.search.focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                    let last = vault.visible(cx).count().saturating_sub(1);
+                    vault.focus_row(last, window, cx);
                 }
-                cx.stop_propagation();
-                vault.step(false, cx);
             }))
-            .capture_action(cx.listener(|vault, _: &MoveDown, _, cx| {
-                if vault.editor.is_some() {
-                    return;
+            .capture_action(cx.listener(|vault, _: &MoveDown, window, cx| {
+                if vault.search.focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                    vault.focus_row(0, window, cx);
                 }
-                cx.stop_propagation();
-                vault.step(true, cx);
             }))
-            .child(
+            .child(self.render_tabs(theme, cx))
+            .children(status.map(|status| {
                 div()
-                    .w(px(720.).min(viewport.width - px(48.)))
-                    .h(px(480.).min(viewport.height - px(72.)))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.surface))
-                    .text_color(rgb(theme.text))
-                    .text_size(ui_text(12.))
-                    .on_mouse_down_out(cx.listener(|vault, _, window, cx| {
-                        let _ = vault
-                            .workspace
-                            .update(cx, |workspace, cx| workspace.close_ssh(window, cx));
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(12.))
-                            .py(px(6.))
-                            .border_b_1()
-                            .border_color(rgb(theme.line))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(ui_text(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("SSH"),
-                            )
-                            .child(
-                                div()
-                                    .w(px(210.))
-                                    .h(px(28.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(rgb(theme.control_border))
-                                    .bg(rgb(theme.control))
-                                    .child(
-                                        Input::new(&self.search)
-                                            .appearance(false)
-                                            .aria_label("Search hosts"),
-                                    ),
-                            )
-                            .when(self.writable && self.editor.is_none(), |bar| {
-                                bar.child(
-                                    icon_button("new-ssh-host", "plus", t("New SSH host"), theme)
-                                        .on_click(cx.listener(|vault, _, window, cx| {
-                                            vault.start_edit(None, window, cx)
-                                        })),
-                                )
-                            })
-                            .child(
-                                icon_button("close-ssh", "x", t("Close"), theme).on_click(close),
-                            ),
-                    )
-                    .children(self.render_editor(cx))
-                    .when(self.editor.is_none(), |panel| {
-                        panel.child(
-                            div()
-                                .id("ssh-host-list")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
-                                .children(note.map(|note| {
-                                    div()
-                                        .p(px(12.))
-                                        .text_color(rgb(theme.secondary))
-                                        .child(note)
-                                }))
-                                .children(rows.into_iter().enumerate().map(|(index, host)| {
-                                    let address = endpoint(&host);
-                                    let label = host.label.clone();
-                                    let edit = host.clone();
-                                    let remove = host.clone();
-                                    let id = host.id;
-                                    div()
-                                        .id(("ssh-host", host.id as usize))
-                                        .min_h(px(44.))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .px(px(12.))
-                                        .py(px(4.))
-                                        .border_b_1()
-                                        .border_color(rgb(theme.line))
-                                        .cursor_pointer()
-                                        .hover(move |row| row.bg(rgb(theme.raised)))
-                                        .when(index == self.selected, |row| {
-                                            row.bg(rgb(theme.accent_soft))
-                                        })
-                                        .child(icon("server", 16., theme.muted))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(3.))
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(label),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(ui_text(11.))
-                                                        .text_color(rgb(theme.muted))
-                                                        .child(address),
-                                                ),
-                                        )
-                                        .when(self.writable, |row| {
-                                            row.children(
-                                                [
-                                                    (false, "chevron-up", "Move host up"),
-                                                    (true, "chevron-down", "Move host down"),
-                                                ]
-                                                .into_iter()
-                                                .map(|(down, glyph, label)| {
-                                                    icon_button(label, glyph, label, theme)
-                                                        .on_click(cx.listener(
-                                                            move |vault, _, window, cx| {
-                                                                cx.stop_propagation();
-                                                                vault.reorder_host(
-                                                                    index, id, down, window, cx,
-                                                                );
-                                                            },
-                                                        ))
-                                                }),
-                                            )
-                                            .child(
-                                                icon_button(
-                                                    "edit-ssh-host",
-                                                    "pencil",
-                                                    t("Edit host"),
-                                                    theme,
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |vault, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        vault.start_edit(Some(&edit), window, cx);
-                                                    },
-                                                )),
-                                            )
-                                            .child(
-                                                icon_button(
-                                                    "remove-ssh-host",
-                                                    "trash",
-                                                    t("Remove host"),
-                                                    theme,
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |vault, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        vault.remove(remove.clone(), window, cx);
-                                                    },
-                                                )),
-                                            )
-                                        })
-                                        .child(icon("chevron-right", 14., theme.secondary))
-                                        .on_click(cx.listener(move |vault, _, window, cx| {
-                                            vault.connect(host.id, window, cx);
-                                        }))
-                                })),
-                        )
-                    }),
-            )
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(4.))
+                    .text_color(rgb(theme.warning))
+                    .child(t(status))
+            }))
+            .children(body)
+            .children(dialog)
     }
 }

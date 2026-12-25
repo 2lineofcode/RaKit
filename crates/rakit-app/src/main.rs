@@ -1,3 +1,4 @@
+mod agent_send;
 mod ai_keychain;
 mod background;
 mod explorer;
@@ -5,6 +6,7 @@ mod git;
 mod history;
 mod icons;
 mod motion;
+mod network;
 mod palette;
 mod pane;
 mod prefs;
@@ -142,7 +144,7 @@ fn main() {
                             ..Default::default()
                         },
                         move |window, cx| {
-                            let frames = window_frame::writer(frame_data, cx);
+                            let frames = window_frame::writer(frame_data.clone(), cx);
                             quake::start(quake_default, window, cx);
                             let workspace = cx.new(|cx| {
                                 cx.observe_window_bounds(window, move |_, window, cx| {
@@ -151,6 +153,7 @@ fn main() {
                                 .detach();
                                 Workspace::new(
                                     sessions,
+                                    frame_data,
                                     restored,
                                     restored_hosts,
                                     notice,

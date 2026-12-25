@@ -3,6 +3,7 @@
 
 mod visuals;
 
+use crate::agent_send::{self, Host};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::{
@@ -48,6 +49,8 @@ const CHANGED: &str = "File changed on disk. Reopen the preview before saving.";
 
 pub enum Event {
     Saved,
+    /// A selection for the CLI agent's input.
+    SendToAgent(Host, String),
 }
 
 /// The handle on the left edge, while it is dragged.
@@ -115,6 +118,8 @@ pub struct FilePreview {
     request: u64,
     remote_read: Option<Arc<AtomicBool>>,
     refresh_pending: bool,
+    /// Where the CLI agent that would take a selection runs, when there is one.
+    pub agent: Option<Host>,
 }
 
 impl Drop for FilePreview {
@@ -175,6 +180,7 @@ impl FilePreview {
             request: 0,
             remote_read: None,
             refresh_pending: false,
+            agent: None,
         }
     }
 
@@ -740,6 +746,47 @@ impl FilePreview {
         cx.notify();
     }
 
+    /// Show the terminals again.
+    pub fn restore(&mut self, cx: &mut Context<Self>) {
+        self.expanded = false;
+        cx.notify();
+    }
+
+    pub fn send_failed(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
+    }
+
+    /// The selected source lines, when an agent can read this file.
+    fn selected(&self, open: &Open, cx: &App) -> Option<(Host, String)> {
+        if open.image || open.markdown && self.rendered {
+            return None;
+        }
+        let (host, path) = match &open.source {
+            Source::Local(root) => (
+                None,
+                Path::new(root)
+                    .join(&open.path)
+                    .into_os_string()
+                    .into_string()
+                    .ok()?,
+            ),
+            Source::Remote(target) => (Some(target.clone()), open.path.clone()),
+        };
+        if !agent_send::reaches(&host, self.agent.as_ref()?) || !agent_send::plain_path(&path) {
+            return None;
+        }
+        let editor = self.editor.as_ref()?.read(cx);
+        let range = editor.selected_range();
+        if range.is_empty() {
+            return None;
+        }
+        let text = editor.value();
+        let (start, end) = selected_lines(&text, range.clone())?;
+        let selected = text.get(range)?.trim_end_matches(['\r', '\n']);
+        Some((host, agent_send::selection(&path, start, end, selected)))
+    }
+
     fn toggle_expanded(&mut self, cx: &mut Context<Self>) {
         self.expanded = !self.expanded;
         cx.notify();
@@ -821,6 +868,16 @@ impl FilePreview {
                         .child(mode("raw-mode", t("Raw"), !self.rendered).on_click(
                             cx.listener(|this, _, window, cx| this.set_rendered(false, window, cx)),
                         )),
+                )
+            })
+            .when_some(self.selected(open, cx), |bar, (host, text)| {
+                bar.child(
+                    icon_button("send-selection", "arrow-up", t("Send to agent"), theme)
+                        .size(px(26.))
+                        .bg(rgb(theme.accent_soft))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(Event::SendToAgent(host.clone(), text.clone()))
+                        })),
                 )
             })
             .when(open.editable, |bar| {
@@ -1046,6 +1103,16 @@ fn file_name(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The 1-indexed first and last lines of a byte range, both inclusive.
+fn selected_lines(text: &str, range: std::ops::Range<usize>) -> Option<(usize, usize)> {
+    let selected = text.get(range.clone())?;
+    let line = |to: &str| to.matches('\n').count();
+    let start = line(text.get(..range.start)?) + 1;
+    // A final newline ends the last line rather than selecting the next one.
+    let end = start + line(selected.strip_suffix('\n').unwrap_or(selected));
+    Some((start, end))
+}
+
 fn enclosing_fold(folds: &[FoldRange], line: usize) -> Option<usize> {
     folds
         .iter()
@@ -1170,7 +1237,7 @@ impl Render for FilePreview {
 
 #[cfg(test)]
 mod tests {
-    use super::{FilePreview, FoldRange, enclosing_fold};
+    use super::{FilePreview, FoldRange, enclosing_fold, selected_lines};
     use std::collections::HashMap;
 
     #[test]
@@ -1179,6 +1246,14 @@ mod tests {
         assert_eq!(enclosing_fold(&folds, 4), Some(3));
         assert_eq!(enclosing_fold(&folds, 6), Some(1));
         assert_eq!(enclosing_fold(&folds, 9), None);
+    }
+
+    #[test]
+    fn counts_selected_lines() {
+        let text = "one\ntwo\nthree\n";
+        assert_eq!(selected_lines(text, 4..7), Some((2, 2)));
+        assert_eq!(selected_lines(text, 4..8), Some((2, 2)));
+        assert_eq!(selected_lines(text, 0..9), Some((1, 3)));
     }
 
     #[test]

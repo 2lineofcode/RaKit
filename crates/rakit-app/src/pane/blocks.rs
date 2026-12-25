@@ -33,6 +33,8 @@ type OutputLinks = HashMap<(u64, usize), Vec<Range<usize>>>;
 #[derive(Clone, Copy)]
 enum Row {
     Meta(usize),
+    /// A question to the AI and its answer.
+    Ask(usize),
     /// Block, line, and the byte where this screen row starts.
     Command(usize, usize, usize),
     /// Room the block filter bar is drawn over.
@@ -68,7 +70,11 @@ impl Row {
             | Self::Output(b, _, _)
             | Self::OutputGap(b)
             | Self::Gap(b) => Some(b),
-            Self::LiveGap | Self::LiveMeta | Self::LiveOutputGap | Self::LiveCommand(_) => None,
+            Self::Ask(_)
+            | Self::LiveGap
+            | Self::LiveMeta
+            | Self::LiveOutputGap
+            | Self::LiveCommand(_) => None,
         }
     }
 }
@@ -112,7 +118,14 @@ impl Default for BlockScroll {
 }
 
 impl BlockScroll {
-    fn sync(&self, rows: &[Row], revision: u64, line: Pixels, sticky: bool) {
+    fn sync(
+        &self,
+        rows: &[Row],
+        asks: &[super::ai::Entry],
+        revision: u64,
+        line: Pixels,
+        sticky: bool,
+    ) {
         let key = (revision, line, sticky);
         if self.layout.replace(Some(key)) != Some(key) {
             let mut bounds = self.bounds.borrow_mut();
@@ -120,7 +133,14 @@ impl BlockScroll {
             bounds.push(px(0.));
             let mut y = px(0.);
             bounds.extend(rows.iter().map(|row| {
-                y += row.height(line, sticky);
+                y += match row {
+                    Row::Ask(index) => asks
+                        .get(*index)
+                        .map(|ask| ask.height)
+                        .filter(|height| *height > px(0.))
+                        .unwrap_or(line * 4.),
+                    _ => row.height(line, sticky),
+                };
                 y
             }));
             let count = self.list.item_count();
@@ -198,6 +218,7 @@ impl BlockScroll {
 pub(super) struct BlockList {
     pub(super) blocks: Vec<Arc<Block>>,
     revision: u64,
+    pub(super) asks: Vec<super::ai::Entry>,
     collapsed: HashSet<u64>,
     rows: Vec<Row>,
     /// The running command and its context line.
@@ -250,9 +271,14 @@ impl BlockList {
         let changed = revision != self.revision;
         if changed {
             self.revision = revision;
+            let first = self.blocks.first().map(|block| block.id);
             self.blocks = blocks();
             let blocks = &self.blocks;
             let kept = |id: &u64| blocks.iter().any(|b| b.id == *id);
+            // Questions leave with the output they followed, or with a clear.
+            let trimmed = first.is_some_and(|id| !kept(&id));
+            self.asks
+                .retain(|ask| !blocks.is_empty() && ask.after.map_or(!trimmed, |id| kept(&id)));
             self.collapsed.retain(kept);
             self.bookmarks.retain(kept);
             self.selected = self.selected.filter(kept);
@@ -279,10 +305,18 @@ impl BlockList {
         true
     }
 
-    fn rebuild(&mut self) {
+    pub(super) fn rebuild(&mut self) {
         let cols = self.cols;
         self.row_revision = self.row_revision.wrapping_add(1);
         self.rows.clear();
+        let asks = &self.asks;
+        let asked = |after: Option<u64>| {
+            asks.iter()
+                .enumerate()
+                .filter(move |(_, ask)| ask.after == after)
+                .map(|(index, _)| Row::Ask(index))
+        };
+        self.rows.extend(asked(None));
         for (index, block) in self.blocks.iter().enumerate() {
             self.rows.push(Row::Gap(index));
             self.rows.push(Row::Meta(index));
@@ -320,6 +354,7 @@ impl BlockList {
                         .extend(breaks(text, cols).map(|start| Row::Output(index, line, start)));
                 }
             }
+            self.rows.extend(asked(Some(block.id)));
         }
         if let Some((command, _)) = &self.live {
             self.rows.push(Row::LiveGap);
@@ -1543,9 +1578,50 @@ impl Pane {
         (edge, picked.then(|| rgb(theme.accent_soft)))
     }
 
+    /// A card sizes itself; its height is reported back for the scroll math.
+    fn ask_row(&self, row: usize, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ask = &self.history.asks[index];
+        let (id, known) = (ask.id, ask.height);
+        let pane = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let height = bounds.size.height;
+                if (height - known).abs() < px(0.5) {
+                    return;
+                }
+                cx.defer(move |cx| {
+                    let _ = pane.update(cx, |pane, cx| {
+                        if let Some(ask) = pane.history.asks.iter_mut().find(|ask| ask.id == id) {
+                            ask.height = height;
+                            pane.history.row_revision = pane.history.row_revision.wrapping_add(1);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div()
+            .id(("block-row", row))
+            .w_full()
+            .relative()
+            .border_t_1()
+            .border_color(rgb(Prefs::get(cx).theme.line))
+            .py(px(10.))
+            .child(self.ai_card(index, cx))
+            .child(measure)
+    }
+
     fn block_row(&self, index: usize, height: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Prefs::get(cx).theme;
         let row = self.history.rows[index];
+        if let Row::Ask(ask) = row {
+            return self.ask_row(index, ask, cx);
+        }
         let Some(position) = row.block() else {
             return self.live_row(index, row, height, cx);
         };
@@ -1878,6 +1954,7 @@ impl Pane {
         let scroll = &self.history.scroll;
         scroll.sync(
             &self.history.rows,
+            &self.history.asks,
             self.history.row_revision,
             line_height,
             pin,
@@ -1890,7 +1967,7 @@ impl Pane {
         let first = offset.item_ix.min(count.saturating_sub(1));
         let jump = self.history.away.get() && !scroll.at_bottom();
         let header_above = match self.history.rows.get(first) {
-            None | Some(Row::Gap(_) | Row::LiveGap) => false,
+            None | Some(Row::Gap(_) | Row::Ask(_) | Row::LiveGap) => false,
             Some(Row::Meta(_) | Row::LiveMeta) => offset.offset_in_item > px(0.),
             _ => true,
         };
@@ -2081,11 +2158,11 @@ mod tests {
         ];
         let scroll = super::BlockScroll::default();
         let line = gpui::px(18.);
-        scroll.sync(&rows, 1, line, true);
+        scroll.sync(&rows, &[], 1, line, true);
         let (start, end) = scroll.span(4, 4);
         assert_eq!((start, end), (gpui::px(57.), gpui::px(75.)));
         assert_eq!(scroll.row_at(start + gpui::px(3.)).item_ix, 4);
-        scroll.sync(&rows, 1, line, false);
+        scroll.sync(&rows, &[], 1, line, false);
         assert_eq!(scroll.span(4, 4).0, gpui::px(51.));
     }
 

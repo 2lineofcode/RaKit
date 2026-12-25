@@ -48,5 +48,6 @@ Penggantian aplikasi di akhir roadmap memerlukan paritas fitur, cadangan otomati
 | `rakit.sqlite3` (`saved_commands`, `palette_recents`) | Profil RaKit hanya dibaca; ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 | `rakit.sqlite3` (`terminal_workspace`) | Profil RaKit hanya dibaca; layout ditulis hanya bila `RAKIT_DATA_DIR` diisi |
 | `rakit.sqlite3` (`terminal_history`) | Profil RaKit hanya dibaca; history lokal ditulis hanya bila `RAKIT_DATA_DIR` diisi |
+| `rakit.sqlite3` (`ssh_tunnels`) | Profil RaKit hanya dibaca; Port Forwarding menulis hanya bila `RAKIT_DATA_DIR` diisi |
 
 Penulisan layout ke profil RaKit diaktifkan setelah kompatibilitas dua arah diuji pada tahap validasi. Layout dengan host SSH tetap memakai format v1. Pane dipulihkan dalam keadaan terputus dan host dibaca ulang saat Reconnect. Layout yang gagal dipulihkan tidak ditimpa.

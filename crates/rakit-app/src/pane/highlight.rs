@@ -73,6 +73,13 @@ impl Pane {
             color: Some(rgb(color).into()),
             ..Default::default()
         };
+        // `??` is the Ask AI prefix, not an unknown command.
+        if self.highlight.draft.starts_with("?? ") {
+            let prefix = TextDecoration::new(0..2, color(theme.accent));
+            self.composer
+                .update(cx, |editor, cx| editor.set_decorations(vec![prefix], cx));
+            return;
+        }
         let decorations = tokens
             .iter()
             .filter_map(|token| {

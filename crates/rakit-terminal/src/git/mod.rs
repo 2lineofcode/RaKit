@@ -212,6 +212,15 @@ pub fn branch_name(cwd: &str, stopped: &AtomicBool) -> String {
         .unwrap_or_default()
 }
 
+/// The absolute top folder of the worktree; porcelain paths are relative to it.
+pub fn root(repo: Repository<'_>, stopped: &AtomicBool) -> Result<String, String> {
+    let root = repo.run(None, &["rev-parse", "--show-toplevel"], stopped)?;
+    root.strip_suffix('\n')
+        .filter(|root| Path::new(root).is_absolute() && !root.chars().any(char::is_control))
+        .map(str::to_owned)
+        .ok_or_else(|| "Working directory is unavailable.".into())
+}
+
 /// Changed files as absolute paths, for marking them in a file tree.
 pub fn changed_paths(cwd: &str, stopped: &AtomicBool) -> Result<Vec<(String, Change)>, String> {
     directory(cwd)?;

@@ -132,3 +132,11 @@ Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-rend
 - Bar agent menampilkan logo agent (nama di tooltip, seperti RaKit lama) dan tombol berlabel.
 - Bar agent memuat tombol lampiran, Explorer, dan Git Changes.
 - Deteksi memakai command dari composer, lalu proses foreground PTY, sehingga alias ikut dikenali di sesi lokal.
+
+## D22. Status CLI agent dan kirim konteks ke agent
+
+**25 Desember 2026, atas permintaan pemilik proyek.** Lanjutan D21.
+
+- Status agent (Claude Code dan Codex) dibaca dari hook milik agent, bukan dari menebak isi terminal. Hook dipasang atau dihapus hanya lewat tombol di Settings, digabung dengan konfigurasi pengguna dan dibackup. Hook diam di luar pane RaKit dan hanya mengirim jenis kejadian. Bila tidak ada kabar 2 detik setelah Ctrl+C, giliran dianggap dibatalkan. Sesi SSH belum didukung.
+- Seleksi kode dari preview, hunk, file, dan komentar review dari Git Changes bisa ditempel ke input agent dengan format prompt seperti Warp. Teks tidak pernah dikirim otomatis.
+- Settings → Terminal → Input memuat pilihan bar agent (`terminal.agentBar`) dan daftar command tambahan yang dianggap agent (`terminal.agentCommands`). Kedua key ini baru dan tidak ada di RaKit lama.

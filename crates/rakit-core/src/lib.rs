@@ -2,6 +2,7 @@ pub mod history;
 pub mod i18n;
 pub mod keybindings;
 pub mod layout;
+pub mod process_wait;
 pub mod saved;
 pub mod settings;
 pub mod ssh;

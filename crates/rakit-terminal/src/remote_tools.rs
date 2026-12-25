@@ -711,6 +711,11 @@ exec python3 -I -c "$2"
         {
             return Err("Select up to 16 supported images.".into());
         }
+        // RaKit shrinks large images and turns TIFF, BMP and ICO into PNG first.
+        let images = images
+            .into_iter()
+            .map(|(_, bytes)| crate::attachment_image::image_bytes(bytes))
+            .collect::<Result<Vec<_>, _>>()?;
         let total: usize = images.iter().map(|(_, bytes)| bytes.len()).sum();
         if total > LIMIT {
             return Err("SSH image attachments are limited to 16 MiB per batch.".into());

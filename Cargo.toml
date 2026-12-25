@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rakit-app", "crates/rakit-core", "crates/rakit-terminal"]
+members = ["crates/rakit-app", "crates/rakit-core", "crates/rakit-ssh", "crates/rakit-terminal", "crates/rakit-network"]
 resolver = "3"
 exclude = ["vendor/alacritty_terminal"]
 

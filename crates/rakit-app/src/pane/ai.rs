@@ -2,6 +2,7 @@
 
 use super::Pane;
 use crate::prefs::ui_text;
+use crate::workspace::OpenSettings;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -64,6 +65,8 @@ struct Pending {
     stop: Arc<AtomicBool>,
     _ui: Task<()>,
     hint: bool,
+    /// The question in the block list this request answers.
+    entry: Option<u64>,
 }
 
 impl Drop for Pending {
@@ -83,6 +86,21 @@ struct Manual {
     project: Option<String>,
 }
 
+/// A question and its answer, shown in the output where it was asked.
+pub(super) struct Entry {
+    pub(super) id: u64,
+    /// The finished block it follows; none before the first one.
+    pub(super) after: Option<u64>,
+    /// The measured height of its card; zero until first drawn.
+    pub(super) height: Pixels,
+    scope: Option<Scope>,
+    request: Manual,
+    /// None while waiting.
+    result: Option<Result<ai::Answer, &'static str>>,
+    sources: Vec<ai::Source>,
+    show_sources: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Ai {
     scope: Option<Scope>,
@@ -91,11 +109,10 @@ pub(super) struct Ai {
     queued: bool,
     pending: Option<Pending>,
     suggestion: Option<String>,
-    response: Option<(Manual, Result<ai::Answer, &'static str>, Vec<ai::Source>)>,
+    last_entry: u64,
     review: Option<(Manual, Entity<TextareaState>)>,
     context: bool,
     share_project: bool,
-    show_sources: bool,
 }
 
 pub(crate) fn provider(cx: &App) -> Result<ai::Provider, &'static str> {
@@ -146,6 +163,38 @@ impl Pane {
         }
     }
 
+    fn reset_ai(&mut self, scope: Option<Scope>) {
+        if self.ai.scope == scope {
+            return;
+        }
+        self.cancel_question();
+        self.ai = Ai {
+            scope,
+            context: self.ai.context,
+            last_entry: self.ai.last_entry,
+            ..Ai::default()
+        };
+    }
+
+    /// Stop the pending question; a retried one keeps what it already had.
+    fn cancel_question(&mut self) {
+        let Some(id) = self.ai.pending.as_ref().and_then(|pending| pending.entry) else {
+            return;
+        };
+        self.ai.pending = None;
+        self.history
+            .asks
+            .retain(|ask| ask.id != id || ask.result.is_some());
+        self.history.rebuild();
+    }
+
+    fn asking(&self) -> bool {
+        self.ai
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !pending.hint)
+    }
+
     pub(super) fn ai_suggestion(&self) -> Option<String> {
         let shell = self.terminal.shell_context();
         (!shell.busy && self.ai.scope == Scope::from_shell(&shell))
@@ -162,13 +211,7 @@ impl Pane {
     ) {
         self.cancel_ai_hint();
         let scope = Scope::from_shell(shell);
-        if self.ai.scope != scope {
-            self.ai = Ai {
-                scope,
-                context: self.ai.context,
-                ..Ai::default()
-            };
-        }
+        self.reset_ai(scope);
         let Some(scope) = &self.ai.scope else { return };
         if Some(scope.cwd.as_str()) != cwd || !storable(command) {
             return;
@@ -196,13 +239,7 @@ impl Pane {
         } else {
             Scope::from_shell(shell)
         };
-        if self.ai.scope != scope {
-            self.ai = Ai {
-                scope,
-                context: self.ai.context,
-                ..Ai::default()
-            };
-        }
+        self.reset_ai(scope);
         if !std::mem::take(&mut self.ai.queued)
             || !self.composer_ready()
             || !self.composer.focus_handle(cx).is_focused(window)
@@ -268,6 +305,10 @@ impl Pane {
             self.composer_error = Some(error);
             return true;
         }
+        if self.asking() {
+            self.composer_error = Some("An AI question is already pending in this pane.");
+            return true;
+        }
         self.cancel_ai_hint();
         let request = Manual {
             question: question.trim().to_owned(),
@@ -303,7 +344,7 @@ impl Pane {
         if let Some(block) = block {
             self.review_ai(request, &block, None, window, cx);
         } else {
-            self.send_manual_ai(request, false, window, cx);
+            self.send_manual_ai(request, None, window, cx);
         }
         true
     }
@@ -347,8 +388,8 @@ impl Pane {
             "",
         );
         request.exit = block.exit_status;
+        self.cancel_question();
         self.ai.pending = None;
-        self.ai.response = None;
         let editor = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 5);
             input.set_value(excerpt, window, cx);
@@ -362,10 +403,13 @@ impl Pane {
     fn send_manual_ai(
         &mut self,
         request: Manual,
-        retry: bool,
+        retry: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.asking() {
+            return;
+        }
         let Ok(provider) = provider(cx) else {
             return;
         };
@@ -395,14 +439,41 @@ impl Pane {
         details.push_str(&format!("Question: {}", request.question));
         let tokens = if request.explain {
             768
-        } else if retry {
+        } else if retry.is_some() {
             4096
         } else {
             2048
         };
         let instructions = if request.explain { EXPLAIN } else { ASK };
-        self.ai.response = None;
         self.ai.review = None;
+        let entry = match retry {
+            Some(id) => {
+                let Some(ask) = self.history.asks.iter_mut().find(|ask| ask.id == id) else {
+                    return;
+                };
+                // A cut-off answer stays on screen until its retry arrives.
+                if matches!(ask.result, Some(Err(_))) {
+                    ask.result = None;
+                }
+                id
+            }
+            None => {
+                self.ai.last_entry += 1;
+                self.history.asks.push(Entry {
+                    id: self.ai.last_entry,
+                    after: self.history.blocks.last().map(|block| block.id),
+                    height: px(0.),
+                    scope: self.ai.scope.clone(),
+                    request: request.clone(),
+                    result: None,
+                    sources: Vec::new(),
+                    show_sources: false,
+                });
+                self.ai.last_entry
+            }
+        };
+        self.history.rebuild();
+        self.history.jump_to_bottom();
         self.request_ai(
             provider,
             instructions,
@@ -410,7 +481,7 @@ impl Pane {
             tokens,
             Duration::from_secs(25),
             None,
-            Some(request),
+            Some((entry, request)),
             window,
             cx,
         );
@@ -425,7 +496,7 @@ impl Pane {
         tokens: u16,
         timeout: Duration,
         previous: Option<String>,
-        manual: Option<Manual>,
+        manual: Option<(u64, Manual)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -433,7 +504,8 @@ impl Pane {
             self.composer_error = Some("Unable to start Terminal AI.");
             return;
         };
-        let project = manual.as_ref().and_then(|request| {
+        let entry = manual.as_ref().map(|(id, _)| *id);
+        let project = manual.as_ref().and_then(|(_, request)| {
             request
                 .project
                 .clone()
@@ -473,21 +545,8 @@ impl Pane {
                         pane.ai.suggestion =
                             ai::suggestion(&answer.text, &previous).map(str::to_owned);
                     }
-                } else if let Some(request) = manual {
-                    if !request.explain
-                        && let Ok(answer) = &result
-                        && !answer.truncated
-                    {
-                        if pane.ai.exchanges.len() == 3 {
-                            pane.ai.exchanges.pop_front();
-                        }
-                        pane.ai.exchanges.push_back((
-                            request.question.clone(),
-                            bounded(&answer.text, 4096).to_owned(),
-                        ));
-                    }
-                    pane.ai.show_sources = false;
-                    pane.ai.response = Some((request, result, sources));
+                } else if let Some((id, request)) = manual {
+                    pane.answer_ai(id, request, result, sources, window, cx);
                 }
                 cx.notify();
             });
@@ -497,263 +556,407 @@ impl Pane {
             stop,
             _ui: ui,
             hint,
+            entry,
         });
         cx.notify();
     }
 
-    pub(super) fn render_ai(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let asks = self.composer.read(cx).value().starts_with("?? ");
-        // A suggestion on its way only shows the small spinner in the composer's chips.
-        let pending = self.ai.pending.as_ref().filter(|pending| !pending.hint);
-        if !asks && pending.is_none() && self.ai.response.is_none() && self.ai.review.is_none() {
-            return None;
+    fn answer_ai(
+        &mut self,
+        id: u64,
+        request: Manual,
+        result: Result<ai::Answer, &'static str>,
+        sources: Vec<ai::Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !request.explain
+            && let Ok(answer) = &result
+            && !answer.truncated
+        {
+            if self.ai.exchanges.len() == 3 {
+                self.ai.exchanges.pop_front();
+            }
+            self.ai.exchanges.push_back((
+                request.question.clone(),
+                bounded(&answer.text, 4096).to_owned(),
+            ));
         }
-        let button = |id: &'static str, label| {
+        let Some(ask) = self.history.asks.iter_mut().find(|ask| ask.id == id) else {
+            return;
+        };
+        match result {
+            Err(error) if matches!(ask.result, Some(Ok(_))) => self.composer_error = Some(error),
+            result => {
+                let failed = result.is_err();
+                ask.result = Some(result);
+                ask.sources = sources;
+                // Hand a failed question back, unless something else was typed since.
+                if failed && !request.explain && self.composer.read(cx).value().is_empty() {
+                    let draft = format!("?? {}", request.question);
+                    self.set_draft(&draft, window, cx);
+                }
+            }
+        }
+        self.history.rebuild();
+        self.history.follow();
+    }
+
+    /// One question and its answer, as a block of the output.
+    pub(super) fn ai_card(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let theme = Prefs::get(cx).theme;
+        let ask = &self.history.asks[index];
+        let id = ask.id;
+        let waiting = self
+            .ai
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.entry == Some(id));
+        let current = ask.scope == self.ai.scope;
+        let retry = !waiting
+            && current
+            && ask
+                .result
+                .as_ref()
+                .is_some_and(|result| result.as_ref().map_or(true, |answer| answer.truncated));
+        let prefs = Prefs::get(cx);
+        let mono = prefs.settings.font_family.clone();
+        let mono_size = prefs.font_size();
+        let answer = ask.result.as_ref().and_then(|result| result.as_ref().ok());
+        let mut actions = div().flex().flex_none().items_center();
+        if let Some(answer) = answer {
+            let text = answer.text.clone();
+            actions = actions.child(
+                icon_button(("ai-copy", id), "copy", t("Copy response"), theme).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    },
+                ),
+            );
+        }
+        if retry {
+            let request = ask.request.clone();
+            actions = actions.child(
+                icon_button(("ai-retry", id), "refresh", t("Retry"), theme).on_click(cx.listener(
+                    move |pane, _, window, cx| {
+                        pane.send_manual_ai(request.clone(), Some(id), window, cx);
+                    },
+                )),
+            );
+        }
+        let close = if waiting { t("Cancel") } else { t("Close") };
+        actions = actions.child(icon_button(("ai-close", id), "x", close, theme).on_click(
+            cx.listener(move |pane, _, window, cx| {
+                if waiting {
+                    pane.cancel_question();
+                }
+                pane.history.asks.retain(|ask| ask.id != id);
+                pane.history.rebuild();
+                pane.composer.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            }),
+        ));
+        // A context line, then what was typed: the shape of a command block.
+        let header = div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_color(rgb(theme.accent))
+                            .child(icon("lightbulb", 12., theme.accent))
+                            .child(t("Ask AI")),
+                    )
+                    .child(
+                        div()
+                            .whitespace_normal()
+                            .font_family(mono)
+                            .text_size(mono_size)
+                            .font_weight(FontWeight::BOLD)
+                            .child(ask.request.question.clone()),
+                    ),
+            )
+            .child(actions);
+        let body = div().flex().flex_col().items_start().gap_2();
+        let body = match &ask.result {
+            None => body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(rgb(theme.muted))
+                    .child(spinner(theme, cx))
+                    .child(t("Waiting for AI…")),
+            ),
+            Some(Err(error)) => body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(rgb(theme.error)).child(t(error)))
+                    .child(
+                        div()
+                            .id(("ai-settings", id))
+                            .cursor_pointer()
+                            .text_color(rgb(theme.accent))
+                            .hover(|link| link.underline())
+                            .child(t("Open Settings"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenSettings), cx);
+                            }),
+                    ),
+            ),
+            Some(Ok(answer)) => {
+                let markdown = TextView::markdown(("ai-markdown", id), answer.text.clone())
+                    .selectable(true)
+                    .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+                    .link(|_, _| None)
+                    .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)));
+                let markdown = if answer.truncated {
+                    markdown.into_any_element()
+                } else {
+                    markdown
+                        .code_block_actions(move |block, _, _| {
+                            let command = block.code().replace(
+                                |ch: char| ch.is_control() && !matches!(ch, '\n' | '\t'),
+                                "",
+                            );
+                            icon_button("ai-copy-command", "copy", t("Copy command"), theme)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        command.clone(),
+                                    ));
+                                })
+                        })
+                        .into_any_element()
+                };
+                body.child(div().w_full().whitespace_normal().child(markdown))
+                    .when(answer.truncated, |body| {
+                        body.child(
+                            div()
+                                .text_color(rgb(theme.warning))
+                                .child(t("The AI response was cut off.")),
+                        )
+                    })
+                    .when(!ask.sources.is_empty(), |body| {
+                        body.child(
+                            div()
+                                .id(("ai-sources", id))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .cursor_pointer()
+                                .text_color(rgb(theme.secondary))
+                                .child(icon(
+                                    if ask.show_sources {
+                                        "chevron-down"
+                                    } else {
+                                        "chevron-right"
+                                    },
+                                    12.,
+                                    theme.secondary,
+                                ))
+                                .child(t("Sources"))
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    if let Some(ask) =
+                                        pane.history.asks.iter_mut().find(|ask| ask.id == id)
+                                    {
+                                        ask.show_sources = !ask.show_sources;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
+                    .when(ask.show_sources, |body| {
+                        body.children(ask.sources.iter().map(|source| {
+                            div().text_color(rgb(theme.secondary)).child(format!(
+                                "{}:{}–{}",
+                                source.path, source.start_line, source.end_line
+                            ))
+                        }))
+                    })
+            }
+        };
+        let edge = if matches!(ask.result, Some(Err(_))) {
+            theme.error
+        } else {
+            theme.accent
+        };
+        div()
+            .w_full()
+            .pl(px(12.))
+            .pr(px(14.))
+            .border_l_2()
+            .border_color(rgb(edge))
+            .font_family(".SystemUIFont")
+            .text_size(ui_text(12.))
+            .line_height(relative(1.5))
+            .text_color(rgb(theme.text))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(header)
+            .child(div().max_w(px(680.)).text_size(ui_text(13.)).child(body))
+    }
+
+    /// The options of a question being typed, among the composer's chips.
+    pub(super) fn ai_chips(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        if !self.composer.read(cx).value().starts_with("?? ") {
+            return Vec::new();
+        }
+        let local = self
+            .ai
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.remote == 0);
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            let color = if on { theme.accent } else { theme.muted };
             div()
                 .id(id)
-                .self_start()
-                .px_2()
-                .py_1()
-                .rounded_md()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(px(4.))
                 .border_1()
                 .border_color(rgb(theme.control_border))
                 .bg(rgb(theme.control))
+                .text_color(rgb(color))
+                .whitespace_nowrap()
                 .cursor_pointer()
+                .hover(move |item| item.bg(rgb(theme.raised)))
+                .child(icon(if on { "check" } else { "plus" }, 11., color))
                 .child(label)
         };
+        let mut chips = vec![
+            toggle("ai-context", t("Terminal context"), self.ai.context).on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.ai.context = !pane.ai.context;
+                    if !pane.ai.context {
+                        pane.ai.share_project = false;
+                    }
+                    cx.notify();
+                },
+            )),
+        ];
+        if local && self.ai.context {
+            chips.push(
+                toggle("ai-project", t("Project snippets"), self.ai.share_project).on_click(
+                    cx.listener(|pane, _, _, cx| {
+                        pane.ai.share_project = !pane.ai.share_project;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        chips
+    }
+
+    pub(super) fn render_ai(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.ai.review.as_ref()?;
+        let button = |id: &'static str, glyph, label, on| chip(id, glyph, label, on, theme);
         Some(
             div()
-                .px_3()
-                .py_1()
+                .flex_none()
+                .px(px(14.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(rgb(theme.line))
                 .text_size(ui_text(12.))
                 .text_color(rgb(theme.text))
                 .flex()
                 .flex_col()
-                .gap_1()
-                .when(asks, |panel| {
-                    let local = self
-                        .ai
-                        .scope
-                        .as_ref()
-                        .is_some_and(|scope| scope.remote == 0);
-                    panel.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(t("Ask AI"))
-                            .child(
-                                button(
-                                    "ai-context",
-                                    if self.ai.context {
-                                        "Context on"
-                                    } else {
-                                        "Context off"
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    |pane, _, _, cx| {
-                                        pane.ai.context = !pane.ai.context;
-                                        if !pane.ai.context {
-                                            pane.ai.share_project = false;
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .when(local && self.ai.context, |row| {
-                                row.child(
-                                    button(
-                                        "ai-project",
-                                        if self.ai.share_project {
-                                            "Sharing project snippets"
-                                        } else {
-                                            "Share project snippets"
-                                        },
-                                    )
-                                    .on_click(cx.listener(
-                                        |pane, _, _, cx| {
-                                            pane.ai.share_project = !pane.ai.share_project;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                })
+                .gap_2()
                 .when_some(self.ai.review.clone(), |panel, (request, editor)| {
                     panel
-                        .child("Review terminal context before sending")
-                        .child(Textarea::new(&editor).aria_label("Terminal context"))
-                        .child(button("send-ai", t("Send to AI")).on_click(cx.listener(
-                            move |pane, _, window, cx| {
-                                let mut request = request.clone();
-                                let text = editor.read(cx).value();
-                                if text.len() > 4096
-                                    || text.chars().any(|ch| {
-                                        ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')
-                                    })
-                                {
-                                    pane.composer_error =
-                                        Some("Review text must be at most 4 KiB.");
-                                    cx.notify();
-                                    return;
-                                }
-                                request.excerpt = text.to_string();
-                                pane.composer.focus_handle(cx).focus(window, cx);
-                                pane.send_manual_ai(request, false, window, cx);
-                            },
-                        )))
-                })
-                .when_some(pending, |panel, _| {
-                    panel.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(spinner(theme, cx))
-                            .child("Waiting for AI…"),
-                    )
-                })
-                .when_some(
-                    self.ai.response.as_ref(),
-                    |panel, (request, result, sources)| {
-                        let text = match result {
-                            Ok(answer) => answer.text.clone(),
-                            Err(error) => (*error).to_owned(),
-                        };
-                        let answer = result.as_ref().map_or_else(
-                            |error| div().child(*error).into_any_element(),
-                            |answer| {
-                                let markdown = TextView::markdown("ai-markdown", text.clone())
-                                    .selectable(true)
-                                    .markdown_extensions(
-                                        MarkdownExtensions::default().raw_html(false),
-                                    )
-                                    .link(|_, _| None)
-                                    .image_source(|_| {
-                                        ImageSource::Custom(std::sync::Arc::new(|_, _| None))
-                                    });
-                                if answer.truncated {
-                                    return markdown.into_any_element();
-                                }
-                                markdown
-                                    .code_block_actions(move |block, _, _| {
-                                        let command = block.code().replace(
-                                            |ch: char| {
-                                                ch.is_control() && !matches!(ch, '\n' | '\t')
-                                            },
-                                            "",
-                                        );
-                                        icon_button(
-                                            "ai-copy-command",
-                                            "copy",
-                                            t("Copy command"),
-                                            theme,
-                                        )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    command.clone(),
-                                                ));
-                                            },
-                                        )
-                                    })
-                                    .into_any_element()
-                            },
-                        );
-                        panel
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(request.question.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id("ai-answer")
-                                    .max_h(px(180.))
-                                    .overflow_y_scroll()
-                                    .whitespace_normal()
-                                    .child(answer),
-                            )
-                            .when(
-                                result.as_ref().is_ok_and(|answer| answer.truncated),
-                                |panel| panel.child("The AI response was cut off."),
-                            )
-                            .when(!sources.is_empty(), |panel| {
-                                panel
-                                    .child(button("ai-sources", t("Sources")).on_click(
-                                        cx.listener(|pane, _, _, cx| {
-                                            pane.ai.show_sources = !pane.ai.show_sources;
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .when(self.ai.show_sources, |panel| {
-                                        panel.children(sources.iter().map(|source| {
-                                            div().child(format!(
-                                                "{}:{}–{}",
-                                                source.path, source.start_line, source.end_line
-                                            ))
-                                        }))
-                                    })
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(button("copy-ai", "Copy response").on_click(
-                                        cx.listener(move |_, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                text.clone(),
-                                            ));
-                                        }),
-                                    ))
-                                    .when(
-                                        result.as_ref().map_or(true, |answer| answer.truncated),
-                                        |row| {
-                                            let request = request.clone();
-                                            row.child(button("retry-ai", t("Retry")).on_click(
-                                                cx.listener(move |pane, _, window, cx| {
-                                                    pane.send_manual_ai(
-                                                        request.clone(),
-                                                        true,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            ))
-                                        },
-                                    ),
-                            )
-                    },
-                )
-                .when(
-                    pending.is_some() || self.ai.response.is_some() || self.ai.review.is_some(),
-                    |panel| {
-                        panel.child(
-                            button(
-                                "close-ai",
-                                if self.ai.response.is_some() {
-                                    t("Close")
-                                } else {
-                                    t("Cancel")
-                                },
-                            )
-                            .on_click(cx.listener(
-                                |pane, _, window, cx| {
-                                    pane.ai.pending = None;
-                                    pane.ai.response = None;
-                                    pane.ai.review = None;
-                                    pane.composer.focus_handle(cx).focus(window, cx);
-                                    cx.notify();
-                                },
-                            )),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(div().min_w_0().truncate().child(request.question.clone()))
+                                .child(icon_button("close-ai", "x", t("Cancel"), theme).on_click(
+                                    cx.listener(|pane, _, window, cx| {
+                                        pane.ai.review = None;
+                                        pane.composer.focus_handle(cx).focus(window, cx);
+                                        cx.notify();
+                                    }),
+                                )),
                         )
-                    },
-                )
+                        .child(
+                            div()
+                                .text_color(rgb(theme.secondary))
+                                .child(t("Review terminal context before sending")),
+                        )
+                        .child(Textarea::new(&editor).aria_label(t("Terminal context")))
+                        .child(div().flex().child(
+                            button("send-ai", "arrow-up", t("Send to AI"), true).on_click(
+                                cx.listener(move |pane, _, window, cx| {
+                                    let mut request = request.clone();
+                                    let text = editor.read(cx).value();
+                                    if text.len() > 4096
+                                        || text.chars().any(|ch| {
+                                            ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')
+                                        })
+                                    {
+                                        pane.composer_error =
+                                            Some("Review text must be at most 4 KiB.");
+                                        cx.notify();
+                                        return;
+                                    }
+                                    request.excerpt = text.to_string();
+                                    pane.composer.focus_handle(cx).focus(window, cx);
+                                    pane.send_manual_ai(request, None, window, cx);
+                                }),
+                            ),
+                        ))
+                })
                 .into_any_element(),
         )
     }
+}
+
+/// A bordered chip; `on` marks a toggle that is active.
+fn chip(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    on: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    let color = if on { theme.accent } else { theme.secondary };
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(24.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_1()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(if on {
+            theme.accent
+        } else {
+            theme.control_border
+        }))
+        .bg(rgb(theme.control))
+        .text_color(rgb(color))
+        .cursor_pointer()
+        .hover(move |item| item.bg(rgb(theme.raised)))
+        .child(icon(glyph, 12., color))
+        .child(label)
 }
 
 /// RaKit's turning ring; still when motion is reduced.

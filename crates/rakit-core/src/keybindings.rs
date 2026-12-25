@@ -52,11 +52,12 @@ pub fn parse(overrides: Option<&str>) -> BTreeMap<String, Vec<String>> {
             *chord = gpui_chord(chord);
         }
         chords.retain(|c| !c.is_empty());
+        chords.dedup();
     }
     map
 }
 
-/// `cmd+shift+plus` becomes `cmd-shift-+`. Unknown modifiers drop the chord.
+/// Convert RaKit chords to GPUI syntax. Unknown modifiers drop the chord.
 fn gpui_chord(chord: &str) -> String {
     let mut parts: Vec<&str> = chord.split('+').collect();
     let Some(key) = parts.pop() else {
@@ -69,7 +70,16 @@ fn gpui_chord(chord: &str) -> String {
     {
         return String::new();
     }
-    parts.push(if key == "plus" { "+" } else { key });
+    // GPUI on macOS reports Shift+= as "+" with Shift already consumed.
+    let key = if matches!(key, "=" | "plus") && parts.contains(&"shift") {
+        parts.retain(|part| *part != "shift");
+        "+"
+    } else if key == "plus" {
+        "+"
+    } else {
+        key
+    };
+    parts.push(key);
     parts.join("-")
 }
 
@@ -257,10 +267,11 @@ pub fn validate(overrides: &Overrides) -> Result<(), String> {
     let mut bound: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (action, _, defaults) in &actions {
         for chord in chords(overrides, action, defaults) {
-            let taken = bound.entry(chord.clone()).or_default();
+            let taken = bound.entry(gpui_chord(&chord)).or_default();
             // The palette's menu action only applies inside its own input.
             let conflict = taken.iter().find(|other| {
-                action != "workspace:palette-actions"
+                **other != action
+                    && action != "workspace:palette-actions"
                     && **other != "workspace:palette-actions"
                     && (scope(action) == "workspace"
                         || scope(other) == "workspace"
@@ -387,7 +398,15 @@ pub fn save(
 
 #[cfg(test)]
 mod shortcut_tests {
-    use super::{Overrides, actions, format_chord, parse_overrides, validate};
+    use super::{Overrides, actions, format_chord, parse, parse_overrides, validate};
+
+    #[test]
+    fn shifted_plus_opens_git_instead_of_enlarging_font() {
+        let bindings = parse(None);
+        assert_eq!(bindings["terminal:git"], ["cmd-+"]);
+        assert_eq!(bindings["terminal:font-increase"], ["cmd-="]);
+        assert!(parse_overrides(Some(r#"{"terminal:font-increase": "cmd+plus"}"#)).is_err());
+    }
 
     #[test]
     fn applies_rakit_rules() {

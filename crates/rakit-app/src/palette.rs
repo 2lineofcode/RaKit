@@ -464,6 +464,25 @@ impl Palette {
                 items: go,
             });
             groups.push(Group {
+                label: t("Network Tools"),
+                items: [
+                    ("ping", "Ping"),
+                    ("trace", "Traceroute"),
+                    ("scan", "Port Scan"),
+                    ("ipscan", "IP Scanner"),
+                    ("ports", "Local Ports"),
+                ]
+                .map(|(key, label)| {
+                    page(
+                        &format!("page:{key}"),
+                        t(label),
+                        "server",
+                        Choice::Action(key),
+                    )
+                })
+                .into(),
+            });
+            groups.push(Group {
                 label: t("Appearance"),
                 items: vec![
                     page("themes", t("Change Theme"), "settings", Choice::Themes),
