@@ -69,6 +69,7 @@ actions!(
         HiddenFiles,
         TogglePreview,
         OpenSettings,
+        OpenAiSettings,
         OpenNetwork,
         StickyAll,
         SaveCommand,
@@ -449,7 +450,11 @@ pub struct Workspace {
     rename: Option<tabs::Rename>,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
-    network: (Entity<crate::network::NetworkTools>, Subscription, Subscription),
+    network: (
+        Entity<crate::network::NetworkTools>,
+        Subscription,
+        Subscription,
+    ),
     network_visible: bool,
     _appearance: Subscription,
 }
@@ -522,13 +527,21 @@ impl Workspace {
             }
         });
         let network = cx.new(|cx| crate::network::NetworkTools::new(data, cx));
-        let network_events = cx.subscribe_in(&network, window, |this, _, _: &crate::network::Close, window, cx| {
-            this.close_network(window, cx);
-        });
-        let network_ssh = cx.subscribe_in(&network, window, |this, _, event: &crate::network::ConnectSsh, window, cx| {
-            this.close_network(window, cx);
-            this.offer_ssh_host(event.0.clone(), window, cx);
-        });
+        let network_events = cx.subscribe_in(
+            &network,
+            window,
+            |this, _, _: &crate::network::Close, window, cx| {
+                this.close_network(window, cx);
+            },
+        );
+        let network_ssh = cx.subscribe_in(
+            &network,
+            window,
+            |this, _, event: &crate::network::ConnectSsh, window, cx| {
+                this.close_network(window, cx);
+                this.offer_ssh_host(event.0.clone(), window, cx);
+            },
+        );
         let mut workspace = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -1164,7 +1177,9 @@ impl Workspace {
     pub(super) fn close_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.network_visible {
             self.network_visible = false;
-            self.network.0.update(cx, |tools, cx| tools.set_visible(false, window, cx));
+            self.network
+                .0
+                .update(cx, |tools, cx| tools.set_visible(false, window, cx));
             self.focus_active(window, cx);
         }
     }
@@ -1648,23 +1663,32 @@ impl Render for Workspace {
                     this.toggle_explorer(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &OpenAiSettings, window, cx| {
+                this.open_settings(window, cx);
+                if let Some((panel, _)) = &this.settings {
+                    panel.update(cx, |panel, cx| panel.show("AI", "", None, cx));
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenNetwork, window, cx| {
+                if this.network_visible {
+                    this.close_network(window, cx);
+                } else {
+                    this.open_network(window, cx);
+                }
+            }))
+            // Host actions from outside Network Tools, such as the SSH host list.
             .on_action(
-                cx.listener(|this, _: &OpenNetwork, window, cx| {
-                    if this.network_visible {
-                        this.close_network(window, cx);
-                    } else {
-                        this.open_network(window, cx);
-                    }
+                cx.listener(|this, action: &crate::network::OpenHost, window, cx| {
+                    this.open_network(window, cx);
+                    this.network
+                        .0
+                        .clone()
+                        .update(cx, |tools, cx| tools.open_host(action, window, cx));
                 }),
             )
-            // Host actions from outside Network Tools, such as the SSH host list.
-            .on_action(cx.listener(|this, action: &crate::network::OpenHost, window, cx| {
-                this.open_network(window, cx);
-                this.network.0.clone().update(cx, |tools, cx| tools.open_host(action, window, cx));
-            }))
             .on_action(cx.listener(|this, _: &OpenSsh, window, cx| {
                 // ⌥3 toggles, as in RaKit.
                 if this.ssh_page.is_some() {

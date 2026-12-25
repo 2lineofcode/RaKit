@@ -1,6 +1,7 @@
 //! Terminal AI provider preferences.
 
 use super::*;
+use gpui_kit::component::input::InputEvent;
 use rakit_core::settings::AiSettings;
 
 const FIELDS: [(&str, &str, usize); 3] = [
@@ -16,6 +17,7 @@ pub(super) struct Panel {
     status: Option<&'static str>,
     testing: bool,
     abort: Option<tokio::task::AbortHandle>,
+    _events: Vec<Subscription>,
 }
 
 impl Drop for Panel {
@@ -32,10 +34,35 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<SettingsPanel>,
     ) -> Self {
+        let inputs = [&settings.name, &settings.url, &settings.model]
+            .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value.clone())));
+        let api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        // As in RaKit, a field saves when Enter is pressed or focus leaves it.
+        let done =
+            |event: &InputEvent| matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. });
+        let mut events: Vec<Subscription> = inputs
+            .iter()
+            .map(|input| {
+                cx.subscribe(input, move |panel, _, event: &InputEvent, cx| {
+                    if done(event) {
+                        panel.save_http(cx);
+                    }
+                })
+            })
+            .collect();
+        events.push(cx.subscribe_in(
+            &api_key,
+            window,
+            move |panel, _, event: &InputEvent, window, cx| {
+                if done(event) && !panel.ai.api_key.read(cx).value().trim().is_empty() {
+                    panel.update_api_key(false, false, window, cx);
+                }
+            },
+        ));
         Self {
-            inputs: [&settings.name, &settings.url, &settings.model]
-                .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value.clone()))),
-            api_key: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            inputs,
+            api_key,
+            _events: events,
             writing_key: false,
             status: None,
             testing: false,
@@ -151,6 +178,13 @@ impl SettingsPanel {
     fn save_http(&mut self, cx: &mut Context<Self>) {
         match self.http_draft(cx) {
             Ok(settings) => {
+                let saved = &Prefs::get(cx).settings.ai;
+                if settings.name == saved.name
+                    && settings.url == saved.url
+                    && settings.model == saved.model
+                {
+                    return;
+                }
                 if !settings.url.is_empty()
                     && let Err(error) = crate::pane::terminal_ai_provider(&settings, cx)
                 {
@@ -174,7 +208,13 @@ impl SettingsPanel {
         }
     }
 
-    fn update_api_key(&mut self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_api_key(
+        &mut self,
+        remove: bool,
+        then_test: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.ai.writing_key || Prefs::get(cx).saving_settings {
             return;
         }
@@ -196,7 +236,9 @@ impl SettingsPanel {
         }
         self.ai.writing_key = true;
         self.ai.status = None;
-        self.ai.api_key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        self.ai
+            .api_key
+            .update(cx, |input, cx| input.set_value("", window, cx));
         let task = cx.background_spawn(async move {
             crate::ai_keychain::update(&account, key.as_ref().map(|key| key.as_str()))
         });
@@ -205,10 +247,13 @@ impl SettingsPanel {
             let _ = panel.update(cx, |panel, cx| {
                 panel.ai.writing_key = false;
                 panel.ai.status = Some(t(match result {
-                    Ok(()) if remove => "API key removed.",
-                    Ok(()) => "API key saved.",
+                    Ok(()) if remove => "API key removed from macOS Keychain.",
+                    Ok(()) => "API key saved in macOS Keychain.",
                     Err(error) => error,
                 }));
+                if then_test && result.is_ok() {
+                    panel.run_test(cx);
+                }
                 cx.notify();
             });
         })
@@ -216,7 +261,17 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    fn test_ai(&mut self, cx: &mut Context<Self>) {
+    /// A key still in its field is saved before the test uses it.
+    fn test_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = !self.ai.api_key.read(cx).value().trim().is_empty();
+        if typed && !Prefs::get(cx).settings.ai.codex {
+            self.update_api_key(false, true, window, cx);
+        } else {
+            self.run_test(cx);
+        }
+    }
+
+    fn run_test(&mut self, cx: &mut Context<Self>) {
         if self.ai.testing || self.ai.writing_key {
             return;
         }
@@ -240,6 +295,13 @@ impl SettingsPanel {
             cx.notify();
             return;
         };
+        let success = if settings.codex {
+            "Codex CLI is signed in."
+        } else if self.ai.inputs[2].read(cx).value().trim().is_empty() {
+            "AI server is reachable."
+        } else {
+            "AI server is reachable and the model is available."
+        };
         self.ai.testing = true;
         let task = runtime.spawn(provider.test_connection());
         self.ai.abort = Some(task.abort_handle());
@@ -248,7 +310,7 @@ impl SettingsPanel {
             let _ = panel.update(cx, |panel, cx| {
                 panel.ai.testing = false;
                 panel.ai.abort = None;
-                panel.ai.status = Some(t(result.err().unwrap_or("Connection successful.")));
+                panel.ai.status = Some(t(result.err().unwrap_or(success)));
                 cx.notify();
             });
         })
@@ -267,7 +329,7 @@ impl SettingsPanel {
             self.row(
                 theme,
                 t("Enable AI integration"),
-                "",
+                t("Use your AI provider in Terminal, Notes, and the SQL editor."),
                 self.check(choices, "/ai/enabled", theme, cx),
                 cx,
             ),
@@ -297,6 +359,13 @@ impl SettingsPanel {
                 ),
             ]);
         } else {
+            let url = self.ai.inputs[1].read(cx).value();
+            let saved = &Prefs::get(cx).settings.ai.url;
+            let key_note = if !saved.is_empty() && url.trim() == saved {
+                t("Optional. Saved in macOS Keychain for this server.")
+            } else {
+                t("Enter a valid server URL first.")
+            };
             rows.extend(
                 FIELDS
                     .iter()
@@ -318,29 +387,16 @@ impl SettingsPanel {
                 self.row(
                     theme,
                     t("API key"),
-                    t("Optional. Saved in macOS Keychain for this server."),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(field(&self.ai.api_key, t("API key"), theme, window, cx).w(px(140.)))
-                        .child(
-                            button("save-ai-key", t("Save key"), theme).on_click(cx.listener(
-                                |panel, _, window, cx| panel.update_api_key(false, window, cx),
-                            )),
-                        )
-                        .child(
-                            button("remove-ai-key", t("Remove saved API key"), theme).on_click(
-                                cx.listener(|panel, _, window, cx| {
-                                    panel.update_api_key(true, window, cx)
-                                }),
-                            ),
-                        )
+                    key_note,
+                    field(&self.ai.api_key, t("API key"), theme, window, cx)
+                        .w(px(210.))
                         .into_any_element(),
                     cx,
                 ),
             );
         }
+        let settings = &Prefs::get(cx).settings.ai;
+        let removable = !settings.codex && !settings.url.is_empty();
         rows.push(
             self.row(
                 theme,
@@ -349,12 +405,6 @@ impl SettingsPanel {
                 div()
                     .flex()
                     .gap(px(6.))
-                    .when(!Prefs::get(cx).settings.ai.codex, |actions| {
-                        actions.child(
-                            button("save-ai", t("Save"), theme)
-                                .on_click(cx.listener(|panel, _, _, cx| panel.save_http(cx))),
-                        )
-                    })
                     .child(
                         button(
                             "test-ai",
@@ -365,8 +415,17 @@ impl SettingsPanel {
                             },
                             theme,
                         )
-                        .on_click(cx.listener(|panel, _, _, cx| panel.test_ai(cx))),
+                        .on_click(cx.listener(|panel, _, window, cx| panel.test_ai(window, cx))),
                     )
+                    .when(removable, |actions| {
+                        actions.child(
+                            button("remove-ai-key", t("Remove saved API key"), theme).on_click(
+                                cx.listener(|panel, _, window, cx| {
+                                    panel.update_api_key(true, false, window, cx)
+                                }),
+                            ),
+                        )
+                    })
                     .into_any_element(),
                 cx,
             ),

@@ -818,9 +818,10 @@ impl SettingsPanel {
             self.error = Some(READ_ONLY.into());
             return;
         };
-        let done = cx.background_spawn(async move {
-            rakit_network::traceroute::remove_history(&data, None)
-        });
+        let done =
+            cx.background_spawn(
+                async move { rakit_network::traceroute::remove_history(&data, None) },
+            );
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -2123,28 +2124,27 @@ impl SettingsPanel {
     /// The confirmation before every preference returns to its default.
     fn confirm(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.confirm_clear_trace {
-            let dialog = modal(theme)
-                .child(heading(t("Clear trace history?"), theme))
-                .child(div().mt(px(14.)).line_height(ui_text(20.)).child(t(
-                    "Saved traceroute results are removed. Settings and hosts are kept.",
-                )))
-                .child(
-                    div()
-                        .mt(px(22.))
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            button("clear-trace-cancel", t("Cancel"), theme).on_click(
+            let dialog =
+                modal(theme)
+                    .child(heading(t("Clear trace history?"), theme))
+                    .child(div().mt(px(14.)).line_height(ui_text(20.)).child(t(
+                        "Saved traceroute results are removed. Settings and hosts are kept.",
+                    )))
+                    .child(
+                        div()
+                            .mt(px(22.))
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(button("clear-trace-cancel", t("Cancel"), theme).on_click(
                                 cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
+                            ))
+                            .child(
+                                button("clear-trace-confirm", t("Clear history"), theme).on_click(
+                                    cx.listener(|this, _, _, cx| this.clear_trace_history(cx)),
+                                ),
                             ),
-                        )
-                        .child(
-                            button("clear-trace-confirm", t("Clear history"), theme).on_click(
-                                cx.listener(|this, _, _, cx| this.clear_trace_history(cx)),
-                            ),
-                        ),
-                );
+                    );
             return Some(overlay("clear-trace-backdrop", dialog, cx));
         }
         if !self.confirm_restore {
@@ -2321,6 +2321,7 @@ impl Render for SettingsPanel {
         let general = segment("General", cx);
         let terminal = segment("Terminal", cx);
         let network = segment("Network Tools", cx);
+        let ai = segment("AI", cx);
         let keyboard = segment("Keyboard Shortcuts", cx);
         let tabs: Vec<_> = SETTINGS
             .iter()
@@ -2440,6 +2441,7 @@ impl Render for SettingsPanel {
                     .child(div().my(px(4.)).h(px(1.)).bg(rgb(theme.line)))
                     .child(terminal)
                     .child(network)
+                    .child(ai)
                     .child(keyboard),
             )
             .child(div().flex_1())

@@ -163,9 +163,15 @@ impl Default for Settings {
             completions_while_typing: false,
             tab_behavior: "completions".into(),
             quake_animation: "slide".into(),
+            // RaKit's defaults, as in `assets/settings-defaults.json`.
             ai: AiSettings {
+                enabled: false,
+                codex: false,
+                name: "AgnesAI".into(),
+                url: "https://apihub.agnes-ai.com/v1/chat/completions".into(),
+                model: "agnes-3.0-flash".into(),
+                codex_model: "gpt-6-luna".into(),
                 effort: "low".into(),
-                ..Default::default()
             },
         }
     }
@@ -374,7 +380,8 @@ impl Settings {
                 .unwrap_or_default()
                 .to_owned()
         };
-        settings.ai = AiSettings {
+        // A file from before the AI group keeps the defaults.
+        let parsed = AiSettings {
             enabled: value
                 .pointer("/ai/enabled")
                 .and_then(Value::as_bool)
@@ -389,8 +396,11 @@ impl Settings {
                 _ => "low".into(),
             },
         };
-        if settings.ai.codex && value.pointer("/ai/codexModel").is_none() {
-            settings.ai.codex_model = settings.ai.model.clone();
+        if value.pointer("/ai").is_some() {
+            settings.ai = parsed;
+            if settings.ai.codex && value.pointer("/ai/codexModel").is_none() {
+                settings.ai.codex_model = settings.ai.model.clone();
+            }
         }
         settings
     }

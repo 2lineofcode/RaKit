@@ -2,7 +2,7 @@
 
 use super::Pane;
 use crate::prefs::ui_text;
-use crate::workspace::OpenSettings;
+use crate::workspace::OpenAiSettings;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -118,7 +118,9 @@ pub(super) struct Ai {
 pub(crate) fn provider(cx: &App) -> Result<ai::Provider, &'static str> {
     let settings = &Prefs::get(cx).settings.ai;
     if !settings.enabled {
-        return ai::Provider::from_environment();
+        // The environment configures development runs; otherwise say where to turn it on.
+        return ai::Provider::from_environment()
+            .map_err(|_| "Enable AI integration in Settings to ask a question.");
     }
     configured_provider(settings, cx)
 }
@@ -710,7 +712,7 @@ impl Pane {
                             .hover(|link| link.underline())
                             .child(t("Open Settings"))
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(OpenSettings), cx);
+                                window.dispatch_action(Box::new(OpenAiSettings), cx);
                             }),
                     ),
             ),
