@@ -2008,15 +2008,13 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &ClosePane, window, cx| {
-                    if this.monitor_visible {
-                        this.close_monitor(window, cx);
-                    } else {
-                        this.request_close(false, window, cx);
-                    }
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
+                if this.monitor_visible {
+                    this.close_monitor(window, cx);
+                } else {
+                    this.request_close(false, window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &CloseTab, window, cx| this.request_close(true, window, cx)),
             )

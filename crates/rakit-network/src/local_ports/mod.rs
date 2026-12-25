@@ -241,11 +241,21 @@ fn scan_ports(
 pub(crate) fn listening_for(pid: i32) -> Result<Vec<String>, String> {
     let pid_arg = pid.to_string();
     let snapshot = scan_ports(
-        &["-nP", "-a", "-p", &pid_arg, "-iTCP", "-sTCP:LISTEN", "-F0pcftPnT"],
+        &[
+            "-nP",
+            "-a",
+            "-p",
+            &pid_arg,
+            "-iTCP",
+            "-sTCP:LISTEN",
+            "-F0pcftPnT",
+        ],
         &AtomicBool::new(false),
         TIMEOUT,
     )?;
-    let mut endpoints = snapshot.entries.into_iter()
+    let mut endpoints = snapshot
+        .entries
+        .into_iter()
         .filter(|entry| entry.pid == pid && entry.protocol == "TCP")
         .map(|entry| {
             if entry.address.contains(':') {
@@ -253,7 +263,8 @@ pub(crate) fn listening_for(pid: i32) -> Result<Vec<String>, String> {
             } else {
                 format!("{}:{}", entry.address, entry.port)
             }
-        }).collect::<Vec<_>>();
+        })
+        .collect::<Vec<_>>();
     endpoints.sort_unstable();
     endpoints.dedup();
     Ok(endpoints)

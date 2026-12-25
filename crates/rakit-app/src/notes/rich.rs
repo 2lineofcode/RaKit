@@ -8,9 +8,43 @@ use std::ops::Range;
 
 /// Formatting tags only: no images, scripts, styles or embeds.
 const TAGS: &[&str] = &[
-    "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "del", "s", "b", "i",
-    "u", "sup", "sub", "kbd", "abbr", "mark", "blockquote", "ul", "ol", "li", "pre", "code", "a",
-    "table", "thead", "tbody", "tr", "th", "td", "div", "span", "section",
+    "p",
+    "br",
+    "hr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "strong",
+    "em",
+    "del",
+    "s",
+    "b",
+    "i",
+    "u",
+    "sup",
+    "sub",
+    "kbd",
+    "abbr",
+    "mark",
+    "blockquote",
+    "ul",
+    "ol",
+    "li",
+    "pre",
+    "code",
+    "a",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "div",
+    "span",
+    "section",
 ];
 
 /// The value of a quoted or bare attribute.
@@ -88,7 +122,11 @@ pub fn clean_html(html: &str) -> String {
             continue;
         }
         if name == "img" {
-            out.push_str(&attribute(tag, "alt").unwrap_or_default().replace('<', "&lt;"));
+            out.push_str(
+                &attribute(tag, "alt")
+                    .unwrap_or_default()
+                    .replace('<', "&lt;"),
+            );
             continue;
         }
         if !TAGS.contains(&name.as_str()) {
@@ -122,11 +160,27 @@ pub fn clean_html(html: &str) -> String {
 fn valid_diagram(source: &str) -> bool {
     let lower = source.to_ascii_lowercase();
     let blocked = [
-        "%%{", "%% {", "http:", "https:", "data:", "javascript:", "file:", "href=", "href =",
-        "src=", "src =", "img:", "image:", "icon:", "@import", "url(",
+        "%%{",
+        "%% {",
+        "http:",
+        "https:",
+        "data:",
+        "javascript:",
+        "file:",
+        "href=",
+        "href =",
+        "src=",
+        "src =",
+        "img:",
+        "image:",
+        "icon:",
+        "@import",
+        "url(",
     ];
     source.len() <= 16_000
-        && !source.lines().any(|line| line.trim_start().starts_with("---"))
+        && !source
+            .lines()
+            .any(|line| line.trim_start().starts_with("---"))
         && !blocked.iter().any(|pattern| lower.contains(pattern))
         && source.matches("--").count() + source.matches("==>").count() <= 200
 }

@@ -225,7 +225,9 @@ impl Document {
                 let line = lines.start..line_end(text, range.start);
                 let bullet = source.starts_with(['-', '+', '*']);
                 let marker = source.find(char::is_whitespace).unwrap_or(source.len());
-                self.style(range.start..range.start + marker, |style| style.muted = true);
+                self.style(range.start..range.start + marker, |style| {
+                    style.muted = true
+                });
                 if let Some(checked) = item.checked {
                     if let Some(open) = source.find('[') {
                         let start = if bullet {
@@ -859,7 +861,10 @@ mod tests {
         assert_eq!(down.select, 2..2);
         assert_eq!(after("a\nb", down), "b\na");
         assert!(move_lines("a\nb", 0..0, false, false).is_none());
-        assert_eq!(after("a", move_lines("a", 0..0, true, true).unwrap()), "a\na");
+        assert_eq!(
+            after("a", move_lines("a", 0..0, true, true).unwrap()),
+            "a\na"
+        );
         assert_eq!(after("a\nb\nc", delete_lines("a\nb\nc", 2..2)), "a\nc");
         assert_eq!(after("  ab", blank_line("  ab", 3)), "  ab\n  ");
     }
