@@ -7,7 +7,7 @@ Dua acuan dengan peran berbeda:
 
 Bila bertentangan, perilaku RaKit yang dipertahankan.
 
-Winc berlisensi GPL-3.0. Yang diambil hanya kesan dan pola interaksi yang terlihat dari [situs](https://winc.si) dan [manualnya](https://winc.si/manual/). Kode, ikon, nama tema, dan nilai warnanya tidak disalin.
+Winc berlisensi GPL-3.0. Yang diambil hanya kesan dan pola interaksi yang terlihat dari [situs](https://winc.si), [manualnya](https://winc.si/manual/), dan tampilan aplikasinya. Kode, ikon, nama tema, dan nilai warnanya tidak disalin.
 
 ## Yang diambil dari Winc
 
@@ -32,29 +32,116 @@ Winc berlisensi GPL-3.0. Yang diambil hanya kesan dan pola interaksi yang terlih
 - Status bar tidak menampilkan metrik CPU/RAM; footer metrik sudah dihapus dari RaKit.
 - Quake, 100 tema, dan Terminal Background tetap didukung. Kartu harus terbaca di atas foto dan blur.
 
-## Token awal
+# Sistem desain
 
-Nilai awal buatan sendiri, disetel di aplikasi nyata pada Fase 1.
+Target: tenang, datar, dan rapi. Hierarki dibentuk oleh jarak, isian lembut, dan bobot teks, bukan oleh garis. Angka di bawah dalam pt, nilai buatan sendiri yang disetel di aplikasi nyata. Kontrol diwujudkan sekali di `crates/rakit-app/src/ui.rs`.
 
-| Token | Nilai |
+## Prinsip
+
+1. **Satu bingkai, beberapa kartu.** Latar jendela netral; isi berada di kartu. Kartu dipisah celah, bukan garis.
+2. **Tanpa border secara default.** Kontrol dikenali dari isian lembut. Border hanya untuk tab segmented yang aktif, popup, dan cincin fokus.
+3. **Satu aksen.** Aksen hanya untuk aksi utama, toggle nyala, seleksi teks, dan fokus. Baris terpilih memakai isian netral.
+4. **Ikon diam.** Aksi sekunder berupa ikon tanpa latar sampai hover. Aksi milik satu baris atau blok muncul saat hover.
+5. **Tiga tingkat teks.** Utama, sekunder, redup. Tidak ada tingkat keempat.
+
+## Token
+
+| Jarak | Nilai |
 | --- | --- |
-| Celah antar-kartu dan tepi jendela | 6 pt |
-| Radius kartu, kontrol | 10 pt, 6 pt |
-| Tinggi title/tab bar, baris daftar, status bar | 40 pt, 26 pt, 26 pt |
-| Teks UI, metadata, Terminal | 13 pt, 12 pt, 13 pt |
-| Durasi transisi | Slide 140–200 ms tanpa fade ([D16](decisions.md#d16-gerak-hanya-berupa-slide)); nol bila Reduce Motion aktif |
+| Skala | 4, 8, 12, 16, 24. Tidak ada angka di luar skala |
+| Celah antar-kartu dan tepi jendela | 6 |
+| Padding isi kartu, baris setelan | 12, 16 |
+| Jarak antar-kelompok | 24 |
 
-Warna memakai nama peran, bukan nilai: `frame`, `surface`, `raised`, `text`, `text-muted`, `accent`, `accent-soft`, `success`, `warning`, `danger`. Semua tema RaKit dipetakan ke peran ini, sehingga komponen tidak pernah memilih warna sendiri.
+| Radius | Dipakai oleh |
+| --- | --- |
+| 6 | button, input, baris daftar, tab, item menu |
+| 10 | kartu, kelompok setelan, popup, dialog |
+| penuh | toggle, titik status |
+
+| Tinggi | Dipakai oleh |
+| --- | --- |
+| 24 | kontrol ringkas: ikon di header, tab, baris tree |
+| 28 | button, input, search, baris sidebar |
+| 40 | title bar dan tab bar |
+| 26 | status bar |
+
+Ikon: 14 di kontrol ringkas, 16 di lainnya. Satu set (Codicons) dengan warna teks sekunder.
+
+| Teks | Ukuran, bobot | Dipakai oleh |
+| --- | --- | --- |
+| Judul | 18 medium | judul halaman detail, dialog |
+| Isi | 13 reguler | UI umum |
+| Kecil | 12 reguler | deskripsi, metadata, status bar |
+| Label kelompok | 12 reguler, warna redup | judul di atas kelompok; tanpa huruf kapital semua |
+
+## Warna
+
+Komponen hanya memakai peran `Theme`, sehingga semua tema RaKit tetap berlaku ([D26](decisions.md)). Tidak ada nilai warna di layar.
+
+| Permukaan | Peran |
+| --- | --- |
+| Bingkai jendela, title bar, status bar | `frame` |
+| Kartu isi | `surface` |
+| Kelompok setelan, sidebar di dalam dialog | `panel` |
+| Isian button, input, track segmented | `control` |
+| Hover dan baris terpilih | `raised` |
+| Garis pemisah di dalam kartu | `line` |
+| Teks utama, sekunder, redup | `text`, `secondary`, `muted` |
+| Aksi utama, teks di atasnya | `accent`, `accent_contrast` |
+
+## Komponen
+
+| Komponen | Bentuk | Keadaan |
+| --- | --- | --- |
+| Button | Tinggi 28, isian `control`, tanpa border | hover `raised`; nonaktif redup |
+| Button utama | Isian `accent`. Maksimal satu per layar atau dialog | hover sedikit pudar |
+| Button ikon | Persegi 24 atau 28, tanpa latar, selalu ber-tooltip | hover `raised`; aktif `raised` |
+| Input dan search | Tinggi 28, isian `control`, ikon di kiri, tanpa border | fokus: cincin `accent` |
+| Select | Teks nilai + panah dua arah, tanpa kotak | hover `raised` |
+| Toggle | 32 × 18, nyala `accent` | pengganti checkbox di Settings |
+| Segmented | Track `control`; pilihan aktif pil `surface` berborder `line` | untuk tab di dalam panel |
+| Tab dokumen | Teks + ikon, aktif berisi `raised`, tombol tutup saat hover | tanpa garis bawah |
+| Baris daftar | Tinggi 24 (tree) atau 28 (sidebar), radius 6, menjorok 8 dari tepi | hover dan terpilih `raised` |
+| Baris setelan | Judul 13, deskripsi 12 redup di bawahnya, kontrol di kanan | pemisah 1 pt menjorok 16 |
+| Kelompok setelan | Label redup di atas, kartu `panel` radius 10 | |
+| Menu dan popup | `surface`, border `line`, radius 10, bayangan lembut, menempel pada pemicunya | item hover `raised` |
+| Dialog | Lebar 420, padding 16; aksi di kanan bawah, Batal lalu aksi utama | Escape menutup |
+| Resize handle | Berada di celah; tidak terlihat saat diam | hover, drag, fokus: garis `accent` 2 pt |
+| Status bar | Teks 12 sekunder: path di kiri, status dan toggle di kanan | item hover `raised` |
+| Keadaan kosong | Ikon, satu kalimat, maksimal tiga aksi dengan shortcut | |
+
+## Susunan layar
+
+**Jendela utama.** Bingkai `frame` berisi kartu sidebar (bila dibuka) dan kartu isi, celah 6. Traffic light dan ikon mode sidebar berada di kartu sidebar; tab berada di baris atas kartu isi. Status bar di bawah, di atas bingkai.
+
+**Terminal.** Setiap pane satu kartu tanpa garis antar-pane. Header pane hanya ada saat split, berupa teks redup tanpa latar; pegangan pindah dan tombol muncul saat hover. Pane aktif ditandai cincin `accent` tipis. Composer menyatu dengan kartu, dipisah satu garis `line`.
+
+**Settings.** Sidebar `panel` selebar 200 berisi search dan daftar kategori. Kanan: breadcrumb, lalu kelompok setelan.
+
+**Daftar dan detail** (SSH, Database, Network, Git). Segmented di atas, daftar di kiri, detail di kanan, satu garis pemisah.
 
 ## Aturan
 
-- Sudut bulat hanya di kartu. Isi Terminal tidak memakai bayangan, blur, atau animasi agar jalur gambarnya tetap murah.
-- Fokus pane terlihat dari garis aksen pada kartu, bukan hanya dari kursor.
+- Jangan menulis angka radius, tinggi, atau warna di layar. Pakai token dan komponen dari `ui.rs`.
+- Jangan membungkus kartu di dalam kartu, dan jangan memberi border sekaligus isian.
+- Isi Terminal tidak memakai bayangan, blur, atau animasi agar jalur gambarnya tetap murah.
 - Warna tidak pernah menjadi satu-satunya penanda status.
-- Kontrol diambil dari `crates/rakit-app/src/ui.rs`; layar tidak membuat gaya button sendiri. Area lama dipindahkan bertahap, Settings lebih dulu.
-- Semua pembatas resize memakai `resize_handle` dari modul yang sama: garis 1 pt, garis aksen 2 pt saat hover, drag, atau fokus, tanpa grip.
-- Setiap ikon punya tooltip dan nama aksesibel. Semua aksi bisa dicapai dari keyboard.
+- Setiap ikon punya tooltip dan nama aksesibel. Semua aksi bisa dicapai dari keyboard, termasuk yang baru muncul saat hover.
 - Light dan dark dirancang bersama, dan diperiksa bersama.
+
+## Urutan penerapan
+
+Setiap tahap diperiksa di aplikasi sebelum lanjut.
+
+1. Token dan komponen dasar di `ui.rs`.
+2. Bingkai jendela, kartu, tab, status bar.
+3. Pane Terminal dan composer.
+4. Settings.
+5. Explorer, Git, SSH/SFTP, Database, Notes, Network, System Monitor.
+6. Menu, dialog, keadaan kosong.
+
+Yang belum mengikuti dokumen ini: button masih setinggi 30 dan berborder, resize handle masih bergaris saat diam, sisanya masih gaya lama.
 
 ## Ide dari Winc setelah paritas
 

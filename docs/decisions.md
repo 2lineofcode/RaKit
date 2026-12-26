@@ -182,3 +182,7 @@ Seperti RaKit lama, Quake harus berupa NSPanel non-activating agar tetap di atas
 **26 Desember 2026, atas keputusan pemilik proyek.** RaKit Native meminta kata sandi saat membuka koneksi PostgreSQL. Kata sandi yang diterima server dapat dipakai selama koneksi terbuka. Menutup koneksi, mengganti target, atau keluar dari aplikasi mengakhiri masa pakainya.
 
 Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi kredensial pada profil lama dipertahankan agar RaKit lama tetap dapat memakai profil tersebut.
+
+## D29. Rupa Winc diterapkan sekarang lewat sistem desain
+
+**26 Desember 2026, atas permintaan pemilik proyek.** Penundaan kartu bergaya Winc di D14 berakhir: UI dirapikan mengikuti [sistem desain](design.md) tanpa menunggu paritas rupa dengan RaKit. Perilaku tetap mengikuti RaKit, dan warna tetap dari tema RaKit (D26).

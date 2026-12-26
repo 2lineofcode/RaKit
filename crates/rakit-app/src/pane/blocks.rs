@@ -2113,6 +2113,18 @@ impl Pane {
                     )),
             })
             .id("block-list")
+            // A click on the empty space around the blocks drops the selection.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let rows = this.history.scroll.list.viewport_bounds();
+                    if event.position.y < rows.top() || event.position.y >= rows.bottom() {
+                        this.history.deselect();
+                        this.history.selection = None;
+                        cx.notify();
+                    }
+                }),
+            )
             // Also hidden from the pane: a click anywhere here moves focus to it.
             // Runs after the rows, so focus they already took stays.
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
