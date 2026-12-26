@@ -279,6 +279,21 @@ fn quake_frame(visible: NSRect, minimum: NSSize, (width, height): (u64, u64)) ->
     )
 }
 
+/// Whether `shortcut` can be registered, or already is.
+pub fn available(shortcut: &str, cx: &App) -> bool {
+    let (Some(quake), Some(next)) = (cx.try_global::<Quake>(), hotkey(shortcut)) else {
+        return true;
+    };
+    if quake.registered == Some(next) {
+        return true;
+    }
+    let free = quake.manager.register(next).is_ok();
+    if free {
+        let _ = quake.manager.unregister(next);
+    }
+    free
+}
+
 /// Register the configured hotkey, replacing the previous one.
 pub fn apply(cx: &mut App) -> Option<&'static str> {
     if !cx.has_global::<Quake>() {

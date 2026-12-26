@@ -4,7 +4,10 @@ use gpui::{
     App, Global, Hsla, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, px,
     rems, rgb, rgba,
 };
-use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
+use gpui_kit::component::{
+    input::CursorBlink,
+    theme::{Theme as KitTheme, ThemeMode},
+};
 use rakit_core::{
     DataDir, i18n,
     settings::{Cursor, Settings},
@@ -156,6 +159,7 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
         settings.window_blur_radius
     };
     set_background_blur(window, radius as i32);
+    let blink = settings.cursor_blink;
     let mode = if theme.dark {
         ThemeMode::Dark
     } else {
@@ -165,6 +169,12 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     // Kit controls, the code editor and Markdown follow RaKit's colors.
     let kit = KitTheme::global_mut(cx);
     kit.font_size = font_size;
+    // RaKit's caret stops blinking after five one-second cycles.
+    kit.cursor_blink = if blink {
+        CursorBlink::default().with_idle_timeout(std::time::Duration::from_secs(5))
+    } else {
+        CursorBlink::steady()
+    };
     let style = |color: u32| serde_json::json!({ "color": format!("#{color:06x}") });
     let keyword = style(theme.syntax_keyword);
     let number = style(theme.syntax_number);

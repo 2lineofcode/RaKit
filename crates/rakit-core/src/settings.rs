@@ -600,6 +600,42 @@ fn put(root: &mut Value, pointer: &str, value: Value) {
     *target = value;
 }
 
+/// Set an invalid `settings.json` aside as `settings.invalid-<id>.json` and
+/// start from the defaults. Without this every later save would fail.
+/// Returns whether that happened.
+pub fn recover(data: &DataDir) -> Result<bool, &'static str> {
+    const FAILED: &str = "Unable to recover settings.json.";
+    if !data.is_writable() {
+        return Ok(false);
+    }
+    let _write = SETTINGS_WRITE.try_lock().map_err(|_| FAILED)?;
+    let path = data.root().join("settings.json");
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return Ok(false);
+    };
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    // A file that cannot be opened is left alone and reported.
+    let bytes = std::fs::read(&path).map_err(|_| FAILED)?;
+    let valid = bytes.len() <= 8192
+        && serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| value.is_object());
+    if valid {
+        return Ok(false);
+    }
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    std::fs::rename(
+        &path,
+        data.root().join(format!("settings.invalid-{id}.json")),
+    )
+    .map_err(|_| FAILED)?;
+    let root = serde_json::from_str(DEFAULTS).map_err(|_| FAILED)?;
+    write(data, "settings.json", &root)?;
+    Ok(true)
+}
+
 /// Replace every preference with RaKit's defaults.
 pub fn restore(data: &DataDir) -> Result<Settings, &'static str> {
     let _write = SETTINGS_WRITE
@@ -711,6 +747,31 @@ mod tests {
             assert_ne!(before, after, "{pointer} is saved but not loaded");
             before = after;
         }
+    }
+
+    #[test]
+    fn invalid_settings_are_set_aside_and_saving_works_again() {
+        let _test = SETTINGS_WRITE_TEST.lock().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        assert!(!recover(&data).unwrap());
+        std::fs::write(profile.path().join("settings.json"), "{broken").unwrap();
+        assert!(update(&data, "/terminal/fontSize", json!(18)).is_err());
+        assert!(recover(&data).unwrap());
+        assert!(!recover(&data).unwrap());
+        let saved = update(&data, "/terminal/fontSize", json!(18)).unwrap();
+        assert_eq!(saved.font_size, 18);
+        let kept = std::fs::read_dir(profile.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.invalid-")
+            })
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), "{broken");
     }
 
     #[test]

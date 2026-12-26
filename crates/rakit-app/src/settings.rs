@@ -841,6 +841,24 @@ impl SettingsPanel {
     }
 
     fn set(&mut self, pointer: &str, value: Value, cx: &mut Context<Self>) {
+        let settings = &Prefs::get(cx).settings;
+        let hotkey = match pointer {
+            HOTKEY => value.as_str().map(str::to_owned),
+            "/terminal/quake/enabled" if value == json!(true) => {
+                Some(settings.quake_shortcut.clone())
+            }
+            _ => None,
+        };
+        if let Some(hotkey) = hotkey
+            && !crate::quake::available(&hotkey, cx)
+        {
+            self.error =
+                Some(t("Quake hotkey is unavailable. Choose a different shortcut.").into());
+            // Put the control back on the value that stays in effect.
+            cx.update_global::<Prefs, _>(|_, _| {});
+            cx.notify();
+            return;
+        }
         if pointer.starts_with("/ai/") {
             self.write_ai(vec![(pointer.to_owned(), value)], cx);
         } else {
@@ -1078,9 +1096,57 @@ impl SettingsPanel {
             self.search.focus_handle(cx).focus(window, cx);
             return;
         } else {
-            cx.emit(Event::Close);
+            let changes = self.typed_changes(window, cx);
+            if changes.is_empty() || !self.data.as_ref().is_some_and(DataDir::is_writable) {
+                cx.emit(Event::Close);
+            } else {
+                self.write(changes, cx, |_, cx| cx.emit(Event::Close));
+            }
         }
         self.focus.focus(window, cx);
+    }
+
+    fn save_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.typed_changes(window, cx);
+        if !changes.is_empty() {
+            self.write(changes, cx, |_, _| {});
+        }
+    }
+
+    /// Fields edited but not yet left. An invalid value is put back, as on blur.
+    fn typed_changes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(&'static str, Value)> {
+        let settings = Prefs::get(cx).settings.clone();
+        let mut changes = Vec::new();
+        for (field, input) in NUMBERS.iter().zip(&self.numbers) {
+            let text = input.read(cx).value().to_string();
+            let current = field.text(&settings);
+            if text == current {
+                continue;
+            }
+            match field.parse(&text) {
+                Some(value) => changes.push((field.pointer, value)),
+                None => input.update(cx, |input, cx| input.set_value(current, window, cx)),
+            }
+        }
+        let words = self.words.read(cx).value().to_string();
+        if words != settings.word_chars
+            && words.len() <= 256
+            && !words.chars().any(|c| c.is_control() && !c.is_whitespace())
+        {
+            changes.push(("/terminal/wordCharAllowlist", words.into()));
+        }
+        let agents = self.agents.read(cx).value().to_string();
+        if agents != settings.agent_commands
+            && agents.len() <= 256
+            && !agents.chars().any(char::is_control)
+        {
+            changes.push(("/terminal/agentCommands", agents.into()));
+        }
+        changes
     }
 
     fn open_menu(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1164,12 +1230,14 @@ impl SettingsPanel {
         };
         match key {
             "up" | "down" | "home" | "end" => {
+                self.save_typed(window, cx);
                 if let Some(next) = step(&destinations, self.destination, key) {
                     let tab = first_tab(next);
                     self.show(next, tab, None, cx);
                 }
             }
             "left" | "right" => {
+                self.save_typed(window, cx);
                 if let Some(next) = step(&tabs, self.tab, key) {
                     self.show(self.destination, next, None, cx);
                 }

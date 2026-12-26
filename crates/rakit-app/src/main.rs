@@ -51,10 +51,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let unlocked = data.unlock_writes();
+    if let Err(error) = rakit_core::settings::recover(&data) {
+        eprintln!("{error}");
+    }
     let settings = Settings::load(&data);
     let frame_data = data.clone();
     let keys = keybindings::load(&data);
-    let unlocked = data.unlock_writes();
     let (restored, mut notice) = match layout::load(&data) {
         Ok(saved) => (saved, None),
         Err(error) => (None, Some(error)),

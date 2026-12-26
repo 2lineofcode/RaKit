@@ -68,6 +68,8 @@ pub struct Pane {
     _git: Task<()>,
     /// The hidden half of a cursor blink.
     blinked: bool,
+    /// Blink phases since the caret last moved.
+    blinks: u8,
     _blink: Task<()>,
     scroll_remainder: f32,
     /// The cell of the last pointer report, so movement inside it is not repeated.
@@ -532,6 +534,7 @@ impl Pane {
             git_summary: None,
             _git: Task::ready(()),
             blinked: false,
+            blinks: 0,
             _blink: Self::blink(window, cx),
             scroll_remainder: 0.,
             pointer_cell: (0, 0),
@@ -600,15 +603,22 @@ impl Pane {
 
     fn blink(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
+            let mut last = (0, 0);
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(530))
+                    .timer(Duration::from_millis(500))
                     .await;
                 let updated = this.update_in(cx, |pane, window, cx| {
+                    let active = window.is_window_active() && pane.focus.is_focused(window);
+                    if !active || pane.caret_cell != last {
+                        last = pane.caret_cell;
+                        pane.blinks = 0;
+                    }
                     let hide = !pane.blinked
+                        && pane.blinks < 10
                         && Prefs::get(cx).settings.cursor_blink
-                        && window.is_window_active()
-                        && pane.focus.is_focused(window);
+                        && active;
+                    pane.blinks = pane.blinks.saturating_add(1).min(10);
                     if hide != pane.blinked {
                         pane.blinked = hide;
                         cx.notify();
