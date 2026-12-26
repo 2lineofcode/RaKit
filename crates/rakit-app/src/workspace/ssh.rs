@@ -58,6 +58,14 @@ const CONNECT: usize = 1;
 const EDIT: usize = 2;
 const REMOVE: usize = 3;
 const TOOLS: usize = 4;
+const HOST_GRID_PADDING: f32 = 16.;
+const HOST_GRID_GAP: f32 = 8.;
+
+fn host_columns(window: &Window) -> u16 {
+    // The workspace card has a 6 pt inset on each side.
+    let width = f32::from(window.viewport_size().width) - 12. - 2. * HOST_GRID_PADDING;
+    ((width + HOST_GRID_GAP) / (248. + HOST_GRID_GAP)).max(1.) as u16
+}
 
 pub(super) struct Vault {
     workspace: WeakEntity<Workspace>,
@@ -747,7 +755,7 @@ impl Vault {
     }
 
     /// Keys on a focused host control: move between hosts, or reorder on the handle.
-    fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn host_grid_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let rows: Vec<i64> = self.visible(cx).map(|host| host.id).collect();
         let focused = rows.iter().enumerate().find_map(|(index, id)| {
             let handles = self.handles.get(id)?;
@@ -778,9 +786,14 @@ impl Vault {
         if modifiers.modified() {
             return;
         }
+        let columns = usize::from(host_columns(window));
+        let row = index / columns;
         let next = match key {
-            "up" => index.saturating_sub(1),
-            "down" => (index + 1).min(rows.len() - 1),
+            "up" if row > 0 => index - columns,
+            "down" if row < (rows.len() - 1) / columns => (index + columns).min(rows.len() - 1),
+            "left" if index % columns > 0 => index - 1,
+            "right" if index % columns + 1 < columns && index + 1 < rows.len() => index + 1,
+            "up" | "down" | "left" | "right" => index,
             "home" => 0,
             "end" => rows.len() - 1,
             _ => return,
@@ -1025,6 +1038,7 @@ impl Vault {
         }
         let order: Vec<i64> = self.hosts.iter().map(|host| host.id).collect();
         let sortable = self.writable && !self.pending && !modal && self.hosts.len() > 1;
+        let columns = host_columns(window);
         let cards = rows.into_iter().map(|host| {
             let id = host.id;
             let handles = &self.handles[&id];
@@ -1046,7 +1060,7 @@ impl Vault {
             let remove = host.clone();
             let ring = move |item: StyleRefinement| item.border_color(rgb(theme.accent));
             let group = SharedString::from(format!("ssh-host-{id}"));
-            // Row actions stay quiet until the row is hovered or has focus.
+            // Show the connect arrow on hover or keyboard focus.
             let quiet = |actions: Div| {
                 let group = group.clone();
                 actions.when(!focused, |actions| {
@@ -1059,16 +1073,11 @@ impl Vault {
             div()
                 .id(("ssh-host", id as usize))
                 .group(group.clone())
-                .flex_none()
-                .w_full()
-                .mb(px(8.))
-                .min_h(px(58.))
                 .flex()
-                .items_center()
-                .gap(px(6.))
-                .pl(px(10.))
-                .pr(px(10.))
-                .py(px(8.))
+                .flex_col()
+                .min_w_0()
+                .gap(px(8.))
+                .p(px(12.))
                 .rounded(px(CARD_RADIUS))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -1079,10 +1088,11 @@ impl Vault {
                     row.drag_over::<DragHost>(move |row, drag, _, _| {
                         let source = positions.iter().position(|other| *other == drag.id);
                         let row = row.border_color(rgb(theme.accent));
-                        if source < from {
-                            row.border_b_2()
-                        } else {
-                            row.border_t_2()
+                        match (columns > 1, source < from) {
+                            (true, true) => row.border_r_2(),
+                            (true, false) => row.border_l_2(),
+                            (false, true) => row.border_b_2(),
+                            (false, false) => row.border_t_2(),
                         }
                     })
                     .on_drop(cx.listener(
@@ -1091,33 +1101,10 @@ impl Vault {
                         },
                     ))
                 })
-                .when(self.writable, |row| {
-                    row.child(
-                        quiet(div()).child(
-                            icon_button(
-                                ("ssh-grip", id as usize),
-                                "gripper",
-                                t("Drag to reorder · Alt+↑/↓"),
-                                theme,
-                            )
-                            .w(px(16.))
-                            .h(px(26.))
-                            .border_1()
-                            .border_color(transparent_black())
-                            .focus_visible(ring)
-                            .track_focus(&handle(GRIP))
-                            .when(sortable, |grip| {
-                                grip.cursor_grab()
-                                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                            }),
-                        ),
-                    )
-                })
                 .child(
                     div()
                         .id(("ssh-connect", id as usize))
                         .track_focus(&handle(CONNECT))
-                        .flex_1()
                         .min_w_0()
                         .flex()
                         .items_center()
@@ -1158,8 +1145,28 @@ impl Vault {
                             cx.listener(move |vault, _, window, cx| vault.connect(id, window, cx)),
                         ),
                 )
-                .child(quiet(div().flex().flex_none().gap(px(2.))).map(|actions| {
+                .child(div().flex().items_center().gap(px(2.)).map(|actions| {
                     actions
+                        .when(self.writable, |actions| {
+                            actions.child(
+                                icon_button(
+                                    ("ssh-grip", id as usize),
+                                    "gripper",
+                                    t("Drag to reorder · Alt+↑/↓"),
+                                    theme,
+                                )
+                                .size(px(26.))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .focus_visible(ring)
+                                .track_focus(&handle(GRIP))
+                                .when(sortable, |grip| {
+                                    grip.cursor_grab()
+                                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                                }),
+                            )
+                        })
+                        .child(div().flex_1())
                         .child({
                             let address = host.address.clone();
                             Button::new(("ssh-host-tools", id as usize))
@@ -1232,19 +1239,21 @@ impl Vault {
         });
         parts.push(
             div()
-                .id("ssh-host-list")
+                .id("ssh-host-grid")
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .flex_col()
-                .px(px(16.))
+                .grid()
+                .grid_cols(columns)
+                .content_start()
+                .gap(px(HOST_GRID_GAP))
+                .px(px(HOST_GRID_PADDING))
                 .pb(px(12.))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .on_key_down(cx.listener(Self::list_key))
+                .on_key_down(cx.listener(Self::host_grid_key))
                 .children(cards.into_iter().enumerate().map(|(index, card)| {
                     div()
-                        .flex_none()
+                        .min_w_0()
                         .child(card)
                         .row_in(("ssh-card-in", index), index)
                 }))
@@ -1663,9 +1672,9 @@ impl Render for Vault {
 
 #[cfg(test)]
 mod phase3_headless {
-    use super::{DataDir, Prefs, Tab, Workspace};
+    use super::{DataDir, Host, Prefs, Tab, Workspace};
     use crate::{history::History, workspace::Sessions};
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, px, size};
     use rakit_core::settings::Settings;
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -1702,6 +1711,39 @@ mod phase3_headless {
             view.ssh.clone().unwrap()
         });
         assert!(vault.read_with(cx, |vault, _| vault.ready));
+        cx.simulate_resize(size(px(980.), px(640.)));
+        cx.update(|window, cx| {
+            vault.update(cx, |vault, cx| {
+                vault.set_hosts(
+                    (1..=5)
+                        .map(|id| Host {
+                            id,
+                            label: format!("Host {id}"),
+                            address: "localhost".into(),
+                            ..Host::default()
+                        })
+                        .collect(),
+                    cx,
+                );
+                vault.focus_row(0, window, cx);
+            });
+        });
+        settle(cx);
+        let bounds =
+            |index| vault.read_with(cx, |vault, _| vault.scroll.bounds_for_item(index).unwrap());
+        assert!(bounds(1).left() > bounds(0).left());
+        assert_eq!(bounds(0).top(), bounds(2).top());
+        assert!(bounds(3).top() > bounds(0).top());
+        cx.simulate_keystrokes("right down");
+        settle(cx);
+        assert_eq!(vault.read_with(cx, |vault, _| vault.current), Some(5));
+        cx.simulate_resize(size(px(490.), px(640.)));
+        settle(cx);
+        assert!(vault.read_with(cx, |vault, _| {
+            let first = vault.scroll.bounds_for_item(0).unwrap();
+            let second = vault.scroll.bounds_for_item(1).unwrap();
+            first.left() == second.left() && first.top() < second.top()
+        }));
         cx.update(|window, cx| {
             vault.update(cx, |vault, cx| {
                 vault.tab_focus[0].focus(window, cx);
