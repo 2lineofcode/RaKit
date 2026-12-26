@@ -267,6 +267,7 @@ pub(super) async fn catalog(
     let truncated = relations.len() > 500;
     relations.truncate(500);
     Ok(Catalog {
+        search_path: Vec::new(),
         relations,
         truncated,
     })
@@ -309,6 +310,8 @@ pub(super) async fn structure(
         .collect();
     let definition = serde_json::to_string_pretty(&mapping).map_err(|_| ERROR)?;
     Ok(Structure {
+        truncated: Default::default(),
+        definition_truncated: false,
         comment: None,
         definition: definition.chars().take(32768).collect(),
         columns,
@@ -578,7 +581,9 @@ pub async fn search_preview(
             .then_some(u64::from(offset) + rows.len() as u64),
         more,
         rows: Rows {
+            more_columns: false,
             columns: vec!["_id".into(), "_source".into()],
+            info: Vec::new(),
             rows,
             truncated,
             elapsed_ms: start.elapsed().as_millis() as u64,
@@ -587,6 +592,8 @@ pub async fn search_preview(
         fields: Vec::new(),
         postgres_writes: None,
         search_documents,
+        mongo_fingerprints: Vec::new(),
+        mongo_collection: None,
         snapshots: Vec::new(),
     })
 }

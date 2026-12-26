@@ -48,6 +48,22 @@ pub enum Change {
         name: String,
     },
     DropColumn(String),
+    ColumnType {
+        column: String,
+        kind: usize,
+    },
+    ColumnDefault {
+        column: String,
+        value: String,
+    },
+    ColumnRequired {
+        column: String,
+        required: bool,
+    },
+    Comment {
+        column: Option<String>,
+        text: String,
+    },
     AddReference {
         column: Column,
         table: String,
@@ -62,6 +78,17 @@ pub enum Change {
         unique: bool,
     },
     DropIndex(String),
+    SaveForeignKey {
+        existing: Option<String>,
+        name: String,
+        columns: Vec<String>,
+        target_schema: String,
+        target_table: String,
+        target_columns: Vec<String>,
+        update: usize,
+        delete: usize,
+    },
+    DropForeignKey(String),
     SaveTrigger {
         existing: Option<String>,
         name: String,
@@ -70,6 +97,14 @@ pub enum Change {
         body: String,
     },
     DropTrigger(String),
+    SavePostgresTrigger {
+        existing: Option<String>,
+        name: String,
+        timing: usize,
+        event: usize,
+        function_schema: String,
+        function_name: String,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -117,7 +152,7 @@ fn option<const N: usize>(
     options.get(index).copied().ok_or(INVALID)
 }
 
-fn default_value(value: &str) -> Result<String, &'static str> {
+pub(crate) fn default_value(value: &str) -> Result<String, &'static str> {
     let trimmed = value.trim();
     let upper = trimmed.to_ascii_uppercase();
     if trimmed.len() <= 4096 && !trimmed.contains('\0') {
@@ -287,6 +322,13 @@ impl Change {
                 )
             }
             Self::DropIndex(_) | Self::DropTrigger(_) => return Ok(statements),
+            Self::ColumnType { .. }
+            | Self::ColumnDefault { .. }
+            | Self::ColumnRequired { .. }
+            | Self::Comment { .. }
+            | Self::SavePostgresTrigger { .. }
+            | Self::SaveForeignKey { .. }
+            | Self::DropForeignKey(_) => return Err(INVALID),
             Self::CreateTable { .. } | Self::CreateView { .. } => unreachable!(),
         };
         statements.push(sql);

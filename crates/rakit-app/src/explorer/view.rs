@@ -3,6 +3,7 @@
 use super::{DraggedPath, Event, Explorer, Mark, Naming};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -1068,16 +1069,18 @@ impl Render for Explorer {
                 self.file_panel(theme, cx)
             })
             .child(
-                div()
-                    .id("explorer-resize")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(-1.))
-                    .w(px(6.))
-                    .cursor_col_resize()
-                    .hover(move |handle| handle.bg(rgba((theme.accent << 8) | 0x60)))
-                    .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize)),
+                resize_handle(
+                    "explorer-resize",
+                    Axis::Horizontal,
+                    HandleLine::End,
+                    false,
+                    theme,
+                )
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize)),
             );
         div()
             .flex()

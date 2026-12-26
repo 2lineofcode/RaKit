@@ -5,6 +5,7 @@ use super::{
 };
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use crate::{
     explorer::view::{file_icon, guides},
     icons::{icon, icon_button, short_path},
@@ -1103,31 +1104,30 @@ impl Render for GitPanel {
                     .children(rows),
             );
         let divider = |branch: bool, edge: Pixels, cx: &mut Context<Self>| {
-            div()
-                .id(if branch {
+            resize_handle(
+                if branch {
                     "git-branch-resize"
                 } else {
                     "git-resize"
-                })
-                .flex_none()
-                .w(px(5.))
-                .h_full()
-                .border_l_1()
-                .border_color(rgb(theme.line))
-                .cursor_col_resize()
-                .hover(move |line| line.bg(rgb(theme.accent_soft)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |panel, event: &MouseDownEvent, _, cx| {
-                        let before = if branch {
-                            panel.branch_commits_width
-                        } else {
-                            panel.widths[panel.tab.index()]
-                        };
-                        panel.resizing = Some((branch, event.position.x - edge, before));
-                        cx.notify();
-                    }),
-                )
+                },
+                Axis::Horizontal,
+                HandleLine::Middle,
+                self.resizing.is_some_and(|(active, _, _)| active == branch),
+                theme,
+            )
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |panel, event: &MouseDownEvent, _, cx| {
+                    let before = if branch {
+                        panel.branch_commits_width
+                    } else {
+                        panel.widths[panel.tab.index()]
+                    };
+                    panel.resizing = Some((branch, event.position.x - edge, before));
+                    cx.notify();
+                }),
+            )
         };
         // Branches keep their own column beside the chosen branch's commits.
         let commits = (branches && self.tip.is_some()).then(|| {

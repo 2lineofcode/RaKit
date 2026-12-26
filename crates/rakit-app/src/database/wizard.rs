@@ -133,6 +133,11 @@ impl Wizard {
     fn label(&self, cx: &App) -> String {
         let typed = self.name.read(cx).value().trim().to_owned();
         if typed.is_empty() {
+            if self.engine() == Some(database::postgres::Engine::Postgres)
+                && let Ok(target) = self.server_target(cx)
+            {
+                return target.database;
+            }
             self.engine().map_or_else(
                 || self.suggested.clone(),
                 |engine| engine.label().to_owned(),
@@ -730,30 +735,58 @@ impl DatabaseView {
                         .flex_col()
                         .text_size(ui_text(11.))
                         .child(fact("Connection name", wizard.label(cx)))
-                        .child(
-                            if wizard.engine().is_some() {
-                                let address = wizard
-                                    .server_target(cx)
-                                    .map(|target| {
-                                        if target.engine.search() {
-                                            format!("{}:{}", target.host, target.port)
-                                        } else {
-                                            format!(
-                                                "{}@{}:{}/{}",
-                                                target.username,
-                                                target.host,
-                                                target.port,
-                                                target.database
-                                            )
-                                        }
-                                    })
-                                    .unwrap_or_default();
-                                fact(driver_label(wizard.driver), address)
-                            } else {
-                                fact("Database file", file.unwrap_or_default())
-                            }
-                            .border_t_1()
-                            .border_color(rgb(theme.line)),
+                        .when_some(
+                            wizard.server_target(cx).ok().filter(|target| {
+                                target.engine == database::postgres::Engine::Postgres
+                            }),
+                            |review, target| {
+                                let tls = t(if target.tls {
+                                    "Verify server certificate and hostname"
+                                } else {
+                                    "TLS disabled"
+                                });
+                                review.children(
+                                    [
+                                        fact("Host", target.host),
+                                        fact("Port", target.port.to_string()),
+                                        fact("Database", target.database),
+                                        fact("Username", target.username),
+                                        fact("TLS", tls.into()),
+                                    ]
+                                    .into_iter()
+                                    .map(|row| row.border_t_1().border_color(rgb(theme.line))),
+                                )
+                            },
+                        )
+                        .when(
+                            wizard.engine() != Some(database::postgres::Engine::Postgres),
+                            |review| {
+                                review.child(
+                                    if wizard.engine().is_some() {
+                                        let address = wizard
+                                            .server_target(cx)
+                                            .map(|target| {
+                                                if target.engine.search() {
+                                                    format!("{}:{}", target.host, target.port)
+                                                } else {
+                                                    format!(
+                                                        "{}@{}:{}/{}",
+                                                        target.username,
+                                                        target.host,
+                                                        target.port,
+                                                        target.database
+                                                    )
+                                                }
+                                            })
+                                            .unwrap_or_default();
+                                        fact(driver_label(wizard.driver), address)
+                                    } else {
+                                        fact("Database file", file.unwrap_or_default())
+                                    }
+                                    .border_t_1()
+                                    .border_color(rgb(theme.line)),
+                                )
+                            },
                         )
                         .child(
                             div()

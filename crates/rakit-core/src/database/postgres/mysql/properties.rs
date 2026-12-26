@@ -29,6 +29,8 @@ pub(super) async fn read(
     let indexes = indexes(client, relation).await?;
     let triggers = triggers(client, relation).await?;
     Ok(Structure {
+        truncated: Default::default(),
+        definition_truncated: false,
         comment: comment.filter(|comment| !comment.is_empty()),
         definition,
         columns,
@@ -97,6 +99,8 @@ async fn foreign_keys(
         .into_iter()
         .map(
             |(_, column, schema, table, target, update_rule, delete_rule)| ForeignKey {
+                name: None,
+                editable_name: None,
                 column,
                 target_table: format!("{}.{}", identifier(&schema), identifier(&table)),
                 target_column: Some(target),

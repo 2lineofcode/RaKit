@@ -1,3 +1,4 @@
+use crate::ui::{HandleLine, resize_handle};
 use std::cell::Cell;
 
 use super::{
@@ -134,50 +135,49 @@ impl Monitor {
         let focus = self.kpi_focus.clone();
         let initial = self.kpi_width(width);
         let max = (width - 437.).clamp(0., 360.);
-        div()
-            .id("monitor-kpi-divider")
-            .w(px(5.))
-            .h_full()
-            .flex_none()
-            .cursor_col_resize()
-            .role(Role::Splitter)
-            .aria_label(t("Resize system metrics"))
-            .track_focus(&focus)
-            .hover(move |el| el.bg(rgb(theme.accent_soft)))
-            .focus_visible(move |el| el.bg(rgb(theme.accent)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    focus.focus(window, cx);
-                    this.kpi_detail = None;
-                    if event.click_count == 2 {
-                        this.widths.kpi_width = None;
-                        this.persist(Some(WidthChange::Kpi(None)), cx);
-                    } else {
-                        this.resize = Some(Resize::Kpi {
-                            origin: f32::from(event.position.x),
-                            initial,
-                            max,
-                        });
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let min = 160_f32.min(max).max(1.);
-                let next = match event.keystroke.key.as_str() {
-                    "left" => initial - 10.,
-                    "right" => initial + 10.,
-                    "home" => min,
-                    "end" => max,
-                    _ => return,
-                };
-                let next = Some(next.clamp(min, max.max(1.)) as u16);
-                this.widths.kpi_width = next;
-                this.persist(Some(WidthChange::Kpi(next)), cx);
-                cx.stop_propagation();
+        resize_handle(
+            "monitor-kpi-divider",
+            Axis::Horizontal,
+            HandleLine::Middle,
+            false,
+            theme,
+        )
+        .h_full()
+        .aria_label(t("Resize system metrics"))
+        .track_focus(&focus)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                focus.focus(window, cx);
+                this.kpi_detail = None;
+                if event.click_count == 2 {
+                    this.widths.kpi_width = None;
+                    this.persist(Some(WidthChange::Kpi(None)), cx);
+                } else {
+                    this.resize = Some(Resize::Kpi {
+                        origin: f32::from(event.position.x),
+                        initial,
+                        max,
+                    });
+                }
                 cx.notify();
-            }))
+            }),
+        )
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            let min = 160_f32.min(max).max(1.);
+            let next = match event.keystroke.key.as_str() {
+                "left" => initial - 10.,
+                "right" => initial + 10.,
+                "home" => min,
+                "end" => max,
+                _ => return,
+            };
+            let next = Some(next.clamp(min, max.max(1.)) as u16);
+            this.widths.kpi_width = next;
+            this.persist(Some(WidthChange::Kpi(next)), cx);
+            cx.stop_propagation();
+            cx.notify();
+        }))
     }
 
     fn fit_column(
@@ -254,58 +254,58 @@ impl Monitor {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let focus = self.column_focus[left].clone();
-        div()
-            .id(("monitor-column-divider", left))
-            .track_focus(&focus)
-            .role(Role::Splitter)
-            .aria_label(t(COLUMNS[left]))
-            .absolute()
-            .right_0()
-            .top_0()
-            .bottom_0()
-            .w(px(8.))
-            .cursor_col_resize()
-            .hover(move |el| el.bg(rgb(theme.accent_soft)))
-            .focus_visible(move |el| el.bg(rgb(theme.accent_soft)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    focus.focus(window, cx);
-                    if event.click_count == 2 {
-                        this.fit_column(widths, left, right, window, cx);
-                    } else {
-                        this.resize = Some(Resize::Columns {
-                            origin: f32::from(event.position.x),
-                            widths,
-                            left,
-                            right,
-                        });
-                    }
-                }),
-            )
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "left" | "right" => {
-                        this.resize_columns(
-                            widths,
-                            left,
-                            right,
-                            if event.keystroke.key == "left" {
-                                -10.
-                            } else {
-                                10.
-                            },
-                        );
-                        this.save_columns(cx);
-                        cx.notify();
-                    }
-                    "enter" => this.fit_column(widths, left, right, window, cx),
-                    _ => return,
-                }
+        resize_handle(
+            ("monitor-column-divider", left),
+            Axis::Horizontal,
+            HandleLine::End,
+            false,
+            theme,
+        )
+        .track_focus(&focus)
+        .aria_label(t(COLUMNS[left]))
+        .absolute()
+        .right_0()
+        .top_0()
+        .bottom_0()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-            }))
+                focus.focus(window, cx);
+                if event.click_count == 2 {
+                    this.fit_column(widths, left, right, window, cx);
+                } else {
+                    this.resize = Some(Resize::Columns {
+                        origin: f32::from(event.position.x),
+                        widths,
+                        left,
+                        right,
+                    });
+                }
+            }),
+        )
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            match event.keystroke.key.as_str() {
+                "left" | "right" => {
+                    this.resize_columns(
+                        widths,
+                        left,
+                        right,
+                        if event.keystroke.key == "left" {
+                            -10.
+                        } else {
+                            10.
+                        },
+                    );
+                    this.save_columns(cx);
+                    cx.notify();
+                }
+                "enter" => this.fit_column(widths, left, right, window, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+        }))
     }
 
     fn sort_by(&mut self, index: usize, cx: &mut Context<Self>) {

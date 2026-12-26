@@ -45,6 +45,7 @@ pub(super) struct Documents {
     pub error: Option<String>,
     pub busy: bool,
     quit: Option<async_channel::Sender<()>>,
+    closing: Option<(Vec<u64>, Option<u64>)>,
 }
 
 pub(super) struct File {
@@ -71,6 +72,7 @@ enum Change {
     Move(Entry),
     Unlink,
     Discard(u64),
+    DiscardTabs(Vec<u64>, Option<u64>),
 }
 
 struct Destination {
@@ -90,6 +92,12 @@ pub struct Form {
 
 fn normalized(value: &str) -> String {
     value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+impl File {
+    fn differs_from(&self, query: &super::query::Query, cx: &App) -> bool {
+        query.editor.read(cx).value().as_ref() != normalized(&self.note.body)
+    }
 }
 
 impl DatabaseView {
@@ -116,7 +124,7 @@ impl DatabaseView {
         cx.notify();
     }
 
-    pub(super) fn query_files_block_removal(&self, profile: i64) -> bool {
+    pub(super) fn query_files_block_removal(&self, profile: i64, cx: &App) -> bool {
         self.documents.busy
             || self.busy && matches!(self.dialog, Some(Dialog::Snippets(_)))
             || self.tabs.iter().any(|tab| {
@@ -126,41 +134,82 @@ impl DatabaseView {
                         || file.is_some_and(|file| file.source.owner == profile))
                         && (query.running.is_some()
                             || file.is_some_and(|file| {
-                                file.dirty || file.saving || file.target_pending
+                                file.saving || file.target_pending || file.differs_from(query, cx)
                             }))
                 })
             })
     }
 
-    pub(super) fn remove_profile_and_query_cache(&mut self, profile: i64, cx: &mut Context<Self>) {
+    pub(super) fn remove_profile_and_query_cache(
+        &mut self,
+        profile: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let data = self.data.clone();
         let files = self.documents.files.clone();
-        self.documents
-            .snapshots
-            .retain(|source, _| source.owner != profile);
-        self.documents
-            .targets
-            .retain(|source, _| source.owner != profile);
-        self.documents
-            .open
-            .retain(|(source, _)| source.owner != profile);
-        self.documents.links.remove(&profile);
-        self.change_profile(
-            move |data| {
-                rakit_core::database::remove(data, profile)?;
-                if let Ok(mut files) = files.lock() {
-                    files.forget(profile);
+        self.busy = true;
+        self.dialog_error = None;
+        cx.spawn_in(window, async move |view, cx| {
+            let changed = cx
+                .background_spawn(async move {
+                    rakit_core::database::remove(&data, profile)?;
+                    if let Ok(mut files) = files.lock() {
+                        files.forget(profile);
+                    }
+                    Ok(())
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.busy = false;
+                if let Err(error) = changed {
+                    view.dialog_error = Some(error);
+                    cx.notify();
+                    return;
                 }
-                Ok(())
-            },
-            cx,
-        );
+                view.close_connection(profile, cx);
+                view.forget_postgres_query_cache(profile);
+                view.documents
+                    .snapshots
+                    .retain(|source, _| source.owner != profile);
+                view.documents
+                    .targets
+                    .retain(|source, _| source.owner != profile);
+                view.documents
+                    .open
+                    .retain(|(source, _)| source.owner != profile);
+                view.documents.links.remove(&profile);
+                let owned: Vec<_> = view
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| {
+                        let file = view.query(tab.id)?.file.as_ref()?;
+                        (file.source.owner == profile).then_some(tab.id)
+                    })
+                    .collect();
+                for id in owned {
+                    view.close_tab(id, cx);
+                }
+                view.profiles.retain(|entry| entry.id != profile);
+                view.close_dialog(window, cx);
+                view.load_profiles(None, cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
-    pub fn has_query_drafts(&self) -> bool {
+    pub fn has_query_drafts(&self, cx: &App) -> bool {
         self.tabs.iter().any(|tab| {
-            self.query(tab.id)
-                .and_then(|query| query.file.as_ref())
-                .is_some_and(|file| file.dirty)
+            self.query(tab.id).is_some_and(|query| {
+                query
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.differs_from(query, cx))
+            })
         })
     }
 
@@ -181,9 +230,13 @@ impl DatabaseView {
             .tabs
             .iter()
             .filter_map(|tab| {
-                let file = self.query(tab.id)?.file.as_ref()?;
-                (file.dirty && !file.saving && file.error.is_none() && self.writable)
-                    .then_some(tab.id)
+                let query = self.query(tab.id)?;
+                let file = query.file.as_ref()?;
+                (self.writable
+                    && !file.saving
+                    && file.error.is_none()
+                    && file.differs_from(query, cx))
+                .then_some(tab.id)
             })
             .collect();
         for id in dirty {
@@ -209,8 +262,7 @@ impl DatabaseView {
     fn file_edited(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(query) = self.query(id) else { return };
         let Some(file) = &query.file else { return };
-        let dirty =
-            file.saving || query.editor.read(cx).value().as_ref() != normalized(&file.note.body);
+        let dirty = file.saving || file.differs_from(query, cx);
         let task = (dirty && self.writable).then(|| {
             cx.spawn(async move |view, cx| {
                 cx.background_executor()
@@ -226,6 +278,90 @@ impl DatabaseView {
             file.timer = task;
         }
         cx.notify();
+    }
+
+    pub(super) fn request_close_tabs(&mut self, keep: Option<u64>, cx: &mut Context<Self>) {
+        if self.documents.closing.is_some() || !self.can_close_tabs(keep) {
+            return;
+        }
+        let ids: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|id| Some(*id) != keep)
+            .collect();
+        if ids.is_empty()
+            || ids.iter().any(|&id| {
+                self.query(id)
+                    .and_then(|query| query.file.as_ref())
+                    .is_some_and(|file| {
+                        file.saving || file.target_pending || (!self.writable && file.dirty)
+                    })
+            })
+        {
+            return;
+        }
+        for &id in &ids {
+            self.save_query_file(id, false, cx);
+        }
+        self.documents.closing = Some((ids, keep));
+        self.settle_close_tabs(cx);
+    }
+
+    fn settle_close_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some((ids, _)) = &self.documents.closing else {
+            return;
+        };
+        if ids.iter().any(|&id| {
+            self.query(id)
+                .and_then(|query| query.file.as_ref())
+                .is_some_and(|file| file.saving)
+        }) {
+            return;
+        }
+        let (ids, keep) = self.documents.closing.take().unwrap();
+        if self.busy || ids.iter().any(|&id| self.tab_running(id)) {
+            return;
+        }
+        let unsaved = ids.iter().find_map(|&id| {
+            let query = self.query(id)?;
+            let file = query.file.as_ref()?;
+            (file.target_pending
+                || query.editor.read(cx).value().as_ref() != normalized(&file.note.body))
+            .then(|| file.source.clone())
+        });
+        if let Some(source) = unsaved {
+            if self.dialog.is_none() {
+                self.show(
+                    Dialog::QueryFile(Form {
+                        source,
+                        change: Change::DiscardTabs(ids, keep),
+                        title: "Close query file",
+                        name: None,
+                        destination: None,
+                        description: Some(
+                            t("Close the selected tabs and discard their unsaved changes?").into(),
+                        ),
+                        _event: None,
+                    }),
+                    cx,
+                );
+            }
+            return;
+        }
+        self.finish_close_tabs(ids, keep, cx);
+    }
+
+    fn finish_close_tabs(&mut self, ids: Vec<u64>, keep: Option<u64>, cx: &mut Context<Self>) {
+        for id in ids {
+            self.close_tab(id, cx);
+        }
+        if let Some(id) = keep
+            && self.tabs.iter().any(|tab| tab.id == id)
+        {
+            self.active = Some(id);
+            cx.notify();
+        }
     }
 
     /// True when a close must wait for a write or an explicit discard.
@@ -292,6 +428,7 @@ impl DatabaseView {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 let Some(file) = view.query_mut(id).and_then(|query| query.file.as_mut()) else {
+                    view.settle_close_tabs(cx);
                     return;
                 };
                 file.saving = false;
@@ -327,6 +464,7 @@ impl DatabaseView {
                         }
                     }
                 }
+                view.settle_close_tabs(cx);
                 view.settle_query_quit(cx);
                 cx.notify();
             });
@@ -334,6 +472,11 @@ impl DatabaseView {
         .detach();
         cx.notify();
         true
+    }
+
+    pub(super) fn supports_query_files(&self, profile: i64) -> bool {
+        self.path(profile).is_some()
+            || self.server_engine(profile) == Some(super::postgres::Engine::Postgres)
     }
 
     pub(super) fn query_save_shortcut(
@@ -344,24 +487,33 @@ impl DatabaseView {
     ) {
         if self.query(id).is_some_and(|query| query.file.is_some()) {
             self.save_query_file(id, false, cx);
-        } else if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
+        } else if self.query(id).is_some_and(|query| !query.detached)
+            && let Some(tab) = self.tabs.iter().find(|tab| tab.id == id)
+            && self.supports_query_files(tab.profile)
+        {
             let source = Source::local(tab.profile);
             self.file_command(FileCommand::Create(source, None, Some(id)), window, cx);
         }
     }
 
-    pub(super) fn save_file_target(&mut self, id: u64, target: i64, cx: &mut Context<Self>) {
+    pub(super) fn save_file_target(
+        &mut self,
+        id: u64,
+        target: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.writable {
-            return;
+            return false;
         }
         let Some(file) = self.query_mut(id).and_then(|query| query.file.as_mut()) else {
-            return;
+            return false;
         };
         file.target_pending = true;
         let (source, note) = (file.source.clone(), file.note.id);
         let data = self.data.clone();
         let files = self.documents.files.clone();
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_spawn({
                     let source = source.clone();
@@ -374,7 +526,7 @@ impl DatabaseView {
                     }
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 let close = view
                     .query_mut(id)
                     .and_then(|query| query.file.as_mut())
@@ -389,8 +541,14 @@ impl DatabaseView {
                             .entry(source)
                             .or_default()
                             .insert(note, target);
+                        if !close && view.supports_query_files(target) {
+                            view.apply_query_connection(id, target, window, cx);
+                        }
                     }
-                    Err(error) => view.documents.error = Some(error),
+                    Err(error) => {
+                        view.documents.error = Some(error);
+                        view.fail(id, "Unable to save the query connection.", cx);
+                    }
                 }
                 if close {
                     view.close_tab(id, cx);
@@ -400,6 +558,8 @@ impl DatabaseView {
             });
         })
         .detach();
+        cx.notify();
+        true
     }
 
     fn open_document(
@@ -437,7 +597,7 @@ impl DatabaseView {
             .get(&source)
             .and_then(|targets| targets.get(&file))
             .copied()
-            .filter(|id| self.path(*id).is_some())
+            .filter(|id| self.supports_query_files(*id))
             .unwrap_or(source.owner);
         let next_id = self.next_id;
         self.open_query(profile, normalized(&note.body), window, cx);
@@ -569,11 +729,13 @@ impl DatabaseView {
             .collect()
     }
 
-    fn source_dirty(&self, source: &Source) -> bool {
+    fn source_dirty(&self, source: &Source, cx: &App) -> bool {
         self.source_tabs(source).iter().any(|id| {
-            self.query(*id)
-                .and_then(|query| query.file.as_ref())
-                .is_some_and(|file| file.dirty || file.saving || file.target_pending)
+            self.query(*id).is_some_and(|query| {
+                query.file.as_ref().is_some_and(|file| {
+                    file.saving || file.target_pending || file.differs_from(query, cx)
+                })
+            })
         })
     }
 
@@ -823,7 +985,10 @@ impl DatabaseView {
         if form.name.is_some() && name.is_empty() {
             return;
         }
-        if !matches!(form.change, Change::Unlink | Change::Discard(_)) && self.source_dirty(&source)
+        if !matches!(
+            form.change,
+            Change::Unlink | Change::Discard(_) | Change::DiscardTabs(..)
+        ) && self.source_dirty(&source, cx)
         {
             self.documents.error =
                 Some(t("Save pending query changes before managing files.").into());
@@ -949,6 +1114,27 @@ impl DatabaseView {
                 cx.notify();
                 return;
             }
+            Change::DiscardTabs(ids, keep) => {
+                if self.busy
+                    || ids.iter().any(|&id| {
+                        self.tab_running(id)
+                            || self
+                                .query(id)
+                                .and_then(|query| query.file.as_ref())
+                                .is_some_and(|file| file.saving || file.target_pending)
+                    })
+                {
+                    return;
+                }
+                for &id in &ids {
+                    if let Some(query) = self.query_mut(id) {
+                        query.file = None;
+                    }
+                }
+                self.close_dialog(window, cx);
+                self.finish_close_tabs(ids, keep, cx);
+                return;
+            }
             Change::Discard(id) => {
                 if let Some(query) = self.query_mut(id) {
                     query.file = None;
@@ -966,7 +1152,7 @@ impl DatabaseView {
         let label = match form.change {
             Change::Trash(_) => "Move to Trash",
             Change::Unlink => "Unlink folder",
-            Change::Discard(_) => "Close without saving",
+            Change::Discard(_) | Change::DiscardTabs(..) => "Close without saving",
             Change::Move(_) => "Move",
             Change::Rename(_) => "Rename",
             Change::Create { .. } | Change::Folder(_) => "Create",

@@ -2,6 +2,7 @@
 
 use super::{Axis, Layout, MAX_PER_TAB, Tab, Workspace};
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
@@ -573,100 +574,58 @@ impl Workspace {
         };
         let first = self.render_layout(first, cx);
         let second = self.render_layout(second, cx);
-        let group = SharedString::from(format!("divider-{node}"));
-        let active = self.divider.is_some_and(|(id, _)| id == node);
-        let line = if active { theme.accent } else { theme.line };
-        let dots = if active { theme.accent } else { theme.muted };
-        // The line and its grip, with a strip of canvas on both sides.
-        let grip = div()
-            .absolute()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .rounded(px(3.))
-            .bg(rgb(theme.panel))
-            .map(|grip| {
-                if horizontal {
-                    grip.flex_col().w(px(5.)).h(px(16.))
-                } else {
-                    grip.w(px(16.)).h(px(5.))
-                }
-            })
-            .children((0..3).map(|_| {
-                div()
-                    .size(px(2.))
-                    .rounded_full()
-                    .bg(rgb(dots))
-                    .group_hover(group.clone(), move |dot| dot.bg(rgb(theme.accent)))
-            }));
-        let divider = div()
-            .id(("divider", node as usize))
-            .group(group.clone())
-            .absolute()
-            // A press on the divider must not reach the terminals beside it.
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(theme.terminal.background))
-            .map(|divider| {
-                if horizontal {
-                    divider
-                        .top_0()
-                        .bottom_0()
-                        .left(relative(ratio))
-                        .ml(px(-3.))
-                        .w(px(6.))
-                        .cursor_col_resize()
-                } else {
-                    divider
-                        .left_0()
-                        .right_0()
-                        .top(relative(ratio))
-                        .mt(px(-3.))
-                        .h(px(6.))
-                        .cursor_row_resize()
-                }
-            })
-            .child(
-                div()
-                    .bg(rgb(line))
-                    .group_hover(group, move |line| line.bg(rgb(theme.accent)))
-                    .map(|line| {
-                        if horizontal {
-                            line.w(px(1.)).h_full()
-                        } else {
-                            line.h(px(1.)).w_full()
-                        }
-                    }),
-            )
-            .child(grip)
-            .on_drag(DragDivider { node }, |_, _, _, cx| cx.new(|_| Blank))
-            .tab_stop(true)
-            .focus_visible(move |divider| divider.border_1().border_color(rgb(theme.accent)))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                if key.modifiers.modified() {
-                    return;
-                }
-                let delta = match key.key.as_str() {
-                    "left" if horizontal => -0.05,
-                    "right" if horizontal => 0.05,
-                    "up" if !horizontal => -0.05,
-                    "down" if !horizontal => 0.05,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                if let Some(ratio) = this
-                    .tabs
-                    .get_mut(this.active_tab)
-                    .and_then(|tab| tab.layout.ratio_mut(node))
-                {
-                    *ratio = (*ratio + delta).clamp(0.2, 0.8);
-                    cx.notify();
-                }
-            }));
+        let dragging = self.divider.is_some_and(|(id, _)| id == node);
+        let axis = if horizontal {
+            gpui::Axis::Horizontal
+        } else {
+            gpui::Axis::Vertical
+        };
+        let divider = resize_handle(
+            ("divider", node as usize),
+            axis,
+            HandleLine::Middle,
+            dragging,
+            theme,
+        )
+        .absolute()
+        // A press on the divider must not reach the terminals beside it.
+        .occlude()
+        .bg(rgb(theme.terminal.background))
+        .map(|divider| {
+            if horizontal {
+                divider
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(ratio))
+                    .ml(px(-2.5))
+            } else {
+                divider.left_0().right_0().top(relative(ratio)).mt(px(-2.5))
+            }
+        })
+        .on_drag(DragDivider { node }, |_, _, _, cx| cx.new(|_| Blank))
+        .tab_stop(true)
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            let key = &event.keystroke;
+            if key.modifiers.modified() {
+                return;
+            }
+            let delta = match key.key.as_str() {
+                "left" if horizontal => -0.05,
+                "right" if horizontal => 0.05,
+                "up" if !horizontal => -0.05,
+                "down" if !horizontal => 0.05,
+                _ => return,
+            };
+            cx.stop_propagation();
+            if let Some(ratio) = this
+                .tabs
+                .get_mut(this.active_tab)
+                .and_then(|tab| tab.layout.ratio_mut(node))
+            {
+                *ratio = (*ratio + delta).clamp(0.2, 0.8);
+                cx.notify();
+            }
+        }));
         div()
             .relative()
             .flex()
@@ -723,61 +682,58 @@ impl Workspace {
                 .map_or_else(|| "~".to_owned(), |cwd| short_path(&cwd));
             let ghost = SharedString::from(folder.clone());
             let label = div().flex_1().min_w_0().truncate().child(folder);
-            let title =
-                if maximized {
-                    label.into_any_element()
-                } else {
-                    div()
-                        .id(("pane-move", pane))
-                        .track_focus(&handle_focus)
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(4.))
-                        .px(px(3.))
-                        .py(px(2.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(rgba(0))
-                        .focus(move |handle| handle.border_color(rgb(theme.accent)))
-                        .cursor_grab()
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(t(
-                                "Drag to move pane or use arrow keys",
-                            ))
-                            .build(window, cx)
-                        })
-                        .on_drag(DragPane(pane), move |_, _, _, cx| {
-                            cx.new(|_| super::tabs::Ghost(ghost.clone()))
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.activate_pane(pane, window, cx)
-                        }))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                            let key = &event.keystroke;
-                            if key.modifiers.modified() || event.is_held {
-                                return;
+            let title = if maximized {
+                label.into_any_element()
+            } else {
+                div()
+                    .id(("pane-move", pane))
+                    .track_focus(&handle_focus)
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(3.))
+                    .py(px(2.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(rgba(0))
+                    .focus(move |handle| handle.border_color(rgb(theme.accent)))
+                    .cursor_grab()
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(t(
+                            "Drag to move pane or use arrow keys",
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_drag(DragPane(pane), move |_, _, _, cx| {
+                        cx.new(|_| super::tabs::Ghost(ghost.clone()))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.focus(pane, window, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        if key.modifiers.modified() || event.is_held {
+                            return;
+                        }
+                        let (horizontal, forward) = match key.key.as_str() {
+                            "left" => (true, false),
+                            "right" => (true, true),
+                            "up" => (false, false),
+                            "down" => (false, true),
+                            "escape" => {
+                                cx.stop_propagation();
+                                return this.focus(pane, window, cx);
                             }
-                            let (horizontal, forward) = match key.key.as_str() {
-                                "left" => (true, false),
-                                "right" => (true, true),
-                                "up" => (false, false),
-                                "down" => (false, true),
-                                "escape" => {
-                                    cx.stop_propagation();
-                                    return this.focus(pane, window, cx);
-                                }
-                                _ => return,
-                            };
-                            cx.stop_propagation();
-                            this.swap_pane(pane, horizontal, forward);
-                            cx.notify();
-                        }))
-                        .child(icon("gripper", 12., theme.muted))
-                        .child(label)
-                        .into_any_element()
-                };
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        this.swap_pane(pane, horizontal, forward);
+                        cx.notify();
+                    }))
+                    .child(icon("gripper", 12., theme.muted))
+                    .child(label)
+                    .into_any_element()
+            };
             let button = |id: &'static str, name, tooltip| {
                 icon_button((id, pane), name, tooltip, theme).size(px(22.))
             };

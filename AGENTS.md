@@ -17,6 +17,20 @@ Native macOS rewrite of RaKit in Rust and GPUI. Reply in Bahasa Indonesia, keep 
 - Never log or persist terminal output, secrets, auth input, or agent prompts.
 - Pass executable and argv separately. Keep the old validation of cwd, paths, and sizes when porting Tauri handlers.
 
+## Running the app
+
+- Run only one instance of RaKit Native. Before launching, check for a running `dev-watch` or `rakit-app`. A running `make run` rebuilds and relaunches on its own, so never start a second one or ask the user to.
+
+## UI components
+
+The UI grew with each screen styling its own controls, so the same control looks different from page to page. Keep it consistent:
+
+- Take controls from `crates/rakit-app/src/ui.rs`. Do not style a button, resize handle, or other shared control inside a screen.
+- If a control is missing there, or lacks a variant, add it to `ui.rs` and use it from the screen.
+- When you touch an area that still has its own version, move it to the shared one if that stays within the task; otherwise say it is still unmigrated.
+- A change to a shared control applies to every place that uses it. Do not fork a local copy to get a different look.
+- Migrated so far: text buttons in Settings, and every resize handle. Still local: other buttons, icon buttons, tabs, inputs and search boxes, dialogs and menus, list rows, badges, and empty states. Update this list as areas move.
+
 ## Porting code
 
 - Follow [reuse](docs/reuse.md). Copy a module only when it has a caller, preserve the relevant legacy test cases for the validation pass, and keep refactors scoped to the port.

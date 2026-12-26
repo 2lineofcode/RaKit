@@ -1,11 +1,11 @@
 //! The work tabs and the empty content, as in RaKit's `DatabasePane.tsx`.
 
-use super::{Catalog, Command, Content, DatabaseView, menu::Item};
+use super::{Command, Content, DatabaseView, menu::Item};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Sizable,
+    Disableable, Sizable,
     button::{Button, ButtonVariants},
 };
 use rakit_core::{
@@ -49,18 +49,58 @@ impl DatabaseView {
         }
     }
 
-    /// The profile a new query opens on: the active tab's, else an open one.
+    fn open_tab_menu(
+        &mut self,
+        id: u64,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = vec![
+            Item::new("Close Others", Command::CloseOthers(id))
+                .disabled(self.tabs.len() < 2 || !self.can_close_tabs(Some(id))),
+            Item::new("Close All", Command::CloseTabs).disabled(!self.can_close_tabs(None)),
+        ];
+        self.open_menu(position, items, window, cx);
+    }
+
+    /// Prefer the active SQL target, then a saved SQL profile.
     fn query_target(&self) -> Option<i64> {
+        let supports_sql =
+            |profile| self.supports_query_files(profile) || self.postgres_query_available(profile);
         self.tabs
             .iter()
             .find(|tab| Some(tab.id) == self.active)
-            .map(|tab| tab.profile)
+            .and_then(|tab| match &tab.content {
+                Content::Table(_) => Some(tab.profile),
+                Content::Query(query) => (!query.detached).then_some(tab.profile),
+                Content::Diagram(_) => self
+                    .relation_at(self.last_relation_tab)
+                    .map(|(profile, _)| profile),
+            })
+            .filter(|&profile| supports_sql(profile))
             .or_else(|| {
                 self.profiles
                     .iter()
                     .map(|profile| profile.id)
-                    .find(|id| matches!(self.catalogs.get(id), Some(Catalog::Ready(_))))
+                    .find(|&profile| supports_sql(profile))
             })
+    }
+
+    pub(super) fn focus_tab_strip(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((index, tab)) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find(|(_, tab)| Some(tab.id) == self.active)
+        {
+            self.tab_scroll.scroll_to_item(index);
+            tab.focus.focus(window, cx);
+        } else if self.query_target().is_some() {
+            self.new_tab_focus.focus(window, cx);
+        } else {
+            self.explorer.focus.focus(window, cx);
+        }
     }
 
     pub(super) fn tab_strip(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -69,7 +109,8 @@ impl DatabaseView {
             .flex()
             .min_w_0()
             .h_full()
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll);
         for tab in &self.tabs {
             let id = tab.id;
             let (glyph, label) = match &tab.content {
@@ -80,7 +121,7 @@ impl DatabaseView {
                     match &query.file {
                         Some(file) if file.dirty => format!("{} •", file.note.title),
                         Some(file) => file.note.title.clone(),
-                        None => tf("Query {0}", &[&id.to_string()]),
+                        None => tf("Query {0}", &[&query.number.to_string()]),
                     },
                 ),
                 Content::Diagram(_) => (
@@ -115,6 +156,7 @@ impl DatabaseView {
                     .border_color(rgb(theme.line))
                     .text_color(rgb(color))
                     .cursor_pointer()
+                    .track_focus(&tab.focus)
                     .tab_index(0)
                     .map(|tab| {
                         if selected {
@@ -160,7 +202,7 @@ impl DatabaseView {
                         .mr(px(3.))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             cx.stop_propagation();
-                            view.close_tab(id, cx);
+                            view.request_close_tab(id, cx);
                         })),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -170,40 +212,54 @@ impl DatabaseView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                            let items = vec![
-                                Item::new("Close Others", Command::CloseOthers(id))
-                                    .disabled(view.tabs.len() < 2),
-                                Item::new("Close All", Command::CloseTabs),
-                            ];
-                            view.open_menu(event.position, items, window, cx);
+                            view.open_tab_menu(id, event.position, window, cx);
                         }),
                     )
-                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                         let keys = &event.keystroke;
                         let index = view.tabs.iter().position(|tab| tab.id == id);
-                        let neighbor = |forward: bool| {
-                            let index = index?;
-                            let next = if forward {
-                                index + 1
-                            } else {
-                                index.checked_sub(1)?
-                            };
-                            view.tabs.get(next).map(|tab| tab.id)
-                        };
-                        match keys.key.as_str() {
-                            "delete" | "backspace" => view.close_tab(id, cx),
-                            "left" | "right" => {
-                                let Some(next) = neighbor(keys.key == "right") else {
-                                    return;
-                                };
-                                if keys.modifiers.alt {
-                                    view.move_tab(id, next, cx);
-                                } else {
-                                    view.active = Some(next);
-                                    cx.notify();
-                                }
+                        if keys.key == "f10" && keys.modifiers.shift {
+                            if let Some(bounds) =
+                                index.and_then(|index| view.tab_scroll.bounds_for_item(index))
+                            {
+                                let anchor = bounds.bottom_left() + view.tab_scroll.offset();
+                                let viewport = view.tab_scroll.bounds();
+                                let position = point(
+                                    anchor.x.clamp(viewport.left(), viewport.right()),
+                                    anchor.y,
+                                );
+                                view.open_tab_menu(id, position, window, cx);
+                                cx.stop_propagation();
                             }
+                            return;
+                        }
+                        if keys.modifiers.control || keys.modifiers.platform || keys.modifiers.shift
+                        {
+                            return;
+                        }
+                        let destination = match keys.key.as_str() {
+                            "delete" | "backspace" if !keys.modifiers.alt => {
+                                view.request_close_tab(id, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                            "left" => index.and_then(|index| index.checked_sub(1)),
+                            "right" => index.map(|index| index + 1),
+                            "home" if !keys.modifiers.alt => Some(0),
+                            "end" if !keys.modifiers.alt => view.tabs.len().checked_sub(1),
                             _ => return,
+                        };
+                        if let Some(index) = destination
+                            && let Some(tab) = view.tabs.get(index)
+                        {
+                            view.tab_scroll.scroll_to_item(index);
+                            if keys.modifiers.alt {
+                                view.move_tab(id, tab.id, cx);
+                            } else {
+                                tab.focus.focus(window, cx);
+                                view.active = Some(tab.id);
+                                cx.notify();
+                            }
                         }
                         cx.stop_propagation();
                     })),
@@ -221,15 +277,19 @@ impl DatabaseView {
             .bg(rgb(theme.panel))
             .text_size(ui_text(12.))
             .child(list)
-            .when_some(target, |bar, target| {
-                bar.child(
-                    icon_button("database-tab-new", "plus", t("New query"), theme)
-                        .mx(px(4.))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_query(target, String::new(), window, cx)
-                        })),
-                )
-            })
+            .child(
+                icon_button("database-tab-new", "plus", t("New query"), theme)
+                    .mx(px(4.))
+                    .track_focus(&self.new_tab_focus)
+                    .tab_index(0)
+                    .tab_stop(target.is_some())
+                    .when(target.is_none(), |button| button.opacity(0.35))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(target) = target {
+                            view.open_query(target, String::new(), window, cx);
+                        }
+                    })),
+            )
     }
 
     pub(super) fn empty_content(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -243,26 +303,57 @@ impl DatabaseView {
             .p(px(16.))
             .text_size(ui_text(12.))
             .text_color(rgb(theme.muted));
-        if self.profiles.is_empty() && self.writable {
+        let available = self
+            .profiles
+            .iter()
+            .any(|profile| profile.path.is_some() || profile.postgres.is_some());
+        let ready_sql = self
+            .profiles
+            .iter()
+            .find(|profile| {
+                self.catalogs
+                    .get(&profile.id)
+                    .is_some_and(super::Catalog::is_open)
+                    && (self.supports_query_files(profile.id)
+                        || self.postgres_query_available(profile.id))
+            })
+            .map(|profile| profile.id);
+        if !self.profiles_loaded {
+            content.child(t(if self.error.is_some() {
+                "Saved connections unavailable"
+            } else {
+                "Loading…"
+            }))
+        } else if !available {
             content.child(
                 Button::new("database-empty-add")
                     .primary()
                     .small()
                     .label(t("Add Database Connection"))
+                    .disabled(self.busy || !self.writable)
                     .on_click(cx.listener(|view, _, window, cx| view.open_wizard(window, cx))),
             )
-        } else if let Some(target) = self.query_target() {
+        } else if let Some(target) = ready_sql {
             content.child(
                 Button::new("database-empty-query")
                     .primary()
                     .small()
                     .label(t("New query"))
+                    .disabled(self.busy)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_query(target, String::new(), window, cx)
                     })),
             )
         } else {
-            content.child(t("Choose a connection"))
+            content.child(
+                Button::new("database-empty-choose")
+                    .small()
+                    .label(t("Choose a connection"))
+                    .disabled(self.busy)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.focus_first_connection(window, cx)),
+                    ),
+            )
         }
     }
 }

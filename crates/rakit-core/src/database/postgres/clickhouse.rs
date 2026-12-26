@@ -306,6 +306,7 @@ pub(super) async fn catalog(
         })
         .collect::<Result<_, _>>()?;
     Ok(Catalog {
+        search_path: Vec::new(),
         relations,
         truncated,
     })
@@ -377,6 +378,8 @@ pub(super) async fn structure(
         return Err(READ);
     };
     Ok(Structure {
+        truncated: Default::default(),
+        definition_truncated: false,
         comment: (!comment.is_empty()).then_some(comment),
         definition,
         columns,
@@ -459,6 +462,8 @@ pub(super) async fn preview(
         fields: Vec::new(),
         postgres_writes: None,
         search_documents: None,
+        mongo_fingerprints: Vec::new(),
+        mongo_collection: None,
         snapshots: Vec::new(),
     })
 }
@@ -490,12 +495,14 @@ fn output(result: ResultSet, limit: usize, start: Instant) -> Rows {
         })
         .collect();
     Rows {
+        more_columns: false,
         columns: result
             .meta
             .into_iter()
             .take(128)
             .map(|column| column.name)
             .collect(),
+        info: Vec::new(),
         rows,
         truncated,
         elapsed_ms: start.elapsed().as_millis() as u64,

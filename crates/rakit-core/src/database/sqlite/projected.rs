@@ -24,12 +24,72 @@ static SELECT: LazyLock<Regex> = LazyLock::new(|| {
     let order = format!(r"{IDENT}(?:\s+(?:ASC|DESC))?");
     let column = format!(r"{IDENT}(?:\s+(?:AS\s+)?{IDENT})?");
     Regex::new(&format!(
-        r"(?i)^\s*SELECT\s+(?:\*|{column}(?:\s*,\s*{column})*)\s+FROM\s+(?:(?<schema>{IDENT})\s*\.\s*)?(?<name>{IDENT})(?:\s+WHERE\s+(?<predicate>{predicate}(?:\s+AND\s+{predicate})*))?(?:\s+ORDER\s+BY\s+(?<order>{order}(?:\s*,\s*{order})*))?(?<paging>\s+LIMIT\s+(?<limit>[0-9]+)(?:\s+OFFSET\s+(?<offset>[0-9]+))?)?\s*;?\s*\z"
+        r"(?i)^\s*SELECT\s+(?:\*|{column}(?:\s*,\s*{column})*)(?<from>\s+FROM\s+)(?:(?<schema>{IDENT})\s*\.\s*)?(?<name>{IDENT})(?:\s+WHERE\s+(?<predicate>{predicate}(?:\s+AND\s+{predicate})*))?(?<ordering>\s+ORDER\s+BY\s+(?<order>{order}(?:\s*,\s*{order})*))?(?<paging>\s+LIMIT\s+(?<limit>[0-9]+)(?:\s+OFFSET\s+(?<offset>[0-9]+))?)?\s*;?\s*\z"
     )).expect("fixed direct SELECT grammar")
 });
 static SORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)({IDENT})(?:\s+(ASC|DESC))?")).expect("fixed ORDER BY grammar")
 });
+
+pub(in crate::database) struct PostgresSource {
+    pub projection_end: usize,
+    pub paging_start: usize,
+    pub order_start: usize,
+    pub table: String,
+    pub order: Vec<(String, bool)>,
+    pub limit: Option<u64>,
+    pub offset: u32,
+}
+
+pub(in crate::database) fn postgres_source(sql: &str) -> Option<PostgresSource> {
+    let parsed = SELECT.captures(sql)?;
+    let table = match parsed.name("schema") {
+        Some(schema) => format!("{}.{}", schema.as_str(), &parsed["name"]),
+        None => parsed["name"].to_owned(),
+    };
+    let order = parsed.name("order").map_or_else(Vec::new, |order| {
+        SORT.captures_iter(order.as_str())
+            .map(|term| {
+                let name = if term[1].starts_with('"') {
+                    identifier(&term[1])
+                } else {
+                    term[1].to_ascii_lowercase()
+                };
+                (
+                    name,
+                    term.get(2)
+                        .is_some_and(|direction| direction.as_str().eq_ignore_ascii_case("DESC")),
+                )
+            })
+            .collect()
+    });
+    let limit = parsed
+        .name("limit")
+        .map(|value| value.as_str().parse())
+        .transpose()
+        .ok()?;
+    let offset = parsed
+        .name("offset")
+        .map(|value| value.as_str().parse())
+        .transpose()
+        .ok()?
+        .unwrap_or(0);
+    let paging_start = parsed
+        .name("paging")
+        .map_or(sql.len(), |paging| paging.start());
+    let order_start = parsed
+        .name("ordering")
+        .map_or(paging_start, |ordering| ordering.start());
+    Some(PostgresSource {
+        projection_end: parsed.name("from")?.start(),
+        paging_start,
+        order_start,
+        table,
+        order,
+        limit,
+        offset,
+    })
+}
 
 /// Sync pagination on a table's direct SELECT without rewriting the projection
 /// or predicates, including source text containing literal semicolons.
@@ -69,6 +129,7 @@ pub(super) struct Plan<'a> {
 }
 
 pub struct ResultPage {
+    pub postgres: bool,
     pub table: String,
     pub page: Page,
     pub fields: Vec<edit::Field>,
@@ -235,6 +296,7 @@ pub fn read(
         return Err(CANCELED);
     }
     Ok(Some(ResultPage {
+        postgres: false,
         table,
         page,
         fields,

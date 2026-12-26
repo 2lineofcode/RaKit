@@ -176,3 +176,9 @@ Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-rend
 ## D27. Quake mengubah jendela utama menjadi panel selama tampil
 
 Seperti RaKit lama, Quake harus berupa NSPanel non-activating agar tetap di atas Space lain dan app fullscreen. GPUI tidak bisa memindahkan workspace antar jendela, jadi class jendela utama ditukar ke `GPUIPanel` saat tampil dan dikembalikan saat ditutup. Ini bergantung pada internal GPUI (ivar dan method kedua class identik) serta selector privat `_setPreventsActivation:`. Periksa ulang setiap upgrade GPUI.
+
+## D28. Kata sandi PostgreSQL hanya disimpan di memori
+
+**26 Desember 2026, atas keputusan pemilik proyek.** RaKit Native meminta kata sandi saat membuka koneksi PostgreSQL. Kata sandi yang diterima server dapat dipakai selama koneksi terbuka. Menutup koneksi, mengganti target, atau keluar dari aplikasi mengakhiri masa pakainya.
+
+Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi kredensial pada profil lama dipertahankan agar RaKit lama tetap dapat memakai profil tersebut.

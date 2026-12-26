@@ -3,6 +3,7 @@
 use super::Pane;
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use crate::{
     history::History,
     icons::{icon, icon_button},
@@ -1272,17 +1273,20 @@ impl Pane {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_search(cx)))
                 // Its right edge resizes the panel.
                 .child(
-                    div()
-                        .id("history-resize")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(5.))
-                        .cursor_col_resize()
-                        .on_drag(HistoryResize(cx.entity_id()), |_, _, _, cx| {
-                            cx.new(|_| gpui::Empty)
-                        }),
+                    resize_handle(
+                        "history-resize",
+                        Axis::Horizontal,
+                        HandleLine::End,
+                        false,
+                        theme,
+                    )
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .on_drag(HistoryResize(cx.entity_id()), |_, _, _, cx| {
+                        cx.new(|_| gpui::Empty)
+                    }),
                 )
                 .child(if results.is_empty() {
                     div()

@@ -100,6 +100,19 @@ pub fn text(format: Format, columns: &[String], rows: &[&[Option<String>]]) -> S
             all.join("\n")
         }
         Format::Json => {
+            let unique: std::collections::HashSet<_> = columns.iter().collect();
+            if unique.len() != columns.len() {
+                #[derive(serde::Serialize)]
+                struct OrderedRows<'a> {
+                    columns: &'a [String],
+                    rows: &'a [&'a [Option<String>]],
+                }
+                return serde_json::to_string_pretty(&OrderedRows { columns, rows })
+                    .expect("string and null rows are serializable");
+            }
+            if rows.is_empty() {
+                return "[]".to_owned();
+            }
             // Written by hand to keep the column order.
             let quoted = |value: &str| serde_json::Value::from(value).to_string();
             let objects: Vec<_> = rows
@@ -107,9 +120,12 @@ pub fn text(format: Format, columns: &[String], rows: &[&[Option<String>]]) -> S
                 .map(|row| {
                     let fields: Vec<_> = columns
                         .iter()
-                        .zip(row.iter())
-                        .map(|(column, value)| {
-                            let value = value.as_deref().map_or("null".into(), quoted);
+                        .enumerate()
+                        .map(|(index, column)| {
+                            let value = row
+                                .get(index)
+                                .and_then(Option::as_deref)
+                                .map_or("null".into(), quoted);
                             format!("    {}: {value}", quoted(column))
                         })
                         .collect();
@@ -121,12 +137,17 @@ pub fn text(format: Format, columns: &[String], rows: &[&[Option<String>]]) -> S
     }
 }
 
-/// Save to a new file; an existing one is never replaced.
-pub fn save(path: &Path, text: &str) -> Result<(), &'static str> {
-    const FAILED: &str = "Unable to save database results.";
+pub fn check_size(text: &str) -> Result<(), &'static str> {
     if text.len() > LIMIT {
         return Err("The export exceeds 8 MiB.");
     }
+    Ok(())
+}
+
+/// Save to a new file; an existing one is never replaced.
+pub fn save(path: &Path, text: &str) -> Result<(), &'static str> {
+    const FAILED: &str = "Unable to save database results.";
+    check_size(text)?;
     let parent = path.parent().filter(|_| path.is_absolute()).ok_or(FAILED)?;
     let mut draft = tempfile::NamedTempFile::new_in(parent).map_err(|_| FAILED)?;
     draft.write_all(text.as_bytes()).map_err(|_| FAILED)?;

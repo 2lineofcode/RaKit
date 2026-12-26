@@ -228,6 +228,8 @@ pub(super) struct BlockList {
     /// Find matches by block, command or output, and line.
     marks: HashMap<(u64, bool, usize), Marks>,
     links: RefCell<OutputLinks>,
+    /// The word under the pointer, and whether it named a file or folder.
+    pub(super) hovered_path: Option<HoveredPath>,
     pub(super) menu: Option<Menu>,
     /// Text selected across the finished blocks.
     pub(super) selection: Option<Selection>,
@@ -261,6 +263,15 @@ pub(super) struct BlockList {
     cols: usize,
 }
 
+#[derive(PartialEq)]
+pub(super) struct HoveredPath {
+    pub block: u64,
+    pub line: usize,
+    pub word: Range<usize>,
+    /// Set once the disk check found it.
+    pub exists: bool,
+}
+
 impl BlockList {
     /// Returns whether the finished blocks changed.
     pub(super) fn update(
@@ -288,6 +299,7 @@ impl BlockList {
             self.filter_fields.retain(|id, _| kept(id));
             self.marks.clear();
             self.links.get_mut().clear();
+            self.hovered_path = None;
             self.menu = None;
             self.rebuild();
             self.follow();
@@ -1526,8 +1538,22 @@ impl Pane {
             }
         };
         let (moved, released, menu) = (layout.clone(), layout.clone(), layout.clone());
-        let id = at.block;
+        // The pointer is on a glyph only when the layout finds it exactly.
+        let over = move |layout: &TextLayout, position: Point<Pixels>| {
+            let byte = layout.index_for_position(position).ok()?;
+            Some(Pos {
+                byte: at.byte + byte,
+                ..at
+            })
+        };
+        let pointed = self
+            .history
+            .hovered_path
+            .as_ref()
+            .is_some_and(|path| path.exists && path.block == at.block && path.line == at.line);
+        let (id, row_byte) = (at.block, at.byte);
         row.cursor_text()
+            .when(at.part == 1 && pointed, |row| row.cursor_pointer())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1537,12 +1563,23 @@ impl Pane {
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
                     this.drag_text(spot(&moved, event.position), cx);
+                } else if at.part == 1 {
+                    this.hover_path(over(&moved, event.position), cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                    this.release_text(spot(&released, event.position), event, window, cx)
+                    let at = spot(&released, event.position);
+                    // A path's menu hangs under its first character.
+                    let anchor = over(&released, event.position)
+                        .and_then(|over| this.path_word(over))
+                        .and_then(|word| {
+                            // A wrapped path starts on an earlier row; hang from this one.
+                            released.position_for_index(word.start.saturating_sub(row_byte))
+                        })
+                        .map(|start| point(start.x, start.y + released.line_height()));
+                    this.release_text(at, anchor, event, window, cx)
                 }),
             )
             .on_mouse_down(
@@ -1551,8 +1588,10 @@ impl Pane {
                     let position = event.position;
                     this.open_block_menu(id, position, None, window, cx);
                     // A path under the pointer gets its own menu once it is found.
-                    if this.selected_text().is_none() {
-                        this.with_path(spot(&menu, position), cx, move |this, path, cx| {
+                    if this.selected_text().is_none()
+                        && let Some(at) = over(&menu, position)
+                    {
+                        this.with_path(at, cx, move |this, path, cx| {
                             if let Some(open) = &mut this.history.menu {
                                 open.path = Some(path);
                                 open.cursor = 0;
@@ -1666,6 +1705,9 @@ impl Pane {
             }))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 let heading = matches!(row, Row::Meta(_) | Row::Command(..)).then_some(id);
+                if !matches!(row, Row::Output(..)) {
+                    this.hover_path(None, cx);
+                }
                 if this.history.hovered != Some(id) || this.history.heading != heading {
                     this.history.hovered = Some(id);
                     this.history.heading = heading;
@@ -1747,11 +1789,21 @@ impl Pane {
                 let links = cached
                     .entry((id, line))
                     .or_insert_with(|| links(&value.text));
+                // A path under the pointer is underlined like a link.
+                let mut links = links.clone();
+                if let Some(path) = &self.history.hovered_path
+                    && path.exists
+                    && path.block == id
+                    && path.line == line
+                {
+                    let index = links.partition_point(|link| link.start < path.word.start);
+                    links.insert(index, path.word.clone());
+                }
                 let highlights = output_highlights(
                     value,
                     self.history.marks.get(&(id, false, line)),
                     chosen,
-                    links,
+                    &links,
                     &shown,
                     theme,
                 );
@@ -2061,6 +2113,13 @@ impl Pane {
                     )),
             })
             .id("block-list")
+            // Also hidden from the pane: a click anywhere here moves focus to it.
+            // Runs after the rows, so focus they already took stays.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    this.input_focus(cx).focus(window, cx);
+                }
+            }))
             // The list hides the pane behind it from the mouse, so it takes drops itself.
             .on_drop(cx.listener(Self::drop_external))
             .on_drop(cx.listener(Self::drop_explorer))
@@ -2084,6 +2143,9 @@ impl Pane {
                 cx.notify();
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.hover_path(None, cx);
+                }
                 if !hovered && this.history.hovered.take().is_some() {
                     this.history.heading = None;
                     cx.notify();

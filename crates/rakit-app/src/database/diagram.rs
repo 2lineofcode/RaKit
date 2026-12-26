@@ -3,7 +3,7 @@
 mod layout;
 mod svg;
 
-use super::{Content, DatabaseView, TABS};
+use super::{Content, DatabaseView};
 use crate::{
     icons::{icon, icon_button},
     prefs::{Prefs, ui_text},
@@ -149,6 +149,7 @@ impl DatabaseView {
                 return;
             }
             table.show_diagram = true;
+            table.er_focus.focus(window, cx);
             tab.error = None;
             if table.diagram.is_none() {
                 table.diagram =
@@ -161,14 +162,13 @@ impl DatabaseView {
             .find(|tab| tab.profile == profile && matches!(tab.content, Content::Diagram(_)))
         {
             self.active = Some(tab.id);
+            self.focus_tab_strip(window, cx);
             cx.notify();
-        } else if self.tabs.len() >= TABS {
-            self.error = Some("Close a tab before opening another.");
-            cx.notify();
-        } else {
+        } else if self.can_open_tab(cx) {
             let owner = cx.weak_entity();
             let view = cx.new(|cx| Diagram::new(owner, profile, None, source, window, cx));
             self.push_tab(profile, Content::Diagram(view), cx);
+            self.focus_tab_strip(window, cx);
         }
     }
 }
@@ -674,11 +674,12 @@ impl Render for Diagram {
                     .flex_1()
                     .min_w(px(56.))
                     .max_w(px(235.))
-                    .child(Input::new(&self.search).small().prefix(icon(
-                        "search",
-                        13.,
-                        theme.secondary,
-                    ))),
+                    .child(
+                        Input::new(&self.search)
+                            .aria_label(t("Find table…"))
+                            .small()
+                            .prefix(icon("search", 13., theme.secondary)),
+                    ),
             )
             .when(!search.is_empty(), |bar| {
                 bar.child(

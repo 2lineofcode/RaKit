@@ -4,8 +4,13 @@ use super::{Content, DatabaseView, Tab, schema::Area};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
-use gpui_kit::component::{Sizable, button::Button};
-use rakit_core::{database::sqlite, i18n::t, theme::Theme};
+use gpui_kit::base::SelectableText;
+use gpui_kit::component::{Sizable, button::Button, tooltip::Tooltip};
+use rakit_core::{
+    database::sqlite,
+    i18n::{t, tf},
+    theme::Theme,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
@@ -17,7 +22,7 @@ pub enum Section {
     Triggers,
 }
 
-const SECTIONS: [(Section, &str, &str); 5] = [
+pub(super) const SECTIONS: [(Section, &str, &str); 5] = [
     (Section::Ddl, "DDL", "code"),
     (Section::Columns, "Columns", "symbol-field"),
     (Section::Keys, "Foreign Keys", "key"),
@@ -27,7 +32,7 @@ const SECTIONS: [(Section, &str, &str); 5] = [
 
 type Grid = (&'static [&'static str], Vec<Vec<String>>, &'static str);
 
-fn grid_of(structure: &sqlite::Structure, section: Section) -> Grid {
+fn grid_of(structure: &sqlite::Structure, section: Section, postgres: bool) -> Grid {
     let dash = || "—".to_owned();
     let or_dash = |value: &str| {
         if value.is_empty() {
@@ -67,29 +72,38 @@ fn grid_of(structure: &sqlite::Structure, section: Section) -> Grid {
                 .collect(),
             "No columns",
         ),
-        Section::Keys => (
-            &[
+        Section::Keys => {
+            const HEADINGS: &[&str] = &[
+                "Constraint name",
                 "Column",
                 "Referenced table",
                 "Referenced column",
                 "Update rule",
                 "Delete rule",
-            ],
-            structure
-                .foreign_keys
-                .iter()
-                .map(|key| {
-                    vec![
-                        key.column.clone(),
-                        key.target_table.clone(),
-                        key.target_column.clone().unwrap_or_else(dash),
-                        key.update_rule.clone(),
-                        key.delete_rule.clone(),
-                    ]
-                })
-                .collect(),
-            "No foreign keys",
-        ),
+            ];
+            (
+                if postgres { HEADINGS } else { &HEADINGS[1..] },
+                structure
+                    .foreign_keys
+                    .iter()
+                    .map(|key| {
+                        let mut row = Vec::with_capacity(if postgres { 6 } else { 5 });
+                        if postgres {
+                            row.push(key.name.clone().unwrap_or_else(dash));
+                        }
+                        row.extend([
+                            key.column.clone(),
+                            key.target_table.clone(),
+                            key.target_column.clone().unwrap_or_else(dash),
+                            key.update_rule.clone(),
+                            key.delete_rule.clone(),
+                        ]);
+                        row
+                    })
+                    .collect(),
+                "No foreign keys",
+            )
+        }
         Section::Indexes => (
             &["Index name", "Columns", "Unique", "Type", "Definition"],
             structure
@@ -138,6 +152,7 @@ fn property_grid((headings, rows, empty): Grid, theme: Theme) -> Stateful<Div> {
             .border_r_1()
             .border_color(line)
     };
+    let width = px(180. * headings.len() as f32);
     let mut head = div()
         .flex()
         .flex_none()
@@ -150,9 +165,16 @@ fn property_grid((headings, rows, empty): Grid, theme: Theme) -> Stateful<Div> {
         head = head.child(cell().child(t(heading)));
     }
     let none = rows.is_empty();
-    let mut table = div().flex().flex_col().flex_none().child(head);
+    let mut table = div()
+        .id("database-property-rows")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll();
     for (index, row) in rows.into_iter().enumerate() {
         let mut entry = div()
+            .id(("database-property-row", index))
             .flex()
             .flex_none()
             .border_b_1()
@@ -161,29 +183,41 @@ fn property_grid((headings, rows, empty): Grid, theme: Theme) -> Stateful<Div> {
         for (column, value) in row.into_iter().enumerate() {
             entry = entry.child(
                 cell()
+                    .id(("database-property-cell", column))
                     .when(column == 0, |cell| cell.text_color(rgb(theme.muted)))
-                    .child(value.replace('\n', " ")),
+                    .child(
+                        SelectableText::new("property-value", value.replace('\n', " "))
+                            .in_paint_order(),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(value.clone()).build(window, cx)),
             );
         }
         table = table.child(entry);
     }
+    let table = table.when(none, |grid| {
+        grid.child(
+            div()
+                .px(px(12.))
+                .py(px(12.))
+                .text_color(rgb(theme.muted))
+                .child(t(empty)),
+        )
+    });
     div()
         .id("database-property-grid")
-        .flex()
-        .flex_col()
         .flex_1()
         .min_h_0()
-        .overflow_scroll()
-        .child(table)
-        .when(none, |grid| {
-            grid.child(
-                div()
-                    .px(px(12.))
-                    .py(px(12.))
-                    .text_color(rgb(theme.muted))
-                    .child(t(empty)),
-            )
-        })
+        .min_w_0()
+        .overflow_x_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .h_full()
+                .w(width)
+                .child(head)
+                .child(table),
+        )
 }
 
 impl DatabaseView {
@@ -250,12 +284,15 @@ impl DatabaseView {
             .when(editable, |summary| {
                 summary.child(edit("database-edit-table", "Edit table…", Area::Table, cx))
             });
+        let postgres =
+            self.server_engine(*profile) == Some(rakit_core::database::postgres::Engine::Postgres);
         let current = table.section;
         let mut tabs = div()
             .id("database-property-tabs")
             .flex()
             .flex_none()
             .overflow_x_scroll()
+            .track_scroll(&table.property_scroll)
             .border_b_1()
             .border_color(rgb(theme.line));
         for (index, &(section, label, glyph)) in SECTIONS.iter().enumerate() {
@@ -279,10 +316,35 @@ impl DatabaseView {
                     .text_size(ui_text(12.))
                     .text_color(rgb(color))
                     .cursor_pointer()
+                    .track_focus(&table.property_focus[index])
                     .tab_index(0)
+                    .tab_stop(selected)
+                    .aria_selected(selected)
                     .when(!selected, |tab| tab.hover(|tab| tab.bg(rgb(theme.raised))))
                     .child(icon(glyph, 14., color))
                     .child(t(label))
+                    .on_key_down({
+                        let focus = table.property_focus.clone();
+                        let scroll = table.property_scroll.clone();
+                        cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                            let keys = &event.keystroke;
+                            if keys.modifiers.modified() {
+                                return;
+                            }
+                            let count = SECTIONS.len();
+                            let next = match keys.key.as_str() {
+                                "home" => 0,
+                                "end" => count - 1,
+                                "left" => (index + count - 1) % count,
+                                "right" => (index + 1) % count,
+                                _ => return,
+                            };
+                            view.change_section(id, SECTIONS[next].0, cx);
+                            scroll.scroll_to_item(next);
+                            focus[next].focus(window, cx);
+                            cx.stop_propagation();
+                        })
+                    })
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.change_section(id, section, cx)),
                     ),
@@ -295,6 +357,15 @@ impl DatabaseView {
                 Section::Indexes => Area::Indexes,
                 Section::Triggers => Area::Triggers,
                 Section::Ddl => unreachable!(),
+            };
+            let grid = grid_of(structure, current, postgres);
+            let count = grid.1.len();
+            let truncated = match current {
+                Section::Columns => structure.truncated.columns,
+                Section::Keys => structure.truncated.foreign_keys,
+                Section::Indexes => structure.truncated.indexes,
+                Section::Triggers => structure.truncated.triggers,
+                Section::Ddl => false,
             };
             div()
                 .flex()
@@ -309,13 +380,26 @@ impl DatabaseView {
                         cx,
                     )))
                 })
-                .child(property_grid(grid_of(structure, current), theme))
+                .child(property_grid(grid, theme))
+                .when(truncated, |body| {
+                    body.child(
+                        div()
+                            .px(px(12.))
+                            .py(px(4.))
+                            .text_color(rgb(theme.muted))
+                            .child(tf("Showing the first {0} entries", &[&count.to_string()])),
+                    )
+                })
                 .into_any_element()
         } else if structure.definition.is_empty() {
             div()
                 .p(px(12.))
                 .text_color(rgb(theme.muted))
-                .child(t("No definition available"))
+                .child(t(if postgres {
+                    "Full table DDL is unavailable for PostgreSQL."
+                } else {
+                    "No definition available"
+                }))
                 .into_any_element()
         } else {
             let definition = structure.definition.clone();
@@ -355,6 +439,7 @@ impl DatabaseView {
                                 },
                             )),
                         )
+                        .when(postgres, |actions| actions.child(t("View query")))
                         .when(table.copied, |actions| actions.child(t("Copied"))),
                 )
                 .child(
@@ -367,8 +452,20 @@ impl DatabaseView {
                         .py(px(8.))
                         .font_family("Menlo")
                         .line_height(relative(1.55))
-                        .child(structure.definition.clone()),
+                        .child(SelectableText::new(
+                            "ddl-text",
+                            structure.definition.clone(),
+                        )),
                 )
+                .when(structure.definition_truncated, |pane| {
+                    pane.child(
+                        div()
+                            .px(px(12.))
+                            .py(px(4.))
+                            .text_color(rgb(theme.muted))
+                            .child(t("Definition truncated")),
+                    )
+                })
                 .into_any_element()
         };
         pane.text_size(ui_text(12.))

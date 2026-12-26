@@ -51,6 +51,8 @@ Warna memakai nama peran, bukan nilai: `frame`, `surface`, `raised`, `text`, `te
 - Sudut bulat hanya di kartu. Isi Terminal tidak memakai bayangan, blur, atau animasi agar jalur gambarnya tetap murah.
 - Fokus pane terlihat dari garis aksen pada kartu, bukan hanya dari kursor.
 - Warna tidak pernah menjadi satu-satunya penanda status.
+- Kontrol diambil dari `crates/rakit-app/src/ui.rs`; layar tidak membuat gaya button sendiri. Area lama dipindahkan bertahap, Settings lebih dulu.
+- Semua pembatas resize memakai `resize_handle` dari modul yang sama: garis 1 pt, garis aksen 2 pt saat hover, drag, atau fokus, tanpa grip.
 - Setiap ikon punya tooltip dan nama aksesibel. Semua aksi bisa dicapai dari keyboard.
 - Light dan dark dirancang bersama, dan diperiksa bersama.
 

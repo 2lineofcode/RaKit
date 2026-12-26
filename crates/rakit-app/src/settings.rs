@@ -9,6 +9,7 @@ use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
+    ui::{Enabled, button},
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -1031,7 +1032,7 @@ impl SettingsPanel {
             .gap(px(8.))
             .child(
                 button(("hooks-install", index), label, theme)
-                    .when(installed != Some(false), |button| button.opacity(0.55))
+                    .enabled(installed == Some(false))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if installed == Some(false) {
                             this.change_hooks(agent, true, cx);
@@ -1227,47 +1228,6 @@ fn matches(query: &str) -> Vec<Matches> {
 }
 
 /// A bordered button of the dialog.
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(30.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(11.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.control))
-        .text_color(rgb(theme.secondary))
-        .cursor_pointer()
-        .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.heading)))
-        .child(label.into())
-}
-
-fn primary(id: &'static str, label: &'static str, enabled: bool, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(34.))
-        .flex()
-        .items_center()
-        .px(px(12.))
-        .rounded(px(5.))
-        .bg(rgb(theme.accent))
-        .text_color(rgb(theme.accent_contrast))
-        .font_weight(FontWeight::MEDIUM)
-        .map(|button| {
-            if enabled {
-                button.cursor_pointer()
-            } else {
-                button.opacity(0.35)
-            }
-        })
-        .child(label)
-}
-
 /// A text field drawn like RaKit's inputs.
 fn field(
     input: &Entity<InputState>,
@@ -2200,7 +2160,7 @@ impl SettingsPanel {
                         controls
                             .child(
                                 button("codex-setup", setup, theme)
-                                    .when(self.codex != Some(false), |button| button.opacity(0.55))
+                                    .enabled(self.codex == Some(false))
                                     .on_click(cx.listener(|this, _, _, cx| this.setup_codex(cx))),
                             )
                             .child(button("codex-copy-ssh", t("Copy for SSH"), theme).on_click(

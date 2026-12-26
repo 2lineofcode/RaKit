@@ -8,13 +8,14 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use rakit_core::{
-    database::snippets::{self, Snippet},
+    database::snippets::{self, Dialect, Snippet},
     i18n::{t, tf},
     theme::Theme,
 };
 
 pub struct Library {
     tab: u64,
+    dialect: Dialect,
     search: Entity<InputState>,
     items: Vec<(Snippet, FocusHandle)>,
     form: Option<Form>,
@@ -50,20 +51,33 @@ enum Updated {
 }
 
 impl DatabaseView {
+    pub(super) fn snippet_dialect(&self, id: u64) -> Option<Dialect> {
+        if self.query(id)?.detached {
+            return None;
+        }
+        let profile = self.tabs.iter().find(|tab| tab.id == id)?.profile;
+        if self.path(profile).is_some() {
+            Some(Dialect::Sqlite)
+        } else if self.server_engine(profile) == Some(super::postgres::Engine::Postgres) {
+            Some(Dialect::Postgres)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn open_snippets(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some()
-            || !self
-                .tabs
-                .iter()
-                .any(|entry| entry.id == tab && self.path(entry.profile).is_some())
-        {
+        if self.dialog.is_some() {
             return;
         }
+        let Some(dialect) = self.snippet_dialect(tab) else {
+            return;
+        };
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search snippets")));
         let subscription = cx.observe(&search, |_, _, cx| cx.notify());
         self.show(
             Dialog::Snippets(Library {
                 tab,
+                dialect,
                 search: search.clone(),
                 items: Vec::new(),
                 form: None,
@@ -85,6 +99,7 @@ impl DatabaseView {
             return;
         };
         let search = library.search.clone();
+        let dialect = library.dialect;
         let write = !matches!(update, Update::Load);
         self.busy = write;
         self.dialog_error = None;
@@ -94,12 +109,12 @@ impl DatabaseView {
             let result = cx
                 .background_spawn(async move {
                     match update {
-                        Update::Load => snippets::list(&data).map(Updated::Loaded),
+                        Update::Load => snippets::list(&data, dialect).map(Updated::Loaded),
                         Update::Save { id, name, sql } => {
-                            snippets::save(&data, id, &name, &sql).map(Updated::Saved)
+                            snippets::save(&data, dialect, id, &name, &sql).map(Updated::Saved)
                         }
                         Update::Remove(id) => {
-                            snippets::remove(&data, id).map(|()| Updated::Removed(id))
+                            snippets::remove(&data, dialect, id).map(|()| Updated::Removed(id))
                         }
                     }
                 })
@@ -304,9 +319,21 @@ impl DatabaseView {
     fn insert_snippet(&mut self, tab: u64, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialog(window, cx);
         let Some(query) = self.query(tab) else { return };
+        let editor = query.editor.read(cx);
+        let selection = editor.selected_range();
+        let draft = editor.value();
+        let sql = sql.replace("\r\n", "\n").replace('\r', "\n");
+        if sql.len() >= selection.len()
+            && draft.len() - selection.len() + sql.len() > super::query::MAX_QUERY_BYTES
+        {
+            self.fail(tab, "SQL exceeds the 64 KiB limit.", cx);
+            return;
+        }
+        let start = draft[..selection.start].encode_utf16().count();
+        let end = start + draft[selection].encode_utf16().count();
         query.editor.focus_handle(cx).focus(window, cx);
         query.editor.update(cx, |editor, cx| {
-            editor.replace_text_in_range(None, sql, window, cx)
+            editor.replace_text_in_range(Some(start..end), &sql, window, cx)
         });
     }
 
@@ -467,7 +494,7 @@ impl DatabaseView {
 
 #[cfg(test)]
 mod tests {
-    use super::DatabaseView;
+    use super::{DatabaseView, Dialect};
     use crate::prefs::Prefs;
     use gpui::{AppContext, TestAppContext};
     use rakit_core::{DataDir, database, settings::Settings};
@@ -482,7 +509,14 @@ mod tests {
             .unwrap();
         let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
         let profile = database::save_sqlite(&data, None, &path, Some("Demo")).unwrap();
-        database::snippets::save(&data, None, "Reports", "SELECT * FROM reports;").unwrap();
+        database::snippets::save(
+            &data,
+            Dialect::Sqlite,
+            None,
+            "Reports",
+            "SELECT * FROM reports;",
+        )
+        .unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(Prefs::new(Settings::default()));

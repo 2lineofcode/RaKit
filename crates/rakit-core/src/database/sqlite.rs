@@ -45,6 +45,7 @@ pub struct Relation {
 }
 
 pub struct Catalog {
+    pub internal: bool,
     pub relations: Vec<Relation>,
     pub truncated: bool,
 }
@@ -52,9 +53,12 @@ pub struct Catalog {
 #[derive(Default)]
 pub struct Rows {
     pub columns: Vec<String>,
+    /// Output metadata in column order, when available.
+    pub info: Vec<Column>,
     /// `None` is SQL NULL.
     pub rows: Vec<Vec<Option<String>>>,
     pub truncated: bool,
+    pub more_columns: bool,
     pub elapsed_ms: u64,
 }
 
@@ -69,6 +73,8 @@ pub struct Page {
     pub fields: Vec<edit::Field>,
     pub postgres_writes: Option<super::postgres::edit::Writes>,
     pub search_documents: Option<super::postgres::SearchDocuments>,
+    pub mongo_fingerprints: Vec<Option<String>>,
+    pub mongo_collection: Option<uuid::Uuid>,
     /// Parallel to `rows`. `None` marks a row that cannot be changed safely.
     pub snapshots: Vec<Option<edit::Row>>,
 }
@@ -114,6 +120,8 @@ pub struct Column {
 }
 
 pub struct ForeignKey {
+    pub name: Option<String>,
+    pub editable_name: Option<String>,
     pub column: String,
     pub target_table: String,
     pub target_column: Option<String>,
@@ -137,13 +145,40 @@ pub struct Index {
     pub definition: Option<String>,
 }
 
+#[derive(Default)]
+pub struct TruncatedMetadata {
+    pub columns: bool,
+    pub foreign_keys: bool,
+    pub indexes: bool,
+    pub triggers: bool,
+}
+
 pub struct Structure {
+    pub truncated: TruncatedMetadata,
+    pub definition_truncated: bool,
     pub comment: Option<String>,
     pub definition: String,
     pub columns: Vec<Column>,
     pub foreign_keys: Vec<ForeignKey>,
     pub indexes: Vec<Index>,
     pub triggers: Vec<Object>,
+}
+
+impl Structure {
+    pub(super) fn limit_metadata(mut self, columns: usize) -> Self {
+        fn limit<T>(items: &mut Vec<T>, count: usize) -> bool {
+            let truncated = items.len() > count;
+            items.truncate(count);
+            truncated
+        }
+        self.truncated = TruncatedMetadata {
+            columns: limit(&mut self.columns, columns),
+            foreign_keys: limit(&mut self.foreign_keys, OBJECTS as usize),
+            indexes: limit(&mut self.indexes, OBJECTS as usize),
+            triggers: limit(&mut self.triggers, OBJECTS as usize),
+        };
+        self
+    }
 }
 
 pub enum Outcome {
@@ -213,9 +248,16 @@ pub fn catalog(path: &Path) -> Result<Catalog, &'static str> {
     let truncated = relations.len() > 500;
     relations.truncate(500);
     Ok(Catalog {
+        internal: false,
         relations,
         truncated,
     })
+}
+
+pub fn catalog_with_store(path: &Path, own_store: &Path) -> Result<Catalog, &'static str> {
+    let mut catalog = catalog(path)?;
+    catalog.internal = same_file(path, own_store);
+    Ok(catalog)
 }
 
 fn require_relation(connection: &Connection, name: &str) -> Result<(), &'static str> {
@@ -343,7 +385,8 @@ fn read_page(
         .column_names()
         .map(str::to_owned)
         .collect();
-    let mut truncated = columns.len() > COLUMNS;
+    let more_columns = columns.len() > COLUMNS;
+    let mut truncated = more_columns;
     columns.truncate(COLUMNS);
     let selected = if let Some(plan) = plan {
         let mut selected = Vec::new();
@@ -526,7 +569,7 @@ fn read_page(
     } else {
         (offset == 0 || !rows.is_empty()).then_some(u64::from(offset) + rows.len() as u64)
     };
-    let mut info = read_columns(connection, name).map_err(error)?;
+    let mut info = read_columns(connection, name, 512).map_err(error)?;
     info.truncate(columns.len());
     let full_fields = if let (Some(plan), Some(selected)) = (plan, selected) {
         if !info.iter().map(|column| &column.name).eq(columns.iter()) {
@@ -555,8 +598,10 @@ fn read_page(
             info,
             rows: Rows {
                 columns,
+                info: Vec::new(),
                 rows,
                 truncated,
+                more_columns,
                 elapsed_ms: start.elapsed().as_millis() as u64,
             },
             more,
@@ -564,6 +609,8 @@ fn read_page(
             fields: full_fields.0,
             postgres_writes: None,
             search_documents: None,
+            mongo_fingerprints: Vec::new(),
+            mongo_collection: None,
             snapshots,
         },
         full_fields.1,
@@ -609,7 +656,11 @@ pub fn structure(path: &Path, name: &str) -> Result<Structure, &'static str> {
     read_structure(&connection, name).map_err(|_| UNREADABLE_STRUCTURE)
 }
 
-fn read_columns(connection: &Connection, name: &str) -> rusqlite::Result<Vec<Column>> {
+fn read_columns(
+    connection: &Connection,
+    name: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<Column>> {
     connection
         .prepare(&format!("PRAGMA main.table_xinfo({})", quote(name)))?
         .query_map([], |row| {
@@ -622,25 +673,27 @@ fn read_columns(connection: &Connection, name: &str) -> rusqlite::Result<Vec<Col
                 comment: None,
             })
         })?
-        .take(512)
+        .take(limit)
         .collect()
 }
 
 fn read_structure(connection: &Connection, name: &str) -> rusqlite::Result<Structure> {
-    let definition = connection.query_row(
-        "SELECT coalesce(substr(sql, 1, ?2), '') FROM main.sqlite_schema
+    let (definition, definition_truncated) = connection.query_row(
+        "SELECT coalesce(substr(sql, 1, ?2), ''), coalesce(length(sql) > ?2, 0) FROM main.sqlite_schema
          WHERE name = ?1 AND type IN ('table', 'view')",
         rusqlite::params![name, DDL_LIMIT],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let columns = read_columns(connection, name)?;
+    let columns = read_columns(connection, name, 513)?;
     let foreign_keys = connection
         .prepare(
             "SELECT [from], [table], [to], on_update, on_delete
              FROM pragma_foreign_key_list(?1, 'main') ORDER BY id, seq LIMIT ?2",
         )?
-        .query_map(rusqlite::params![name, OBJECTS], |row| {
+        .query_map(rusqlite::params![name, OBJECTS + 1], |row| {
             Ok(ForeignKey {
+                name: None,
+                editable_name: None,
                 column: row.get(0)?,
                 target_table: row.get(1)?,
                 target_column: row.get(2)?,
@@ -652,7 +705,7 @@ fn read_structure(connection: &Connection, name: &str) -> rusqlite::Result<Struc
     let objects = |sql: &str| -> rusqlite::Result<Vec<Object>> {
         connection
             .prepare(sql)?
-            .query_map(rusqlite::params![name, OBJECTS], |row| {
+            .query_map(rusqlite::params![name, OBJECTS + 1], |row| {
                 Ok(Object {
                     name: row.get(0)?,
                     definition: row.get(1)?,
@@ -669,7 +722,7 @@ fn read_structure(connection: &Connection, name: &str) -> rusqlite::Result<Struc
              LEFT JOIN main.sqlite_schema s ON s.name = i.name AND s.type = 'index'
              ORDER BY i.name LIMIT ?2",
         )?
-        .query_map(rusqlite::params![name, OBJECTS], |row| {
+        .query_map(rusqlite::params![name, OBJECTS + 1], |row| {
             Ok(Index {
                 name: row.get(0)?,
                 columns: row.get(1)?,
@@ -681,6 +734,8 @@ fn read_structure(connection: &Connection, name: &str) -> rusqlite::Result<Struc
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Structure {
+        truncated: Default::default(),
+        definition_truncated,
         comment: None,
         definition,
         columns,
@@ -690,7 +745,8 @@ fn read_structure(connection: &Connection, name: &str) -> rusqlite::Result<Struc
             "SELECT name, substr(sql, 1, 2048) FROM main.sqlite_schema
              WHERE tbl_name = ?1 AND type = 'trigger' ORDER BY name LIMIT ?2",
         )?,
-    })
+    }
+    .limit_metadata(512))
 }
 
 fn authorize(context: AuthContext<'_>, write: bool) -> Authorization {
@@ -844,8 +900,34 @@ pub fn run(
             .map(str::to_owned)
             .collect(),
         truncated: statement.column_count() > COLUMNS,
+        more_columns: statement.column_count() > COLUMNS,
         ..Rows::default()
     };
+    result.info = result
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let mut column = Column {
+                name: name.clone(),
+                data_type: String::new(),
+                primary_key: false,
+                not_null: false,
+                default_value: None,
+                comment: None,
+            };
+            if let Ok(Some((_, _, _, declared, _, not_null, primary_key, _))) =
+                statement.column_metadata(index)
+            {
+                column.data_type = declared
+                    .map(|declared| declared.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                column.not_null = not_null;
+                column.primary_key = primary_key;
+            }
+            column
+        })
+        .collect();
     let mut budget = MAX_RESULT_BYTES;
     let mut rows = statement.query([]).map_err(failed)?;
     while let Some(row) = rows.next().map_err(failed)? {

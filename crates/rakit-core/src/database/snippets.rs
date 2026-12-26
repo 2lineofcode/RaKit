@@ -1,4 +1,4 @@
-//! SQLite snippets in the common RaKit library (core/storage/snippets.rs).
+//! SQL snippets in the common RaKit library (core/storage/snippets.rs).
 use super::writable;
 use crate::{DataDir, layout};
 use rusqlite::{TransactionBehavior, params};
@@ -16,18 +16,33 @@ pub struct Snippet {
     pub sql: String,
 }
 
-pub fn list(data: &DataDir) -> Result<Vec<Snippet>, &'static str> {
+#[derive(Clone, Copy)]
+pub enum Dialect {
+    Sqlite,
+    Postgres,
+}
+
+impl Dialect {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+        }
+    }
+}
+
+pub fn list(data: &DataDir, dialect: Dialect) -> Result<Vec<Snippet>, &'static str> {
     let Some(connection) = layout::open_read(data)? else {
         return Ok(Vec::new());
     };
     let mut statement = connection
         .prepare(
-            "SELECT id,name,sql FROM database_snippets WHERE dialect='sqlite'
-         ORDER BY name COLLATE NOCASE,id LIMIT ?1",
+            "SELECT id,name,sql FROM database_snippets WHERE dialect=?1
+         ORDER BY name COLLATE NOCASE,id LIMIT ?2",
         )
         .map_err(|_| LOAD)?;
     let rows = statement
-        .query_map([LIMIT], |row| {
+        .query_map(params![dialect.key(), LIMIT], |row| {
             Ok(Snippet {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -40,6 +55,7 @@ pub fn list(data: &DataDir) -> Result<Vec<Snippet>, &'static str> {
 
 pub fn save(
     data: &DataDir,
+    dialect: Dialect,
     id: Option<i64>,
     name: &str,
     sql: &str,
@@ -58,8 +74,8 @@ pub fn save(
     let id = if let Some(id) = id {
         let changed = tx
             .execute(
-                "UPDATE database_snippets SET name=?1,sql=?2 WHERE id=?3 AND dialect='sqlite'",
-                params![name, sql, id],
+                "UPDATE database_snippets SET name=?1,sql=?2 WHERE id=?3 AND dialect=?4",
+                params![name, sql, id, dialect.key()],
             )
             .map_err(|_| SAVE)?;
         if changed != 1 {
@@ -76,8 +92,8 @@ pub fn save(
             return Err("You can save up to 100 SQL snippets.");
         }
         tx.execute(
-            "INSERT INTO database_snippets(name,sql,dialect) VALUES (?1,?2,'sqlite')",
-            params![name, sql],
+            "INSERT INTO database_snippets(name,sql,dialect) VALUES (?1,?2,?3)",
+            params![name, sql, dialect.key()],
         )
         .map_err(|_| SAVE)?;
         tx.last_insert_rowid()
@@ -90,11 +106,11 @@ pub fn save(
     })
 }
 
-pub fn remove(data: &DataDir, id: i64) -> Result<(), &'static str> {
+pub fn remove(data: &DataDir, dialect: Dialect, id: i64) -> Result<(), &'static str> {
     let changed = writable(data)?
         .execute(
-            "DELETE FROM database_snippets WHERE id=?1 AND dialect='sqlite'",
-            [id],
+            "DELETE FROM database_snippets WHERE id=?1 AND dialect=?2",
+            params![id, dialect.key()],
         )
         .map_err(|_| REMOVE)?;
     if changed == 1 { Ok(()) } else { Err(MISSING) }
@@ -116,15 +132,25 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(save(&data, Some(2), "Wrong dialect", "SELECT 3").is_err());
-        assert!(remove(&data, 2).is_err());
-        save(&data, Some(1), " Edited ", " SELECT 4;\r\n").unwrap();
-        let items = list(&data).unwrap();
+        assert!(save(&data, Dialect::Sqlite, Some(2), "Wrong dialect", "SELECT 3").is_err());
+        assert!(remove(&data, Dialect::Sqlite, 2).is_err());
+        let postgres = list(&data, Dialect::Postgres).unwrap();
+        assert_eq!(postgres.len(), 1);
+        assert_eq!(postgres[0].id, 2);
+        save(
+            &data,
+            Dialect::Sqlite,
+            Some(1),
+            " Edited ",
+            " SELECT 4;\r\n",
+        )
+        .unwrap();
+        let items = list(&data, Dialect::Sqlite).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Edited");
         assert_eq!(items[0].sql, " SELECT 4;\r\n");
-        remove(&data, 1).unwrap();
-        assert!(list(&data).unwrap().is_empty());
+        remove(&data, Dialect::Sqlite, 1).unwrap();
+        assert!(list(&data, Dialect::Sqlite).unwrap().is_empty());
         assert_eq!(
             connection
                 .query_row("SELECT name FROM database_snippets", [], |row| row

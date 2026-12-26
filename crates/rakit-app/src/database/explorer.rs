@@ -47,6 +47,8 @@ pub enum Kind {
     Views,
 }
 
+type GroupKey = (i64, Option<String>, Kind);
+
 struct Filter {
     input: Entity<InputState>,
     _events: Subscription,
@@ -56,7 +58,7 @@ struct Filter {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Node {
     Profile(i64),
-    Group(i64, Kind),
+    Group(GroupKey),
     Schema(i64, String),
     Relation(i64, String),
     Sub(i64, String, &'static str),
@@ -82,7 +84,7 @@ enum Details {
 
 pub struct Explorer {
     /// The tree takes the focus; `cursor` marks the row the keys act on.
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     cursor: Option<Node>,
     /// The rows as last drawn.
     rows: RefCell<Vec<Visible>>,
@@ -92,11 +94,15 @@ pub struct Explorer {
     scroll: ScrollHandle,
     /// `None` keeps the default 26% of the page.
     pub width: Option<f32>,
+    pub(super) divider_focus: FocusHandle,
+    pub(super) measured_width: Rc<Cell<(f32, f32)>>,
     search: Option<Filter>,
-    filters: HashMap<(i64, Kind), Filter>,
+    filters: HashMap<GroupKey, Filter>,
     /// Groups flipped from their initial state: Tables open, Views closed.
-    flipped: HashSet<(i64, Kind)>,
+    flipped: HashSet<GroupKey>,
     expanded: HashMap<(i64, String), Details>,
+    completion_columns: Vec<((i64, String), Vec<sqlite::Column>)>,
+    pub(super) completion_revision: u64,
     relation_loads: HashMap<(i64, String), Task<()>>,
     collapsed_schemas: HashSet<(i64, String)>,
     /// Flipped subgroups of an expanded relation: Columns starts open.
@@ -113,19 +119,64 @@ impl Explorer {
             reveal: Default::default(),
             scroll: Default::default(),
             width: None,
+            divider_focus: cx.focus_handle(),
+            measured_width: Rc::default(),
             search: None,
             filters: Default::default(),
             flipped: Default::default(),
             expanded: Default::default(),
+            completion_columns: Vec::new(),
+            completion_revision: 0,
             relation_loads: Default::default(),
             collapsed_schemas: Default::default(),
             subgroups: Default::default(),
         }
     }
 
+    pub(super) fn loaded_structure(&self, profile: i64, name: &str) -> Option<&sqlite::Structure> {
+        match self.expanded.get(&(profile, name.to_owned())) {
+            Some(Details::Ready(structure)) => Some(structure),
+            _ => None,
+        }
+    }
+
+    pub(super) fn completion_columns(&self, profile: i64, name: &str) -> Option<&[sqlite::Column]> {
+        self.completion_columns
+            .iter()
+            .find(|((id, relation), _)| *id == profile && relation == name)
+            .map(|(_, columns)| columns.as_slice())
+    }
+
+    pub(super) fn remember_completion_columns(
+        &mut self,
+        revision: u64,
+        profile: i64,
+        name: String,
+        columns: Vec<sqlite::Column>,
+    ) {
+        if revision != self.completion_revision {
+            return;
+        }
+        self.completion_columns
+            .retain(|((id, relation), _)| *id != profile || relation != &name);
+        if self.completion_columns.len() >= 24 {
+            self.completion_columns.remove(0);
+        }
+        self.completion_columns.push(((profile, name), columns));
+    }
+
+    pub(super) fn expanded_relations(&self, profile: i64) -> impl Iterator<Item = &str> {
+        self.expanded
+            .keys()
+            .filter_map(move |(id, name)| (*id == profile).then_some(name.as_str()))
+    }
+
     /// Forget what belonged to a connection's previous catalog.
     pub fn forget(&mut self, profile: i64) {
         self.expanded.retain(|(id, _), _| *id != profile);
+        self.completion_columns
+            .retain(|((id, _), _)| *id != profile);
+        self.completion_revision = self.completion_revision.wrapping_add(1);
         self.relation_loads.retain(|(id, _), _| *id != profile);
     }
 }
@@ -293,6 +344,30 @@ impl DatabaseView {
         cx.notify();
     }
 
+    pub(super) fn focus_first_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = self
+            .explorer
+            .rows
+            .borrow()
+            .iter()
+            .find_map(|row| match row.node {
+                Node::Profile(id)
+                    if self.profiles.iter().any(|profile| {
+                        profile.id == id && (profile.path.is_some() || profile.postgres.is_some())
+                    }) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            });
+        if let Some(profile) = profile {
+            self.explorer.focus.focus(window, cx);
+            self.move_cursor(Node::Profile(profile), cx);
+        } else {
+            self.filter_objects(window, cx);
+        }
+    }
+
     /// From the filter box into the tree, preferring a matching relation.
     fn enter_tree(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         let node = {
@@ -329,9 +404,9 @@ impl DatabaseView {
                     self.toggle_profile(*id, window, cx);
                 }
             }
-            Node::Group(profile, kind) => {
-                if !self.explorer.flipped.remove(&(*profile, *kind)) {
-                    self.explorer.flipped.insert((*profile, *kind));
+            Node::Group(key) => {
+                if !self.explorer.flipped.remove(key) {
+                    self.explorer.flipped.insert(key.clone());
                 }
             }
             Node::Schema(profile, name) => {
@@ -523,31 +598,25 @@ impl DatabaseView {
         cx.notify();
     }
 
-    fn toggle_group_filter(
-        &mut self,
-        profile: i64,
-        kind: Kind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.explorer.filters.remove(&(profile, kind)).is_none() {
-            let text = match kind {
+    fn toggle_group_filter(&mut self, key: GroupKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.explorer.filters.remove(&key).is_none() {
+            let text = match key.2 {
                 Kind::Tables => "Filter tables",
                 Kind::Views => "Filter views",
             };
             let filter = self.filter(text, window, cx);
-            self.explorer.filters.insert((profile, kind), filter);
+            self.explorer.filters.insert(key.clone(), filter);
             // Opening the filter opens its group.
-            if kind == Kind::Views {
-                self.explorer.flipped.insert((profile, kind));
+            if key.2 == Kind::Views {
+                self.explorer.flipped.insert(key);
             } else {
-                self.explorer.flipped.remove(&(profile, kind));
+                self.explorer.flipped.remove(&key);
             }
         }
         cx.notify();
     }
 
-    fn toggle_relation(&mut self, profile: i64, name: String, cx: &mut Context<Self>) {
+    pub(super) fn toggle_relation(&mut self, profile: i64, name: String, cx: &mut Context<Self>) {
         let key = (profile, name);
         if self.explorer.expanded.remove(&key).is_some() {
             self.explorer.relation_loads.remove(&key);
@@ -621,13 +690,16 @@ impl DatabaseView {
         let remove = Item::new("Remove connection", Command::Remove(profile)).separated();
         let rename = Item::new("Rename", Command::Rename(profile)).disabled(!self.writable);
         if let Some(target) = &entry.postgres {
-            let open = self.catalogs.contains_key(&profile);
+            let open = self.catalogs.get(&profile).is_some_and(Catalog::is_open);
             let mut items = vec![Item::new(
                 if open { "Refresh" } else { "Open connection" },
                 Command::Open(profile),
             )];
             if open {
-                items.push(Item::new("Close connection", Command::Close(profile)));
+                items.push(
+                    Item::new("Close connection", Command::Close(profile))
+                        .disabled(!self.can_close_connection(profile)),
+                );
                 if matches!(self.catalogs.get(&profile), Some(Catalog::Postgres(_))) {
                     if !target.engine.key_value()
                         && !target.engine.search()
@@ -655,21 +727,27 @@ impl DatabaseView {
         if entry.path.is_none() {
             return vec![rename, remove.disabled(!self.writable)];
         }
-        let open = self.catalogs.contains_key(&profile);
+        let open = self.catalogs.get(&profile).is_some_and(Catalog::is_open);
         let mut items = vec![if open {
             Item::new("Refresh", Command::Open(profile))
         } else {
             Item::text(tf("Open {0}", &["SQLite"]), Command::Open(profile))
         }];
         if open {
-            items.push(Item::new("Close connection", Command::Close(profile)));
+            items.push(
+                Item::new("Close connection", Command::Close(profile))
+                    .disabled(!self.can_close_connection(profile)),
+            );
         }
         items.push(Item::new("New query", Command::Query(profile)));
         if matches!(self.catalogs.get(&profile), Some(Catalog::Ready(_))) {
             items.push(Item::new("ER Diagram", Command::Diagram(profile, None)));
         }
         items.push(rename);
-        items.push(Item::new("Locate File…", Command::Locate(profile)).disabled(!self.writable));
+        items.push(
+            Item::new("Locate File…", Command::Locate(profile))
+                .disabled(!self.writable || self.busy || self.query_in_progress()),
+        );
         items.push(remove.disabled(!self.writable));
         items
     }
@@ -810,7 +888,7 @@ impl DatabaseView {
     fn explorer_header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let searching = self.explorer.search.is_some();
         let has_profiles = !self.profiles.is_empty();
-        let open = !self.catalogs.is_empty();
+        let open = self.catalogs.values().any(Catalog::is_open);
         div()
             .flex()
             .flex_none()
@@ -859,7 +937,8 @@ impl DatabaseView {
                         let open = !view.catalogs.is_empty();
                         let items = vec![
                             Item::new("Collapse all", Command::CollapseAll).disabled(!open),
-                            Item::new("Close all connections", Command::CloseAll).disabled(!open),
+                            Item::new("Close all connections", Command::CloseAll)
+                                .disabled(!open || view.busy || view.query_in_progress()),
                         ];
                         view.open_menu(event.position(), items, window, cx);
                     }),
@@ -903,7 +982,7 @@ impl DatabaseView {
             .when(profile.postgres.is_none(), |logo| {
                 logo.child(img(SQLITE_LOGO.clone()).size(px(15.)))
             })
-            .when(catalog.is_some(), |logo| {
+            .when(catalog.is_some_and(Catalog::is_open), |logo| {
                 logo.child(
                     div()
                         .absolute()
@@ -970,6 +1049,10 @@ impl DatabaseView {
                 ),
             ),
         );
+        if let Some(error) = self.catalog_refresh_errors.get(&id) {
+            node = node
+                .child(branch(theme).child(empty(t(error), theme).text_color(rgb(theme.error))));
+        }
         if !open {
             return node;
         }
@@ -991,8 +1074,16 @@ impl DatabaseView {
                 };
                 let mut children = branch(theme);
                 for kind in [Kind::Tables, Kind::Views] {
-                    children =
-                        children.children(self.group(id, kind, catalog, needle, theme, window, cx));
+                    children = children.children(self.group(
+                        (id, None, kind),
+                        catalog.relations.iter().map(|relation| {
+                            (relation.name.clone(), relation.name.as_str(), relation.view)
+                        }),
+                        needle,
+                        theme,
+                        window,
+                        cx,
+                    ));
                 }
                 if catalog.truncated {
                     children =
@@ -1143,18 +1234,48 @@ impl DatabaseView {
                         );
                         if open {
                             let mut rows = branch(theme);
-                            for relation in relations {
-                                rows = rows.child(self.relation(
-                                    id,
-                                    (relation.qualified(), &relation.name, relation.view),
-                                    theme,
-                                    window,
-                                    cx,
-                                ));
+                            if self.server_engine(id) == Some(postgres::Engine::Postgres) {
+                                for kind in [Kind::Tables, Kind::Views] {
+                                    rows = rows.children(self.group(
+                                        (id, Some(schema.clone()), kind),
+                                        group.iter().map(|relation| {
+                                            (
+                                                relation.qualified(),
+                                                relation.name.as_str(),
+                                                relation.view,
+                                            )
+                                        }),
+                                        needle,
+                                        theme,
+                                        window,
+                                        cx,
+                                    ));
+                                }
+                            } else {
+                                for relation in relations {
+                                    rows = rows.child(self.relation(
+                                        id,
+                                        (relation.qualified(), &relation.name, relation.view),
+                                        theme,
+                                        window,
+                                        cx,
+                                    ));
+                                }
                             }
                             children = children.child(rows);
                         }
                     }
+                }
+                if needle.is_empty() && self.server_engine(id) == Some(postgres::Engine::Postgres) {
+                    children = children.child(self.query_branch(
+                        &Source::local(id),
+                        None,
+                        t("Query"),
+                        1,
+                        theme,
+                        window,
+                        cx,
+                    ));
                 }
                 if catalog.truncated {
                     children =
@@ -1433,16 +1554,21 @@ impl DatabaseView {
     }
 
     /// The Tables or Views group; `None` while a search leaves it empty.
-    fn group(
+    fn group<'a>(
         &self,
-        profile: i64,
-        kind: Kind,
-        catalog: &sqlite::Catalog,
+        scope_key: GroupKey,
+        relations: impl Iterator<Item = (String, &'a str, bool)>,
         needle: &str,
         theme: Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let (profile, schema, kind) = &scope_key;
+        let (profile, kind) = (*profile, *kind);
+        let depth = if schema.is_some() { 2 } else { 1 };
+        let can_create = self.writable
+            && !self.internal_profile(profile)
+            && (schema.is_none() || self.postgres_passwords.contains_key(&profile));
         let view_kind = kind == Kind::Views;
         let [title, refresh, filtering, none, no_match] = match kind {
             Kind::Tables => [
@@ -1460,48 +1586,56 @@ impl DatabaseView {
                 "No matching views",
             ],
         };
-        let scope: Vec<_> = catalog
-            .relations
-            .iter()
-            .filter(|relation| relation.view == view_kind)
-            .filter(|relation| relation.name.to_lowercase().contains(needle))
+        let scope: Vec<_> = relations
+            .filter(|(_, name, view)| {
+                *view == view_kind
+                    && (needle.is_empty()
+                        || match schema {
+                            Some(schema) => {
+                                format!("{schema}.{name}").to_lowercase().contains(needle)
+                            }
+                            None => name.to_lowercase().contains(needle),
+                        })
+            })
             .collect();
         if !needle.is_empty() && scope.is_empty() {
             return None;
         }
-        let filter = self.explorer.filters.get(&(profile, kind));
+        let filter = self.explorer.filters.get(&scope_key);
         let typed = filter
             .map(|filter| filter.input.read(cx).value().trim().to_lowercase())
             .unwrap_or_default();
         let matches: Vec<_> = scope
             .into_iter()
-            .filter(|relation| relation.name.to_lowercase().contains(&typed))
+            .filter(|relation| relation.1.to_lowercase().contains(&typed))
             .collect();
         let searching = self.explorer.search.is_some() && !needle.is_empty();
-        let open = searching || (view_kind == self.explorer.flipped.contains(&(profile, kind)));
-        let key = format!("database-group-{profile}-{view_kind}");
+        let open = searching || (view_kind == self.explorer.flipped.contains(&scope_key));
+        let key = match schema {
+            Some(schema) => format!("database-group-{profile}-{schema:?}-{view_kind}"),
+            None => format!("database-group-{profile}-{view_kind}"),
+        };
         let group = SharedString::from(key.clone());
+        let toggle = Node::Group(scope_key.clone());
         let line = self
             .tree_row(
                 group.clone(),
-                Node::Group(profile, kind),
-                1,
+                toggle.clone(),
+                depth,
                 Some(open),
                 theme,
                 window,
                 cx,
             )
-            .pr(px(if self.writable { 95. } else { 73. }))
+            .pr(px(if can_create { 95. } else { 73. }))
             .child(chevron(open, theme))
             .child(icon("list-flat", 15., theme.muted))
             .child(label(t(title)))
             .child(meta(format!("({})", matches.len()), theme))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if !view.explorer.flipped.remove(&(profile, kind)) {
-                    view.explorer.flipped.insert((profile, kind));
-                }
-                cx.notify();
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.toggle_node(&toggle, window, cx);
             }));
+        let filter_key = scope_key.clone();
         let actions = hover_actions(group.clone(), filter.is_some())
             .child(
                 action(
@@ -1520,10 +1654,10 @@ impl DatabaseView {
                     theme,
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.toggle_group_filter(profile, kind, window, cx)
+                    view.toggle_group_filter(filter_key.clone(), window, cx)
                 })),
             );
-        let actions = actions.when(self.writable, |actions| {
+        let actions = actions.when(can_create, |actions| {
             actions.child(
                 action(
                     SharedString::from(format!("{key}-create")),
@@ -1538,11 +1672,11 @@ impl DatabaseView {
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     if view_kind {
-                        view.explorer.flipped.insert((profile, kind));
+                        view.explorer.flipped.insert(scope_key.clone());
                     } else {
-                        view.explorer.flipped.remove(&(profile, kind));
+                        view.explorer.flipped.remove(&scope_key);
                     }
-                    view.create_relation(profile, view_kind, window, cx);
+                    view.create_relation(profile, scope_key.1.as_deref(), view_kind, window, cx);
                 })),
             )
         });
@@ -1571,13 +1705,7 @@ impl DatabaseView {
             ));
         }
         for relation in matches {
-            children = children.child(self.relation(
-                profile,
-                (relation.name.clone(), &relation.name, relation.view),
-                theme,
-                window,
-                cx,
-            ));
+            children = children.child(self.relation(profile, relation, theme, window, cx));
         }
         node = node.child(children);
         Some(node)
@@ -1620,8 +1748,16 @@ impl DatabaseView {
         }
         let key = format!("database-relation-{profile}-{name}");
         let group = SharedString::from(key.clone());
+        let depth = if self.server_engine(profile) == Some(postgres::Engine::Postgres) {
+            3
+        } else {
+            2
+        };
         let details = self.explorer.expanded.get(&(profile, name.clone()));
-        let current = self.current_relation() == Some((profile, name.as_str()));
+        let current = self.relation_at(self.last_relation_tab) == Some((profile, name.as_str()));
+        let node = Node::Relation(profile, name.clone());
+        let focused =
+            self.explorer.cursor.as_ref() == Some(&node) && self.explorer.focus.is_focused(window);
         let (open_name, menu_name, expand_name, structure_name, data_name, sql_name) = (
             name.clone(),
             name.clone(),
@@ -1633,14 +1769,15 @@ impl DatabaseView {
         let line = self
             .tree_row(
                 group.clone(),
-                Node::Relation(profile, name.clone()),
-                2,
+                node,
+                depth,
                 Some(details.is_some()),
                 theme,
                 window,
                 cx,
             )
             .pl(px(ICON_START))
+            .when(focused, |line| line.pr(px(73.)))
             .group_hover(group.clone(), |line| line.pr(px(73.)))
             .when(current, |line| {
                 line.bg(rgb(theme.accent_soft)).text_color(rgb(theme.text))
@@ -1694,7 +1831,7 @@ impl DatabaseView {
                 view.toggle_relation(profile, expand_name.clone(), cx);
             }));
         let editable = self.can_edit_schema(profile, &name);
-        let actions = hover_actions(group.clone(), false)
+        let actions = hover_actions(group.clone(), focused)
             .child(
                 action(
                     SharedString::from(format!("{key}-structure")),
@@ -1766,7 +1903,7 @@ impl DatabaseView {
                     empty(&rakit_core::i18n::translate(error), theme).text_color(rgb(theme.error)),
                 ),
                 Details::Ready(structure) => {
-                    self.relation_details(profile, &name, structure, theme, window, cx)
+                    self.relation_details(profile, &name, structure, depth, theme, window, cx)
                 }
             });
         }
@@ -1778,6 +1915,7 @@ impl DatabaseView {
         profile: i64,
         relation: &str,
         structure: &sqlite::Structure,
+        depth: usize,
         theme: Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1837,7 +1975,7 @@ impl DatabaseView {
                 self.tree_row(
                     SharedString::from(id.clone()),
                     Node::Sub(profile, relation.to_owned(), title),
-                    3,
+                    depth + 1,
                     Some(open),
                     theme,
                     window,
@@ -1866,7 +2004,7 @@ impl DatabaseView {
                     self.tree_row(
                         SharedString::from(format!("{id}-{index}")),
                         Node::Entry(profile, relation.clone(), title, index),
-                        4,
+                        depth + 2,
                         None,
                         theme,
                         window,

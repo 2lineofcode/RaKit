@@ -60,6 +60,16 @@ impl Server {
         .map(|field| cx.subscribe(field, move |view, _, event, cx| on_change(view, event, cx)))
         .collect();
         changes.push(cx.subscribe(&ca, move |view, _, event, cx| on_change(view, event, cx)));
+        changes.push(
+            cx.subscribe_in(&url, window, |view, _, event, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => view.import_postgres_url(window, cx),
+                _ => {}
+            }),
+        );
         Self {
             host,
             port,
@@ -188,12 +198,19 @@ impl DatabaseView {
     }
 
     fn import_postgres_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let Some(wizard) = self.wizard() else { return };
         let Some(engine) = wizard.engine() else {
             return;
         };
         let fields = &mut wizard.server;
-        let imported = postgres::Target::from_url(&fields.url.read(cx).value(), engine);
+        let url = fields.url.read(cx).value();
+        if url.trim().is_empty() {
+            return;
+        }
+        let imported = postgres::Target::from_url(&url, engine);
         match imported {
             Ok((mut target, password)) => {
                 if engine == postgres::Engine::OpenSearch {
@@ -201,6 +218,13 @@ impl DatabaseView {
                     target.database = fields.database.read(cx).value().to_string();
                 }
                 fields.populate(&target, window, cx);
+                if engine == postgres::Engine::Postgres
+                    && wizard.name.read(cx).value().trim().is_empty()
+                {
+                    wizard.name.update(cx, |name, cx| {
+                        name.set_value(target.database.clone(), window, cx)
+                    });
+                }
                 if !engine.search() {
                     fields.password.update(cx, |input, cx| {
                         input.set_value(password.as_str(), window, cx)
@@ -292,7 +316,7 @@ impl DatabaseView {
             }
         };
         let edited = previous.as_ref().map(|profile| profile.id);
-        if edited.is_some_and(|id| self.query_files_block_removal(id)) {
+        if edited.is_some_and(|id| self.query_files_block_removal(id, cx)) {
             self.dialog_error =
                 Some("Finish running and saving queries before editing this connection.");
             cx.notify();
@@ -318,15 +342,16 @@ impl DatabaseView {
                             if let Some(profile) =
                                 view.profiles.iter_mut().find(|profile| profile.id == id)
                             {
-                                profile.postgres = Some(target);
+                                profile.postgres = Some(target.clone());
                                 profile.label = label;
                             }
                         }
-                        if connect {
-                            view.postgres_passwords.insert(id, password);
-                        }
                         view.close_dialog(window, cx);
-                        view.load_profiles(connect.then_some(id), cx);
+                        view.load_profiles_with_password(
+                            connect.then_some(id),
+                            connect.then_some((target, password)),
+                            cx,
+                        );
                     }
                     Err(error) => view.dialog_error = Some(error),
                 }
@@ -445,7 +470,7 @@ impl DatabaseView {
                         Button::new("database-postgres-url")
                             .small()
                             .label(t("Use URL"))
-                            .disabled(self.busy)
+                            .disabled(self.busy || fields.url.read(cx).value().trim().is_empty())
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.import_postgres_url(window, cx)
                             })),

@@ -1,6 +1,6 @@
 //! Explicit SQL drafting and explanation, ported from RaKit's SqlAiDialog.tsx.
 
-use super::{Catalog, DatabaseView, dialog::Dialog};
+use super::{Catalog, DatabaseView, PostgresJob, dialog::Dialog};
 use crate::{
     icons::icon_button,
     prefs::{Prefs, ui_text},
@@ -12,7 +12,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use rakit_core::{
-    database::{sql, sqlite},
+    database::{postgres, sql, sqlite},
     i18n::{self, Language, t, tf},
     theme::Theme,
 };
@@ -55,10 +55,16 @@ struct Metadata {
     truncated: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Source {
+    Sqlite(PathBuf),
+    Postgres(postgres::Target),
+}
+
 pub struct SqlAi {
     pub tab: u64,
     pub(super) profile: i64,
-    path: PathBuf,
+    source: Source,
     original: SharedString,
     draft: Entity<TextareaState>,
     explain: Entity<TextareaState>,
@@ -106,7 +112,12 @@ fn valid_input(value: &str) -> bool {
             .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
 }
 
-fn payload(input: &str, tables: &[Table], language: Language) -> Result<String, &'static str> {
+fn payload(
+    input: &str,
+    tables: &[Table],
+    language: Language,
+    postgres: bool,
+) -> Result<String, &'static str> {
     if !valid_input(input) {
         return Err(INVALID_INPUT);
     }
@@ -143,8 +154,18 @@ fn payload(input: &str, tables: &[Table], language: Language) -> Result<String, 
             .iter()
             .map(column_json)
             .collect::<Result<Vec<Value>, _>>()?;
+        let relation = if postgres {
+            Some(postgres::Relation::from_qualified(&table.name).ok_or(invalid)?)
+        } else {
+            None
+        };
+        let (schema, name) = relation
+            .as_ref()
+            .map_or(("", table.name.as_str()), |relation| {
+                (relation.schema.as_str(), relation.name.as_str())
+            });
         Ok(
-            json!({"schema": "", "name": table.name, "columns": columns, "truncated": metadata.truncated}),
+            json!({"schema": schema, "name": name, "columns": columns, "truncated": metadata.truncated}),
         )
     };
     let tables = tables
@@ -152,7 +173,9 @@ fn payload(input: &str, tables: &[Table], language: Language) -> Result<String, 
         .map(table_json)
         .collect::<Result<Vec<_>, _>>()?;
     let details = json!({
-        "engine": "SQLite", "dialect": "sqlite", "input": input, "tables": tables,
+        "engine": if postgres { "PostgreSQL" } else { "SQLite" },
+        "dialect": if postgres { "postgres" } else { "sqlite" },
+        "input": input, "tables": tables,
         "responseLanguage": if language == Language::Indonesian { "Indonesian" } else { "English" },
     })
     .to_string();
@@ -184,6 +207,19 @@ fn result_text(text: &str, action: Action) -> Option<String> {
 }
 
 impl DatabaseView {
+    fn sql_ai_source(&self, profile: i64) -> Option<Source> {
+        if let Some(path) = self.path(profile) {
+            return Some(Source::Sqlite(path));
+        }
+        self.profiles
+            .iter()
+            .find(|entry| entry.id == profile)
+            .and_then(|entry| entry.postgres.as_ref())
+            .filter(|target| target.engine == postgres::Engine::Postgres)
+            .cloned()
+            .map(Source::Postgres)
+    }
+
     pub(super) fn open_sql_ai(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some()
             || !Prefs::get(cx).settings.ai.enabled
@@ -198,15 +234,23 @@ impl DatabaseView {
         else {
             return;
         };
+        if query.detached {
+            return;
+        }
         let profile = tab.profile;
-        let Some(path) = self.path(profile) else {
+        let Some(source) = self.sql_ai_source(profile) else {
             return;
         };
         let editor = query.editor.read(cx);
         let original = editor.value();
         let selected = editor.selected_value();
         let statement = if selected.trim().is_empty() {
-            sql::statement_at(&original, editor.cursor())
+            match &source {
+                Source::Sqlite(_) => sql::statement_at(&original, editor.cursor()),
+                Source::Postgres(target) => {
+                    postgres::query::statement_at(target.engine, &original, editor.cursor())
+                }
+            }
         } else {
             selected.trim()
         };
@@ -240,7 +284,7 @@ impl DatabaseView {
             Dialog::SqlAi(Box::new(SqlAi {
                 tab: id,
                 profile,
-                path,
+                source,
                 original,
                 draft,
                 explain,
@@ -284,22 +328,41 @@ impl DatabaseView {
             schema: None,
         });
         dialog.clear();
-        let path = dialog.path.clone();
+        let source = dialog.source.clone();
+        let password = self.postgres_passwords.get(&dialog.profile).cloned();
         let request = dialog.draft.entity_id();
         let lookup = name.clone();
         dialog.metadata = Some(cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    sqlite::structure(&path, &lookup).map(|mut structure| {
-                        let truncated = structure.columns.len() > MAX_COLUMNS;
-                        structure.columns.truncate(MAX_COLUMNS);
-                        Metadata {
-                            columns: structure.columns,
-                            truncated,
-                        }
-                    })
-                })
-                .await;
+            let structure = match source {
+                Source::Sqlite(path) => {
+                    cx.background_spawn(async move { sqlite::structure(&path, &lookup) })
+                        .await
+                }
+                Source::Postgres(target) => {
+                    if let (Some(password), Some(relation), Some(runtime)) = (
+                        password,
+                        postgres::Relation::from_qualified(&lookup),
+                        crate::pane::terminal_ai_runtime(),
+                    ) {
+                        let mut job = PostgresJob(runtime.spawn(async move {
+                            postgres::structure(&target, &password, &relation).await
+                        }));
+                        (&mut job.0)
+                            .await
+                            .unwrap_or(Err("Unable to read PostgreSQL table structure."))
+                    } else {
+                        Err("Open the connection to choose schema context.")
+                    }
+                }
+            };
+            let result = structure.map(|mut structure| {
+                let truncated = structure.columns.len() > MAX_COLUMNS;
+                structure.columns.truncate(MAX_COLUMNS);
+                Metadata {
+                    columns: structure.columns,
+                    truncated,
+                }
+            });
             let _ = view.update(cx, |view, cx| {
                 if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog
                     && dialog.draft.entity_id() == request
@@ -326,7 +389,13 @@ impl DatabaseView {
         let input = dialog.input().read(cx).value();
         let action = dialog.action;
         let request = dialog.draft.entity_id();
-        let worker = payload(&input, &dialog.tables, i18n::language()).and_then(|details| {
+        let worker = payload(
+            &input,
+            &dialog.tables,
+            i18n::language(),
+            matches!(dialog.source, Source::Postgres(_)),
+        )
+        .and_then(|details| {
             let runtime =
                 crate::pane::terminal_ai_runtime().ok_or("Unable to start Terminal AI.")?;
             let provider = crate::pane::terminal_ai_provider(&settings, cx)?;
@@ -389,13 +458,13 @@ impl DatabaseView {
         let Some(query) = self.query(dialog.tab) else {
             return;
         };
-        let path_matches = self.path(dialog.profile).as_ref() == Some(&dialog.path)
+        let target_matches = self.sql_ai_source(dialog.profile).as_ref() == Some(&dialog.source)
             && self
                 .tabs
                 .iter()
                 .any(|tab| tab.id == dialog.tab && tab.profile == dialog.profile);
         let original = query.editor.read(cx).value();
-        if original != dialog.original || query.running.is_some() || !path_matches {
+        if original != dialog.original || query.running.is_some() || !target_matches {
             self.sql_ai_error(
                 "The query changed. Reopen SQL AI to use the latest draft.",
                 cx,
@@ -404,7 +473,10 @@ impl DatabaseView {
         }
         let prefix = if original.trim().is_empty() {
             ""
-        } else if super::completion::ends_statement(&original) {
+        } else if super::completion::ends_statement(
+            &original,
+            matches!(dialog.source, Source::Postgres(_)),
+        ) {
             "\n\n"
         } else {
             "\n;\n\n"
@@ -547,22 +619,32 @@ impl DatabaseView {
             }
             schema = schema.child(Input::new(&dialog.search).small());
             let mut choices = div().flex().flex_wrap().gap(px(6.));
-            if let Some(Catalog::Ready(catalog)) = self.catalogs.get(&dialog.profile) {
+            let names: Option<Vec<_>> = match (&dialog.source, self.catalogs.get(&dialog.profile)) {
+                (Source::Sqlite(_), Some(Catalog::Ready(catalog))) => Some(
+                    catalog
+                        .relations
+                        .iter()
+                        .map(|relation| relation.name.clone())
+                        .collect(),
+                ),
+                (Source::Postgres(_), Some(Catalog::Postgres(catalog))) => Some(
+                    catalog
+                        .relations
+                        .iter()
+                        .map(postgres::Relation::qualified)
+                        .collect(),
+                ),
+                _ => None,
+            };
+            if let Some(names) = names {
                 let filter = dialog.search.read(cx).value().trim().to_lowercase();
-                for (index, choice) in catalog
-                    .relations
-                    .iter()
-                    .filter(|relation| relation.name.to_lowercase().contains(&filter))
+                for (index, name) in names
+                    .into_iter()
+                    .filter(|name| name.to_lowercase().contains(&filter))
+                    .filter(|name| !dialog.tables.iter().any(|table| &table.name == name))
                     .take(10)
-                    .filter(|relation| {
-                        !dialog
-                            .tables
-                            .iter()
-                            .any(|table| table.name == relation.name)
-                    })
                     .enumerate()
                 {
-                    let name = choice.name.clone();
                     choices = choices.child(
                         Button::new(("database-ai-table", index))
                             .small()
@@ -686,12 +768,12 @@ mod tests {
                 }],
             })),
         };
-        let result = payload("Count orders", &[table], Language::Indonesian).unwrap();
+        let result = payload("Count orders", &[table], Language::Indonesian, false).unwrap();
         assert!(result.contains("\"name\":\"orders\""));
         assert!(result.contains("\"responseLanguage\":\"Indonesian\""));
         assert!(!result.contains("private value"));
-        assert!(payload(&"é".repeat(4097), &[], Language::Indonesian).is_err());
-        assert!(payload("SELECT 1\0", &[], Language::Indonesian).is_err());
+        assert!(payload(&"é".repeat(4097), &[], Language::Indonesian, false).is_err());
+        assert!(payload("SELECT 1\0", &[], Language::Indonesian, false).is_err());
         assert_eq!(
             result_text("```SQL\nSELECT 1;\n```", Action::Draft).as_deref(),
             Some("SELECT 1;")

@@ -260,6 +260,60 @@ pub fn format(sql: &str) -> Option<String> {
     Some(result)
 }
 
+/// Format PostgreSQL while preserving quoted text, operators, and string continuation.
+pub fn format_postgres(sql: &str) -> Option<String> {
+    use sqlparser::{
+        dialect::PostgreSqlDialect,
+        tokenizer::{Token, Tokenizer, Whitespace},
+    };
+
+    let tokens = |text: &str| {
+        let tokens = Tokenizer::new(&PostgreSqlDialect {}, text)
+            .with_unescape(false)
+            .tokenize()
+            .ok()?;
+        let mut normalized = Vec::new();
+        let mut previous_quoted = false;
+        let mut newline = false;
+        for mut token in tokens {
+            match &mut token {
+                Token::Whitespace(Whitespace::Space | Whitespace::Tab) => continue,
+                Token::Whitespace(Whitespace::Newline) => {
+                    newline = true;
+                    continue;
+                }
+                Token::Whitespace(
+                    Whitespace::SingleLineComment { comment, .. }
+                    | Whitespace::MultiLineComment(comment),
+                ) => {
+                    newline |= comment.contains('\n');
+                    normalized.push((token, false));
+                    continue;
+                }
+                Token::Word(word) if word.quote_style.is_none() => {
+                    word.value.make_ascii_lowercase()
+                }
+                _ => {}
+            }
+            // PostgreSQL concatenates adjacent single-quoted literals across a newline.
+            let quoted = token.to_string().ends_with('\'');
+            normalized.push((token, quoted && previous_quoted && newline));
+            previous_quoted = quoted;
+            newline = false;
+        }
+        Some(normalized)
+    };
+    let original = tokens(sql)?;
+    let options = sqlformat::FormatOptions {
+        indent: sqlformat::Indent::Spaces(2),
+        uppercase: Some(true),
+        lines_between_queries: 2,
+        ..Default::default()
+    };
+    let formatted = sqlformat::format(sql, &sqlformat::QueryParams::None, &options);
+    (original == tokens(&formatted)?).then_some(formatted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format, statement_at};

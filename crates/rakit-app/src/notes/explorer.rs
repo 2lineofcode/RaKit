@@ -5,6 +5,7 @@ use super::document::Action;
 use super::{Dialog, Expanded, NotesView, SIDEBAR, SIDEBAR_MAX};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Input;
 use rakit_core::{
@@ -780,38 +781,40 @@ impl NotesView {
                 )
             })
             .child(
-                div()
-                    .id("notes-resize")
-                    .track_focus(&self.resize_focus)
-                    .focus(|divider| divider.bg(rgb(theme.accent)))
-                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                        view.width = match event.keystroke.key.as_str() {
-                            "left" => view.width - 10.,
-                            "right" => view.width + 10.,
-                            "home" => 160.,
-                            "end" => SIDEBAR_MAX,
-                            _ => return,
+                resize_handle(
+                    "notes-resize",
+                    Axis::Horizontal,
+                    HandleLine::End,
+                    false,
+                    theme,
+                )
+                .track_focus(&self.resize_focus)
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                    view.width = match event.keystroke.key.as_str() {
+                        "left" => view.width - 10.,
+                        "right" => view.width + 10.,
+                        "home" => 160.,
+                        "end" => SIDEBAR_MAX,
+                        _ => return,
+                    }
+                    .clamp(160., SIDEBAR_MAX);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                        view.resizing = event.click_count < 2;
+                        if event.click_count == 2 {
+                            view.width = SIDEBAR;
+                            cx.notify();
                         }
-                        .clamp(160., SIDEBAR_MAX);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }))
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(-3.))
-                    .w(px(6.))
-                    .cursor_col_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                            view.resizing = event.click_count < 2;
-                            if event.click_count == 2 {
-                                view.width = SIDEBAR;
-                                cx.notify();
-                            }
-                        }),
-                    ),
+                    }),
+                ),
             )
     }
 

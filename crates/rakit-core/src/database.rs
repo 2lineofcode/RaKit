@@ -230,8 +230,11 @@ pub fn save_sqlite(
         .map_err(|_| SAVE)?;
     let duplicate: Option<i64> = transaction
         .query_row(
-            "SELECT id FROM database_profiles WHERE sqlite_path = ?1 OR target = ?2",
-            params![path, target],
+            "SELECT id FROM database_profiles
+             WHERE json_extract(target, '$.kind') = 'sqlite'
+               AND (sqlite_path = ?1 OR json_extract(target, '$.path') = ?1)
+             ORDER BY sqlite_path IS NOT NULL DESC, id",
+            [&path],
             |row| row.get(0),
         )
         .optional()

@@ -2,12 +2,14 @@
 //! `QueryPane.tsx` (3cab6227). A query tab holds one; so does a table's Data
 //! tab, where running something else replaces the table rows with its result.
 
-use super::{Command, Content, DatabaseView, TABS, Tab, menu::Item, result};
+use super::{Command, Content, DatabaseView, Tab, menu::Item, result};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{
-    Editor, EditorState, Enter, IndentInline, InputEditsEvent, OutdentInline, RopeExt,
+    DeleteToBeginningOfLine, DeleteToEndOfLine, Editor, EditorState, Enter, IndentInline,
+    InputEditsEvent, OutdentInline, Paste, RopeExt,
 };
 use rakit_core::{
     database::{postgres, sql, sqlite},
@@ -16,15 +18,18 @@ use rakit_core::{
 };
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
     path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
+pub(super) const MAX_QUERY_BYTES: usize = 64 * 1024;
 const LINE: f32 = 17.;
 const PADDING: f32 = 12.;
 
@@ -46,8 +51,12 @@ struct ConnectionQuery {
 pub struct Query {
     pub(super) file: Option<super::files::File>,
     pub editor: Entity<EditorState>,
+    pub(super) detached: bool,
+    pub(super) number: u64,
     pub(super) completion: Rc<super::completion::Provider>,
     _template_edits: Subscription,
+    last_shortcut: Rc<Cell<Option<(Instant, usize, usize)>>>,
+    tab_moves_focus: bool,
     connections: HashMap<(i64, Option<PathBuf>), ConnectionQuery>,
     pub rows: Option<sqlite::Rows>,
     pub projected: Option<sqlite::projected::ResultPage>,
@@ -57,11 +66,72 @@ pub struct Query {
     pub running: Option<Arc<AtomicBool>>,
     postgres_run: Option<Task<()>>,
     postgres_write: bool,
+    reload_raw: bool,
     pub grid: result::Grid,
     /// Set once the divider has been dragged.
     height: Option<f32>,
+    divider_focus: FocusHandle,
+    pane_height: Rc<Cell<f32>>,
     /// The page the table's `SELECT` was last written for.
     pub synced: (u32, u32),
+}
+
+fn selected_lines(sql: &str, selection: &Range<usize>) -> Range<usize> {
+    let start = sql[..selection.start].rfind('\n').map_or(0, |at| at + 1);
+    // A selection ending at the start of a line does not include that line.
+    let last = if selection.is_empty() {
+        selection.end
+    } else {
+        sql.floor_char_boundary(selection.end - 1)
+    };
+    let end = sql[last..].find('\n').map_or(sql.len(), |at| last + at + 1);
+    start..end
+}
+
+fn split_line_end(text: &str) -> (&str, &str) {
+    if let Some(body) = text.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = text.strip_suffix('\n') {
+        (body, "\n")
+    } else {
+        (text, "")
+    }
+}
+
+fn line_comments(
+    sql: &str,
+    selections: &[(Range<usize>, bool)],
+) -> Vec<(Range<usize>, &'static str)> {
+    let lines: BTreeSet<_> = selections
+        .iter()
+        .flat_map(|(selection, _)| {
+            let range = selected_lines(sql, selection);
+            let mut start = range.start;
+            sql[range].split_inclusive('\n').filter_map(move |line| {
+                let at = start;
+                start += line.len();
+                let trimmed = line.trim_start_matches([' ', '\t']);
+                (!trimmed.trim().is_empty()).then_some((at, line.len() - trimmed.len()))
+            })
+        })
+        .collect();
+    let remove = lines
+        .iter()
+        .all(|(start, indent)| sql[start + indent..].starts_with("--"));
+    let common = lines.iter().map(|(_, indent)| *indent).min().unwrap_or(0);
+    lines
+        .into_iter()
+        .map(|(start, indent)| {
+            if remove {
+                let at = start + indent;
+                let len = if sql[at..].starts_with("-- ") { 3 } else { 2 };
+                (at..at + len, "")
+            } else {
+                let at = start + common;
+                (at..at, "-- ")
+            }
+        })
+        .collect()
 }
 
 impl Query {
@@ -84,27 +154,35 @@ impl Query {
                 .language(if search { "json" } else { "sql" })
                 .line_number(true)
                 .soft_wrap(true)
+                .searchable(!search)
                 .placeholder(t(if search {
                     "Write Query DSL…"
                 } else {
                     "Write SQL…"
                 }))
         });
+        let last_shortcut = Rc::new(Cell::new(None));
         let template_edits = editor.update(cx, |editor, cx| {
             if !search {
                 editor.lsp_mut().completion_provider = Some(completion.clone());
             }
             editor.set_value(sql, window, cx);
             let templates = completion.templates.clone();
+            let last_shortcut = last_shortcut.clone();
             cx.subscribe_self(move |editor, event: &InputEditsEvent, cx| {
+                last_shortcut.set(None);
                 templates.changed(editor, event, cx)
             })
         });
         Self {
             file: None,
             editor,
+            detached: false,
+            number: 0,
             completion,
             _template_edits: template_edits,
+            last_shortcut,
+            tab_moves_focus: false,
             connections: HashMap::new(),
             rows: None,
             projected: None,
@@ -113,14 +191,44 @@ impl Query {
             running: None,
             postgres_run: None,
             postgres_write: false,
+            reload_raw: false,
             grid: result::Grid::new(window, cx),
             height: None,
+            divider_focus: cx.focus_handle(),
+            pane_height: Rc::default(),
             synced: (100, 0),
         }
     }
 
     pub(super) fn has_result(&self) -> bool {
         self.rows.is_some() || self.projected.is_some()
+    }
+
+    pub(super) fn clear_connection_results(&mut self, profile: i64) {
+        for ((id, _), state) in &mut self.connections {
+            if *id == profile {
+                state.rows = None;
+                state.projected = None;
+                state.ran.clear();
+                state.note = None;
+                state.error = None;
+                state.grid.reset_rows();
+            }
+        }
+    }
+
+    pub(super) fn detach(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.store(true, Ordering::Release);
+        }
+        self.postgres_run = None;
+        self.postgres_write = false;
+        self.reload_raw = false;
+        self.clear_result();
+        self.note = None;
+        self.ran.clear();
+        self.last_shortcut.set(None);
+        self.detached = true;
     }
 
     pub(super) fn clear_result(&mut self) {
@@ -130,6 +238,7 @@ impl Query {
 
     pub(super) fn rename_relation(
         &mut self,
+        engine: Option<postgres::Engine>,
         old: &str,
         new: &str,
         window: &mut Window,
@@ -143,8 +252,11 @@ impl Query {
         });
         self.editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(self.completion.clone());
-            if let Some((size, offset)) = table_page(old, &editor.value().to_string()) {
-                editor.set_value(table_select(new, size, offset), window, cx);
+            if let Some((size, offset)) = page_from_select(
+                &table_statement(engine, old, 0, 0),
+                &editor.value().to_string(),
+            ) {
+                editor.set_value(table_statement(engine, new, size, offset), window, cx);
             }
         });
     }
@@ -183,21 +295,26 @@ pub(super) fn table_statement(
     }
 }
 
-/// The page `text` asks of the table, if it is still that table's `SELECT`.
-fn table_page(name: &str, text: &str) -> Option<(u32, u32)> {
-    page_from_select(&table_select(name, 0, 0), text)
-}
-
 fn page_from_select(prefix: &str, text: &str) -> Option<(u32, u32)> {
-    let rest = text
-        .strip_prefix(prefix.strip_suffix("0;")?)?
-        .strip_suffix(';')?;
-    let (size, offset) = match rest.split_once(" OFFSET ") {
-        Some((size, offset)) => (size, offset.parse().ok()?),
-        None => (rest, 0),
+    let rest = text.trim_end().strip_prefix(prefix.strip_suffix("0;")?)?;
+    let rest = rest.strip_suffix(';').unwrap_or(rest);
+    let mut words = rest.split_ascii_whitespace();
+    let size = words.next()?;
+    let size = result::PAGE_SIZES
+        .into_iter()
+        .find(|option| option.to_string() == size)?;
+    let offset = match words.next() {
+        Some(keyword) if keyword.eq_ignore_ascii_case("OFFSET") => {
+            let value = words.next()?;
+            if !value.bytes().all(|digit| digit.is_ascii_digit()) {
+                return None;
+            }
+            value.parse().ok()?
+        }
+        None => 0,
+        _ => return None,
     };
-    let size = size.parse().ok()?;
-    result::PAGE_SIZES.contains(&size).then_some((size, offset))
+    words.next().is_none().then_some((size, offset))
 }
 
 /// The drag payload of the editor's resize handle.
@@ -227,18 +344,48 @@ impl DatabaseView {
         let Content::Query(query) = &tab.content else {
             return;
         };
-        if tab.profile == profile
+        if (tab.profile == profile && !query.detached)
             || query.running.is_some()
             || query.file.as_ref().is_some_and(|file| file.target_pending)
         {
             return;
         }
-        let path = self.path(profile);
-        if path.is_none() && (query.file.is_some() || !self.postgres_query_available(profile)) {
+        if !self.supports_query_files(profile)
+            && (query.file.is_some() || !self.postgres_query_available(profile))
+        {
             return;
         }
-        let previous = (tab.profile, self.path(tab.profile));
-        self.save_file_target(id, profile, cx);
+        if tab.profile == profile {
+            if let Some(query) = self.query_mut(id) {
+                query.detached = false;
+                query.last_shortcut.set(None);
+                cx.notify();
+            }
+            return;
+        }
+        if self.save_file_target(id, profile, window, cx) {
+            return;
+        }
+        self.apply_query_connection(id, profile, window, cx);
+    }
+
+    pub(super) fn apply_query_connection(
+        &mut self,
+        id: u64,
+        profile: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(previous) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.profile)
+        else {
+            return;
+        };
+        let previous = (previous, self.path(previous));
+        let path = self.path(profile);
         let Some(Tab {
             profile: target,
             content: Content::Query(query),
@@ -271,7 +418,9 @@ impl DatabaseView {
         };
         query.connections.insert(previous, state);
         *target = profile;
+        query.detached = false;
         query.completion.profile.set(profile);
+        query.last_shortcut.set(None);
         query.completion.templates.clear();
         query.editor.update(cx, |editor, cx| {
             if query.file.is_none() {
@@ -311,12 +460,12 @@ impl DatabaseView {
         }) {
             return;
         }
-        if self.tabs.len() >= TABS {
-            self.error = Some("Close a tab before opening another.");
-            cx.notify();
+        if !self.can_open_tab(cx) {
             return;
         }
-        let query = Query::new(sql, profile, None, false, window, cx);
+        self.next_query_number += 1;
+        let mut query = Query::new(sql, profile, None, false, window, cx);
+        query.number = self.next_query_number;
         query.editor.focus_handle(cx).focus(window, cx);
         self.push_tab(profile, Content::Query(Box::new(query)), cx);
     }
@@ -336,15 +485,27 @@ impl DatabaseView {
             return;
         }
         if let Some(projected) = &table.query.projected {
-            if table.query.editor.read(cx).value().as_ref() == table.query.ran
+            let editor = table.query.editor.read(cx);
+            let draft = editor.value();
+            let statement = if draft.as_ref() == table.query.ran {
+                draft.as_ref()
+            } else if let Some(engine) = engine {
+                postgres::query::statement_at(engine, &draft, editor.cursor())
+            } else {
+                sql::statement_at(&draft, editor.cursor())
+            };
+            if statement == table.query.ran
                 && let Some(text) =
-                    sqlite::projected::page_sql(&table.query.ran, projected.size, projected.offset)
+                    sqlite::projected::page_sql(statement, projected.size, projected.offset)
+                && draft.len() - statement.len() + text.len() <= MAX_QUERY_BYTES
             {
+                let start = statement.as_ptr() as usize - draft.as_ptr() as usize;
+                let start = draft[..start].encode_utf16().count();
+                let end = start + statement.encode_utf16().count();
                 table.query.ran.clone_from(&text);
-                table
-                    .query
-                    .editor
-                    .update(cx, |editor, cx| editor.set_value(text, window, cx));
+                table.query.editor.update(cx, |editor, cx| {
+                    editor.replace_text_in_range(Some(start..end), &text, window, cx);
+                });
             }
             return;
         }
@@ -354,27 +515,70 @@ impl DatabaseView {
         }
         let (size, offset) = table.query.synced;
         table.query.synced = now;
-        if table.query.editor.read(cx).value().as_ref()
-            == table_statement(engine, &table.name, size, offset)
-        {
+        let prefix = table_statement(engine, &table.name, 0, 0);
+        let draft = table.query.editor.read(cx).value();
+        if page_from_select(&prefix, &draft) == Some((size, offset)) {
             let text = table_statement(engine, &table.name, now.0, now.1);
-            table
-                .query
-                .editor
-                .update(cx, |editor, cx| editor.set_value(text, window, cx));
+            let end = draft.encode_utf16().count();
+            table.query.editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(0..end), &text, window, cx);
+            });
         }
     }
 
-    fn fail(&mut self, id: u64, error: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn fail(&mut self, id: u64, error: &'static str, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab(id) {
             tab.error = Some(error);
         }
         cx.notify();
     }
 
+    pub(super) fn query_in_progress(&self) -> bool {
+        self.tabs.iter().any(|tab| self.tab_running(tab.id))
+    }
+
+    pub(super) fn find_in_sql_editor(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.active else {
+            return false;
+        };
+        let Some(query) = self.query(id) else {
+            return false;
+        };
+        if self.query_engine(id).is_some_and(postgres::Engine::search)
+            || !query.editor.focus_handle(cx).contains_focused(window, cx)
+        {
+            return false;
+        }
+        query
+            .editor
+            .update(cx, |editor, cx| editor.open_search(false, cx));
+        true
+    }
+
+    fn run_shortcut(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(query) = self.query(id) else { return };
+        let now = Instant::now();
+        let selection = query.editor.read(cx).selected_range();
+        let previous = query
+            .last_shortcut
+            .replace(Some((now, selection.start, selection.end)));
+        if previous.is_some_and(|(time, from, to)| {
+            now.duration_since(time) < Duration::from_millis(300) && selection == (from..to)
+        }) {
+            return;
+        }
+        self.run(id, window, cx);
+    }
+
     /// Run the selection, or the statement under the cursor.
     pub(super) fn run(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.dialog.is_some() || self.query_in_progress() {
+            return;
+        }
         let Some(query) = self.query(id) else { return };
+        if query.detached {
+            return self.fail(id, "Choose a connection.", cx);
+        }
         let editor = query.editor.read(cx);
         if self.query_engine(id).is_some_and(postgres::Engine::search) {
             let clause = editor.value().to_string();
@@ -413,8 +617,14 @@ impl DatabaseView {
     }
 
     pub(super) fn rerun(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(statement) = self.query(id).map(|query| query.ran.clone()) {
-            self.run_statement(id, statement, window, cx);
+        let Some(query) = self.query(id).filter(|query| query.running.is_none()) else {
+            return;
+        };
+        let statement = query.ran.clone();
+        let raw = query.rows.is_some();
+        self.run_statement(id, statement, window, cx);
+        if let Some(query) = self.query_mut(id) {
+            query.reload_raw = raw && query.running.is_some();
         }
     }
 
@@ -428,12 +638,22 @@ impl DatabaseView {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        if self.query(id).is_none_or(|query| query.running.is_some()) {
+        if self.busy
+            || self.query(id).is_none_or(|query| {
+                query.running.is_some()
+                    || query.file.as_ref().is_some_and(|file| file.target_pending)
+            })
+        {
             return;
         }
         let profile = tab.profile;
         let engine = self.server_engine(profile);
-        // The generated SELECT pages the table and preserves its grid controls.
+        if engine == Some(postgres::Engine::Postgres)
+            && !self.postgres_passwords.contains_key(&profile)
+        {
+            return self.request_catalog(profile, window, cx);
+        }
+        // The generated SELECT returns to the table grid at the requested page.
         if let Content::Table(table) = &tab.content
             && let Some((size, offset)) =
                 page_from_select(&table_statement(engine, &table.name, 0, 0), &statement)
@@ -450,6 +670,10 @@ impl DatabaseView {
                 table.query.synced = (size, offset);
                 table.grid.size = size;
                 table.grid.offset = offset;
+                if engine.is_none() || engine == Some(postgres::Engine::Postgres) {
+                    table.grid.sort = None;
+                    table.grid.filters.clear();
+                }
                 table.grid.reset_rows();
             }
             return self.reload(id, cx);
@@ -469,7 +693,7 @@ impl DatabaseView {
             if write {
                 return self.confirm_write(id, None, statement, flag, window, cx);
             }
-            return self.execute_postgres(id, statement, false, flag, cx);
+            return self.execute_postgres(id, statement, false, None, flag, cx);
         }
         let Some(path) = self.path(profile) else {
             return;
@@ -513,7 +737,7 @@ impl DatabaseView {
         self.server_engine(self.tabs.iter().find(|tab| tab.id == id)?.profile)
     }
 
-    fn postgres_query_available(&self, profile: i64) -> bool {
+    pub(super) fn postgres_query_available(&self, profile: i64) -> bool {
         self.postgres_passwords.contains_key(&profile)
             && self.server_engine(profile).is_some_and(|engine| {
                 !engine.key_value() && !engine.search() && engine != postgres::Engine::MongoDB
@@ -525,6 +749,7 @@ impl DatabaseView {
         id: u64,
         statement: String,
         write: bool,
+        page: Option<postgres::query::PageRequest>,
         flag: Arc<AtomicBool>,
         cx: &mut Context<Self>,
     ) {
@@ -559,15 +784,27 @@ impl DatabaseView {
         let Some(runtime) = crate::pane::terminal_ai_runtime() else {
             return self.finish(id, &flag, Err("Unable to start the PostgreSQL worker."), cx);
         };
+        let embedded = self.tabs.iter().find_map(|tab| match &tab.content {
+            Content::Table(table) if tab.id == id => Some(table.name.clone()),
+            _ => None,
+        });
         let sql = statement.clone();
         let cancel = flag.clone();
+        let paging = page.is_some();
         let mut job = super::PostgresJob(runtime.spawn(async move {
             if write {
-                postgres::query::write(&target, &password, &sql, &cancel).await
-            } else {
-                postgres::query::run(&target, &password, &sql)
+                postgres::query::write(&target, &password, &sql, &cancel)
                     .await
-                    .map(sqlite::Outcome::Rows)
+                    .map(Outcome::Raw)
+            } else {
+                postgres::query::run(&target, &password, &sql, embedded.as_deref(), page, &cancel)
+                    .await
+                    .map(|result| match result {
+                        postgres::query::ReadResult::Raw(rows) => {
+                            Outcome::Raw(sqlite::Outcome::Rows(rows))
+                        }
+                        postgres::query::ReadResult::Projected(page) => Outcome::Projected(page),
+                    })
             }
         }));
         let running = flag.clone();
@@ -575,14 +812,11 @@ impl DatabaseView {
             tab.error = None;
         }
         let task = cx.spawn(async move |view, cx| {
-            let outcome = (&mut job.0)
-                .await
-                .unwrap_or(Err(if write {
-                    "The server did not confirm the change. Refresh the data before retrying."
-                } else {
-                    "Unable to read PostgreSQL query results."
-                }))
-                .map(Outcome::Raw);
+            let outcome = (&mut job.0).await.unwrap_or(Err(if write {
+                "The server did not confirm the change. Refresh the data before retrying."
+            } else {
+                "Unable to read PostgreSQL query results."
+            }));
             let _ = view.update(cx, |view, cx| {
                 if !write
                     && outcome.is_ok()
@@ -594,7 +828,23 @@ impl DatabaseView {
                 {
                     query.ran = statement;
                 }
-                view.finish(id, &running, outcome, cx);
+                if paging && let Ok(Outcome::Projected(page)) = outcome {
+                    if let Some(query) = view.query_mut(id)
+                        && query
+                            .running
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(active, &running))
+                    {
+                        query.running = None;
+                        query.postgres_run = None;
+                        query.grid.offset = page.offset;
+                        query.grid.reset_rows();
+                        query.projected = Some(page);
+                        cx.notify();
+                    }
+                } else {
+                    view.finish(id, &running, outcome, cx);
+                }
             });
         });
         if let Some(query) = self.query_mut(id) {
@@ -665,12 +915,31 @@ impl DatabaseView {
         let Some(query) = self.query(id).filter(|query| query.projected.is_some()) else {
             return false;
         };
-        if query.running.is_some() {
+        if query.running.is_some() || query.file.as_ref().is_some_and(|file| file.target_pending) {
             return true;
         }
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return true;
         };
+        if query
+            .projected
+            .as_ref()
+            .is_some_and(|result| result.postgres)
+        {
+            let statement = query.ran.clone();
+            let page = postgres::query::PageRequest {
+                size: query.grid.size,
+                offset: query.grid.offset,
+                filters: query.grid.filters.clone(),
+                sort: query.grid.sort.clone(),
+            };
+            let flag = Arc::new(AtomicBool::new(false));
+            if let Some(query) = self.query_mut(id) {
+                query.running = Some(flag.clone());
+            }
+            self.execute_postgres(id, statement, false, Some(page), flag, cx);
+            return true;
+        }
         let Some(path) = self.path(tab.profile) else {
             return true;
         };
@@ -781,6 +1050,7 @@ impl DatabaseView {
         query.running = None;
         query.postgres_run = None;
         query.postgres_write = false;
+        let reload_raw = std::mem::take(&mut query.reload_raw);
         match outcome {
             Ok(Outcome::Projected(page)) => {
                 let grid = &mut query.grid;
@@ -795,9 +1065,16 @@ impl DatabaseView {
             Ok(Outcome::Raw(sqlite::Outcome::Rows(rows))) => {
                 let grid = &mut query.grid;
                 grid.reset_rows();
-                grid.filters.clear();
-                grid.sort = None;
-                grid.offset = 0;
+                if !reload_raw
+                    || query
+                        .rows
+                        .as_ref()
+                        .is_none_or(|previous| previous.columns != rows.columns)
+                {
+                    grid.filters.clear();
+                    grid.sort = None;
+                    grid.offset = 0;
+                }
                 query.rows = Some(rows);
                 query.projected = None;
             }
@@ -834,9 +1111,11 @@ impl DatabaseView {
     }
 
     pub(super) fn format_sql(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.query_engine(id).is_some() {
-            return;
-        }
+        let format = match self.query_engine(id) {
+            None => sql::format,
+            Some(postgres::Engine::Postgres) => sql::format_postgres,
+            _ => return,
+        };
         let Some(editor) = self.query(id).map(|query| query.editor.clone()) else {
             return;
         };
@@ -845,13 +1124,13 @@ impl DatabaseView {
         if text.trim().is_empty() {
             return;
         }
-        if text.len() > 64 * 1024 {
+        if text.len() > MAX_QUERY_BYTES {
             return self.fail(id, "Unable to format SQL.", cx);
         }
-        let Some(formatted) = sql::format(&text) else {
+        let Some(formatted) = format(&text) else {
             return self.fail(id, "Unable to format SQL.", cx);
         };
-        if formatted.len() > 64 * 1024 {
+        if formatted.len() > MAX_QUERY_BYTES {
             return self.fail(id, "Unable to format SQL.", cx);
         }
         if formatted != text.as_ref() {
@@ -889,19 +1168,21 @@ impl DatabaseView {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return bar;
         };
-        let label = self
-            .profiles
-            .iter()
-            .find(|profile| profile.id == tab.profile)
-            .map(|profile| profile.label.clone())
-            .unwrap_or_else(|| t("Choose a connection").to_owned());
         let embedded = matches!(tab.content, Content::Table(_));
         let query = match &tab.content {
             Content::Table(table) => &table.query,
             Content::Query(query) => query,
             Content::Diagram(_) => return div(),
         };
+        let label = self
+            .profiles
+            .iter()
+            .find(|profile| !query.detached && profile.id == tab.profile)
+            .map(|profile| profile.label.clone())
+            .unwrap_or_else(|| t("Choose a connection").to_owned());
         let running = query.running.clone();
+        let target_pending = query.file.as_ref().is_some_and(|file| file.target_pending);
+        let run_blocked = self.busy || target_pending || self.query_in_progress();
         bar = if embedded {
             bar.child(
                 div()
@@ -912,10 +1193,11 @@ impl DatabaseView {
                     .child(label),
             )
         } else {
-            let busy = running.is_some();
+            let busy = running.is_some() || target_pending || self.busy;
             bar.child(
                 div()
                     .id("database-target")
+                    .aria_label(t("Choose a connection"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -932,7 +1214,11 @@ impl DatabaseView {
                     .cursor_pointer()
                     .tab_index(0)
                     .when(busy, |select| select.opacity(0.35))
-                    .child(div().min_w_0().truncate().child(label))
+                    .child(div().min_w_0().truncate().child(if target_pending {
+                        t("Saving…").to_owned()
+                    } else {
+                        label
+                    }))
                     .child(icon("chevron-down", 12., theme.muted))
                     .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                         if busy {
@@ -942,7 +1228,7 @@ impl DatabaseView {
                             .profiles
                             .iter()
                             .filter(|profile| {
-                                profile.path.is_some()
+                                view.supports_query_files(profile.id)
                                     || view.query(id).is_some_and(|query| query.file.is_none())
                                         && view.postgres_query_available(profile.id)
                             })
@@ -954,7 +1240,12 @@ impl DatabaseView {
                     })),
             )
         };
-        if !embedded && self.writable && query.file.is_none() && self.path(tab.profile).is_some() {
+        if !embedded
+            && self.writable
+            && !query.detached
+            && query.file.is_none()
+            && self.supports_query_files(tab.profile)
+        {
             bar =
                 bar.child(
                     icon_button(
@@ -994,6 +1285,7 @@ impl DatabaseView {
                     if view
                         .query(id)
                         .is_some_and(|query| query.postgres_run.is_some() && !query.postgres_write)
+                        && view.query_engine(id) != Some(postgres::Engine::Postgres)
                     {
                         view.finish(id, &running, Err("Query canceled."), cx);
                     } else {
@@ -1021,9 +1313,14 @@ impl DatabaseView {
                     .child(icon("play", 16., theme.success)),
             )
             .relative()
-            .on_click(cx.listener(move |view, _, window, cx| view.run(id, window, cx))),
+            .when(run_blocked, |button| button.opacity(0.35))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !run_blocked {
+                    view.run(id, window, cx);
+                }
+            })),
         });
-        if !self.query_engine(id).is_some_and(postgres::Engine::search) {
+        if self.snippet_dialect(id).is_some() {
             actions = actions.child(
                 button("database-snippets", "bookmark", "SQL snippets").on_click(
                     cx.listener(move |view, _, window, cx| view.open_snippets(id, window, cx)),
@@ -1031,8 +1328,10 @@ impl DatabaseView {
             );
         }
         if !embedded
+            && !query.detached
             && super::Prefs::get(cx).settings.ai.enabled
-            && self.path(tab.profile).is_some()
+            && (self.path(tab.profile).is_some()
+                || self.server_engine(tab.profile) == Some(postgres::Engine::Postgres))
         {
             let disabled = self.tabs.iter().any(|tab| {
                 self.query(tab.id)
@@ -1046,7 +1345,12 @@ impl DatabaseView {
                     ),
             );
         }
-        if embedded && !query.postgres_write && (query.has_result() || query.note.is_some()) {
+        if embedded
+            && !query.postgres_write
+            && (query.running.is_none()
+                || self.query_engine(id) != Some(postgres::Engine::Postgres))
+            && (query.has_result() || query.note.is_some())
+        {
             actions = actions.child(
                 button("database-show-table", "table", "Show table data").on_click(cx.listener(
                     move |view, _, _, cx| {
@@ -1063,7 +1367,12 @@ impl DatabaseView {
                 )),
             );
         }
-        if !embedded && self.query_engine(id).is_none() {
+        if !embedded
+            && matches!(
+                self.query_engine(id),
+                None | Some(postgres::Engine::Postgres)
+            )
+        {
             actions = actions.child(
                 button("database-format", "list-flat", "Format SQL").on_click(
                     cx.listener(move |view, _, window, cx| view.format_sql(id, window, cx)),
@@ -1073,9 +1382,265 @@ impl DatabaseView {
         bar.child(actions)
     }
 
+    fn delete_sql_to_line_edge(
+        &self,
+        id: u64,
+        end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(query) = self.query(id) else {
+            return false;
+        };
+        let editor = query.editor.read(cx);
+        if !editor.focus_handle(cx).is_focused(window)
+            || editor.is_composing()
+            || !editor.is_editable()
+            || self.query_engine(id).is_some_and(postgres::Engine::search)
+        {
+            return false;
+        }
+        let text = editor.value();
+        let selections: Vec<_> = editor
+            .selections()
+            .into_iter()
+            .map(|(range, reversed)| {
+                if !range.is_empty() {
+                    return (range, reversed);
+                }
+                let cursor = range.start;
+                if end {
+                    let tail = &text[cursor..];
+                    let length = tail.find('\n').unwrap_or(tail.len());
+                    let line = &tail[..length];
+                    let end = line.strip_suffix('\r').unwrap_or(line).len();
+                    (cursor..cursor + end, false)
+                } else {
+                    let start = text[..cursor].rfind('\n').map_or(0, |newline| newline + 1);
+                    (start..cursor, true)
+                }
+            })
+            .collect();
+        if selections.iter().any(|(range, _)| !range.is_empty()) {
+            query.editor.clone().update(cx, |editor, cx| {
+                editor.begin_undo_group();
+                editor.set_selections(selections, cx);
+                editor.replace("", window, cx);
+                editor.end_undo_group();
+            });
+        }
+        true
+    }
+
+    fn rearrange_sql_lines(
+        &self,
+        id: u64,
+        down: bool,
+        duplicate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(query) = self.query(id) else {
+            return false;
+        };
+        let editor = query.editor.read(cx);
+        if !editor.focus_handle(cx).is_focused(window)
+            || editor.is_composing()
+            || !editor.is_editable()
+            || self.query_engine(id).is_some_and(postgres::Engine::search)
+        {
+            return false;
+        }
+        let selections = editor.selections();
+        let [(selection, reversed)] = selections.as_slice() else {
+            return false;
+        };
+        let sql = editor.value();
+        let lines = selected_lines(&sql, selection);
+        let (before, after, move_to) = if duplicate {
+            let (body, ending) = split_line_end(&sql[lines.clone()]);
+            let separator = if ending.is_empty() {
+                if sql[..lines.start].ends_with("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                }
+            } else {
+                ending
+            };
+            let replacement = format!("{body}{separator}{body}{ending}");
+            let move_to = if down {
+                lines.start + body.len() + separator.len()
+            } else {
+                lines.start
+            };
+            (lines.clone(), replacement, move_to)
+        } else {
+            let (left, right) = if down {
+                if lines.end == sql.len() {
+                    return true;
+                }
+                let next = selected_lines(&sql, &(lines.end..lines.end));
+                (lines.clone(), next)
+            } else {
+                if lines.start == 0 {
+                    return true;
+                }
+                let previous = sql[..lines.start].rfind('\n').unwrap_or(0);
+                let previous = selected_lines(&sql, &(previous..previous));
+                (previous, lines.clone())
+            };
+            let (left_body, separator) = split_line_end(&sql[left.clone()]);
+            let (right_body, ending) = split_line_end(&sql[right.clone()]);
+            let replacement = format!("{right_body}{separator}{left_body}{ending}");
+            let move_to = if down {
+                left.start + right_body.len() + separator.len()
+            } else {
+                left.start
+            };
+            (left.start..right.end, replacement, move_to)
+        };
+        if duplicate && sql.len() - before.len() + after.len() > MAX_QUERY_BYTES {
+            return true;
+        }
+        let range =
+            sql[..before.start].encode_utf16().count()..sql[..before.end].encode_utf16().count();
+        let limit = before.start + after.len();
+        let span = (move_to + selection.start - lines.start).min(limit)
+            ..(move_to + selection.end - lines.start).min(limit);
+        query.editor.clone().update(cx, |editor, cx| {
+            editor.begin_undo_group();
+            editor.replace_text_in_range(Some(range), &after, window, cx);
+            editor.set_selected_range_with_direction(span, *reversed, cx);
+            editor.end_undo_group();
+        });
+        true
+    }
+
+    fn edit_sql_lines(
+        &self,
+        id: u64,
+        comment: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(query) = self.query(id) else {
+            return false;
+        };
+        let editor = query.editor.read(cx);
+        if !editor.focus_handle(cx).is_focused(window)
+            || editor.is_composing()
+            || !editor.is_editable()
+            || self.query_engine(id).is_some_and(postgres::Engine::search)
+        {
+            return false;
+        }
+        let sql = editor.value();
+        let mut selections = editor.selections();
+        if !comment {
+            for (selection, _) in &mut selections {
+                let mut range = selected_lines(&sql, selection);
+                if range.end == sql.len() && !sql[range.clone()].ends_with('\n') && range.start > 0
+                {
+                    range.start -= if sql[..range.start].ends_with("\r\n") {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                *selection = range;
+            }
+            if selections.iter().any(|(range, _)| !range.is_empty()) {
+                query.editor.clone().update(cx, |editor, cx| {
+                    editor.begin_undo_group();
+                    editor.set_selections(selections, cx);
+                    editor.replace("", window, cx);
+                    editor.end_undo_group();
+                });
+            }
+            return true;
+        }
+        let edits = line_comments(&sql, &selections);
+        if edits.is_empty() {
+            return true;
+        }
+        let mut changed = String::new();
+        let mut copied = 0;
+        for (range, replacement) in &edits {
+            changed.push_str(&sql[copied..range.start]);
+            changed.push_str(replacement);
+            copied = range.end;
+        }
+        changed.push_str(&sql[copied..]);
+        if changed.len() > MAX_QUERY_BYTES && changed.len() > sql.len() {
+            return true;
+        }
+        let translate = |offset: usize| {
+            let mut updated = offset;
+            for (range, replacement) in edits.iter().take_while(|(range, _)| range.start <= offset)
+            {
+                updated += replacement.len();
+                updated -= offset.min(range.end) - range.start;
+            }
+            updated
+        };
+        for (selection, _) in &mut selections {
+            *selection = translate(selection.start)..translate(selection.end);
+        }
+        query.editor.clone().update(cx, |editor, cx| {
+            editor.begin_undo_group();
+            editor.replace_text_in_range(Some(0..sql.encode_utf16().count()), &changed, window, cx);
+            editor.set_selections(selections, cx);
+            editor.end_undo_group();
+        });
+        true
+    }
+
+    fn toggle_sql_tab_focus(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.query_engine(id).is_some_and(postgres::Engine::search) {
+            return false;
+        }
+        let Some(query) = self.query_mut(id) else {
+            return false;
+        };
+        if !query.editor.focus_handle(cx).is_focused(window) || query.editor.read(cx).is_composing()
+        {
+            return false;
+        }
+        query.tab_moves_focus = !query.tab_moves_focus;
+        query.completion.templates.clear();
+        query
+            .editor
+            .update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
+        let message = if query.tab_moves_focus {
+            "Tab moves focus"
+        } else {
+            "Tab indents SQL"
+        };
+        self.toast(message, window, cx);
+        true
+    }
+
     /// Toolbar, editor, resize handle, and whatever the last run left.
     fn template_tab(&self, id: u64, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(query) = self.query(id) else { return };
+        if query.tab_moves_focus
+            && query.editor.focus_handle(cx).is_focused(window)
+            && !query.editor.read(cx).is_composing()
+        {
+            cx.stop_propagation();
+            if backwards {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            return;
+        }
         let handled = query.editor.update(cx, |editor, cx| {
             if !editor.focus_handle(cx).is_focused(window) {
                 return false;
@@ -1098,7 +1663,13 @@ impl DatabaseView {
     }
 
     pub(super) fn query_pane(&self, id: u64, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let pane = div().flex().flex_col().flex_1().min_h_0().min_w_0();
+        let pane = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0();
         let Some(query) = self.query(id) else {
             return pane;
         };
@@ -1110,33 +1681,97 @@ impl DatabaseView {
             })
         );
         let editor = query.editor.clone();
-        let lines = editor.read(cx).value().split('\n').count().clamp(3, 10);
+        let state = editor.read(cx);
+        let lines = state.value().split('\n').count().clamp(3, 10);
+        let line = state.line_height().map_or(LINE, f32::from);
+        let min = if embedded { line * 3. + PADDING } else { 64. };
+        let room = query.pane_height.get();
+        let max = (room - 144. - 39.).max(min);
+        let max = if embedded {
+            max.min(line * 10. + PADDING)
+        } else {
+            max
+        };
+        let automatic = if embedded {
+            (state.content_height_f64() as f32).max(lines as f32 * line + PADDING)
+        } else {
+            room * 0.32
+        };
+        let preferred = query.height.unwrap_or(automatic).clamp(min, max);
+        let pane_height = query.pane_height.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let height = f32::from(bounds.size.height);
+                if pane_height.replace(height) != height {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let pane = pane.child(measure);
+        let measure_editor = editor.clone();
         let input = div()
             .flex_none()
             .min_h(px(64.))
             .font_family("Menlo")
             .text_size(ui_text(12.))
-            .map(|input| match query.height {
-                Some(height) => input.h(px(height)),
-                None if embedded => input.h(px(lines as f32 * LINE + PADDING)).min_h_0(),
-                None => input.h(relative(0.32)),
-            })
+            .h(px(preferred))
             .child(
                 Editor::new(&editor)
                     .appearance(false)
                     .bordered(false)
                     .h(relative(1.)),
-            );
-        let divider = div()
-            .id("database-editor-divider")
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(5.))
-            .w_full()
-            .cursor_row_resize()
-            .child(div().h(px(1.)).w_full().bg(rgb(theme.line)))
-            .on_drag(EditorDivider { tab: id }, |_, _, _, cx| cx.new(|_| Empty));
+            )
+            .when(embedded && query.height.is_none(), |input| {
+                input.on_children_prepainted(move |_, window, cx| {
+                    let measured = measure_editor.read(cx).content_height_f64() as f32;
+                    let next = measured.max(lines as f32 * line + PADDING).clamp(min, max);
+                    if (next - preferred).abs() > 0.5 {
+                        window.request_animation_frame();
+                    }
+                })
+            });
+        let divider = resize_handle(
+            "database-editor-divider",
+            Axis::Vertical,
+            HandleLine::Middle,
+            false,
+            theme,
+        )
+        .track_focus(&query.divider_focus)
+        .tab_index(0)
+        .aria_label(t("Resize SQL editor"))
+        .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+            if let Some(query) = view.query_mut(id) {
+                query.divider_focus.focus(window, cx);
+                if event.click_count() == 2 {
+                    query.height = None;
+                    cx.notify();
+                }
+            }
+        }))
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+            let key = &event.keystroke;
+            if key.modifiers.platform || key.modifiers.alt || key.modifiers.control {
+                return;
+            }
+            let height = match key.key.as_str() {
+                "up" => preferred - 10.,
+                "down" => preferred + 10.,
+                "home" => min,
+                "end" => max,
+                _ => return,
+            };
+            if let Some(query) = view.query_mut(id) {
+                query.height = Some(height.clamp(min, max));
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .w_full()
+        .on_drag(EditorDivider { tab: id }, |_, _, _, cx| cx.new(|_| Empty));
         let status = |text: String| {
             div()
                 .mx(px(12.))
@@ -1157,18 +1792,64 @@ impl DatabaseView {
                 }
                 // Below the 39px toolbar, leaving room for the results.
                 let y = f32::from(event.event.position.y - event.bounds.top()) - 39.;
-                let room = f32::from(event.bounds.size.height) - 144. - 39.;
                 if let Some(query) = view.query_mut(id) {
-                    query.height = Some(y.min(room).max(64.));
+                    query.height = Some(y.clamp(min, max));
                     cx.notify();
                 }
             }),
         )
+        .capture_action(cx.listener(move |view, _: &Paste, window, cx| {
+            let Some(query) = view.query(id) else {
+                return;
+            };
+            let editor = query.editor.read(cx);
+            if !query.editor.focus_handle(cx).is_focused(window) {
+                return;
+            }
+            let Some(text) = cx
+                .read_from_clipboard()
+                .and_then(|clipboard| clipboard.text())
+            else {
+                return;
+            };
+            let selections = editor.selections();
+            let removed: usize = selections.iter().map(|(range, _)| range.len()).sum();
+            let lines = text.split_terminator('\n');
+            let inserted = if selections.len() > 1 && lines.clone().count() == selections.len() {
+                lines
+                    .map(|line| line.strip_suffix('\r').unwrap_or(line).len())
+                    .sum()
+            } else {
+                text.len().saturating_mul(selections.len())
+            };
+            if inserted >= removed
+                && editor.text().len().saturating_add(inserted - removed) > MAX_QUERY_BYTES
+            {
+                cx.stop_propagation();
+            }
+        }))
         // Taken before the editor, so no newline is typed first.
         .capture_action(cx.listener(move |view, action: &Enter, window, cx| {
-            if action.secondary {
+            if action.secondary
+                && !action.shift
+                && view
+                    .query(id)
+                    .is_some_and(|query| query.editor.focus_handle(cx).is_focused(window))
+            {
                 cx.stop_propagation();
-                view.run(id, window, cx);
+                view.run_shortcut(id, window, cx);
+            }
+        }))
+        .capture_action(
+            cx.listener(move |view, _: &DeleteToBeginningOfLine, window, cx| {
+                if view.delete_sql_to_line_edge(id, false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        .capture_action(cx.listener(move |view, _: &DeleteToEndOfLine, window, cx| {
+            if view.delete_sql_to_line_edge(id, true, window, cx) {
+                cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(move |view, _: &IndentInline, window, cx| {
@@ -1179,6 +1860,34 @@ impl DatabaseView {
         }))
         .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
             let key = &event.keystroke;
+            if key.key.eq_ignore_ascii_case("m")
+                && key.modifiers.control
+                && key.modifiers.shift
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+                && !event.is_held
+                && view.toggle_sql_tab_focus(id, window, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+            if key.modifiers.alt
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && matches!(key.key.as_str(), "up" | "down")
+                && view.rearrange_sql_lines(id, key.key == "down", key.modifiers.shift, window, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+            if key.modifiers.platform && !key.modifiers.alt && !key.modifiers.control {
+                let comment = key.key == "/" && !key.modifiers.shift;
+                let delete_line = key.key == "k" && key.modifiers.shift;
+                if (comment || delete_line) && view.edit_sql_lines(id, comment, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             if key.key == "escape"
                 && let Some(query) = view.query(id)
             {

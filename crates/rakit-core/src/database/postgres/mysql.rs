@@ -124,6 +124,7 @@ pub(super) async fn catalog(
             .await
             .map_err(|_| "Unable to read the MySQL catalog.")?;
         Ok(Catalog {
+            search_path: Vec::new(),
             truncated: rows.len() > 500,
             relations: rows
                 .into_iter()
@@ -329,7 +330,9 @@ pub(super) async fn preview(
                 .then_some(u64::from(offset) + rows.len() as u64),
             more,
             rows: Rows {
+                more_columns: false,
                 columns: info.iter().map(|column| column.name.clone()).collect(),
+                info: Vec::new(),
                 rows,
                 truncated,
                 elapsed_ms: start.elapsed().as_millis() as u64,
@@ -338,6 +341,8 @@ pub(super) async fn preview(
             fields: Vec::new(),
             postgres_writes: None,
             search_documents: None,
+            mongo_fingerprints: Vec::new(),
+            mongo_collection: None,
             snapshots: Vec::new(),
         })
     })

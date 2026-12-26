@@ -1,10 +1,18 @@
 //! The result grid.
 
-use super::{Command, Content, DatabaseView, menu::Item, result::View};
+use super::{
+    Command, Content, DatabaseView,
+    menu::Item,
+    result::{View, format_count},
+};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use gpui::{prelude::*, *};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{
+    base::{SelectableText, TextSelection},
+    component::tooltip::Tooltip,
+};
 use rakit_core::{
     database::sqlite,
     i18n::{t, tf},
@@ -26,6 +34,14 @@ struct ColumnResize {
 fn checkbox(id: impl Into<ElementId>, on: bool, partial: bool, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::CheckBox)
+        .aria_toggled(if on {
+            Toggled::True
+        } else if partial {
+            Toggled::Mixed
+        } else {
+            Toggled::False
+        })
         .flex_none()
         .flex()
         .items_center()
@@ -53,7 +69,13 @@ fn checkbox(id: impl Into<ElementId>, on: bool, partial: bool, theme: Theme) -> 
 }
 
 impl DatabaseView {
-    pub(super) fn cell_items(&self, id: u64, row: usize, column: usize, cx: &App) -> Vec<Item> {
+    pub(super) fn cell_items(
+        &self,
+        id: u64,
+        row: usize,
+        column: Option<usize>,
+        cx: &App,
+    ) -> Vec<Item> {
         let Some(view) = self.grid_view(id, cx) else {
             return Vec::new();
         };
@@ -64,11 +86,18 @@ impl DatabaseView {
             .find(|entry| entry.0 == row)
             .map_or(row + 1, |entry| entry.1);
         vec![
-            Item::new("Copy cell", Command::CopyCell(id, row, column)),
+            Item::new(
+                "Copy cell",
+                Command::CopyCell(id, row, column.unwrap_or_default()),
+            )
+            .disabled(column.is_none()),
             Item::new("Copy row", Command::CopyRow(id, row)),
-            Item::new("Edit cell", Command::EditCell(id, row, column))
-                .disabled(!self.cell_editable(&view, row, column))
-                .separated(),
+            Item::new(
+                "Edit cell",
+                Command::EditCell(id, row, column.unwrap_or_default()),
+            )
+            .disabled(column.is_none_or(|column| !self.cell_editable(&view, row, column)))
+            .separated(),
             Item::new("Edit row", Command::EditRow(id, row)).disabled(!editable),
             Item::new("Duplicate row", Command::DuplicateRow(id, row))
                 .disabled(!self.can_duplicate_row(&view, row)),
@@ -110,9 +139,25 @@ impl DatabaseView {
     ) {
         let keys = &event.keystroke;
         let modifiers = keys.modifiers;
+        let copy = keys.key.eq_ignore_ascii_case("c")
+            && modifiers.platform
+            && !modifiers.shift
+            && !modifiers.alt
+            && !modifiers.control;
+        if copy {
+            let selected = TextSelection::selected_text(window, cx);
+            if !selected.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                cx.stop_propagation();
+                return;
+            }
+        }
         let Some(view) = self.grid_view(id, cx) else {
             return;
         };
+        if !view.grid.focus.is_focused(window) {
+            return;
+        }
         let columns = view.data.columns.len();
         let shown: Vec<usize> = view.rows.iter().map(|row| row.0).collect();
         if shown.is_empty() || columns == 0 {
@@ -123,25 +168,34 @@ impl DatabaseView {
             .active
             .filter(|(row, column)| shown.contains(row) && *column < columns);
         let Some((row, column)) = active else {
-            if keys.key == "down" {
+            if keys.key == "down" && !modifiers.modified() {
+                let across = &view.grid.across;
+                across.set_offset(point(px(0.), across.offset().y));
+                view.grid.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
                 self.activate(id, Some((shown[0], 0)), cx);
                 cx.stop_propagation();
             }
             return;
         };
-        if keys.key == "c" && modifiers.platform && !modifiers.shift && !modifiers.alt {
+        if copy {
             self.command(Command::CopyCell(id, row, column), window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.platform || modifiers.control || modifiers.alt {
+        if modifiers.platform
+            || modifiers.control
+            || modifiers.alt
+            || (modifiers.shift && keys.key != "tab")
+        {
             return;
         }
         let at = shown.iter().position(|&entry| entry == row).unwrap_or(0);
         let last = shown.len() - 1;
         let next = match keys.key.as_str() {
             "space" => {
-                self.select_row(id, Some(row), cx);
+                if !event.is_held {
+                    self.select_row(id, Some(row), cx);
+                }
                 return cx.stop_propagation();
             }
             "escape" => {
@@ -199,6 +253,10 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let grid = view.grid;
+        let busy = self.grid_busy(id);
+        if !cx.has_active_drag() {
+            grid.resizing.set(None);
+        }
         let columns = view.data.columns.clone();
         let widths: Rc<Vec<f32>> = Rc::new(
             (0..columns.len())
@@ -242,8 +300,12 @@ impl DatabaseView {
             .debug_selector(|| "database-grid-pinned-header".into())
             .bg(rgb(theme.panel))
             .child(
-                checkbox("database-select-all", all, chosen > 0, theme).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                checkbox("database-select-all", all, chosen > 0, theme)
+                    .aria_label(t("Select visible rows"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.grid_busy(id) {
+                            return;
+                        }
                         if let Some(grid) = this.grid_mut(id) {
                             for index in &shown {
                                 if all {
@@ -254,15 +316,14 @@ impl DatabaseView {
                             }
                             cx.notify();
                         }
-                    },
-                )),
+                    })),
             );
         let search_index = self.query_engine(id).is_some_and(|engine| {
             engine.search() || engine == rakit_core::database::postgres::Engine::MongoDB
         });
         for (index, column) in columns.iter().enumerate() {
             // A query result names columns by position, as labels may repeat.
-            let key = if view.page.is_some() {
+            let key = if !view.column_by_index {
                 column.clone()
             } else {
                 index.to_string()
@@ -312,6 +373,7 @@ impl DatabaseView {
                 theme,
             )
             .size(px(20.))
+            .when(busy, |button| button.opacity(0.35))
             .when(sorted.is_some(), |button| button.bg(rgb(theme.accent_soft)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let key = sort_key.clone();
@@ -344,37 +406,71 @@ impl DatabaseView {
                 theme,
             )
             .size(px(20.))
+            .when(busy, |button| button.opacity(0.35))
             .when(filtered, |button| button.bg(rgb(theme.accent_soft)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_filter(id, filter_key.clone(), label.clone(), window, cx)
             }));
-            let handle = div()
-                .id(("database-resize", index))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(5.))
-                .cursor_col_resize()
-                .hover(|handle| handle.bg(rgb(theme.accent)))
-                .on_drag(
-                    ColumnResize {
-                        tab: id,
-                        column: index,
-                    },
-                    |_, _, _, cx| cx.new(|_| Empty),
-                )
-                .on_click({
-                    let columns = columns.clone();
-                    cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        if event.click_count() == 2
-                            && let Some(grid) = this.grid_mut(id)
-                        {
-                            grid.set_width(&columns, index, super::result::COLUMN);
-                            cx.notify();
-                        }
-                    })
-                });
+            let resize_label = SharedString::from(tf("Resize column {0}", &[column]));
+            let handle = resize_handle(
+                ("database-resize", index),
+                Axis::Horizontal,
+                HandleLine::End,
+                false,
+                theme,
+            )
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .tab_index(0)
+            .aria_label(resize_label.clone())
+            .tooltip(move |window, cx| Tooltip::new(resize_label.clone()).build(window, cx))
+            .on_key_down({
+                let columns = columns.clone();
+                cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    let key = &event.keystroke;
+                    if key.modifiers.modified() {
+                        return;
+                    }
+                    let delta = match key.key.as_str() {
+                        "left" => -16.,
+                        "right" => 16.,
+                        _ => return,
+                    };
+                    if let Some(grid) = view.grid_mut(id) {
+                        let width = grid.width(&columns, index) + delta;
+                        grid.set_width(&columns, index, width);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                })
+            })
+            .hover(|handle| handle.bg(rgb(theme.accent)))
+            .on_drag(
+                ColumnResize {
+                    tab: id,
+                    column: index,
+                },
+                {
+                    let focus = grid.focus.clone();
+                    move |_, _, window, cx| {
+                        focus.focus(window, cx);
+                        cx.new(|_| Empty)
+                    }
+                },
+            )
+            .on_click({
+                let columns = columns.clone();
+                cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if event.click_count() == 2
+                        && let Some(grid) = this.grid_mut(id)
+                    {
+                        grid.set_width(&columns, index, super::result::COLUMN);
+                        cx.notify();
+                    }
+                })
+            });
             head = head.child(
                 div()
                     .debug_selector(|| format!("database-grid-column-{index}"))
@@ -423,10 +519,12 @@ impl DatabaseView {
                     .map(|position| {
                         let (index, number, values) = &rows[position];
                         let (index, number) = (*index, *number);
+                        let row_number = format_count(number as u64);
                         let chosen = selected.contains(&index);
                         let marked = chosen || active.is_some_and(|(row, _)| row == index);
                         let select = this.clone();
                         let details = this.clone();
+                        let row_menu = this.clone();
                         let mut row = div()
                             .relative()
                             .flex()
@@ -443,9 +541,20 @@ impl DatabaseView {
                                 theme.panel
                             }))
                             .text_color(rgb(theme.muted))
+                            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                let _ = row_menu.update(cx, |view, cx| {
+                                    if view.grid_busy(id) {
+                                        return;
+                                    }
+                                    let items = view.cell_items(id, index, None, cx);
+                                    view.open_menu(event.position, items, window, cx);
+                                });
+                            })
                             .child(
                                 checkbox(("database-select", index), chosen, false, theme)
+                                    .aria_label(tf("Select row {0}", &[&row_number]))
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         let _ = select.update(cx, |this, cx| {
                                             this.select_row(id, Some(index), cx)
                                         });
@@ -454,6 +563,10 @@ impl DatabaseView {
                             .child(
                                 div()
                                     .id(("database-number", index))
+                                    .role(Role::Button)
+                                    .aria_label(tf("View row {0}", &[&row_number]))
+                                    .tab_index(0)
+                                    .focus_visible(|cell| cell.bg(rgb(theme.accent_soft)))
                                     .flex_1()
                                     .px(px(2.))
                                     .rounded(px(4.))
@@ -461,8 +574,9 @@ impl DatabaseView {
                                     .hover(|cell| {
                                         cell.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
                                     })
-                                    .child(number.to_string())
+                                    .child(row_number)
                                     .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
                                         let _ = details.update(cx, |this, cx| {
                                             this.open_details(id, index, number, window, cx)
                                         });
@@ -493,10 +607,19 @@ impl DatabaseView {
                                             Tooltip::new(value.clone()).build(window, cx)
                                         })
                                     })
-                                    .child(div().min_w_0().truncate().map(|text| match value {
-                                        Some(value) => text.child(value.replace('\n', " ")),
-                                        None => {
-                                            text.italic().text_color(rgb(theme.muted)).child("NULL")
+                                    .child(div().min_w_0().truncate().map(|text| {
+                                        match value {
+                                            Some(value) => text.child(
+                                                SelectableText::new(
+                                                    "text",
+                                                    value.replace('\n', " "),
+                                                )
+                                                .in_paint_order(),
+                                            ),
+                                            None => text
+                                                .italic()
+                                                .text_color(rgb(theme.muted))
+                                                .child("NULL"),
                                         }
                                     }))
                                     // The right border of the column.
@@ -511,6 +634,7 @@ impl DatabaseView {
                                             .bg(line),
                                     )
                                     .on_click(move |event, window, cx| {
+                                        cx.stop_propagation();
                                         focus.focus(window, cx);
                                         let _ = click.update(cx, |this, cx| {
                                             this.activate(id, Some((index, column)), cx);
@@ -526,7 +650,8 @@ impl DatabaseView {
                                     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                                         let _ = menu.update(cx, |this, cx| {
                                             this.activate(id, Some((index, column)), cx);
-                                            let items = this.cell_items(id, index, column, cx);
+                                            let items =
+                                                this.cell_items(id, index, Some(column), cx);
                                             this.open_menu(event.position, items, window, cx);
                                         });
                                     }),
@@ -545,13 +670,27 @@ impl DatabaseView {
         div()
             .id("database-grid")
             .track_focus(&grid.focus)
-            .on_key_down(
-                cx.listener(move |this, event, window, cx| this.grid_key(id, event, window, cx)),
-            )
+            .tab_index(0)
+            .on_key_down({
+                let columns = columns.clone();
+                cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && let Some(grid) = this.grid_mut(id)
+                        && let Some((index, width)) = grid.resizing.take()
+                        && cx.stop_active_drag(window)
+                    {
+                        grid.set_width(&columns, index, width);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    this.grid_key(id, event, window, cx);
+                })
+            })
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<ColumnResize>, _, cx| {
                     let drag = event.drag(cx);
-                    if drag.tab != id {
+                    if drag.tab != id || drag.column >= widths.len() {
                         return;
                     }
                     let column = drag.column;
@@ -559,6 +698,10 @@ impl DatabaseView {
                         - f32::from(across.offset().x);
                     let left: f32 = CONTROL + widths[..column].iter().sum::<f32>();
                     if let Some(grid) = this.grid_mut(id) {
+                        if grid.resizing.get().is_none() {
+                            grid.resizing
+                                .set(Some((column, grid.width(&columns, column))));
+                        }
                         grid.set_width(&columns, column, pointer - left);
                         cx.notify();
                     }
@@ -578,7 +721,22 @@ impl DatabaseView {
                     .min_w_full()
                     .w(width)
                     .child(head)
-                    .child(body),
+                    .child(
+                        div()
+                            .id("database-grid-body")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .on_click({
+                                let focus = grid.focus.clone();
+                                cx.listener(move |view, _, window, cx| {
+                                    focus.focus(window, cx);
+                                    view.activate(id, None, cx);
+                                })
+                            })
+                            .child(body),
+                    ),
             )
     }
 

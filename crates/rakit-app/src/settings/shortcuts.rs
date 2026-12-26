@@ -1,7 +1,8 @@
 //! The Keyboard Shortcuts page: search, record, and save `keybindings.json`.
 
-use super::{READ_ONLY, SettingsPanel, button, field, heading, modal, overlay, primary};
+use super::{READ_ONLY, SettingsPanel, button, field, heading, modal, overlay};
 use crate::prefs::ui_text;
+use crate::ui::{Enabled, primary_button};
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -574,7 +575,8 @@ impl SettingsPanel {
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .child(
-                        primary("keybinding-apply", t("Apply"), ready, theme)
+                        primary_button("keybinding-apply", t("Apply"), theme)
+                            .enabled(ready)
                             .on_click(cx.listener(|this, _, _, cx| this.apply_candidate(cx))),
                     ),
             );

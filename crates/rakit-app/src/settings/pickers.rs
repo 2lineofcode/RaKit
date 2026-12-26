@@ -1,8 +1,9 @@
 //! The theme and Terminal Background drawers: a live preview with Apply and Cancel.
 
-use super::{Event, SettingsPanel, button, field, heading, primary};
+use super::{Event, SettingsPanel, button, field, heading};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui::primary_button;
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -899,7 +900,7 @@ impl SettingsPanel {
                     .child(button("picker-cancel", t("Cancel"), theme).on_click(
                         cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),
                     ))
-                    .child(primary("picker-apply", t("Apply"), true, theme).on_click(
+                    .child(primary_button("picker-apply", t("Apply"), theme).on_click(
                         cx.listener(|this, _, window, cx| this.apply_picker(window, cx)),
                     )),
             );

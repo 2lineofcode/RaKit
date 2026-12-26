@@ -1097,6 +1097,8 @@
 "Move to Trash": "Pindahkan ke Trash",
 "Move {0} to Trash?": "Pindahkan {0} ke Trash?",
 "Close query file": "Tutup file kueri",
+"The password is kept in memory until you close this connection.": "Kata sandi disimpan di memori sampai koneksi ini ditutup.",
+"Close the selected tabs and discard their unsaved changes?": "Tutup tab yang dipilih dan buang perubahan yang belum disimpan?",
 "Close {0} and discard its unsaved changes?": "Tutup {0} dan buang perubahan yang belum disimpan?",
 "Close without saving": "Tutup tanpa menyimpan",
 "Discard changes in {0} query files?": "Buang perubahan di {0} file kueri?",

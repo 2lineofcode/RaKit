@@ -5,6 +5,7 @@ use super::{Action, LEFT, Modal, RIGHT, SftpView};
 use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use crate::workspace::ssh::{
     ConnectInTerminal, actions, backdrop, button, dialog, dialog_heading, endpoint, field,
 };
@@ -59,59 +60,29 @@ impl SftpView {
         };
         let measure = self.width.clone();
         let left = self.ratio / 100.;
-        let divider = div()
-            .id("sftp-divider")
-            .track_focus(&self.divider)
-            .flex_none()
-            .relative()
-            .w(px(5.))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(2.))
-                    .w(px(1.))
-                    .bg(rgb(theme.line)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w(px(5.))
-                    .h(px(16.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(2.))
-                    .rounded(px(3.))
-                    .bg(rgb(theme.panel))
-                    .children(
-                        (0..3).map(|_| div().size(px(2.)).rounded_full().bg(rgb(theme.muted))),
-                    ),
-            )
-            .focus(move |item| item.bg(rgb(theme.accent_soft)))
-            .hover(move |item| item.bg(rgb(theme.accent_soft)))
-            .role(Role::Splitter)
-            .aria_orientation(Orientation::Vertical)
-            .aria_label(t("Resize file panels"))
-            .aria_keyshortcuts("ArrowLeft ArrowRight")
-            .on_drag(DragDivider, |_, _, _, cx| cx.new(|_| DragDivider))
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                let step = match event.keystroke.key.as_str() {
-                    "left" => -5.,
-                    "right" => 5.,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                view.ratio = (view.ratio + step).clamp(30., 70.);
-                cx.notify();
-            }));
+        let divider = resize_handle(
+            "sftp-divider",
+            Axis::Horizontal,
+            HandleLine::Middle,
+            false,
+            theme,
+        )
+        .track_focus(&self.divider)
+        .h_full()
+        .aria_orientation(Orientation::Vertical)
+        .aria_label(t("Resize file panels"))
+        .aria_keyshortcuts("ArrowLeft ArrowRight")
+        .on_drag(DragDivider, |_, _, _, cx| cx.new(|_| DragDivider))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            let step = match event.keystroke.key.as_str() {
+                "left" => -5.,
+                "right" => 5.,
+                _ => return,
+            };
+            cx.stop_propagation();
+            view.ratio = (view.ratio + step).clamp(30., 70.);
+            cx.notify();
+        }));
         let panels = div()
             .flex_1()
             .min_h_0()

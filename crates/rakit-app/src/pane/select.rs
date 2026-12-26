@@ -1,6 +1,6 @@
 //! Mouse selection and links in the finished blocks, as RaKit's output behaves.
 
-use super::Pane;
+use super::{Pane, blocks::HoveredPath};
 use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
 use rakit_terminal::Block;
@@ -179,6 +179,17 @@ pub(super) fn links(text: &str) -> Vec<Range<usize>> {
     found
 }
 
+fn path_word(text: &str, byte: usize) -> Option<Range<usize>> {
+    let found = word(text, byte);
+    // Between words, `word` reaches back to the one before.
+    let on_word = text
+        .get(byte..)
+        .and_then(|tail| tail.chars().next())
+        .is_some_and(|c| !c.is_whitespace() && !"\"'`()[]{}<>|;,".contains(c));
+    let link = links(text).iter().any(|link| link.contains(&byte));
+    (on_word && !link).then_some(found)
+}
+
 /// `path:line:column` as compilers print it, without the position.
 fn path_of(token: &str) -> &str {
     let mut path = token.trim_end_matches([':', '.']);
@@ -326,10 +337,52 @@ impl Pane {
         }
     }
 
+    /// The word a path could be at `at`; none between words or on a web link.
+    pub(super) fn path_word(&self, at: Pos) -> Option<Range<usize>> {
+        let block = self.history.blocks.iter().find(|b| b.id == at.block)?;
+        path_word(line_text(block, at.part, at.line), at.byte)
+    }
+
+    /// Track the pointer so a file or folder name under it looks clickable.
+    pub(super) fn hover_path(&mut self, at: Option<Pos>, cx: &mut Context<Self>) {
+        let next = at.and_then(|at| {
+            Some(HoveredPath {
+                block: at.block,
+                line: at.line,
+                word: self.path_word(at)?,
+                exists: false,
+            })
+        });
+        let same = match (&self.history.hovered_path, &next) {
+            (Some(old), Some(new)) => {
+                (old.block, old.line, &old.word) == (new.block, new.line, &new.word)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.history.hovered_path = next;
+        cx.notify();
+        if let Some(at) = at {
+            self.with_path(at, cx, move |pane, _, cx| {
+                if let Some(path) = &mut pane.history.hovered_path
+                    && (path.block, path.line) == (at.block, at.line)
+                    && path.word.contains(&at.byte)
+                {
+                    path.exists = true;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     /// The end of a press: a click that never moved follows the link under it.
     pub(super) fn release_text(
         &mut self,
         at: Pos,
+        anchor: Option<Point<Pixels>>,
         event: &MouseUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -349,6 +402,8 @@ impl Pane {
             && let Some(link) = links(text).into_iter().find(|link| link.contains(&at.byte))
         {
             cx.open_url(&text[link]);
+        } else if anchor.is_none() {
+            // Blank space beside a name is not the name.
         } else if block.remote_session != 0 {
             let shell = self.terminal.shell_context();
             if !event.modifiers.platform || shell.remote_session != block.remote_session {
@@ -371,9 +426,11 @@ impl Pane {
             }
         } else if event.modifiers.platform {
             self.with_path(at, cx, |_, path, cx| cx.open_with_system(&path));
-        } else if at.part == 1 && !event.modifiers.modified() {
+        } else if at.part == 1
+            && !event.modifiers.modified()
+            && let Some(position) = anchor
+        {
             // A plain click on a path offers what to do with it.
-            let position = point(event.position.x, event.position.y + px(4.));
             let window = window.window_handle();
             self.with_path(at, cx, move |_, path, cx| {
                 let pane = cx.entity();
@@ -696,5 +753,15 @@ mod tests {
         );
         assert_eq!(path_of("src/a.rs:3:1:"), "src/a.rs");
         assert_eq!(links("open https://a.dev/x. now").first(), Some(&(5..20)));
+    }
+
+    #[test]
+    fn blank_space_beside_a_name_is_not_a_path() {
+        use super::path_word;
+        let line = "go    flutter";
+        assert_eq!(path_word(line, 0), Some(0..2));
+        assert_eq!(path_word(line, 3), None);
+        assert_eq!(path_word(line, line.len()), None);
+        assert_eq!(path_word(line, 8), Some(6..13));
     }
 }

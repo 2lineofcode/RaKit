@@ -91,11 +91,11 @@ pub struct Snapshot {
     pub targets: HashMap<i64, i64>,
 }
 
-fn require_sqlite(connection: &Connection, id: i64) -> Result<(), String> {
+fn require_query_profile(connection: &Connection, id: i64) -> Result<(), String> {
     let supported: bool = connection
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM database_profiles
-         WHERE id=?1 AND json_extract(target, '$.kind')='sqlite')",
+         WHERE id=?1 AND json_extract(target, '$.kind') IN ('sqlite', 'postgres'))",
             [id],
             |row| row.get(0),
         )
@@ -259,7 +259,7 @@ impl Files {
         } else {
             writable(data)?
         };
-        require_sqlite(&connection, source.owner)?;
+        require_query_profile(&connection, source.owner)?;
         let linked = link(&connection, source.owner)?;
         let vault = match &source.link {
             Some(id) => {
@@ -309,7 +309,7 @@ impl Files {
                 snapshot.file = Some(vault.save_document_body(&note)?);
             }
             Action::SetTarget { file, target } => {
-                require_sqlite(&connection, target)?;
+                require_query_profile(&connection, target)?;
                 set_target(
                     &connection,
                     source,
@@ -353,7 +353,7 @@ impl Files {
         folder: &Path,
     ) -> Result<Link, String> {
         let connection = writable(data)?;
-        require_sqlite(&connection, owner)?;
+        require_query_profile(&connection, owner)?;
         if link(&connection, owner)?.is_some() {
             return Err("Unlink the current query folder before linking another.".into());
         }
@@ -383,7 +383,7 @@ impl Files {
 
     pub fn unlink_folder(&mut self, data: &DataDir, source: &Source) -> Result<(), String> {
         let connection = writable(data)?;
-        require_sqlite(&connection, source.owner)?;
+        require_query_profile(&connection, source.owner)?;
         let changed = connection
             .execute(
                 "DELETE FROM database_query_links WHERE profile_id=?1 AND link_id=?2",

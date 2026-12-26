@@ -3,7 +3,7 @@
 //! `GridDialog.tsx`, `CellEditor.tsx`, and `RowChangeDialog.tsx` (3cab6227).
 
 use super::{
-    Command, DatabaseView,
+    Catalog, Command, DatabaseView, PostgresJob,
     edit::{Form, Kind, value_text},
     menu::Item,
     wizard::Wizard,
@@ -15,10 +15,11 @@ use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState},
+    label::Label,
 };
 use rakit_core::{
     database::{
-        self, export,
+        self, export, postgres,
         sqlite::{self, Filter, Operator, edit},
     },
     i18n::{t, tf},
@@ -35,8 +36,10 @@ pub enum Dialog {
     PostgresPassword {
         profile: i64,
         label: String,
+        target: postgres::Target,
         input: Entity<InputState>,
         _events: Subscription,
+        connect: Option<Task<()>>,
     },
     Rename {
         profile: i64,
@@ -62,6 +65,7 @@ pub enum Dialog {
         format: export::Format,
     },
     Details {
+        tab: u64,
         number: usize,
         fields: Vec<(String, Option<String>)>,
     },
@@ -79,6 +83,7 @@ pub enum Dialog {
     },
     Row(Form),
     SearchDocument(super::search_documents::Form),
+    MongoDocument(super::mongo_browser::Form),
     Wizard(Wizard),
     Schema(Box<super::schema::Schema>),
     SqlAi(Box<super::ai::SqlAi>),
@@ -128,6 +133,34 @@ fn field_label(text: &'static str, theme: Theme) -> Div {
         .child(t(text))
 }
 
+fn can_generate_uuid(name: &str, data_type: &str) -> bool {
+    let data_type = data_type.trim().to_ascii_lowercase();
+    if data_type == "uuid" {
+        return true;
+    }
+    if !name.eq_ignore_ascii_case("id") && !name.eq_ignore_ascii_case("uuid") {
+        return false;
+    }
+    if matches!(
+        data_type.as_str(),
+        "text" | "clob" | "varchar" | "nvarchar" | "character varying"
+    ) {
+        return true;
+    }
+    let Some((kind, length)) = data_type
+        .strip_suffix(')')
+        .and_then(|value| value.split_once('('))
+    else {
+        return false;
+    };
+    let length = length.trim();
+    matches!(
+        kind.trim_end(),
+        "varchar" | "nvarchar" | "character varying" | "char" | "character" | "nchar"
+    ) && length.bytes().all(|digit| digit.is_ascii_digit())
+        && length.parse::<usize>().is_ok_and(|length| length >= 36)
+}
+
 impl DatabaseView {
     pub(super) fn show(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
         self.dialog = Some(dialog);
@@ -169,9 +202,13 @@ impl DatabaseView {
         if self.busy || self.dialog.is_some() {
             return;
         }
-        let Some(label) = self.label(profile) else {
+        let Some(entry) = self.profiles.iter().find(|entry| entry.id == profile) else {
             return;
         };
+        let Some(target) = entry.postgres.clone() else {
+            return;
+        };
+        let label = entry.label.clone();
         let input = cx.new(|cx| InputState::new(window, cx).masked(true));
         let events = Self::submit_on_enter(&input, window, cx);
         input.focus_handle(cx).focus(window, cx);
@@ -179,8 +216,10 @@ impl DatabaseView {
             Dialog::PostgresPassword {
                 profile,
                 label,
+                target,
                 input,
                 _events: events,
+                connect: None,
             },
             cx,
         );
@@ -259,6 +298,9 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.grid_busy(tab) {
+            return;
+        }
         let Some(grid) = self.grid_mut(tab) else {
             return;
         };
@@ -300,6 +342,9 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.grid_busy(tab) || self.result_count(tab, cx) == 0 {
+            return;
+        }
         let format = export::Format::Csv;
         self.show_focused(Dialog::Results { tab, copy, format }, window, cx);
     }
@@ -312,6 +357,10 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.query_engine(tab) == Some(rakit_core::database::postgres::Engine::MongoDB) {
+            self.open_mongo_detail(tab, row, number, window, cx);
+            return;
+        }
         let Some(view) = self.grid_view(tab, cx) else {
             return;
         };
@@ -325,7 +374,15 @@ impl DatabaseView {
             .cloned()
             .zip(values.iter().cloned())
             .collect();
-        self.show_focused(Dialog::Details { number, fields }, window, cx);
+        self.show_focused(
+            Dialog::Details {
+                tab,
+                number,
+                fields,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn open_cell(
@@ -434,11 +491,19 @@ impl DatabaseView {
         let focus = match self.dialog.take() {
             Some(Dialog::Write { tab, flag, .. }) => {
                 self.abandon(tab, &flag);
-                None
+                self.query(tab).map(|query| query.editor.focus_handle(cx))
             }
             Some(Dialog::SqlAi(dialog)) => self
                 .query(dialog.tab)
                 .map(|query| query.editor.focus_handle(cx)),
+            Some(
+                Dialog::Filter { tab, .. }
+                | Dialog::Results { tab, .. }
+                | Dialog::Details { tab, .. }
+                | Dialog::Cell { tab, .. }
+                | Dialog::Delete { tab, .. }
+                | Dialog::Row(Form { tab, .. }),
+            ) if self.active == Some(tab) => self.grid_mut(tab).map(|grid| grid.focus.clone()),
             _ => None,
         };
         self.dialog_error = None;
@@ -448,27 +513,96 @@ impl DatabaseView {
         cx.notify();
     }
 
+    fn submit_postgres_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::PostgresPassword {
+            profile,
+            target,
+            input,
+            connect,
+            ..
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let value = input.read(cx).value();
+        if !postgres::valid_password(&value) {
+            self.dialog_error =
+                Some("Password must be at most 1023 bytes without line breaks or NUL characters.");
+            cx.notify();
+            return;
+        }
+        let profile = *profile;
+        if !self
+            .profiles
+            .iter()
+            .any(|entry| entry.id == profile && entry.postgres.as_ref() == Some(target))
+        {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            self.dialog_error =
+                Some("The connection changed. Open it again with the latest settings.");
+            cx.notify();
+            return;
+        }
+        let target = target.clone();
+        let Some(runtime) = crate::pane::terminal_ai_runtime() else {
+            self.dialog_error = Some("Unable to start PostgreSQL connection.");
+            cx.notify();
+            return;
+        };
+        let password = Arc::new(zeroize::Zeroizing::new(value.as_bytes().to_vec()));
+        let candidate = password.clone();
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        let input = input.clone();
+        let expected = target.clone();
+        let mut job = PostgresJob(runtime.spawn(async move {
+            postgres::catalog(
+                &target,
+                (!candidate.is_empty()).then_some(candidate.as_slice()),
+            )
+            .await
+        }));
+        self.busy = true;
+        self.dialog_error = None;
+        *connect = Some(cx.spawn_in(window, async move |view, cx| {
+            let loaded = (&mut job.0)
+                .await
+                .unwrap_or(Err("Unable to read the PostgreSQL schema."));
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.busy = false;
+                match loaded {
+                    Ok(catalog)
+                        if view.profiles.iter().any(|entry| {
+                            entry.id == profile && entry.postgres.as_ref() == Some(&expected)
+                        }) =>
+                    {
+                        view.postgres_passwords.insert(profile, password);
+                        view.collapsed.retain(|&id| id != profile);
+                        view.install_catalog(profile, Catalog::Postgres(catalog), cx);
+                        view.close_dialog(window, cx);
+                    }
+                    Ok(_) => {
+                        view.dialog_error =
+                            Some("The connection changed. Open it again with the latest settings.");
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        view.dialog_error = Some(error);
+                        input.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     fn submit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.dialog {
             Some(Dialog::Schema(_)) => self.submit_schema(window, cx),
-            Some(Dialog::PostgresPassword { profile, input, .. }) => {
-                let profile = *profile;
-                let value = input.read(cx).value();
-                if value.len() > 1023 || value.contains(['\n', '\r', '\0']) {
-                    self.dialog_error = Some(
-                        "Password must be at most 1023 bytes without line breaks or NUL characters.",
-                    );
-                    cx.notify();
-                    return;
-                }
-                self.postgres_passwords.insert(
-                    profile,
-                    Arc::new(zeroize::Zeroizing::new(value.as_bytes().to_vec())),
-                );
-                input.update(cx, |input, cx| input.set_value("", window, cx));
-                self.close_dialog(window, cx);
-                self.open_catalog(profile, cx);
-            }
+            Some(Dialog::PostgresPassword { .. }) => self.submit_postgres_password(window, cx),
             Some(Dialog::Rename { profile, input, .. }) => {
                 let (profile, label) = (*profile, input.read(cx).value().to_string());
                 self.change_profile(move |data| database::rename(data, profile, &label), cx);
@@ -476,16 +610,13 @@ impl DatabaseView {
             }
             Some(Dialog::Remove { profile, .. }) => {
                 let profile = *profile;
-                if self.query_files_block_removal(profile) {
+                if self.query_files_block_removal(profile, cx) {
                     self.dialog_error =
                         Some("Finish running and saving queries before removing this connection.");
                     cx.notify();
                     return;
                 }
-                self.close_connection(profile, cx);
-                self.forget_postgres_query_cache(profile);
-                self.remove_profile_and_query_cache(profile, cx);
-                self.close_dialog(window, cx);
+                self.remove_profile_and_query_cache(profile, window, cx);
             }
             Some(Dialog::Filter {
                 tab,
@@ -543,13 +674,41 @@ impl DatabaseView {
                 self.apply(tab, target, change, window, cx);
             }
             Some(Dialog::Row(form)) => {
-                if !form.can_submit(cx) {
+                if self.busy || !form.can_submit(cx) {
                     return;
                 }
                 let (tab, target) = (form.tab, form.target.clone());
                 match form.change(cx) {
-                    Some(change) => self.apply(tab, target, change, window, cx),
-                    None => cx.notify(),
+                    Some(change) => {
+                        let values = match &change {
+                            edit::Change::Insert(values)
+                            | edit::Change::Update(_, values)
+                            | edit::Change::Duplicate(_, values) => values.as_slice(),
+                            edit::Change::Delete(_) => &[],
+                        };
+                        if let Some((name, _)) = values.iter().find(|(_, value)| {
+                            matches!(value, edit::Input::Text(text)
+                                if text.encode_utf16().take(16_385).count() > 16_384)
+                        }) {
+                            self.dialog_error =
+                                Some("Enter a value of at most 16384 UTF-16 units.");
+                            if let Some(field) =
+                                form.fields.iter().find(|field| field.name == *name)
+                            {
+                                field.input.focus_handle(cx).focus(window, cx);
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        self.apply(tab, target, change, window, cx);
+                    }
+                    None => {
+                        self.dialog_error = None;
+                        if let Some(field) = form.fields.iter().find(|field| field.missing) {
+                            field.input.focus_handle(cx).focus(window, cx);
+                        }
+                        cx.notify();
+                    }
                 }
             }
             Some(Dialog::Write { .. }) => {
@@ -564,7 +723,7 @@ impl DatabaseView {
                     if let Some(path) = path {
                         self.execute(tab, path, sql, true, flag, cx);
                     } else {
-                        self.execute_postgres(tab, sql, true, flag, cx);
+                        self.execute_postgres(tab, sql, true, None, flag, cx);
                     }
                     self.focus.focus(window, cx);
                 }
@@ -577,6 +736,7 @@ impl DatabaseView {
                 self.apply(tab, target, change, window, cx);
             }
             Some(Dialog::SearchDocument(_)) => self.submit_document(window, cx),
+            Some(Dialog::MongoDocument(_)) => self.submit_mongo_document(window, cx),
             Some(Dialog::Wizard(_)) => self.wizard_next(window, cx),
             Some(Dialog::QueryFile(_)) => self.submit_file_form(window, cx),
             Some(Dialog::Details { .. } | Dialog::Snippets(_) | Dialog::SqlAi(_)) | None => {}
@@ -592,7 +752,7 @@ impl DatabaseView {
             .overflow_y_scroll()
             .p(px(2.));
         for (index, field) in form.fields.iter().enumerate() {
-            let changed = field.touched || field.null;
+            let changed = field.overridden();
             let mut value = div()
                 .flex_1()
                 .min_w_0()
@@ -601,22 +761,21 @@ impl DatabaseView {
                 .items_start()
                 .gap(px(4.))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(70.))
-                        .font_family("Menlo")
-                        .child(Textarea::new(&field.input).small().disabled(self.busy)),
+                    div().flex_1().min_w(px(70.)).font_family("Menlo").child(
+                        Textarea::new(&field.input)
+                            .aria_label(field.name.clone())
+                            .small()
+                            .disabled(self.busy),
+                    ),
                 );
-            let lower = field.name.to_ascii_lowercase();
-            if field.declared.eq_ignore_ascii_case("uuid")
-                || ((lower == "id" || lower == "uuid")
-                    && field.declared.eq_ignore_ascii_case("text"))
-            {
+            if can_generate_uuid(&field.name, &field.declared) {
                 value = value.child(
                     Button::new(("database-uuid", index))
                         .small()
-                        .label("UUID")
+                        .child(icon("sparkles", 14., theme.text))
+                        .accessibility_label(tf("Generate UUID for {0}", &[&field.name]))
                         .tooltip(t("Generate UUID"))
+                        .disabled(self.busy)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if let Some(Dialog::Row(form)) = &mut view.dialog
                                 && let Some(field) = form.fields.get_mut(index)
@@ -625,6 +784,7 @@ impl DatabaseView {
                                 field
                                     .input
                                     .update(cx, |input, cx| input.set_value(id, window, cx));
+                                field.input.focus_handle(cx).focus(window, cx);
                                 field.touched = true;
                                 field.missing = false;
                                 field.null = false;
@@ -874,13 +1034,34 @@ impl DatabaseView {
                     .child(Input::new(input))
                     .into_any_element()
             }
-            Dialog::PostgresPassword { label, input, .. } => {
+            Dialog::PostgresPassword {
+                label,
+                target,
+                input,
+                ..
+            } => {
                 heading = heading.child(title(tf("Connect to {0}", &[label]).into()));
                 actions = actions
                     .child(cancel)
                     .child(submit("database-postgres-connect", "Connect").primary());
-                field_label("Password", theme)
-                    .child(Input::new(input))
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .when(target.engine == postgres::Engine::Postgres, |body| {
+                        body.child(note(
+                            format!("{} · {}:{}", target.database, target.host, target.port),
+                            theme,
+                        ))
+                        .child(note(
+                            t("The password is kept in memory until you close this connection.")
+                                .into(),
+                            theme,
+                        ))
+                    })
+                    .child(
+                        field_label("Password", theme).child(Input::new(input).disabled(self.busy)),
+                    )
                     .into_any_element()
             }
             Dialog::Remove { label, .. } => {
@@ -956,7 +1137,7 @@ impl DatabaseView {
             }
             Dialog::Results { tab, copy, format } => {
                 width = 440.;
-                let count = self.result_count(*tab, cx).to_string();
+                let count = super::result::format_count(self.result_count(*tab, cx) as u64);
                 heading = heading
                     .child(title(
                         t(if *copy {
@@ -1039,6 +1220,27 @@ impl DatabaseView {
                                     )
                                     .child(note(t(description).into(), theme)),
                             )
+                            .on_key_down(cx.listener(
+                                move |view, event: &KeyDownEvent, window, cx| {
+                                    let key = &event.keystroke;
+                                    if key.modifiers.modified() {
+                                        return;
+                                    }
+                                    if matches!(key.key.as_str(), "space" | "enter") {
+                                        if let Some(Dialog::Results { format, .. }) =
+                                            &mut view.dialog
+                                        {
+                                            *format = option;
+                                            if key.key == "enter" {
+                                                view.submit_dialog(window, cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                },
+                            ))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(Dialog::Results { format, .. }) = &mut view.dialog {
                                     *format = option;
@@ -1055,9 +1257,12 @@ impl DatabaseView {
                     .child(cards)
                     .into_any_element()
             }
-            Dialog::Details { number, fields } => {
+            Dialog::Details { number, fields, .. } => {
                 heading = heading
-                    .child(title(tf("Row {0}", &[&number.to_string()])))
+                    .child(title(tf(
+                        "Row {0}",
+                        &[&super::result::format_count(*number as u64)],
+                    )))
                     .child(
                         icon_button("database-details-close", "x", t("Close"), theme).on_click(
                             cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
@@ -1087,9 +1292,16 @@ impl DatabaseView {
                                     .text_color(rgb(theme.secondary))
                                     .child(name.clone()),
                             )
-                            .child(div().flex_1().min_w_0().map(|cell| match value {
-                                Some(value) => cell.child(value.clone()),
-                                None => cell.italic().text_color(rgb(theme.muted)).child("NULL"),
+                            .child(div().flex_1().min_w_0().map(|cell| {
+                                match value {
+                                    Some(value) => {
+                                        cell.child(Label::new(value.clone()).selectable(true))
+                                    }
+                                    None => cell
+                                        .italic()
+                                        .text_color(rgb(theme.muted))
+                                        .child(Label::new("NULL").selectable(true)),
+                                }
                             })),
                     );
                 }
@@ -1232,6 +1444,24 @@ impl DatabaseView {
                 });
                 form.body(self.busy).into_any_element()
             }
+            Dialog::MongoDocument(form) => {
+                heading = heading.child(title(t(form.title()).into()));
+                let submit = submit(
+                    "mongo-document-submit",
+                    if form.deleting() {
+                        "Delete document"
+                    } else {
+                        "Save"
+                    },
+                )
+                .disabled(self.busy);
+                actions = actions.child(cancel).child(if form.deleting() {
+                    submit.danger()
+                } else {
+                    submit.primary()
+                });
+                form.body(self.busy).into_any_element()
+            }
             Dialog::Write {
                 tab,
                 path,
@@ -1320,7 +1550,9 @@ impl DatabaseView {
             .capture_action(cx.listener(|view, action: &Enter, window, cx| {
                 let submits = match view.dialog {
                     Some(Dialog::Cell { .. }) => !action.shift,
-                    Some(Dialog::Row(_) | Dialog::SearchDocument(_)) => action.secondary,
+                    Some(Dialog::Row(_) | Dialog::SearchDocument(_) | Dialog::MongoDocument(_)) => {
+                        action.secondary
+                    }
                     _ => false,
                 };
                 if submits {
@@ -1330,6 +1562,25 @@ impl DatabaseView {
             }))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
+                if keys.key != "escape"
+                    && !keys.modifiers.modified()
+                    && let Some(Dialog::Results { format, .. }) = &mut view.dialog
+                {
+                    match keys.key.as_str() {
+                        "right" | "down" => *format = format.next(),
+                        "left" | "up" => *format = format.next().next().next(),
+                        "enter" if view.dialog_focus.is_focused(window) => {
+                            cx.stop_propagation();
+                            view.submit_dialog(window, cx);
+                            return;
+                        }
+                        _ => return,
+                    }
+                    view.dialog_focus.focus(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if keys.key == "escape" {
                     cx.stop_propagation();
                     if !view.snippet_cancel(window, cx) {

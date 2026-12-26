@@ -1,13 +1,13 @@
 //! SQL suggestions from the active connection and statement.
 
-use super::{Catalog, DatabaseView};
+use super::{Catalog, Content, DatabaseView, PostgresJob};
 use gpui::{App, AppContext, Task, WeakEntity, Window};
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt};
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     Range, TextEdit,
 };
-use rakit_core::database::{sql, sqlite};
+use rakit_core::database::{postgres, sql, sqlite};
 use regex::Regex;
 use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
@@ -18,10 +18,21 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid SQL token pattern")
 });
 
-pub(super) fn ends_statement(sql: &str) -> bool {
-    TOKENS
-        .find_iter(sql)
-        .map(|token| token.as_str())
+fn tokens(sql: &str, postgres: bool) -> impl Iterator<Item = (std::ops::Range<usize>, bool)> {
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let token = TOKENS.find_at(sql, offset)?;
+        let opaque = postgres
+            .then(|| postgres::query::quoted_or_comment_end(sql, token.start()))
+            .flatten();
+        offset = opaque.unwrap_or(token.end());
+        Some((token.start()..offset, opaque.is_some()))
+    })
+}
+
+pub(super) fn ends_statement(sql: &str, postgres: bool) -> bool {
+    tokens(sql, postgres)
+        .map(|(range, _)| &sql[range])
         .filter(|token| !token.starts_with("--") && !token.starts_with("/*"))
         .last()
         .is_none_or(|token| token == ";")
@@ -42,6 +53,14 @@ fn identifier(token: &str) -> String {
     }
 }
 
+fn sql_identifier(token: &str, postgres: bool) -> String {
+    if postgres && !token.starts_with('"') {
+        token.to_ascii_lowercase()
+    } else {
+        identifier(token)
+    }
+}
+
 fn quoted(name: &str) -> String {
     if name.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
         && name
@@ -57,11 +76,26 @@ fn quoted(name: &str) -> String {
     }
 }
 
-fn source(statement: &str, qualifier: Option<&str>) -> Option<String> {
-    let tokens: Vec<_> = TOKENS
-        .find_iter(statement)
-        .map(|token| token.as_str())
-        .filter(|token| !token.starts_with("--") && !token.starts_with("/*"))
+fn source(
+    statement: &str,
+    qualifier: Option<&str>,
+    postgres: bool,
+) -> Option<(Option<String>, String)> {
+    let name_of = |token: &str| sql_identifier(token, postgres);
+    let mut depth = 0usize;
+    let tokens: Vec<_> = tokens(statement, postgres)
+        .map(|(range, _)| &statement[range])
+        .filter(|token| match *token {
+            "(" => {
+                depth += 1;
+                depth == 1
+            }
+            ")" => {
+                depth = depth.saturating_sub(1);
+                depth == 0
+            }
+            _ => depth == 0 && !token.starts_with("--") && !token.starts_with("/*"),
+        })
         .collect();
     for (index, token) in tokens.iter().enumerate() {
         if !["FROM", "JOIN", "INTO", "UPDATE"]
@@ -71,25 +105,67 @@ fn source(statement: &str, qualifier: Option<&str>) -> Option<String> {
             continue;
         }
         let mut index = index + 1;
-        if tokens.get(index + 1) == Some(&".") {
+        let schema = if tokens.get(index + 1) == Some(&".") {
+            let schema = name_of(tokens[index]);
             index += 2;
-        }
+            Some(schema)
+        } else {
+            None
+        };
         let Some(name) = tokens.get(index).filter(|name| **name != "(") else {
             continue;
         };
-        let name = identifier(name);
-        let alias = tokens.get(index + 1).and_then(|next| {
-            if next.eq_ignore_ascii_case("AS") {
-                tokens.get(index + 2)
-            } else {
-                Some(next)
-            }
-        });
+        let name = name_of(name);
+        let alias = tokens
+            .get(index + 1)
+            .and_then(|next| {
+                if next.eq_ignore_ascii_case("AS") {
+                    tokens.get(index + 2).copied()
+                } else {
+                    let clause = [
+                        "CROSS",
+                        "FETCH",
+                        "FOR",
+                        "FULL",
+                        "GROUP",
+                        "HAVING",
+                        "INNER",
+                        "JOIN",
+                        "LEFT",
+                        "LIMIT",
+                        "NATURAL",
+                        "OFFSET",
+                        "ON",
+                        "ORDER",
+                        "RETURNING",
+                        "RIGHT",
+                        "SET",
+                        "TABLESAMPLE",
+                        "UNION",
+                        "EXCEPT",
+                        "INTERSECT",
+                        "USING",
+                        "VALUES",
+                        "WHERE",
+                        "WINDOW",
+                    ];
+                    (!clause.iter().any(|word| next.eq_ignore_ascii_case(word))).then_some(*next)
+                }
+            })
+            .filter(|alias| {
+                alias.chars().next().is_some_and(|first| {
+                    first.is_alphabetic() || matches!(first, '_' | '"' | '`' | '[')
+                })
+            });
         if qualifier.is_none_or(|qualifier| {
-            name.eq_ignore_ascii_case(qualifier)
-                || alias.is_some_and(|alias| identifier(alias).eq_ignore_ascii_case(qualifier))
+            let exposed = alias.map_or_else(|| name.clone(), name_of);
+            if postgres {
+                exposed == qualifier
+            } else {
+                exposed.eq_ignore_ascii_case(qualifier)
+            }
         }) {
-            return Some(name);
+            return Some((schema, name));
         }
     }
     None
@@ -108,14 +184,19 @@ impl CompletionProvider for Provider {
         let Some(before) = text.get(..offset) else {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         };
-        if TOKENS.find_iter(&text).any(|token| {
-            token.start() < offset
-                && offset <= token.end()
-                && (token
-                    .as_str()
-                    .starts_with(['\'', '"', char::from(0x60), '['])
-                    || token.as_str().starts_with("--")
-                    || token.as_str().starts_with("/*"))
+        let profile = self.profile.get();
+        let view = self.view.upgrade();
+        let engine = view
+            .as_ref()
+            .and_then(|view| view.read(cx).server_engine(profile));
+        let postgres = engine == Some(postgres::Engine::Postgres);
+        if tokens(&text, postgres).any(|(range, opaque)| {
+            range.start < offset
+                && offset <= range.end
+                && (opaque
+                    || text[range.clone()].starts_with(['\'', '"', char::from(0x60), '['])
+                    || text[range.clone()].starts_with("--")
+                    || text[range].starts_with("/*"))
         }) {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
@@ -126,43 +207,115 @@ impl CompletionProvider for Provider {
         let qualifier = before[..start]
             .strip_suffix('.')
             .and_then(|before| TOKENS.find_iter(before).last())
-            .map(|token| identifier(token.as_str()));
-        let statement = sql::statement_at(&text, offset);
-        let templates = if qualifier.is_none() && ends_statement(&text[..start]) {
+            .map(|token| sql_identifier(token.as_str(), postgres));
+        let statement = match engine {
+            Some(engine) => postgres::query::statement_at(engine, &text, offset),
+            None => sql::statement_at(&text, offset),
+        };
+        let templates = if qualifier.is_none() && ends_statement(&text[..start], postgres) {
             self.templates.offer(start..offset, &prefix)
         } else {
             Vec::new()
         };
-        let relation = source(statement, qualifier.as_deref())
-            .or_else(|| qualifier.is_none().then(|| self.relation.clone()).flatten());
+        let source = source(statement, qualifier.as_deref(), postgres);
+        let embedded = self.relation.as_ref().filter(|_| qualifier.is_none());
+        let search_path = view
+            .as_ref()
+            .and_then(|view| match view.read(cx).catalogs.get(&profile) {
+                Some(Catalog::Postgres(catalog)) if postgres => Some(catalog.search_path.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let default_schema = postgres.then(|| {
+            embedded
+                .and_then(|relation| postgres::Relation::from_qualified(relation))
+                .map(|relation| relation.schema)
+                .or_else(|| search_path.first().cloned())
+                .unwrap_or_else(|| "public".to_owned())
+        });
         let range = Range::new(
             rope.offset_to_position(start),
             rope.offset_to_position(offset),
         );
-        let profile = self.profile.get();
-        let (path, relations, postgres, engine) =
-            self.view
-                .upgrade()
-                .map_or((None, Vec::new(), Vec::new(), None), |view| {
-                    let view = view.read(cx);
-                    let relations = match view.catalogs.get(&profile) {
-                        Some(Catalog::Ready(catalog)) => {
-                            catalog.relations.iter().map(|r| r.name.clone()).collect()
+        let (path, relations, postgres, cached, lookup) = view.map_or_else(
+            || (None, Vec::new(), Vec::new(), None, None),
+            |view| {
+                let view = view.read(cx);
+                let relations = match view.catalogs.get(&profile) {
+                    Some(Catalog::Ready(catalog)) => {
+                        catalog.relations.iter().map(|r| r.name.clone()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let postgres = match view.catalogs.get(&profile) {
+                    Some(Catalog::Postgres(catalog)) => catalog.relations.clone(),
+                    _ => Vec::new(),
+                };
+                let relation = (engine == Some(postgres::Engine::Postgres))
+                    .then(|| {
+                        if let Some((schema, name)) = &source {
+                            if let Some(schema) = schema {
+                                postgres
+                                    .iter()
+                                    .find(|entry| &entry.name == name && &entry.schema == schema)
+                                    .cloned()
+                            } else {
+                                search_path.iter().find_map(|schema| {
+                                    postgres
+                                        .iter()
+                                        .find(|entry| {
+                                            &entry.name == name && &entry.schema == schema
+                                        })
+                                        .cloned()
+                                })
+                            }
+                        } else {
+                            postgres::Relation::from_qualified(embedded?)
                         }
-                        _ => Vec::new(),
-                    };
-                    let postgres = match view.catalogs.get(&profile) {
-                        Some(Catalog::Postgres(catalog)) => catalog.relations.clone(),
-                        _ => Vec::new(),
-                    };
-                    (
-                        view.path(profile),
-                        relations,
-                        postgres,
-                        view.server_engine(profile),
-                    )
+                    })
+                    .flatten();
+                let cached = relation.as_ref().and_then(|relation| {
+                    let name = relation.qualified();
+                    view.explorer
+                        .loaded_structure(profile, &name)
+                        .or_else(|| {
+                            view.tabs.iter().find_map(|tab| match &tab.content {
+                                Content::Table(table)
+                                    if tab.profile == profile && table.name == name =>
+                                {
+                                    table.structure.as_ref()
+                                }
+                                _ => None,
+                            })
+                        })
+                        .map(|structure| structure.columns.clone())
+                        .or_else(|| {
+                            view.explorer
+                                .completion_columns(profile, &name)
+                                .map(<[_]>::to_vec)
+                        })
                 });
-        cx.background_spawn(async move {
+                let lookup = relation.filter(|_| cached.is_none()).and_then(|relation| {
+                    let target = view
+                        .profiles
+                        .iter()
+                        .find(|entry| entry.id == profile)?
+                        .postgres
+                        .clone()?;
+                    let password = view.postgres_passwords.get(&profile)?.clone();
+                    Some((
+                        target,
+                        password,
+                        relation,
+                        view.explorer.completion_revision,
+                    ))
+                });
+                (view.path(profile), relations, postgres, cached, lookup)
+            },
+        );
+        let relation = source.map(|(_, name)| name).or_else(|| embedded.cloned());
+        let view = self.view.clone();
+        cx.spawn(async move |cx| {
             let mut items = Vec::new();
             let mut add = |label: &str, new_text, kind, detail| {
                 if label.to_lowercase().starts_with(&prefix) {
@@ -184,7 +337,16 @@ impl CompletionProvider for Provider {
                         Some(rakit_core::i18n::t(detail).into()),
                     );
                 }
-                for keyword in KEYWORDS.split_whitespace() {
+                let extra = if engine == Some(postgres::Engine::Postgres) {
+                    "CONFLICT CONSTRAINT FULL ILIKE LATERAL MATERIALIZED SCHEMA TRUNCATE"
+                } else {
+                    ""
+                };
+                for keyword in KEYWORDS
+                    .split_whitespace()
+                    .chain(extra.split_whitespace())
+                    .filter(|keyword| *keyword != "PRAGMA" || path.is_some())
+                {
                     add(
                         keyword,
                         keyword.to_owned(),
@@ -209,8 +371,24 @@ impl CompletionProvider for Provider {
                     );
                 }
             }
+            if qualifier.is_none() && engine == Some(postgres::Engine::Postgres) {
+                let mut schemas = std::collections::BTreeSet::new();
+                for relation in &postgres {
+                    if schemas.insert(&relation.schema) {
+                        add(
+                            &relation.schema,
+                            postgres::Engine::Postgres.quote(&relation.schema),
+                            CompletionItemKind::MODULE,
+                            None,
+                        );
+                    }
+                }
+            }
             for relation in postgres {
                 let text = match &qualifier {
+                    None if default_schema.as_ref() == Some(&relation.schema) => {
+                        engine.unwrap_or_default().quote(&relation.name)
+                    }
                     None => relation.sql_name(engine.unwrap_or_default()),
                     Some(schema) if schema == &relation.schema => {
                         engine.unwrap_or_default().quote(&relation.name)
@@ -225,7 +403,9 @@ impl CompletionProvider for Provider {
                 );
             }
             if let (Some(path), Some(relation)) = (path, relation)
-                && let Ok(structure) = sqlite::structure(&path, &relation)
+                && let Ok(structure) = cx
+                    .background_spawn(async move { sqlite::structure(&path, &relation) })
+                    .await
             {
                 for column in structure.columns {
                     add(
@@ -235,6 +415,40 @@ impl CompletionProvider for Provider {
                         Some(column.data_type),
                     );
                 }
+            }
+            let postgres_columns = if let Some(columns) = cached {
+                columns
+            } else if let Some((target, password, relation, revision)) = lookup
+                && let Some(runtime) = crate::pane::terminal_ai_runtime()
+            {
+                let name = relation.qualified();
+                let mut job = PostgresJob(runtime.spawn(async move {
+                    postgres::structure(&target, &password, &relation).await
+                }));
+                if let Ok(Ok(structure)) = (&mut job.0).await {
+                    let columns = structure.columns;
+                    let _ = view.update(cx, |view, _| {
+                        view.explorer.remember_completion_columns(
+                            revision,
+                            profile,
+                            name,
+                            columns.clone(),
+                        );
+                    });
+                    columns
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            for column in postgres_columns {
+                add(
+                    &column.name,
+                    postgres::Engine::Postgres.quote(&column.name),
+                    CompletionItemKind::FIELD,
+                    Some(column.data_type),
+                );
             }
             Ok(CompletionResponse::Array(items))
         })
@@ -256,11 +470,17 @@ mod tests {
     fn resolves_qualified_columns_and_quotes_sqlite_names() {
         let query =
             r#"SELECT t. FROM main."Order Items" AS t JOIN categories c ON c.id = t.category"#;
-        assert_eq!(source(query, Some("t")).as_deref(), Some("Order Items"));
-        assert_eq!(source(query, Some("c")).as_deref(), Some("categories"));
         assert_eq!(
-            source("SELECT 'FROM bogus' FROM items", None).as_deref(),
-            Some("items")
+            source(query, Some("t"), false),
+            Some((Some("main".into()), "Order Items".into()))
+        );
+        assert_eq!(
+            source(query, Some("c"), false),
+            Some((None, "categories".into()))
+        );
+        assert_eq!(
+            source("SELECT 'FROM bogus' FROM items", None, false),
+            Some((None, "items".into()))
         );
         assert_eq!(quoted("order items"), "\"order items\"");
         assert_eq!(quoted("item_id"), "item_id");

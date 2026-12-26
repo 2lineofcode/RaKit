@@ -6,7 +6,10 @@ pub mod edit;
 pub mod key_value;
 mod mongo;
 mod mysql;
-pub use mongo::MongoSettings;
+pub use mongo::{
+    MongoChange, MongoQuery, MongoReference, MongoSettings, change_mongo_document, mongo_detail,
+    mongo_preview, new_mongo_document_id,
+};
 mod properties;
 pub mod query;
 mod redshift;
@@ -411,8 +414,20 @@ pub struct Relation {
 }
 
 pub struct Catalog {
+    pub search_path: Vec<String>,
     pub relations: Vec<Relation>,
     pub truncated: bool,
+}
+
+fn tls_connector(target: &Target) -> Result<postgres_native_tls::MakeTlsConnector, &'static str> {
+    let mut builder = native_tls::TlsConnector::builder();
+    if let Some(certificate) = target.certificate()? {
+        builder.add_root_certificate(certificate);
+    }
+    builder
+        .build()
+        .map(postgres_native_tls::MakeTlsConnector::new)
+        .map_err(|_| "Unable to initialize PostgreSQL TLS.")
 }
 
 async fn with_client<T>(
@@ -435,13 +450,7 @@ async fn with_client<T>(
     if redshift && password.is_none_or(<[u8]>::is_empty) {
         return Err("Enter the Amazon Redshift database password.");
     }
-    let mut builder = native_tls::TlsConnector::builder();
-    if let Some(certificate) = target.certificate()? {
-        builder.add_root_certificate(certificate);
-    }
-    let tls = builder
-        .build()
-        .map_err(|_| "Unable to initialize PostgreSQL TLS.")?;
+    let tls = tls_connector(target)?;
     let mut config = tokio_postgres::Config::new();
     config
         .host(&target.host)
@@ -462,14 +471,13 @@ async fn with_client<T>(
     }
     let timeout = Duration::from_secs(if redshift { 18 } else { 8 });
     tokio::time::timeout(timeout, async {
-        let (client, connection) = config
-            .connect(postgres_native_tls::MakeTlsConnector::new(tls))
-            .await
-            .map_err(|error| match error.code().map(|code| code.code()) {
+        let (client, connection) = config.connect(tls).await.map_err(|error| {
+            match error.code().map(|code| code.code()) {
                 Some("28P01" | "28000") => AUTHENTICATION_FAILED,
                 Some("3D000") => "The PostgreSQL database does not exist.",
                 _ => "Unable to connect to PostgreSQL. Check the host, port, and TLS settings.",
-            })?;
+            }
+        })?;
         tokio::pin!(connection);
         tokio::select! {
             result = async {
@@ -492,6 +500,7 @@ pub async fn catalog(target: &Target, password: Option<&[u8]>) -> Result<Catalog
     if target.engine.key_value() {
         key_value::scan(target, password, 0, "").await?;
         return Ok(Catalog {
+            search_path: Vec::new(),
             relations: vec![Relation {
                 schema: target.database.clone(),
                 name: "Keys".into(),
@@ -546,7 +555,13 @@ pub async fn catalog(target: &Target, password: Option<&[u8]>) -> Result<Catalog
         let relations = rows.into_iter().take(500).map(|row| {
             Ok(Relation { schema: row.try_get(0)?, name: row.try_get(1)?, view: row.try_get(2)? })
         }).collect::<Result<_, tokio_postgres::Error>>().map_err(|_| ERROR)?;
-        Ok(Catalog { relations, truncated })
+        let search_path = if target.engine == Engine::Postgres {
+            client.query_one("SELECT pg_catalog.current_schemas(false)::pg_catalog.text[]", &[])
+                .await.and_then(|row| row.try_get(0)).map_err(|_| ERROR)?
+        } else {
+            Vec::new()
+        };
+        Ok(Catalog { search_path, relations, truncated })
     }).await
 }
 
@@ -659,6 +674,8 @@ pub async fn structure(
     with_client(target, Some(password), async |client| {
         if target.engine == Engine::Redshift {
             return Ok(Structure {
+                truncated: Default::default(),
+                definition_truncated: false,
                 comment: None,
                 definition: String::new(),
                 columns: redshift::columns(client, relation)
@@ -678,6 +695,8 @@ pub async fn structure(
         let oid = relation_oid(client, relation).await?;
         if target.engine == Engine::Cockroach {
             return Ok(Structure {
+                truncated: Default::default(),
+                definition_truncated: false,
                 comment: None,
                 definition: String::new(),
                 columns: columns(client, oid).await?.into_iter().take(128).collect(),
@@ -691,6 +710,46 @@ pub async fn structure(
     .await
 }
 
+/// Keep the page size while bounding the displayed values and rejecting
+/// edits based on shortened rows.
+fn clip_page(
+    rows: &mut [Vec<Option<String>>],
+    snapshots: &mut [Option<super::sqlite::edit::Row>],
+) -> bool {
+    let slots = rows.iter().map(Vec::len).sum::<usize>();
+    let budget = (512 * 1024usize).saturating_sub(slots * 6);
+    let bytes = rows
+        .iter()
+        .flatten()
+        .flatten()
+        .map(String::len)
+        .sum::<usize>();
+    if bytes <= budget {
+        return false;
+    }
+    let populated = rows.iter().flatten().flatten().count();
+    let per_cell = budget / populated;
+    for (index, row) in rows.iter_mut().enumerate() {
+        for value in row
+            .iter_mut()
+            .flatten()
+            .filter(|value| value.len() > per_cell)
+        {
+            let marker = if per_cell >= '…'.len_utf8() {
+                "…"
+            } else {
+                ""
+            };
+            value.truncate(value.floor_char_boundary(per_cell - marker.len()));
+            value.push_str(marker);
+            if let Some(snapshot) = snapshots.get_mut(index) {
+                *snapshot = None;
+            }
+        }
+    }
+    true
+}
+
 pub async fn preview(
     target: &Target,
     password: &[u8],
@@ -701,7 +760,15 @@ pub async fn preview(
     filters: &[Filter],
 ) -> Result<Page, &'static str> {
     if target.engine == Engine::MongoDB {
-        return mongo::preview(target, password, relation, offset, size).await;
+        return mongo_preview(
+            target,
+            password,
+            relation,
+            offset,
+            size,
+            MongoQuery::default(),
+        )
+        .await;
     }
     if target.engine.search() {
         return search_preview(
@@ -796,10 +863,11 @@ pub async fn preview(
         if !snapshot_fields.is_empty() {
             projection.push_str(", _rakit_source.tableoid, _rakit_source.ctid::pg_catalog.text, _rakit_source.xmin::pg_catalog.text");
         }
-        let mut sql = format!("SELECT {projection} FROM {} AS _rakit_source", relation.qualified());
+        let mut source = format!("FROM {} AS _rakit_source", relation.qualified());
         if !predicate.is_empty() {
-            sql.push_str(&format!(" WHERE {}", predicate.join(" AND ")));
+            source.push_str(&format!(" WHERE {}", predicate.join(" AND ")));
         }
+        let mut sql = format!("SELECT {projection} {source}");
         if !order.is_empty() {
             sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
         }
@@ -807,8 +875,15 @@ pub async fn preview(
         sql.push_str(&format!(" LIMIT {} OFFSET {offset}", size + 1));
         let result = client.query(&sql, &values).await.map_err(|_| READ_ERROR)?;
         let has_extra = result.len() > size;
+        let total = if target.engine == Engine::Postgres && can_page && has_extra {
+            query::count_rows(client, &format!("SELECT 1 {source}"), &values).await?
+        } else if !has_extra && (offset == 0 || !result.is_empty()) {
+            Some(u64::from(offset) + result.len() as u64)
+        } else {
+            None
+        };
         let mut truncated = columns_truncated || (!can_page && has_extra);
-        let rows = result.iter().take(size).map(|row| {
+        let mut rows = result.iter().take(size).map(|row| {
             (0..info.len()).map(|index| {
                 let value: Option<&str> = row.try_get(index)?;
                 Ok(value.map(|text| match text.char_indices().nth(256) {
@@ -820,25 +895,32 @@ pub async fn preview(
                 }))
             }).collect::<Result<Vec<_>, tokio_postgres::Error>>()
         }).collect::<Result<Vec<_>, _>>().map_err(|_| READ_ERROR)?;
-        let snapshots = match &postgres_writes {
+        let mut snapshots: Vec<_> = match &postgres_writes {
             Some(writes) if !snapshot_fields.is_empty() => {
                 result.iter().take(size).map(|row| edit::snapshot(row, oid, &snapshot_fields, writes)).collect()
             }
             _ => Vec::new(),
         };
+        if target.engine == Engine::Postgres {
+            truncated |= clip_page(&mut rows, &mut snapshots);
+        }
         Ok(Page {
-            total: (!has_extra && (offset == 0 || !rows.is_empty())).then_some(u64::from(offset) + rows.len() as u64),
+            total,
             more: can_page && has_extra,
             rows: Rows {
                 columns: info.iter().map(|column| column.name.clone()).collect(),
+                info: Vec::new(),
                 rows,
                 truncated,
+                more_columns: columns_truncated,
                 elapsed_ms: start.elapsed().as_millis() as u64,
             },
             info,
             fields: if update { snapshot_fields } else { Vec::new() },
             postgres_writes,
             search_documents: None,
+        mongo_fingerprints: Vec::new(),
+            mongo_collection: None,
             snapshots,
         })
     }).await

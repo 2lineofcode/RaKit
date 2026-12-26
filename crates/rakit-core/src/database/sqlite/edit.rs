@@ -129,7 +129,7 @@ fn assignments(
 }
 
 pub(super) fn fields(connection: &Connection, table: &str) -> rusqlite::Result<Vec<Field>> {
-    connection
+    let mut fields = connection
         .prepare(&format!("PRAGMA main.table_xinfo({})", quote(table)))?
         .query_map([], |row| {
             Ok((
@@ -153,7 +153,20 @@ pub(super) fn fields(connection: &Connection, table: &str) -> rusqlite::Result<V
             })),
             Err(error) => Some(Err(error)),
         })
-        .collect()
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if fields.iter().filter(|field| field.primary_key).count() == 1
+        && let Some(field) = fields
+            .iter_mut()
+            .find(|field| field.primary_key && field.declared.eq_ignore_ascii_case("integer"))
+    {
+        // A rowid alias has no separate primary-key index.
+        field.has_default |= !connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?1, 'main') WHERE origin = 'pk')",
+            [table],
+            |row| row.get::<_, bool>(0),
+        )?;
+    }
+    Ok(fields)
 }
 
 fn failed(error: rusqlite::Error) -> &'static str {
@@ -242,14 +255,28 @@ pub fn change(
                 columns.push(column);
             }
             let predicate = matching(&row, &mut bound);
-            statements.push((
-                format!(
-                    "INSERT INTO {source} ({}) SELECT {} FROM {source} WHERE {predicate}",
-                    columns.join(", "),
-                    selected.join(", ")
-                ),
-                bound,
-            ));
+            if columns.is_empty() {
+                let matches: bool = connection
+                    .query_row(
+                        &format!("SELECT EXISTS(SELECT 1 FROM {source} WHERE {predicate})"),
+                        rusqlite::params_from_iter(bound),
+                        |row| row.get(0),
+                    )
+                    .map_err(failed)?;
+                if !matches {
+                    return Err(CONFLICT);
+                }
+                statements.push((format!("INSERT INTO {source} DEFAULT VALUES"), Vec::new()));
+            } else {
+                statements.push((
+                    format!(
+                        "INSERT INTO {source} ({}) SELECT {} FROM {source} WHERE {predicate}",
+                        columns.join(", "),
+                        selected.join(", ")
+                    ),
+                    bound,
+                ));
+            }
         }
         Change::Delete(rows) => {
             for row in &rows {

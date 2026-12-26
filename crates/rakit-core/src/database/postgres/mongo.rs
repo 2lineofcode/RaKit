@@ -1,5 +1,9 @@
 //! MongoDB connection parsing and BSON previews adapted from RaKit's database/mongo.rs.
 
+mod filter;
+mod write;
+pub use write::{MongoChange, MongoReference, change_mongo_document, new_mongo_document_id};
+
 use super::{Catalog, Engine, Relation, Target, valid_password};
 use crate::database::sqlite::{Page, Rows};
 use mongodb::{
@@ -12,6 +16,7 @@ use mongodb::{
     results::CollectionType,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -277,6 +282,7 @@ pub(super) async fn catalog(
         let truncated = relations.len() > 500;
         relations.truncate(500);
         Ok(Catalog {
+            search_path: Vec::new(),
             relations,
             truncated,
         })
@@ -291,12 +297,121 @@ fn valid_collection(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-pub(super) async fn preview(
+#[derive(Clone)]
+pub struct MongoQuery {
+    filter: Document,
+    sort: Document,
+    custom_sort: bool,
+}
+
+impl Default for MongoQuery {
+    fn default() -> Self {
+        Self {
+            filter: doc! {},
+            sort: doc! {"_id": 1},
+            custom_sort: false,
+        }
+    }
+}
+
+impl MongoQuery {
+    pub fn parse(filter: &str, field: &str, descending: bool) -> Result<Self, &'static str> {
+        let mut query = Self::default();
+        if !filter.trim().is_empty() {
+            query.filter = filter::DocumentFilter::parse(filter)?.into_document();
+        }
+        let field = field.trim();
+        if !field.is_empty() {
+            if field.len() > 255 || !filter::field_path(field) {
+                return Err("Enter a valid MongoDB sort field (up to 255 bytes).");
+            }
+            query.custom_sort = true;
+            query.sort = doc! {field: if descending { -1 } else { 1 }};
+            if field != "_id" {
+                query.sort.insert("_id", 1);
+            }
+        }
+        Ok(query)
+    }
+}
+
+async fn find(
+    db: &Database,
+    name: &str,
+    offset: u32,
+    limit: u32,
+    query: MongoQuery,
+) -> Result<mongodb::Cursor<RawDocumentBuf>, Error> {
+    let collection = db.collection::<RawDocumentBuf>(name);
+    let request = collection
+        .find(query.filter)
+        .sort(query.sort)
+        .skip(u64::from(offset))
+        .limit(i64::from(limit))
+        .batch_size(2)
+        .max_time(Duration::from_secs(4));
+    if query.custom_sort {
+        request.allow_disk_use(false).await
+    } else {
+        request.await
+    }
+}
+
+fn fingerprint(raw: &RawDocumentBuf) -> String {
+    format!("{:x}", Sha256::digest(raw.as_bytes()))
+}
+
+pub async fn mongo_detail(
+    target: &Target,
+    password: &[u8],
+    relation: &Relation,
+    offset: u32,
+    expected: &str,
+    query: MongoQuery,
+) -> Result<String, &'static str> {
+    if offset >= 10_000
+        || relation.schema != target.database
+        || !valid_collection(&relation.name)
+        || expected.len() != 64
+        || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Invalid MongoDB document reference.");
+    }
+    let raw = use_database(target, Some(password), async |db| {
+        let mut cursor = find(&db, &relation.name, offset, 1, query).await?;
+        if cursor.advance().await? {
+            cursor.deserialize_current().map(Some)
+        } else {
+            Ok(None)
+        }
+    })
+    .await?
+    .filter(|raw| raw.as_bytes().len() <= 256 * 1024 && fingerprint(raw) == expected)
+    .ok_or("This document changed or moved. Reload it before trying again.")?;
+    let json = canonical(raw).map_err(connection_error)?;
+    let pretty = format!("{json:#}");
+    let text = if pretty.len() <= 1024 * 1024 {
+        pretty
+    } else {
+        json.to_string()
+    };
+    if text.len() > 1024 * 1024 {
+        return Err("Document exceeds the detail size limit.");
+    }
+    Ok(text)
+}
+
+fn canonical(raw: RawDocumentBuf) -> Result<serde_json::Value, Error> {
+    Ok(Bson::Document(Document::try_from(raw)?).into_canonical_extjson())
+}
+
+pub async fn mongo_preview(
     target: &Target,
     password: &[u8],
     relation: &Relation,
     offset: u32,
     size: u32,
+    query: MongoQuery,
 ) -> Result<Page, &'static str> {
     if offset >= 10_000 || relation.schema != target.database || !valid_collection(&relation.name) {
         return Err("This MongoDB document page is unavailable.");
@@ -304,51 +419,53 @@ pub(super) async fn preview(
     let start = Instant::now();
     let size = size.clamp(1, 20);
     let limit = (size + 1).min(10_000 - offset);
-    let (rows, more, truncated) = use_database(target, Some(password), async |db| {
-        let collection = db.collection::<RawDocumentBuf>(&relation.name);
-        let mut cursor = collection
-            .find(doc! {})
-            .sort(doc! {"_id": 1})
-            .skip(u64::from(offset))
-            .limit(i64::from(limit))
-            .batch_size(2)
-            .max_time(Duration::from_secs(4))
-            .await?;
-        let mut rows = Vec::new();
-        let mut more = false;
-        let mut truncated = false;
-        while cursor.advance().await? {
-            if rows.len() == size as usize {
-                more = true;
-                break;
-            }
-            let raw = cursor.deserialize_current()?;
-            if raw.as_bytes().len() > 64 * 1024 {
-                truncated = true;
-                rows.push(vec![Some("Document exceeds the preview limit".to_owned())]);
-                continue;
-            }
-            let document = Document::try_from(raw).map_err(Error::from)?;
-            let canonical = Bson::Document(document)
-                .into_canonical_extjson()
-                .to_string();
-            let preview = match canonical.char_indices().nth(4096) {
-                Some((end, _)) => {
-                    truncated = true;
-                    format!("{}…", &canonical[..end])
-                }
-                None => canonical,
+    let (rows, fingerprints, more, truncated, collection) =
+        use_database(target, Some(password), async |db| {
+            let collection = if relation.view {
+                None
+            } else {
+                write::collection_id(&db, &relation.name)
+                    .await
+                    .ok()
+                    .flatten()
             };
-            rows.push(vec![Some(preview)]);
-        }
-        Ok((rows, more, truncated))
-    })
-    .await?;
+            let mut cursor = find(&db, &relation.name, offset, limit, query).await?;
+            let mut rows = Vec::new();
+            let mut fingerprints = Vec::new();
+            let mut more = false;
+            let mut truncated = false;
+            while cursor.advance().await? {
+                if rows.len() == size as usize {
+                    more = true;
+                    break;
+                }
+                let raw = cursor.deserialize_current()?;
+                fingerprints.push((raw.as_bytes().len() <= 256 * 1024).then(|| fingerprint(&raw)));
+                if raw.as_bytes().len() > 64 * 1024 {
+                    truncated = true;
+                    rows.push(vec![Some("Document exceeds the preview limit".to_owned())]);
+                    continue;
+                }
+                let canonical = canonical(raw)?.to_string();
+                let preview = match canonical.char_indices().nth(4096) {
+                    Some((end, _)) => {
+                        truncated = true;
+                        format!("{}…", &canonical[..end])
+                    }
+                    None => canonical,
+                };
+                rows.push(vec![Some(preview)]);
+            }
+            Ok((rows, fingerprints, more, truncated, collection))
+        })
+        .await?;
     let total = (!more && rows.len() < limit as usize && (offset == 0 || !rows.is_empty()))
         .then_some(u64::from(offset) + rows.len() as u64);
     Ok(Page {
         rows: Rows {
+            more_columns: false,
             columns: vec!["Document".into()],
+            info: Vec::new(),
             rows,
             truncated,
             elapsed_ms: start.elapsed().as_millis() as u64,
@@ -359,6 +476,8 @@ pub(super) async fn preview(
         fields: Vec::new(),
         postgres_writes: None,
         search_documents: None,
+        mongo_fingerprints: fingerprints,
+        mongo_collection: collection,
         snapshots: Vec::new(),
     })
 }

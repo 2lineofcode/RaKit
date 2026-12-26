@@ -10,16 +10,35 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     notification::Notification,
     select::{SearchableVec, Select, SelectEvent, SelectState},
+    tooltip::Tooltip,
 };
+use num_bigint::BigInt;
+use objc2_foundation::{NSLocale, NSRange, NSString, NSStringCompareOptions};
 use rakit_core::{
     database::sqlite::{self, Filter, Operator},
-    i18n::{t, tf},
+    i18n::{Language, language, t, tf},
     theme::Theme,
 };
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::{cell::Cell, cmp::Ordering, collections::BTreeSet};
 
 pub const PAGE_SIZES: [u32; 4] = [10, 25, 50, 100];
 pub(super) type PageSizes = SearchableVec<SharedString>;
+
+pub(super) fn format_count(count: impl Into<u64>) -> String {
+    let digits = count.into().to_string();
+    let separator = match language() {
+        Language::English => ',',
+        Language::Indonesian => '.',
+    };
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(separator);
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
 
 /// What a grid keeps besides its data.
 pub struct Grid {
@@ -40,6 +59,7 @@ pub struct Grid {
     pub focus: FocusHandle,
     pub scroll: UniformListScrollHandle,
     pub across: ScrollHandle,
+    pub resizing: Cell<Option<(usize, f32)>>,
 }
 
 pub const COLUMN: f32 = 180.;
@@ -90,6 +110,7 @@ impl Grid {
             focus: cx.focus_handle(),
             scroll: Default::default(),
             across: Default::default(),
+            resizing: Default::default(),
         }
     }
 
@@ -125,8 +146,10 @@ impl Grid {
 pub struct View<'a> {
     pub grid: &'a Grid,
     pub data: &'a sqlite::Rows,
-    /// Absent for a query result.
+    /// Metadata and row snapshots when the result has a source table.
     pub page: Option<&'a sqlite::Page>,
+    pub column_by_index: bool,
+    writable: bool,
     /// Shown rows as (index into `data.rows`, row number).
     pub rows: Vec<(usize, usize)>,
     pub offset: u32,
@@ -137,7 +160,20 @@ pub struct View<'a> {
 
 impl View<'_> {
     pub fn column_info(&self, column: usize) -> Option<&sqlite::Column> {
-        self.page?.info.get(column)
+        self.page
+            .and_then(|page| page.info.get(column))
+            .or_else(|| self.data.info.get(column))
+    }
+
+    pub(super) fn export_indices(&self) -> Vec<usize> {
+        let chosen = self.chosen();
+        if !chosen.is_empty() {
+            return chosen.into_iter().map(|(index, _)| index).collect();
+        }
+        if self.page.is_none() && self.needle.is_empty() {
+            return local_order(self.data, self.grid);
+        }
+        self.rows.iter().map(|&(index, _)| index).collect()
     }
 
     pub fn page_number(&self) -> u32 {
@@ -160,19 +196,60 @@ impl View<'_> {
     }
 }
 
-/// NULL sorts last either way; numbers compare as numbers.
-fn compare(a: &Option<String>, b: &Option<String>, descending: bool) -> Ordering {
-    let (a, b) = match (a, b) {
-        (Some(a), Some(b)) => (a, b),
-        (None, None) => return Ordering::Equal,
-        (None, _) => return Ordering::Greater,
-        (_, None) => return Ordering::Less,
-    };
-    let order = match (a.parse::<f64>(), b.parse::<f64>()) {
-        (Ok(a), Ok(b)) => a.total_cmp(&b),
-        _ => a.cmp(b),
-    };
-    if descending { order.reverse() } else { order }
+struct Decimal {
+    sign: i8,
+    order: BigInt,
+    digits: String,
+}
+
+impl Decimal {
+    fn parse(value: &str) -> Option<Self> {
+        let (mantissa, exponent) = value.split_once(['e', 'E']).unwrap_or((value, "0"));
+        let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        if exponent_digits.is_empty() || !exponent_digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let exponent = exponent.parse::<BigInt>().ok()?;
+        let unsigned = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        if whole.is_empty() && fraction.is_empty()
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let digits = format!("{whole}{fraction}");
+        let digits = digits.trim_start_matches('0');
+        let sign = if digits.is_empty() {
+            0
+        } else if mantissa.starts_with('-') {
+            -1
+        } else {
+            1
+        };
+        Some(Self {
+            sign,
+            order: exponent + BigInt::from(digits.len()) - BigInt::from(fraction.len()),
+            digits: digits.trim_end_matches('0').to_owned(),
+        })
+    }
+
+    fn compare(&self, other: &Self) -> Ordering {
+        self.sign.cmp(&other.sign).then_with(|| {
+            let magnitude = self
+                .order
+                .cmp(&other.order)
+                .then_with(|| self.digits.cmp(&other.digits));
+            match self.sign {
+                -1 => magnitude.reverse(),
+                1 => magnitude,
+                _ => Ordering::Equal,
+            }
+        })
+    }
 }
 
 fn matches(value: &Option<String>, filter: &Filter) -> bool {
@@ -202,12 +279,64 @@ fn local_order(data: &sqlite::Rows, grid: &Grid) -> Vec<usize> {
         })
         .collect();
     if let Some(sort) = &grid.sort {
-        order.sort_by(
-            |&a, &b| match (cell(a, &sort.column), cell(b, &sort.column)) {
-                (Some(a), Some(b)) => compare(a, b, sort.descending),
-                _ => Ordering::Equal,
-            },
-        );
+        let numeric: Option<Vec<_>> = (0..data.rows.len())
+            .map(
+                |row| match cell(row, &sort.column).and_then(Option::as_deref) {
+                    Some(value) => Decimal::parse(value).map(Some),
+                    None => Some(None),
+                },
+            )
+            .collect();
+        let collator = numeric.is_none().then(|| {
+            let code = match language() {
+                Language::English => "en",
+                Language::Indonesian => "id",
+            };
+            let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(code));
+            let values: Vec<_> = (0..data.rows.len())
+                .map(|row| {
+                    cell(row, &sort.column)
+                        .and_then(Option::as_deref)
+                        .map(NSString::from_str)
+                })
+                .collect();
+            (locale, values)
+        });
+        order.sort_by(|&a, &b| {
+            let left = cell(a, &sort.column).and_then(Option::as_deref);
+            let right = cell(b, &sort.column).and_then(Option::as_deref);
+            match (left, right) {
+                (Some(_), Some(_)) => {
+                    let order = if let Some(values) = &numeric {
+                        values[a]
+                            .as_ref()
+                            .unwrap()
+                            .compare(values[b].as_ref().unwrap())
+                    } else {
+                        let (locale, values) = collator.as_ref().unwrap();
+                        let left = values[a].as_ref().unwrap();
+                        let right = values[b].as_ref().unwrap();
+                        // The Objective-C API accepts any object, but this call always supplies an NSLocale.
+                        Ordering::from(unsafe {
+                            left.compare_options_range_locale(
+                                right,
+                                NSStringCompareOptions::empty(),
+                                NSRange::new(0, left.length()),
+                                Some(locale.as_ref()),
+                            )
+                        })
+                    };
+                    if sort.descending {
+                        order.reverse()
+                    } else {
+                        order
+                    }
+                }
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+            }
+        });
     }
     order
 }
@@ -234,13 +363,28 @@ impl DatabaseView {
         }
     }
 
+    pub(super) fn grid_busy(&self, id: u64) -> bool {
+        self.busy
+            || self.tab_running(id)
+            || self
+                .query(id)
+                .and_then(|query| query.file.as_ref())
+                .is_some_and(|file| file.target_pending)
+            || self
+                .query_engine(id)
+                .is_none_or(|engine| engine == rakit_core::database::postgres::Engine::Postgres)
+                && self.tabs.iter().any(|tab| {
+                    tab.id == id && tab.load.is_some() && matches!(tab.content, Content::Table(_))
+                })
+    }
+
     pub(super) fn grid_view(&self, id: u64, cx: &App) -> Option<View<'_>> {
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
         let (grid, data, page, order, offset, total, has_next) = match &tab.content {
             Content::Table(table) if !table.query.has_result() => {
                 let page = table.page.as_ref()?;
                 let order: Vec<_> = (0..page.rows.rows.len()).collect();
-                let offset = table.grid.offset;
+                let offset = table.page_offset;
                 (
                     &table.grid,
                     &page.rows,
@@ -307,6 +451,14 @@ impl DatabaseView {
             grid,
             data,
             page,
+            writable: self.writable && !self.grid_busy(id) && !self.internal_profile(tab.profile),
+            column_by_index: self.query(id).is_some_and(|query| {
+                query.rows.is_some()
+                    || query
+                        .projected
+                        .as_ref()
+                        .is_some_and(|result| result.postgres)
+            }),
             rows,
             offset,
             total,
@@ -336,10 +488,7 @@ impl DatabaseView {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Grid),
     ) {
-        if self
-            .query(id)
-            .is_some_and(|query| query.projected.is_some() && query.running.is_some())
-        {
+        if self.grid_busy(id) {
             return;
         }
         let Some(grid) = self.grid_mut(id) else {
@@ -367,20 +516,20 @@ impl DatabaseView {
     }
 
     pub(super) fn editable(&self, view: &View<'_>) -> bool {
-        self.writable && view.page.is_some_and(|page| !page.fields.is_empty())
+        view.writable && view.page.is_some_and(|page| !page.fields.is_empty())
     }
 
     pub(super) fn can_add_row(&self, view: &View<'_>) -> bool {
-        self.writable
+        view.writable
             && view.page.is_some_and(|page| {
                 page.postgres_writes
                     .as_ref()
-                    .map_or(!page.fields.is_empty(), |writes| writes.insert.is_some())
+                    .map_or(!page.fields.is_empty(), |writes| writes.add)
             })
     }
 
     pub(super) fn can_delete_row(&self, view: &View<'_>, index: usize) -> bool {
-        self.writable
+        view.writable
             && view.page.is_some_and(|page| {
                 page.postgres_writes
                     .as_ref()
@@ -390,7 +539,7 @@ impl DatabaseView {
     }
 
     pub(super) fn can_duplicate_row(&self, view: &View<'_>, index: usize) -> bool {
-        self.writable
+        view.writable
             && view.page.is_some_and(|page| {
                 page.postgres_writes
                     .as_ref()
@@ -399,13 +548,11 @@ impl DatabaseView {
             })
     }
 
-    /// RaKit's own store, which is never written from here.
     fn internal(&self, id: u64) -> bool {
         self.tabs
             .iter()
             .find(|tab| tab.id == id)
-            .and_then(|tab| self.path(tab.profile))
-            .is_some_and(|path| path == self.data.root().join("rakit.sqlite3"))
+            .is_some_and(|tab| self.internal_profile(tab.profile))
     }
 
     /// Whether the row at `index` can be changed.
@@ -466,11 +613,18 @@ impl DatabaseView {
                 ),
             )
             .child(
-                button("database-reload", "refresh", "Reload").on_click(cx.listener(
-                    move |this, _, window, cx| this.command(Command::Reload(id), window, cx),
-                )),
+                button("database-reload", "refresh", "Reload")
+                    .when(self.grid_busy(id), |button| button.opacity(0.35))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.grid_busy(id) {
+                            this.command(Command::Reload(id), window, cx);
+                        }
+                    })),
             );
-        if let Some(actions) = self.document_actions(id, view, cx) {
+        if let Some(actions) = self
+            .document_actions(id, view, cx)
+            .or_else(|| self.mongo_document_actions(id, view, cx))
+        {
             bar = bar.child(actions);
         }
         if self.can_add_row(view) {
@@ -497,14 +651,15 @@ impl DatabaseView {
                 )),
             );
         }
-        let empty = view.rows.is_empty();
+        let empty = view.rows.is_empty() || self.grid_busy(id);
         bar = bar.child(
             button("database-result-actions", "ellipsis", "Result actions")
                 .when(empty, |button| button.opacity(0.35))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     let items = vec![
                         Item::new("Copy results", Command::CopyResults(id)).disabled(empty),
-                        Item::new("Export results", Command::ExportResults(id)).disabled(empty),
+                        Item::new("Export results", Command::ExportResults(id))
+                            .disabled(empty || this.result_export.is_some()),
                     ];
                     this.open_menu(event.position(), items, window, cx);
                 })),
@@ -528,10 +683,22 @@ impl DatabaseView {
             } else {
                 "{0} rows selected"
             };
-            bar = bar.child(badge(tf(text, &[&chosen.len().to_string()]), None, theme).ml(px(6.)));
+            bar = bar.child(
+                badge(tf(text, &[&format_count(chosen.len() as u64)]), None, theme).ml(px(6.)),
+            );
         }
         if self.internal(id) {
-            bar = bar.child(badge(t("Read-only").to_owned(), Some(theme.warning), theme));
+            bar = bar.child(
+                div()
+                    .id("database-read-only")
+                    .tab_index(0)
+                    .aria_label(t("RaKit's internal database is read-only here."))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(t("RaKit's internal database is read-only here."))
+                            .build(window, cx)
+                    })
+                    .child(badge(t("Read-only").to_owned(), Some(theme.warning), theme)),
+            );
         }
         bar
     }
@@ -543,20 +710,23 @@ impl DatabaseView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let count = view.data.rows.len();
+        let count = view.rows.len();
         let offset = view.offset as usize;
         let range = if !view.needle.is_empty() {
             tf(
                 "{0} matching rows on this page",
-                &[&view.rows.len().to_string()],
+                &[&format_count(count as u64)],
             )
-        } else if view.page.is_some() && (offset > 0 || view.has_next) && count > 0 {
+        } else if (offset > 0 || view.has_next) && count > 0 {
             tf(
                 "Rows {0}–{1}",
-                &[&(offset + 1).to_string(), &(offset + count).to_string()],
+                &[
+                    &format_count((offset + 1) as u64),
+                    &format_count((offset + count) as u64),
+                ],
             )
         } else {
-            tf("Rows shown: {0}", &[&view.rows.len().to_string()])
+            tf("Rows shown: {0}", &[&format_count(count as u64)])
         };
         let elapsed = view.data.elapsed_ms;
         let tone = match elapsed {
@@ -580,18 +750,25 @@ impl DatabaseView {
             .child(badge(range, None, theme))
             .children(
                 view.total
-                    .map(|total| badge(tf("Total {0}", &[&total.to_string()]), None, theme)),
+                    .map(|total| badge(tf("Total {0}", &[&format_count(total)]), None, theme)),
             )
-            .child(badge(format!("{elapsed} ms"), Some(tone), theme));
+            .child(badge(
+                format!("{} ms", format_count(elapsed)),
+                Some(tone),
+                theme,
+            ));
         if view.data.truncated {
             status = status.child(t("Result truncated"));
+        }
+        if view.data.more_columns {
+            status = status.child(t("Showing the first 128 columns"));
         }
         let size = view.grid.size;
         let embedded = self
             .tabs
             .iter()
             .any(|tab| tab.id == id && matches!(tab.content, Content::Table(_)));
-        let busy = self.busy || self.query(id).is_some_and(|query| query.running.is_some());
+        let busy = self.grid_busy(id);
         let mut actions = div()
             .ml_auto()
             .flex()
@@ -684,7 +861,7 @@ impl DatabaseView {
                                         .hover(|link| link.bg(rgb(theme.raised)))
                                 }
                             })
-                            .child(target.to_string())
+                            .child(format_count(target))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !busy && target != current {
                                     this.browse(id, cx, |grid| grid.offset = (target - 1) * size)
@@ -693,7 +870,7 @@ impl DatabaseView {
                     );
                 }
             } else {
-                paging = paging.child(tf("Page {0}", &[&current.to_string()]));
+                paging = paging.child(tf("Page {0}", &[&format_count(current)]));
             }
             actions = actions.child(paging.child(next));
         }

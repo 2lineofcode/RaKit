@@ -13,6 +13,7 @@ mod files;
 mod grid;
 mod keys;
 mod menu;
+mod mongo_browser;
 mod properties;
 mod query;
 mod result;
@@ -24,6 +25,7 @@ mod templates;
 mod wizard;
 
 use crate::prefs::{Prefs, ui_text};
+use crate::ui::{HandleLine, resize_handle};
 use gpui::{prelude::*, *};
 use rakit_core::{
     DataDir,
@@ -44,6 +46,7 @@ use zeroize::Zeroizing;
 pub const CONTEXT: &str = "Database";
 /// Open tabs kept in memory, as in RaKit.
 const TABS: usize = 12;
+const TAB_LIMIT: &str = "Close a tab before opening another. The workspace supports up to 12 tabs.";
 
 actions!(
     database,
@@ -96,6 +99,12 @@ enum Catalog {
     Failed(&'static str),
 }
 
+impl Catalog {
+    fn is_open(&self) -> bool {
+        matches!(self, Self::Ready(_) | Self::Postgres(_))
+    }
+}
+
 struct PostgresJob<T>(tokio::task::JoinHandle<T>);
 
 impl<T> Drop for PostgresJob<T> {
@@ -108,15 +117,20 @@ struct Table {
     keys: Option<Entity<keys::Browser>>,
     postgres_relation: Option<postgres::Relation>,
     search_clause: Option<String>,
+    mongo: Option<mongo_browser::Browse>,
     name: String,
     page: Option<sqlite::Page>,
+    page_offset: u32,
     grid: result::Grid,
     query: query::Query,
     structure: Option<sqlite::Structure>,
     properties: bool,
     diagram: Option<Entity<diagram::Diagram>>,
     show_diagram: bool,
+    er_focus: FocusHandle,
     section: properties::Section,
+    property_focus: [FocusHandle; properties::SECTIONS.len()],
+    property_scroll: ScrollHandle,
     /// The definition was just copied.
     copied: bool,
 }
@@ -129,6 +143,7 @@ enum Content {
 
 struct Tab {
     id: u64,
+    focus: FocusHandle,
     profile: i64,
     content: Content,
     error: Option<&'static str>,
@@ -142,8 +157,10 @@ pub struct DatabaseView {
     writable: bool,
     focus: FocusHandle,
     profiles: Vec<Profile>,
+    profiles_loaded: bool,
     catalogs: HashMap<i64, Catalog>,
     catalog_tasks: HashMap<i64, Task<()>>,
+    catalog_refresh_errors: HashMap<i64, &'static str>,
     postgres_passwords: HashMap<i64, Arc<Zeroizing<Vec<u8>>>>,
     collapsed: Vec<i64>,
     explorer: explorer::Explorer,
@@ -151,8 +168,15 @@ pub struct DatabaseView {
     menu: Option<menu::Menu>,
     dialog: Option<dialog::Dialog>,
     tabs: Vec<Tab>,
+    tab_scroll: ScrollHandle,
+    result_export: Option<Task<()>>,
+    last_visible_tab: Option<u64>,
+    last_relation_tab: Option<u64>,
+    new_tab_focus: FocusHandle,
+    focus_after_tab_close: bool,
     active: Option<u64>,
     next_id: u64,
+    next_query_number: u64,
     error: Option<&'static str>,
     dialog_error: Option<&'static str>,
     dialog_focus: FocusHandle,
@@ -167,8 +191,10 @@ impl DatabaseView {
             writable: data.is_writable(),
             focus: cx.focus_handle(),
             profiles: Vec::new(),
+            profiles_loaded: false,
             catalogs: HashMap::new(),
             catalog_tasks: HashMap::new(),
+            catalog_refresh_errors: HashMap::new(),
             postgres_passwords: HashMap::new(),
             collapsed: Vec::new(),
             explorer: explorer::Explorer::new(cx),
@@ -176,8 +202,15 @@ impl DatabaseView {
             menu: None,
             dialog: None,
             tabs: Vec::new(),
+            tab_scroll: ScrollHandle::new(),
+            result_export: None,
+            last_visible_tab: None,
+            last_relation_tab: None,
+            new_tab_focus: cx.focus_handle(),
+            focus_after_tab_close: false,
             active: None,
             next_id: 0,
+            next_query_number: 0,
             error: None,
             dialog_error: None,
             dialog_focus: cx.focus_handle(),
@@ -197,10 +230,7 @@ impl DatabaseView {
 
     pub fn open_profile(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_search(window, cx);
-        if matches!(
-            self.catalogs.get(&id),
-            Some(Catalog::Ready(_) | Catalog::Postgres(_))
-        ) {
+        if self.catalog_usable(id) {
             self.collapsed.retain(|profile| *profile != id);
             cx.notify();
         } else if self.profiles.iter().any(|entry| entry.id == id) {
@@ -214,7 +244,7 @@ impl DatabaseView {
                 let _ = view.update_in(cx, |view, window, cx| {
                     match profiles {
                         Ok(profiles) => {
-                            view.profiles = profiles;
+                            view.install_profiles(profiles, cx);
                             view.request_catalog(id, window, cx);
                         }
                         Err(error) => view.error = Some(error),
@@ -228,6 +258,15 @@ impl DatabaseView {
 
     /// Reload the saved profiles, then open `open` if it was just added.
     fn load_profiles(&mut self, open: Option<i64>, cx: &mut Context<Self>) {
+        self.load_profiles_with_password(open, None, cx);
+    }
+
+    fn load_profiles_with_password(
+        &mut self,
+        open: Option<i64>,
+        login: Option<(postgres::Target, Arc<Zeroizing<Vec<u8>>>)>,
+        cx: &mut Context<Self>,
+    ) {
         let data = self.data.clone();
         cx.spawn(async move |view, cx| {
             let loaded = cx
@@ -235,16 +274,44 @@ impl DatabaseView {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 match loaded {
-                    Ok(profiles) => view.profiles = profiles,
+                    Ok(profiles) => {
+                        view.install_profiles(profiles, cx);
+                        if let Some(id) = open {
+                            match login {
+                                Some((expected, password)) if view.profiles.iter().any(|profile| {
+                                    profile.id == id && profile.postgres.as_ref() == Some(&expected)
+                                }) => view.open_catalog_with_password(id, Some(password), cx),
+                                Some(_) => view.error = Some("The connection changed. Open it again with the latest settings."),
+                                None => view.open_catalog(id, cx),
+                            }
+                        }
+                    }
                     Err(error) => view.error = Some(error),
-                }
-                if let Some(id) = open {
-                    view.open_catalog(id, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn install_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+        let changed: Vec<_> = self
+            .profiles
+            .iter()
+            .filter(|previous| {
+                !profiles.iter().any(|entry| {
+                    entry.id == previous.id
+                        && entry.path == previous.path
+                        && entry.postgres == previous.postgres
+                })
+            })
+            .map(|previous| previous.id)
+            .collect();
+        for profile in changed {
+            self.close_connection(profile, cx);
+        }
+        self.profiles = profiles;
+        self.profiles_loaded = true;
     }
 
     fn server_engine(&self, profile: i64) -> Option<postgres::Engine> {
@@ -263,9 +330,25 @@ impl DatabaseView {
             .clone()
     }
 
+    fn internal_profile(&self, profile: i64) -> bool {
+        matches!(self.catalogs.get(&profile), Some(Catalog::Ready(catalog)) if catalog.internal)
+            || self
+                .path(profile)
+                .is_some_and(|path| path == self.data.root().join("rakit.sqlite3"))
+    }
+
     fn open_catalog(&mut self, profile: i64, cx: &mut Context<Self>) {
+        self.open_catalog_with_password(profile, None, cx);
+    }
+
+    fn open_catalog_with_password(
+        &mut self,
+        profile: i64,
+        password: Option<Arc<Zeroizing<Vec<u8>>>>,
+        cx: &mut Context<Self>,
+    ) {
         self.collapsed.retain(|id| *id != profile);
-        self.refresh_catalog(profile, cx);
+        self.refresh_catalog_with_password(profile, password, cx);
     }
 
     fn request_catalog(&mut self, profile: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -274,26 +357,44 @@ impl DatabaseView {
             .iter()
             .any(|entry| entry.id == profile && entry.postgres.is_some());
         if postgres && !self.postgres_passwords.contains_key(&profile) {
-            self.open_postgres_password(profile, window, cx);
+            if !self.catalog_tasks.contains_key(&profile) {
+                self.open_postgres_password(profile, window, cx);
+            }
         } else {
             self.open_catalog(profile, cx);
         }
     }
 
     fn refresh_catalog(&mut self, profile: i64, cx: &mut Context<Self>) {
+        self.refresh_catalog_with_password(profile, None, cx);
+    }
+
+    fn refresh_catalog_with_password(
+        &mut self,
+        profile: i64,
+        candidate: Option<Arc<Zeroizing<Vec<u8>>>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entry) = self.profiles.iter().find(|entry| entry.id == profile) else {
             return;
         };
         let (path, postgres) = (entry.path.clone(), entry.postgres.clone());
-        let password = self.postgres_passwords.get(&profile).cloned();
+        let password = candidate
+            .clone()
+            .or_else(|| self.postgres_passwords.get(&profile).cloned());
         if path.is_none() && (postgres.is_none() || password.is_none()) {
             return;
         }
         self.catalogs.entry(profile).or_insert(Catalog::Loading);
+        let expected_path = path.clone();
+        let expected_target = postgres.clone();
+        let own_store = self.data.root().join("rakit.sqlite3");
         let task = cx.spawn(async move |view, cx| {
             let loaded = if let Some(path) = path {
-                cx.background_spawn(async move { sqlite::catalog(&path).map(Catalog::Ready) })
-                    .await
+                cx.background_spawn(async move {
+                    sqlite::catalog_with_store(&path, &own_store).map(Catalog::Ready)
+                })
+                .await
             } else if let (Some(target), Some(runtime)) =
                 (postgres, crate::pane::terminal_ai_runtime())
             {
@@ -315,6 +416,14 @@ impl DatabaseView {
                 Err("Unable to start PostgreSQL connection.")
             };
             let _ = view.update(cx, |view, cx| {
+                view.catalog_tasks.remove(&profile);
+                if !view.profiles.iter().any(|entry| {
+                    entry.id == profile
+                        && entry.path == expected_path
+                        && entry.postgres == expected_target
+                }) {
+                    return;
+                }
                 if loaded.is_err()
                     && (loaded
                         .as_ref()
@@ -325,9 +434,12 @@ impl DatabaseView {
                 }
                 match loaded {
                     Ok(loaded) => {
-                        view.catalogs.insert(profile, loaded);
-                        view.explorer.forget(profile);
-                        view.refresh_diagrams(profile, cx);
+                        if let Some(password) = candidate
+                            && matches!(&loaded, Catalog::Postgres(_))
+                        {
+                            view.postgres_passwords.insert(profile, password);
+                        }
+                        view.install_catalog(profile, loaded, cx);
                     }
                     Err(error)
                         if matches!(
@@ -335,7 +447,7 @@ impl DatabaseView {
                             Some(Catalog::Ready(_) | Catalog::Postgres(_))
                         ) =>
                     {
-                        view.error = Some(error);
+                        view.catalog_refresh_errors.insert(profile, error);
                     }
                     Err(error) => {
                         view.catalogs.insert(profile, Catalog::Failed(error));
@@ -348,11 +460,46 @@ impl DatabaseView {
         cx.notify();
     }
 
+    fn install_catalog(&mut self, profile: i64, loaded: Catalog, cx: &mut Context<Self>) {
+        self.error = None;
+        self.catalog_refresh_errors.remove(&profile);
+        let expanded: Vec<_> = self
+            .explorer
+            .expanded_relations(profile)
+            .filter(|&name| match &loaded {
+                Catalog::Ready(catalog) => catalog
+                    .relations
+                    .iter()
+                    .any(|relation| relation.name == name),
+                Catalog::Postgres(catalog) => catalog
+                    .relations
+                    .iter()
+                    .any(|relation| relation.qualified() == name),
+                _ => false,
+            })
+            .map(str::to_owned)
+            .collect();
+        self.catalogs.insert(profile, loaded);
+        self.explorer.forget(profile);
+        for name in expanded {
+            self.toggle_relation(profile, name, cx);
+        }
+        self.refresh_diagrams(profile, cx);
+        cx.notify();
+    }
+
+    fn catalog_usable(&self, profile: i64) -> bool {
+        self.catalogs
+            .get(&profile)
+            .is_some_and(|catalog| match catalog {
+                Catalog::Ready(_) => true,
+                Catalog::Postgres(_) => self.postgres_passwords.contains_key(&profile),
+                _ => false,
+            })
+    }
+
     fn toggle_profile(&mut self, profile: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(
-            self.catalogs.get(&profile),
-            Some(Catalog::Ready(_) | Catalog::Postgres(_))
-        ) {
+        if !self.catalog_usable(profile) {
             self.request_catalog(profile, window, cx);
         } else if self.collapsed.contains(&profile) {
             self.collapsed.retain(|id| *id != profile);
@@ -362,23 +509,32 @@ impl DatabaseView {
         cx.notify();
     }
 
+    fn can_close_connection(&self, profile: i64) -> bool {
+        !self.busy
+            && !self
+                .tabs
+                .iter()
+                .any(|tab| tab.profile == profile && self.tab_running(tab.id))
+    }
+
     fn close_connection(&mut self, profile: i64, cx: &mut Context<Self>) {
         self.postgres_passwords.remove(&profile);
         self.catalog_tasks.remove(&profile);
+        self.catalog_refresh_errors.remove(&profile);
         self.catalogs.remove(&profile);
         self.explorer.forget(profile);
-        let closing: Vec<_> = self
-            .tabs
-            .iter()
-            .filter(|tab| {
-                tab.profile == profile
-                    || self
-                        .query(tab.id)
-                        .and_then(|query| query.file.as_ref())
-                        .is_some_and(|file| file.source.owner == profile)
-            })
-            .map(|tab| tab.id)
-            .collect();
+        let mut closing = Vec::new();
+        for tab in &mut self.tabs {
+            if let Content::Query(query) = &mut tab.content {
+                query.clear_connection_results(profile);
+                if tab.profile == profile {
+                    query.detach();
+                    tab.error = None;
+                }
+            } else if tab.profile == profile {
+                closing.push(tab.id);
+            }
+        }
         for id in closing {
             self.close_tab(id, cx);
         }
@@ -388,7 +544,11 @@ impl DatabaseView {
     fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Open(id) => self.request_catalog(id, window, cx),
-            Command::Close(id) => self.close_connection(id, cx),
+            Command::Close(id) => {
+                if self.can_close_connection(id) {
+                    self.close_connection(id, cx);
+                }
+            }
             Command::Files(command) => self.file_command(command, window, cx),
             Command::Query(id) => self.open_query(id, String::new(), window, cx),
             Command::Rename(id) => self.start_rename(id, window, cx),
@@ -402,7 +562,7 @@ impl DatabaseView {
             Command::EditTable(profile, name) => {
                 if self.can_edit_schema(profile, &name) {
                     self.open_relation(profile, name.clone(), true, window, cx);
-                    if self.current_relation() == Some((profile, name.as_str()))
+                    if self.relation_at(self.active) == Some((profile, name.as_str()))
                         && let Some(id) = self.active
                     {
                         self.edit_schema(id, schema::Area::Table, window, cx);
@@ -412,30 +572,32 @@ impl DatabaseView {
             Command::Diagram(profile, name) => self.open_diagram(profile, name, window, cx),
             Command::Select(profile, name) => {
                 let sql = query::table_statement(self.server_engine(profile), &name, 100, 0);
+                let length = sql.len();
+                let previous = self.next_id;
                 self.open_query(profile, sql, window, cx);
+                if self.next_id != previous
+                    && let Some(query) = self.active.and_then(|id| self.query(id))
+                {
+                    query
+                        .editor
+                        .update(cx, |editor, cx| editor.set_selected_range(0..length, cx));
+                }
             }
             Command::CollapseAll => {
                 self.collapsed = self.catalogs.keys().copied().collect();
+                self.close_search(window, cx);
             }
             Command::CloseAll => {
+                if self.busy || self.query_in_progress() {
+                    return;
+                }
                 let open: Vec<_> = self.catalogs.keys().copied().collect();
                 for id in open {
                     self.close_connection(id, cx);
                 }
             }
-            Command::CloseOthers(keep) => {
-                let others: Vec<_> = self.tabs.iter().map(|tab| tab.id).collect();
-                for id in others.into_iter().filter(|id| *id != keep) {
-                    self.close_tab(id, cx);
-                }
-                self.active = Some(keep);
-            }
-            Command::CloseTabs => {
-                let all: Vec<_> = self.tabs.iter().map(|tab| tab.id).collect();
-                for id in all {
-                    self.close_tab(id, cx);
-                }
-            }
+            Command::CloseOthers(keep) => self.request_close_tabs(Some(keep), cx),
+            Command::CloseTabs => self.request_close_tabs(None, cx),
             Command::Target(id, profile) => {
                 self.switch_query_connection(id, profile, window, cx);
             }
@@ -518,9 +680,8 @@ impl DatabaseView {
         }
     }
 
-    /// The relation of the active table tab, highlighted in the tree.
-    fn current_relation(&self) -> Option<(i64, &str)> {
-        let tab = self.tabs.iter().find(|tab| Some(tab.id) == self.active)?;
+    fn relation_at(&self, id: Option<u64>) -> Option<(i64, &str)> {
+        let tab = self.tabs.iter().find(|tab| Some(tab.id) == id)?;
         match &tab.content {
             Content::Table(table) => Some((tab.profile, &table.name)),
             _ => None,
@@ -528,9 +689,15 @@ impl DatabaseView {
     }
 
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        let open: Vec<_> = self.catalogs.keys().copied().collect();
+        let open: Vec<_> = self
+            .catalogs
+            .iter()
+            .filter_map(|(&id, catalog)| catalog.is_open().then_some(id))
+            .collect();
         for profile in open {
-            self.refresh_catalog(profile, cx);
+            if !self.catalog_tasks.contains_key(&profile) {
+                self.refresh_catalog(profile, cx);
+            }
         }
         if let Some(id) = self.active {
             self.reload(id, cx);
@@ -539,9 +706,11 @@ impl DatabaseView {
 
     /// Choose a SQLite file, for a new profile or to relocate `id`.
     pub fn choose_file(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
-        if !self.writable {
+        if !self.writable || self.busy || self.query_in_progress() {
             return;
         }
+        self.busy = true;
+        cx.notify();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -550,16 +719,24 @@ impl DatabaseView {
         });
         let data = self.data.clone();
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
+            let saved = match picked.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => Some(
+                        cx.background_spawn(async move {
+                            database::save_sqlite(&data, id, &path, None)
+                        })
+                        .await,
+                    ),
+                    None => None,
+                },
+                _ => None,
             };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let saved = cx
-                .background_spawn(async move { database::save_sqlite(&data, id, &path, None) })
-                .await;
             let _ = view.update(cx, |view, cx| {
+                view.busy = false;
+                let Some(saved) = saved else {
+                    cx.notify();
+                    return;
+                };
                 match saved {
                     Ok(saved) => {
                         view.error = None;
@@ -596,11 +773,24 @@ impl DatabaseView {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
+    fn can_open_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tabs.len() < TABS {
+            return true;
+        }
+        self.error = Some(TAB_LIMIT);
+        cx.notify();
+        false
+    }
+
     fn push_tab(&mut self, profile: i64, content: Content, cx: &mut Context<Self>) -> u64 {
+        if self.error == Some(TAB_LIMIT) {
+            self.error = None;
+        }
         self.next_id += 1;
         let id = self.next_id;
         self.tabs.push(Tab {
             id,
+            focus: cx.focus_handle(),
             profile,
             content,
             error: None,
@@ -628,9 +818,7 @@ impl DatabaseView {
             cx.notify();
             return;
         }
-        if self.tabs.len() >= TABS {
-            self.error = Some("Close a tab before opening another.");
-            cx.notify();
+        if !self.can_open_tab(cx) {
             return;
         }
         let postgres_relation = match self.catalogs.get(&profile) {
@@ -675,15 +863,21 @@ impl DatabaseView {
             keys,
             postgres_relation,
             search_clause: None,
+            mongo: (engine == Some(postgres::Engine::MongoDB))
+                .then(|| mongo_browser::Browse::new(window, cx)),
             query: query::Query::new(sql, profile, Some(name.clone()), search, window, cx),
             name,
             page: None,
+            page_offset: 0,
             grid,
             structure: None,
             properties: false,
             diagram: None,
             show_diagram: false,
+            er_focus: cx.focus_handle(),
             section: Default::default(),
+            property_focus: std::array::from_fn(|_| cx.focus_handle()),
+            property_scroll: ScrollHandle::new(),
             copied: false,
         };
         let id = self.push_tab(profile, Content::Table(Box::new(table)), cx);
@@ -731,6 +925,10 @@ impl DatabaseView {
             }
             return;
         }
+        let properties = matches!(&tab.content, Content::Table(table) if table.properties);
+        if !properties && self.reload_projected(id, cx) {
+            return;
+        }
         if let Some(target) = self
             .profiles
             .iter()
@@ -745,14 +943,10 @@ impl DatabaseView {
         let Some(path) = self.path(profile) else {
             return;
         };
-        let properties = matches!(&tab.content, Content::Table(table) if table.properties);
-        if !properties && self.reload_projected(id, cx) {
-            return;
-        }
         let Some(tab) = self.tab(id) else {
             return;
         };
-        let Content::Table(table) = &tab.content else {
+        let Content::Table(table) = &mut tab.content else {
             return;
         };
         tab.generation += 1;
@@ -761,7 +955,8 @@ impl DatabaseView {
         let properties = table.properties;
         let (offset, size) = (table.grid.offset, table.grid.size);
         let (sort, filters) = (table.grid.sort.clone(), table.grid.filters.clone());
-        cx.spawn(async move |view, cx| {
+        tab.error = None;
+        tab.load = Some(cx.spawn(async move |view, cx| {
             let loaded = cx
                 .background_spawn(async move {
                     if properties {
@@ -775,21 +970,37 @@ impl DatabaseView {
                 let Some(tab) = view.tab(id).filter(|tab| tab.generation == generation) else {
                     return;
                 };
+                tab.load = None;
                 tab.error = loaded.as_ref().err().copied();
+                if tab.error.is_some()
+                    && let Content::Table(table) = &mut tab.content
+                {
+                    if properties {
+                        table.structure = None;
+                    } else {
+                        table.page = None;
+                    }
+                }
                 if let (Content::Table(table), Ok(loaded)) = (&mut tab.content, loaded) {
                     match loaded {
+                        Ok(page) if offset > 0 && page.rows.rows.is_empty() => {
+                            table.grid.offset = 0;
+                            table.grid.reset_rows();
+                            view.reload(id, cx);
+                            return;
+                        }
                         Ok(page) => {
                             // Selected indices belong to the page they were made on.
                             table.grid.reset_rows();
                             table.page = Some(page);
+                            table.page_offset = offset;
                         }
                         Err(structure) => table.structure = Some(structure),
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -814,16 +1025,20 @@ impl DatabaseView {
             cx.notify();
             return;
         };
+        let postgres = target.engine == postgres::Engine::Postgres;
         let properties = table.properties;
         let (offset, size) = (table.grid.offset, table.grid.size);
         let (sort, filters) = (table.grid.sort.clone(), table.grid.filters.clone());
-        if properties {
-            table.structure = None;
-        } else {
-            table.page = None;
+        if !postgres {
+            if properties {
+                table.structure = None;
+            } else {
+                table.page = None;
+            }
         }
         let search = target.engine.search();
         let clause = table.search_clause.clone();
+        let mongo = table.mongo.as_ref().map(|browse| browse.applied.clone());
         if search {
             table.query.running = (!properties).then(|| Arc::new(AtomicBool::new(false)));
         }
@@ -833,6 +1048,10 @@ impl DatabaseView {
                 postgres::structure(&target, &password, &relation)
                     .await
                     .map(Err)
+            } else if let Some(query) = mongo {
+                postgres::mongo_preview(&target, &password, &relation, offset, size, query)
+                    .await
+                    .map(Ok)
             } else if search {
                 postgres::search_preview(
                     &target,
@@ -870,15 +1089,31 @@ impl DatabaseView {
                 let Some(tab) = view.tab(id).filter(|tab| tab.generation == generation) else {
                     return;
                 };
+                tab.load = None;
                 tab.error = loaded.as_ref().err().copied();
+                if tab.error.is_some()
+                    && let Content::Table(table) = &mut tab.content
+                {
+                    if properties {
+                        table.structure = None;
+                    } else {
+                        table.page = None;
+                    }
+                }
                 if search && let Content::Table(table) = &mut tab.content {
                     table.query.running = None;
                 }
                 if let (Content::Table(table), Ok(loaded)) = (&mut tab.content, loaded) {
                     match loaded {
+                        Ok(page) if postgres && offset > 0 && page.rows.rows.is_empty() => {
+                            table.grid.offset = 0;
+                            view.reload(id, cx);
+                            return;
+                        }
                         Ok(page) => {
                             table.grid.reset_rows();
                             table.page = Some(page);
+                            table.page_offset = offset;
                         }
                         Err(structure) => table.structure = Some(structure),
                     }
@@ -893,8 +1128,26 @@ impl DatabaseView {
         let Some(id) = self.active else {
             return false;
         };
-        self.close_tab(id, cx);
+        self.request_close_tab(id, cx);
         true
+    }
+
+    fn tab_running(&self, id: u64) -> bool {
+        self.query(id).is_some_and(|query| query.running.is_some())
+    }
+
+    fn can_close_tabs(&self, keep: Option<u64>) -> bool {
+        !self.busy
+            && !self
+                .tabs
+                .iter()
+                .any(|tab| Some(tab.id) != keep && self.tab_running(tab.id))
+    }
+
+    fn request_close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.busy && !self.tab_running(id) {
+            self.close_tab(id, cx);
+        }
     }
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -911,7 +1164,9 @@ impl DatabaseView {
             self.dialog = None;
             self.dialog_error = None;
         }
-        if matches!(&self.dialog, Some(dialog::Dialog::SearchDocument(form)) if form.tab == id) {
+        if matches!(&self.dialog, Some(dialog::Dialog::SearchDocument(form)) if form.tab == id)
+            || matches!(&self.dialog, Some(dialog::Dialog::MongoDocument(form)) if form.tab == id)
+        {
             if self.busy {
                 return;
             }
@@ -919,6 +1174,10 @@ impl DatabaseView {
             self.dialog_error = None;
         }
         let tab = self.tabs.remove(index);
+        if self.error == Some(TAB_LIMIT) {
+            self.error = None;
+        }
+        self.focus_after_tab_close = true;
         let query = match tab.content {
             Content::Table(table) => Some(table.query),
             Content::Query(query) => Some(*query),
@@ -989,6 +1248,7 @@ impl DatabaseView {
                     .text_size(ui_text(12.))
                     .cursor_pointer()
                     .tab_index(0)
+                    .when(properties.is_none(), |tab| tab.track_focus(&table.er_focus))
                     .map(|tab| {
                         if selected {
                             tab.border_color(rgb(theme.line))
@@ -1027,18 +1287,13 @@ impl DatabaseView {
                 .min_h_0()
                 .child(keys.clone());
         }
-        let mongo = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == id)
-            .and_then(|tab| self.server_engine(tab.profile))
-            == Some(postgres::Engine::MongoDB);
+        let mongo = table.mongo.as_ref();
         let body = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when(!mongo, |body| {
+            .when(mongo.is_none(), |body| {
                 body.child(self.detail_tabs(id, table, theme, cx))
             });
         if table.show_diagram
@@ -1062,8 +1317,17 @@ impl DatabaseView {
                 hint(t(error.unwrap_or("Loading table data…")), theme).into_any_element()
             }
         };
-        if mongo {
-            return body.child(results);
+        if let Some(mongo) = mongo {
+            let error = table.page.as_ref().and_then(|_| {
+                self.tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.error)
+            });
+            return body
+                .child(self.mongo_controls(id, mongo, theme, cx))
+                .children(error.map(|error| hint(t(error), theme)))
+                .child(results);
         }
         body.child(self.query_pane(id, theme, cx).child(results))
     }
@@ -1090,6 +1354,18 @@ impl Render for DatabaseView {
         let theme = Prefs::get(cx).theme;
         self.sync_sql(window, cx);
         self.sync_page_size(window, cx);
+        if std::mem::take(&mut self.focus_after_tab_close) && self.dialog.is_none() {
+            self.focus_tab_strip(window, cx);
+        }
+        if self.relation_at(self.active).is_some() {
+            self.last_relation_tab = self.active;
+        }
+        if self.last_visible_tab != self.active {
+            self.last_visible_tab = self.active;
+            if let Some(index) = self.tabs.iter().position(|tab| Some(tab.id) == self.active) {
+                self.tab_scroll.scroll_to_item(index);
+            }
+        }
         let tab = self.tabs.iter().find(|tab| Some(tab.id) == self.active);
         let body = match tab {
             Some(tab) => match &tab.content {
@@ -1105,7 +1381,6 @@ impl Render for DatabaseView {
             None => self.empty_content(theme, cx),
         };
         let explorer = div()
-            .flex_none()
             .h_full()
             .min_w(px(160.))
             .map(|explorer| match self.explorer.width {
@@ -1113,16 +1388,45 @@ impl Render for DatabaseView {
                 None => explorer.w(relative(0.26)),
             })
             .child(self.explorer_panel(theme, window, cx));
-        let divider = div()
-            .id("database-divider")
-            .flex_none()
-            .w(px(5.))
-            .h_full()
-            .flex()
-            .justify_center()
-            .cursor_col_resize()
-            .child(div().w(px(1.)).h_full().bg(rgb(theme.line)))
-            .on_drag(Divider, |_, _, _, cx| cx.new(|_| Empty));
+        let measured_width = self.explorer.measured_width.clone();
+        let divider = resize_handle(
+            "database-divider",
+            Axis::Horizontal,
+            HandleLine::Middle,
+            false,
+            theme,
+        )
+        .track_focus(&self.explorer.divider_focus)
+        .tab_index(0)
+        .aria_label(t("Resize Database Explorer"))
+        .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+            view.explorer.divider_focus.focus(window, cx);
+            if event.click_count() == 2 {
+                view.explorer.width = None;
+                cx.notify();
+            }
+        }))
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            let key = &event.keystroke;
+            if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
+                return;
+            }
+            let (width, available) = view.explorer.measured_width.get();
+            let limit = (available - 205.).max(160.);
+            let requested = match key.key.as_str() {
+                "left" => width - 10.,
+                "right" => width + 10.,
+                "home" => 160.,
+                "end" => limit,
+                _ => return,
+            };
+            view.explorer.width = Some(requested.clamp(160., limit));
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .flex_none()
+        .h_full()
+        .on_drag(Divider, |_, _, _, cx| cx.new(|_| Empty));
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1135,9 +1439,11 @@ impl Render for DatabaseView {
                     view.format_sql(id, window, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|view, _: &FilterObjects, window, cx| view.filter_objects(window, cx)),
-            )
+            .on_action(cx.listener(|view, _: &FilterObjects, window, cx| {
+                if !view.find_in_sql_editor(window, cx) {
+                    view.filter_objects(window, cx);
+                }
+            }))
             .on_drag_move(cx.listener(|view, event: &DragMoveEvent<Divider>, _, cx| {
                 let available = f32::from(event.bounds.size.width) - 5.;
                 let x = f32::from(event.event.position.x - event.bounds.left());
@@ -1160,6 +1466,14 @@ impl Render for DatabaseView {
                     .child(self.tab_strip(theme, cx))
                     .child(body),
             )
+            .on_children_prepainted(move |children, _, _| {
+                if let [explorer, divider, data, ..] = children.as_slice() {
+                    measured_width.set((
+                        f32::from(explorer.size.width),
+                        f32::from(explorer.size.width + divider.size.width + data.size.width),
+                    ));
+                }
+            })
             .children(self.menu_layer(theme, cx))
             .children(self.dialog_layer(theme, window, cx))
     }

@@ -7,6 +7,7 @@ pub(crate) use visuals::Preview as Visuals;
 use crate::agent_send::{self, Host};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui::{HandleLine, resize_handle};
 use crate::{
     explorer::view::file_icon,
     icons::{icon, icon_button},
@@ -1214,22 +1215,26 @@ impl Render for FilePreview {
             .child(body)
             .when(!self.expanded, |dock| {
                 dock.child(
-                    div()
-                        .id("preview-resize")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(-3.))
-                        .w(px(6.))
-                        .cursor_col_resize()
-                        .hover(move |handle| handle.bg(rgba((theme.accent << 8) | 0x60)))
-                        .on_drag(Divider, |_, _, _, cx| cx.new(|_| Divider))
-                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    resize_handle(
+                        "preview-resize",
+                        Axis::Horizontal,
+                        HandleLine::Start,
+                        false,
+                        theme,
+                    )
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .on_drag(Divider, |_, _, _, cx| cx.new(|_| Divider))
+                    .on_click(cx.listener(
+                        |this, event: &ClickEvent, _, cx| {
                             if event.click_count() == 2 {
                                 this.share = SHARE;
                                 cx.notify();
                             }
-                        })),
+                        },
+                    )),
                 )
             })
             .slide_from_right("preview-dock")

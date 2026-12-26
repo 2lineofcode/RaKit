@@ -35,6 +35,12 @@ pub(super) struct FormField {
     _events: Subscription,
 }
 
+impl FormField {
+    pub(super) fn overridden(&self) -> bool {
+        self.touched || self.null != self.initial_null
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct RowTarget {
     source: Source,
@@ -44,7 +50,7 @@ pub(super) struct RowTarget {
 #[derive(Clone, PartialEq, Eq)]
 enum Source {
     Sqlite(std::path::PathBuf),
-    Postgres(i64, postgres::Target, u32),
+    Postgres(i64, postgres::Target, u32, std::sync::Arc<str>),
 }
 
 pub(super) struct Form {
@@ -64,7 +70,7 @@ impl Form {
                 let text = field.input.read(cx).value().to_string();
                 let changed = match self.kind {
                     Kind::Edit(_) => field.null != field.initial_null || text != field.initial,
-                    _ => field.touched || field.null,
+                    _ => field.overridden(),
                 };
                 let input = if field.null {
                     Input::Null
@@ -131,16 +137,12 @@ pub(super) fn value_text(value: Option<&Value>) -> String {
 impl DatabaseView {
     pub(super) fn edit_target(&self, id: u64) -> Option<RowTarget> {
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
-        if !self.writable {
+        if !self.writable || self.internal_profile(tab.profile) {
             return None;
         }
         let source = if let Some(path) = self.path(tab.profile) {
             Source::Sqlite(path)
         } else {
-            let super::Content::Table(table) = &tab.content else {
-                return None;
-            };
-            table.postgres_relation.as_ref()?;
             self.postgres_passwords.get(&tab.profile)?;
             let target = self
                 .profiles
@@ -148,8 +150,15 @@ impl DatabaseView {
                 .find(|entry| entry.id == tab.profile)?
                 .postgres
                 .clone()?;
-            let writes = table.page.as_ref()?.postgres_writes.as_ref()?;
-            Source::Postgres(tab.profile, target, writes.oid)
+            let writes = if let Some(result) = self.query(id)?.projected.as_ref() {
+                result.page.postgres_writes.as_ref()?
+            } else {
+                let super::Content::Table(table) = &tab.content else {
+                    return None;
+                };
+                table.page.as_ref()?.postgres_writes.as_ref()?
+            };
+            Source::Postgres(tab.profile, target, writes.oid, writes.revision.clone())
         };
         Some(RowTarget {
             source,
@@ -158,6 +167,9 @@ impl DatabaseView {
     }
 
     pub(super) fn select_row(&mut self, id: u64, row: Option<usize>, cx: &mut Context<Self>) {
+        if self.grid_busy(id) {
+            return;
+        }
         let Some(grid) = self.grid_mut(id) else {
             return;
         };
@@ -262,15 +274,10 @@ impl DatabaseView {
                     cx.notify();
                 }
             });
-            let postgres = page.postgres_writes.is_some();
-            // An INTEGER PRIMARY KEY is assigned by SQLite.
             let required = !field.has_default
                 && match kind {
-                    Kind::Add => field.not_null && (postgres || !field.primary_key),
-                    Kind::Duplicate(_) => {
-                        field.primary_key
-                            && (postgres || !field.declared.eq_ignore_ascii_case("integer"))
-                    }
+                    Kind::Add => field.not_null,
+                    Kind::Duplicate(_) => field.primary_key,
                     Kind::Edit(_) => false,
                 };
             fields.push(FormField {
@@ -287,8 +294,14 @@ impl DatabaseView {
                 _events: events,
             });
         }
-        if let Some(field) = fields.first() {
+        if let Some(field) = fields
+            .iter()
+            .find(|field| field.required)
+            .or_else(|| fields.first())
+        {
             field.input.focus_handle(cx).focus(window, cx);
+        } else {
+            self.dialog_focus.focus(window, cx);
         }
         self.show(
             Dialog::Row(Form {
@@ -325,7 +338,7 @@ impl DatabaseView {
         } = target;
         let password = match &source {
             Source::Sqlite(_) => None,
-            Source::Postgres(profile, _, _) => self.postgres_passwords.get(profile).cloned(),
+            Source::Postgres(profile, _, _, _) => self.postgres_passwords.get(profile).cloned(),
         };
         let own_store = self.data.root().join("rakit.sqlite3");
         let done = match &change {
@@ -341,14 +354,14 @@ impl DatabaseView {
                 Source::Sqlite(path) => cx.background_spawn(async move {
                     sqlite::edit::change(&path, &name, &own_store, change).map(drop)
                 }).await,
-                Source::Postgres(_, target, oid) => {
+                Source::Postgres(_, target, oid, revision) => {
                     if let (Some(runtime), Some(password), Some(relation)) = (
                         crate::pane::terminal_ai_runtime(),
                         password,
                         postgres::Relation::from_qualified(&name),
                     ) {
                         let mut job = super::PostgresJob(runtime.spawn(async move {
-                            postgres::edit::change(&target, &password, &relation, oid, change).await
+                            postgres::edit::change(&target, &password, &relation, oid, &revision, change).await
                         }));
                         (&mut job.0).await.unwrap_or(Err("PostgreSQL did not confirm the change. Refresh the data before retrying."))
                     } else {
@@ -377,29 +390,19 @@ impl DatabaseView {
         cx.notify();
     }
 
-    /// The selected rows that are shown, or all shown rows.
-    fn result_rows(&self, id: u64, cx: &App) -> Option<(Vec<String>, Vec<Vec<Option<String>>>)> {
-        let view = self.grid_view(id, cx)?;
-        let mut rows = view.chosen();
-        if rows.is_empty() {
-            rows = view.rows.clone();
-        }
-        Some((
-            view.data.columns.clone(),
-            rows.iter()
-                .map(|&(index, _)| view.data.rows[index].clone())
-                .collect(),
-        ))
-    }
-
     pub(super) fn result_count(&self, id: u64, cx: &App) -> usize {
-        self.result_rows(id, cx).map_or(0, |(_, rows)| rows.len())
+        self.grid_view(id, cx)
+            .map_or(0, |view| view.export_indices().len())
     }
 
     fn result_text(&self, id: u64, format: export::Format, cx: &App) -> Option<String> {
-        let (columns, rows) = self.result_rows(id, cx)?;
-        let rows: Vec<&[Option<String>]> = rows.iter().map(Vec::as_slice).collect();
-        Some(export::text(format, &columns, &rows))
+        let view = self.grid_view(id, cx)?;
+        let rows: Vec<_> = view
+            .export_indices()
+            .into_iter()
+            .map(|index| view.data.rows[index].as_slice())
+            .collect();
+        (!rows.is_empty()).then(|| export::text(format, &view.data.columns, &rows))
     }
 
     pub(super) fn copy_results(
@@ -422,30 +425,37 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.result_export.is_some() {
+            return;
+        }
         let Some(text) = self.result_text(id, format, cx) else {
             return;
         };
+        if let Err(error) = export::check_size(&text) {
+            self.fail(id, error, cx);
+            return;
+        }
         let home = std::env::var_os("HOME").map_or_else(Default::default, std::path::PathBuf::from);
         let picked = cx.prompt_for_new_path(&home.join("Downloads"), Some(format.file_name()));
-        cx.spawn_in(window, async move |view, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
+        self.result_export = Some(cx.spawn_in(window, async move |view, cx| {
+            let saved = match picked.await {
+                Ok(Ok(Some(path))) => Some(
+                    cx.background_spawn(async move { export::save(&path, &text) })
+                        .await,
+                ),
+                Ok(Ok(None)) => None,
+                _ => Some(Err("Unable to save database results.")),
             };
-            let saved = cx
-                .background_spawn(async move { export::save(&path, &text) })
-                .await;
             let _ = view.update_in(cx, |view, window, cx| {
+                view.result_export = None;
                 match saved {
-                    Ok(_) => view.toast("Results exported", window, cx),
-                    Err(error) => {
-                        if let Some(tab) = view.tab(id) {
-                            tab.error = Some(error);
-                        }
-                    }
+                    Some(Ok(_)) => view.toast("Results exported", window, cx),
+                    Some(Err(error)) => view.fail(id, error, cx),
+                    None => {}
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 }

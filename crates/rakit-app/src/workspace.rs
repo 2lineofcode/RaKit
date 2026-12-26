@@ -1347,9 +1347,8 @@ impl Workspace {
             .database
             .as_ref()
             .is_some_and(|database| database.update(cx, |database, cx| database.close_active(cx)));
-        match (closed, &self.database) {
-            (true, Some(database)) => database.read(cx).focus_handle().clone().focus(window, cx),
-            _ => self.close_database(window, cx),
+        if !closed {
+            self.close_database(window, cx);
         }
     }
 
@@ -1758,7 +1757,7 @@ impl Workspace {
         let has_query_drafts = self
             .database
             .as_ref()
-            .is_some_and(|database| database.read(cx).has_query_drafts());
+            .is_some_and(|database| database.read(cx).has_query_drafts(cx));
         if !has_query_drafts
             && !self
                 .views

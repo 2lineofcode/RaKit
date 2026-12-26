@@ -13,8 +13,8 @@ use gpui_kit::component::{
 };
 use rakit_core::{
     database::{
-        self,
-        sqlite::schema::{self, Change, Column, Preview},
+        self, postgres,
+        sqlite::schema::{self, Change, Column},
     },
     i18n::t,
     theme::Theme,
@@ -38,7 +38,14 @@ enum Action {
     AddColumn,
     RenameColumn,
     DropColumn,
+    TableComment,
+    ColumnType,
+    ColumnDefault,
+    ColumnRequired,
+    ColumnComment,
     Reference,
+    SaveForeignKey,
+    DropForeignKey,
     SaveIndex,
     DropIndex,
     SaveTrigger,
@@ -75,6 +82,7 @@ struct Edit {
     preview: Option<Preview>,
     columns: Vec<String>,
     indexes: Vec<String>,
+    foreign_keys: Vec<String>,
     triggers: Vec<String>,
     _subscription: Subscription,
 }
@@ -83,6 +91,8 @@ struct Fields {
     name: Entity<InputState>,
     default: Entity<InputState>,
     target_table: Entity<InputState>,
+    target_schema: Entity<InputState>,
+    target_columns: Entity<TextareaState>,
     target_column: Entity<InputState>,
     body: Entity<TextareaState>,
     object: Choices,
@@ -94,9 +104,33 @@ struct Fields {
     checked: bool,
 }
 
+#[derive(Clone)]
+enum Preview {
+    Sqlite(schema::Preview),
+    Postgres(postgres::query::SchemaPreview),
+}
+
+impl Preview {
+    fn sql(&self) -> &str {
+        match self {
+            Self::Sqlite(value) => &value.sql,
+            Self::Postgres(value) => &value.sql,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Destination {
+    Sqlite(PathBuf),
+    Postgres {
+        target: postgres::Target,
+        schema: String,
+    },
+}
+
 pub struct Schema {
     profile: i64,
-    path: PathBuf,
+    destination: Destination,
     table: String,
     form: Form,
     _changes: Vec<Subscription>,
@@ -158,14 +192,19 @@ fn read(value: &Entity<InputState>, cx: &App) -> String {
 }
 
 impl NewColumn {
-    fn new(id: usize, window: &mut Window, cx: &mut Context<DatabaseView>) -> Self {
+    fn new(id: usize, server: bool, window: &mut Window, cx: &mut Context<DatabaseView>) -> Self {
         let name = input(if id == 0 { "id" } else { "" }, "Column name", window, cx);
         let changes = cx.observe(&name, |_, _, cx| cx.notify());
+        let types = if server {
+            postgres::query::COLUMN_TYPES
+        } else {
+            schema::TYPES
+        };
         Self {
             id,
             name,
             _changes: changes,
-            kind: choices(schema::TYPES, usize::from(id != 0), window, cx),
+            kind: choices(types, usize::from(id != 0), window, cx),
             primary: id == 0,
             required: id == 0,
         }
@@ -179,7 +218,14 @@ impl Action {
             Self::AddColumn => "Add column",
             Self::RenameColumn => "Rename column",
             Self::DropColumn => "Drop column",
+            Self::TableComment => "Edit table comment",
+            Self::ColumnType => "Change column type",
+            Self::ColumnDefault => "Change column default",
+            Self::ColumnRequired => "Change column nullability",
+            Self::ColumnComment => "Edit column comment",
             Self::Reference => "Add reference column",
+            Self::SaveForeignKey => "Add or replace foreign key",
+            Self::DropForeignKey => "Drop foreign key",
             Self::SaveIndex => "Add or replace index",
             Self::DropIndex => "Drop index",
             Self::SaveTrigger => "Add or replace trigger",
@@ -189,15 +235,24 @@ impl Action {
 
     fn objects(self, edit: &Edit) -> &[String] {
         match self {
-            Self::RenameColumn | Self::DropColumn => &edit.columns,
+            Self::RenameColumn
+            | Self::DropColumn
+            | Self::ColumnType
+            | Self::ColumnDefault
+            | Self::ColumnRequired
+            | Self::ColumnComment => &edit.columns,
             Self::SaveIndex | Self::DropIndex => &edit.indexes,
+            Self::SaveForeignKey | Self::DropForeignKey => &edit.foreign_keys,
             Self::SaveTrigger | Self::DropTrigger => &edit.triggers,
             _ => &[],
         }
     }
 
     fn replacing(self) -> bool {
-        matches!(self, Self::SaveIndex | Self::SaveTrigger)
+        matches!(
+            self,
+            Self::SaveIndex | Self::SaveTrigger | Self::SaveForeignKey
+        )
     }
 }
 
@@ -227,6 +282,8 @@ impl Fields {
             ),
             default: input("", "", window, cx),
             target_table: input("", "", window, cx),
+            target_schema: input("", "", window, cx),
+            target_columns: text_area(3, "One column name per line", window, cx),
             target_column: input("", "", window, cx),
             body: text_area(
                 if matches!(action, Action::SaveIndex) {
@@ -234,7 +291,7 @@ impl Fields {
                 } else {
                     5
                 },
-                if matches!(action, Action::SaveIndex) {
+                if matches!(action, Action::SaveIndex | Action::SaveForeignKey) {
                     "One column name per line"
                 } else {
                     ""
@@ -348,6 +405,23 @@ impl Schema {
                         name,
                     },
                     Action::DropColumn => Change::DropColumn(object.unwrap_or_default()),
+                    Action::ColumnType => Change::ColumnType {
+                        column: object.unwrap_or_default(),
+                        kind: selected(&fields.kind, cx),
+                    },
+                    Action::ColumnDefault => Change::ColumnDefault {
+                        column: object.unwrap_or_default(),
+                        value: read(&fields.default, cx),
+                    },
+                    Action::ColumnRequired => Change::ColumnRequired {
+                        column: object.unwrap_or_default(),
+                        required: fields.checked,
+                    },
+                    Action::TableComment | Action::ColumnComment => Change::Comment {
+                        column: matches!(action, Action::ColumnComment)
+                            .then(|| object.unwrap_or_default()),
+                        text: fields.body.read(cx).value().to_string(),
+                    },
                     Action::Reference => Change::AddReference {
                         column: column(),
                         table: read(&fields.target_table, cx),
@@ -355,6 +429,28 @@ impl Schema {
                         update: selected(&fields.update, cx),
                         delete: selected(&fields.delete, cx),
                     },
+                    Action::SaveForeignKey => {
+                        let lines = |field: &Entity<TextareaState>| {
+                            field
+                                .read(cx)
+                                .value()
+                                .lines()
+                                .filter(|line| !line.is_empty())
+                                .map(str::to_owned)
+                                .collect()
+                        };
+                        Change::SaveForeignKey {
+                            name: new_name(),
+                            existing: object,
+                            columns: lines(&fields.body),
+                            target_schema: read(&fields.target_schema, cx),
+                            target_table: read(&fields.target_table, cx),
+                            target_columns: lines(&fields.target_columns),
+                            update: selected(&fields.update, cx),
+                            delete: selected(&fields.delete, cx),
+                        }
+                    }
+                    Action::DropForeignKey => Change::DropForeignKey(object.unwrap_or_default()),
                     Action::SaveIndex => Change::SaveIndex {
                         name: new_name(),
                         existing: object,
@@ -369,6 +465,18 @@ impl Schema {
                         unique: fields.checked,
                     },
                     Action::DropIndex => Change::DropIndex(object.unwrap_or_default()),
+                    Action::SaveTrigger
+                        if matches!(self.destination, Destination::Postgres { .. }) =>
+                    {
+                        Change::SavePostgresTrigger {
+                            name: new_name(),
+                            existing: object,
+                            timing: selected(&fields.timing, cx),
+                            event: selected(&fields.event, cx),
+                            function_schema: read(&fields.target_table, cx),
+                            function_name: read(&fields.target_column, cx),
+                        }
+                    }
                     Action::SaveTrigger => Change::SaveTrigger {
                         name: new_name(),
                         existing: object,
@@ -387,14 +495,31 @@ impl DatabaseView {
     pub fn create_relation(
         &mut self,
         profile: i64,
+        schema: Option<&str>,
         is_view: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.writable || self.dialog.is_some() {
+        if !self.writable || self.dialog.is_some() || self.internal_profile(profile) {
             return;
         }
-        let Some(path) = self.path(profile) else {
+        let destination = if let Some(schema) = schema {
+            let Some(target) = self
+                .profiles
+                .iter()
+                .find(|entry| entry.id == profile)
+                .and_then(|entry| entry.postgres.clone())
+                .filter(|target| target.engine == postgres::Engine::Postgres)
+            else {
+                return;
+            };
+            Destination::Postgres {
+                target,
+                schema: schema.to_owned(),
+            }
+        } else if let Some(path) = self.path(profile) {
+            Destination::Sqlite(path)
+        } else {
             return;
         };
         let name = input("", "", window, cx);
@@ -409,14 +534,14 @@ impl DatabaseView {
         } else {
             Form::Table {
                 name: name.clone(),
-                columns: vec![NewColumn::new(0, window, cx)],
+                columns: vec![NewColumn::new(0, schema.is_some(), window, cx)],
                 next: 1,
             }
         };
         self.show(
             Dialog::Schema(Box::new(Schema {
                 profile,
-                path,
+                destination,
                 table: String::new(),
                 form,
                 _changes: changes,
@@ -428,8 +553,29 @@ impl DatabaseView {
 
     pub fn can_edit_schema(&self, profile: i64, name: &str) -> bool {
         self.writable
-            && matches!(self.catalogs.get(&profile), Some(Catalog::Ready(catalog))
-            if catalog.relations.iter().any(|relation| relation.name == name && !relation.view))
+            && !self.internal_profile(profile)
+            && match self.catalogs.get(&profile) {
+                Some(Catalog::Ready(catalog)) => catalog
+                    .relations
+                    .iter()
+                    .any(|relation| relation.name == name && !relation.view),
+                _ => self.postgres_schema_table(profile, name).is_some(),
+            }
+    }
+
+    fn postgres_schema_table(&self, profile: i64, name: &str) -> Option<&postgres::Relation> {
+        if self.server_engine(profile) != Some(postgres::Engine::Postgres)
+            || !self.postgres_passwords.contains_key(&profile)
+        {
+            return None;
+        }
+        let Some(Catalog::Postgres(catalog)) = self.catalogs.get(&profile) else {
+            return None;
+        };
+        catalog
+            .relations
+            .iter()
+            .find(|relation| !relation.view && relation.qualified() == name)
     }
 
     pub fn edit_schema(
@@ -454,8 +600,27 @@ impl DatabaseView {
             return;
         }
         let (profile, name) = (*profile, table.name.clone());
-        let Some(path) = self.path(profile) else {
-            return;
+        let (destination, bare_name) = if let Some(path) = self.path(profile) {
+            (Destination::Sqlite(path), name.as_str())
+        } else {
+            let Some(relation) = self.postgres_schema_table(profile, &name) else {
+                return;
+            };
+            let Some(target) = self
+                .profiles
+                .iter()
+                .find(|entry| entry.id == profile)
+                .and_then(|entry| entry.postgres.clone())
+            else {
+                return;
+            };
+            (
+                Destination::Postgres {
+                    target,
+                    schema: relation.schema.clone(),
+                },
+                relation.name.as_str(),
+            )
         };
         let (columns, indexes, triggers) = match &table.structure {
             Some(structure) => (
@@ -479,12 +644,34 @@ impl DatabaseView {
             None if area == Area::Table => (Vec::new(), Vec::new(), Vec::new()),
             None => return,
         };
+        let mut foreign_keys: Vec<_> = table
+            .structure
+            .iter()
+            .flat_map(|structure| &structure.foreign_keys)
+            .filter_map(|key| key.editable_name.clone())
+            .collect();
+        foreign_keys.dedup();
+        let server = matches!(destination, Destination::Postgres { .. });
         let actions = match area {
+            Area::Table if server => vec![Action::RenameTable, Action::TableComment],
+            Area::Columns if server && !columns.is_empty() => vec![
+                Action::AddColumn,
+                Action::RenameColumn,
+                Action::DropColumn,
+                Action::ColumnType,
+                Action::ColumnDefault,
+                Action::ColumnRequired,
+                Action::ColumnComment,
+            ],
             Area::Table => vec![Action::RenameTable],
             Area::Columns if !columns.is_empty() => {
                 vec![Action::AddColumn, Action::RenameColumn, Action::DropColumn]
             }
             Area::Columns => vec![Action::AddColumn],
+            Area::Keys if server && !foreign_keys.is_empty() => {
+                vec![Action::SaveForeignKey, Action::DropForeignKey]
+            }
+            Area::Keys if server => vec![Action::SaveForeignKey],
             Area::Keys => vec![Action::Reference],
             Area::Indexes if !indexes.is_empty() => vec![Action::SaveIndex, Action::DropIndex],
             Area::Indexes => vec![Action::SaveIndex],
@@ -520,18 +707,19 @@ impl DatabaseView {
                 }
             },
         );
-        let objects = if matches!(area, Area::Indexes) {
-            &indexes
-        } else {
-            &triggers
+        let objects = match area {
+            Area::Indexes => &indexes,
+            Area::Keys => &foreign_keys,
+            _ => &triggers,
         };
         let edit = Edit {
-            fields: Fields::new(actions[0], &name, objects, window, cx),
+            fields: Fields::new(actions[0], bare_name, objects, window, cx),
             selector,
             selected: 0,
             actions,
             columns,
             indexes,
+            foreign_keys,
             triggers,
             preview: None,
             _subscription: subscription,
@@ -540,7 +728,7 @@ impl DatabaseView {
         self.show(
             Dialog::Schema(Box::new(Schema {
                 profile,
-                path,
+                destination,
                 table: name,
                 form: Form::Edit(edit),
                 _changes: Vec::new(),
@@ -576,31 +764,70 @@ impl DatabaseView {
             Form::Edit(edit) => edit.preview.clone(),
             _ => None,
         };
-        let (profile, path, table) = (form.profile, form.path.clone(), form.table.clone());
+        let (profile, destination, table) =
+            (form.profile, form.destination.clone(), form.table.clone());
+        let relation = self.postgres_schema_table(profile, &table).cloned();
         let data = self.data.clone();
+        let password = self.postgres_passwords.get(&profile).cloned();
         self.busy = true;
         self.dialog_error = None;
         cx.spawn_in(window, async move |view, cx| {
-            let (result, request, table) = cx
-                .background_spawn(async move {
-                    let result = database::profiles(&data).and_then(|profiles| {
-                        if !profiles
-                            .iter()
-                            .any(|entry| entry.id == profile && entry.path.as_ref() == Some(&path))
-                        {
-                            return Err("This connection changed. Reopen it before running SQL.");
+            let (result, request, table) = match destination {
+                Destination::Sqlite(path) => cx
+                    .background_spawn(async move {
+                        let result = database::profiles(&data).and_then(|profiles| {
+                            if !profiles.iter().any(|entry| entry.id == profile && entry.path.as_ref() == Some(&path)) {
+                                return Err("This connection changed. Reopen it before running SQL.");
+                            }
+                            let confirmation = match confirmation.as_ref() {
+                                Some(Preview::Sqlite(value)) => Some(value),
+                                _ => None,
+                            };
+                            schema::change(&path, &data.root().join("rakit.sqlite3"), &table, &request, confirmation)
+                                .map(|preview| preview.map(Preview::Sqlite))
+                        });
+                        (result, Some(request), table)
+                    }).await,
+                Destination::Postgres { target, schema } => {
+                    let expected = target.clone();
+                    let valid = cx.background_spawn(async move {
+                        database::profiles(&data).and_then(|profiles| {
+                            profiles.iter().any(|entry| entry.id == profile && entry.postgres.as_ref() == Some(&expected))
+                                .then_some(())
+                                .ok_or("This connection changed. Reopen it before running SQL.")
+                        })
+                    }).await;
+                    let (result, request) = match (valid, password, crate::pane::terminal_ai_runtime()) {
+                        (Err(error), _, _) => (Err(error), None),
+                        (Ok(()), Some(password), Some(runtime)) => {
+                            let mut job = super::PostgresJob(runtime.spawn(async move {
+                                let result = if let Some(relation) = relation {
+                                    let confirmation = match confirmation.as_ref() {
+                                        Some(Preview::Postgres(value)) => Some(value),
+                                        _ => None,
+                                    };
+                                    postgres::query::alter_relation(&target, &password, &relation, &request, confirmation).await
+                                        .map(|preview| preview.map(Preview::Postgres))
+                                } else {
+                                    postgres::query::create_relation(&target, &password, &schema, &request).await.map(|()| None)
+                                };
+                                let request = match request {
+                                    Change::RenameTable(name) => Change::RenameTable(format!(
+                                        "{}.{}", target.engine.quote(&schema), target.engine.quote(&name)
+                                    )),
+                                    request => request,
+                                };
+                                (result, Some(request))
+                            }));
+                            (&mut job.0).await.unwrap_or((Err(
+                                "PostgreSQL did not confirm the change. Refresh the catalog before retrying.",
+                            ), None))
                         }
-                        schema::change(
-                            &path,
-                            &data.root().join("rakit.sqlite3"),
-                            &table,
-                            &request,
-                            confirmation.as_ref(),
-                        )
-                    });
+                        _ => (Err("Open the PostgreSQL connection before running a query."), None),
+                    };
                     (result, request, table)
-                })
-                .await;
+                }
+            };
             let _ = view.update_in(cx, |view, window, cx| {
                 view.busy = false;
                 match result {
@@ -615,10 +842,12 @@ impl DatabaseView {
                     }
                     Ok(None) => {
                         view.close_dialog(window, cx);
+                        view.explorer.forget(profile);
                         view.open_catalog(profile, cx);
+                        let engine = view.server_engine(profile);
                         match request {
-                            Change::CreateTable { .. } | Change::CreateView { .. } => {}
-                            request => {
+                            None | Some(Change::CreateTable { .. } | Change::CreateView { .. }) => {}
+                            Some(request) => {
                                 let mut reload = Vec::new();
                                 for tab in &mut view.tabs {
                                     if tab.profile == profile
@@ -629,8 +858,11 @@ impl DatabaseView {
                                             Change::RenameTable(name) => {
                                                 value
                                                     .query
-                                                    .rename_relation(&table, name, window, cx);
+                                                    .rename_relation(engine, &table, name, window, cx);
                                                 value.name = name.clone();
+                                                if engine == Some(postgres::Engine::Postgres) {
+                                                    value.postgres_relation = postgres::Relation::from_qualified(name);
+                                                }
                                             }
                                             Change::RenameColumn { column, name } => {
                                                 for filter in &mut value.grid.filters {
@@ -692,7 +924,9 @@ impl DatabaseView {
             .find(|entry| entry.id == form.profile)
             .map(|entry| entry.label.as_str())
             .unwrap_or("");
-        let target = if form.table.is_empty() {
+        let target = if let Destination::Postgres { schema, .. } = &form.destination {
+            format!("{profile} · {schema}")
+        } else if form.table.is_empty() {
             profile.to_owned()
         } else {
             format!("{profile} · {}", form.table)
@@ -804,7 +1038,12 @@ impl DatabaseView {
                             if let Some(Dialog::Schema(form)) = &mut view.dialog
                                 && let Form::Table { columns, next, .. } = &mut form.form
                             {
-                                columns.push(NewColumn::new(*next, window, cx));
+                                columns.push(NewColumn::new(
+                                    *next,
+                                    matches!(form.destination, Destination::Postgres { .. }),
+                                    window,
+                                    cx,
+                                ));
                                 *next += 1;
                                 cx.notify();
                             }
@@ -833,7 +1072,7 @@ impl DatabaseView {
                                 .p(px(8.))
                                 .bg(rgb(theme.panel))
                                 .font_family("Menlo")
-                                .child(preview.sql.clone()),
+                                .child(preview.sql().to_owned()),
                         );
                 }
                 let fields = &edit.fields;
@@ -863,6 +1102,23 @@ impl DatabaseView {
                         .child(pick("Column", &fields.object))
                         .child(text("New name", &fields.name)),
                     Action::DropColumn => parts.child(pick("Column", &fields.object)),
+                    Action::ColumnType => parts
+                        .child(pick("Column", &fields.object))
+                        .child(pick("Data type", &fields.kind)),
+                    Action::ColumnDefault => parts
+                        .child(pick("Column", &fields.object))
+                        .child(text("Default SQL literal", &fields.default))
+                        .child(note(t("Leave blank to drop the default.").into())),
+                    Action::ColumnRequired => parts
+                        .child(pick("Column", &fields.object))
+                        .child(check("Not Null", cx)),
+                    Action::TableComment | Action::ColumnComment => parts
+                        .when(matches!(action, Action::ColumnComment), |parts| {
+                            parts.child(pick("Column", &fields.object))
+                        })
+                        .child(
+                            label("Comment").child(Textarea::new(&fields.body).disabled(self.busy)),
+                        ),
                     Action::Reference => parts
                         .child(text("New column name", &fields.name))
                         .child(pick("Data type", &fields.kind))
@@ -870,6 +1126,21 @@ impl DatabaseView {
                         .child(text("Referenced column", &fields.target_column))
                         .child(pick("Update rule", &fields.update))
                         .child(pick("Delete rule", &fields.delete)),
+                    Action::SaveForeignKey => parts
+                        .child(pick("Replace existing", &fields.object))
+                        .child(text("Name for new or renamed object", &fields.name))
+                        .child(
+                            label("Columns").child(Textarea::new(&fields.body).disabled(self.busy)),
+                        )
+                        .child(text("Referenced schema", &fields.target_schema))
+                        .child(text("Referenced table", &fields.target_table))
+                        .child(
+                            label("Referenced columns")
+                                .child(Textarea::new(&fields.target_columns).disabled(self.busy)),
+                        )
+                        .child(pick("Update rule", &fields.update))
+                        .child(pick("Delete rule", &fields.delete)),
+                    Action::DropForeignKey => parts.child(pick("Foreign key name", &fields.object)),
                     Action::SaveIndex => parts
                         .child(pick("Replace existing", &fields.object))
                         .child(text("Name for new or renamed object", &fields.name))
@@ -883,10 +1154,18 @@ impl DatabaseView {
                         .child(text("Name for new or renamed object", &fields.name))
                         .child(pick("Timing", &fields.timing))
                         .child(pick("Event", &fields.event))
-                        .child(
-                            label("Trigger body")
-                                .child(Textarea::new(&fields.body).disabled(self.busy)),
-                        ),
+                        .map(|parts| {
+                            if matches!(form.destination, Destination::Postgres { .. }) {
+                                parts
+                                    .child(text("Function schema", &fields.target_table))
+                                    .child(text("Function name", &fields.target_column))
+                            } else {
+                                parts.child(
+                                    label("Trigger body")
+                                        .child(Textarea::new(&fields.body).disabled(self.busy)),
+                                )
+                            }
+                        }),
                     Action::DropTrigger => parts.child(pick("Trigger name", &fields.object)),
                 };
                 body.child(pick("Action", &edit.selector)).child(parts)

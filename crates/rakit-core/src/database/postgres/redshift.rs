@@ -48,6 +48,7 @@ pub(super) async fn catalog(client: &Client) -> Result<Catalog, &'static str> {
     let truncated = relations.len() > 500;
     relations.truncate(500);
     Ok(Catalog {
+        search_path: Vec::new(),
         relations,
         truncated,
     })

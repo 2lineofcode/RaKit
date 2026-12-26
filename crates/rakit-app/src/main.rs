@@ -20,6 +20,7 @@ mod settings_writer;
 mod ssh_keychain;
 mod store;
 mod system_monitor;
+mod ui;
 mod window_frame;
 mod workspace;
 
