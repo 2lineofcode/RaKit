@@ -43,6 +43,7 @@ pub enum Dialog {
         input: Entity<InputState>,
         _events: Subscription,
         connect: Option<Task<()>>,
+        remember: bool,
     },
     Rename {
         profile: i64,
@@ -230,6 +231,7 @@ impl DatabaseView {
                 input,
                 _events: events,
                 connect: None,
+                remember: true,
             },
             cx,
         );
@@ -574,6 +576,7 @@ impl DatabaseView {
         // Replaced, so this failure is answered only once.
         tab.error = Some("Open the PostgreSQL connection before running a query.");
         self.postgres_passwords.remove(&profile);
+        self.remember_password(profile, None, cx);
         self.open_postgres_password(profile, window, cx);
         self.dialog_error = Some(error);
         cx.notify();
@@ -618,9 +621,16 @@ impl DatabaseView {
             cx.notify();
             return;
         }
-        let Some(Dialog::PostgresPassword { input, connect, .. }) = &mut self.dialog else {
+        let Some(Dialog::PostgresPassword {
+            input,
+            connect,
+            remember,
+            ..
+        }) = &mut self.dialog
+        else {
             return;
         };
+        let remember = *remember;
         let Some(runtime) = crate::pane::terminal_ai_runtime() else {
             self.dialog_error = Some("Unable to start PostgreSQL connection.");
             cx.notify();
@@ -654,7 +664,9 @@ impl DatabaseView {
                             entry.id == profile && entry.postgres.as_ref() == Some(&expected)
                         }) =>
                     {
+                        let entry = remember.then(|| (expected.clone(), password.clone()));
                         if view.accept_login(profile, password, Catalog::Postgres(catalog), cx) {
+                            view.remember_password(profile, entry, cx);
                             view.close_dialog(window, cx);
                         } else {
                             view.dialog_error = Some(super::SWITCH_BLOCKED);
@@ -1133,6 +1145,7 @@ impl DatabaseView {
                 label,
                 target,
                 input,
+                remember,
                 ..
             } => {
                 heading = heading.child(title(tf("Connect to {0}", &[label]).into()));
@@ -1151,15 +1164,29 @@ impl DatabaseView {
                             format!("{} · {}:{}", target.database, target.host, target.port),
                             theme,
                         ))
-                        .child(note(
-                            t("The password is kept in memory until you close this connection.")
-                                .into(),
-                            theme,
-                        ))
                     })
                     .child(ui::form_field(
                         "Password", input, self.busy, window, cx, theme,
                     ))
+                    .child(
+                        ui::checkbox(
+                            "database-remember-password",
+                            t("Remember password"),
+                            *remember,
+                            theme,
+                        )
+                        .disabled(self.busy)
+                        .on_click(cx.listener(
+                            |view, checked: &bool, _, cx| {
+                                if let Some(Dialog::PostgresPassword { remember, .. }) =
+                                    &mut view.dialog
+                                {
+                                    *remember = *checked;
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
                     .into_any_element()
             }
             Dialog::Remove { label, .. } => {

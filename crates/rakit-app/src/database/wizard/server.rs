@@ -6,6 +6,7 @@ use crate::icons::icon;
 use crate::prefs::ui_text;
 use crate::ui::{self, Enabled as _, Kind};
 use gpui::{prelude::*, *};
+use gpui_kit::component::Disableable;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use rakit_core::{
     database::{self, postgres},
@@ -26,6 +27,7 @@ pub(super) struct Server {
     mongo: Option<postgres::MongoSettings>,
     auth_database: Entity<InputState>,
     tls: bool,
+    remember: bool,
     advanced: bool,
     _changes: Vec<Subscription>,
 }
@@ -79,6 +81,7 @@ impl Server {
             mongo: None,
             auth_database,
             tls: true,
+            remember: true,
             advanced: false,
             _changes: changes,
         }
@@ -352,13 +355,23 @@ impl DatabaseView {
             cx.notify();
             return;
         }
+        let remember = self.wizard().is_some_and(|wizard| wizard.server.remember);
         let data = self.data.clone();
+        let kept = password.clone();
         self.busy = true;
         self.dialog_error = None;
         cx.spawn_in(window, async move |view, cx| {
             let (saved, target, label) = cx
                 .background_spawn(async move {
                     let saved = database::save_postgres(&data, previous.as_ref(), &label, &target);
+                    // An untyped password leaves what is remembered alone.
+                    if let Ok(id) = saved
+                        && (!remember || !kept.is_empty())
+                    {
+                        let entry = remember.then_some((&target, kept.as_slice()));
+                        // Failing to remember only means being asked again.
+                        let _ = super::super::passwords::set(&data, id, entry);
+                    }
                     (saved, target, label)
                 })
                 .await;
@@ -453,6 +466,21 @@ impl DatabaseView {
                 &fields.password,
                 cx,
             ));
+        form = form.child(
+            ui::checkbox(
+                "database-wizard-remember",
+                t("Remember password"),
+                fields.remember,
+                theme,
+            )
+            .disabled(self.busy)
+            .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                if let Some(wizard) = view.wizard() {
+                    wizard.server.remember = *checked;
+                }
+                cx.notify();
+            })),
+        );
         let locked = self.busy || forced;
         form = form.child(
             div()

@@ -1940,6 +1940,8 @@
 "Use the CQL editor to filter or sort these tables.": "Gunakan editor CQL untuk memfilter atau mengurutkan tabel ini.",
 "The server rejected the conditional change. Reload the row before trying again.": "Server menolak perubahan bersyarat. Muat ulang baris sebelum mencoba lagi.",
 "Connection name": "Nama koneksi",
+"Remember password": "Ingat password",
+"Unable to save the database password.": "Tidak bisa menyimpan password database.",
 "Remember password in Keychain": "Simpan password di Keychain",
 "TLS": "TLS",
 "Verify server certificate and hostname": "Verifikasi sertifikat dan nama host server",

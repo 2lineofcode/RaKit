@@ -152,6 +152,7 @@ impl DatabaseView {
             let changed = cx
                 .background_spawn(async move {
                     rakit_core::database::remove(&data, profile)?;
+                    let _ = super::passwords::set(&data, profile, None);
                     if let Ok(mut files) = files.lock() {
                         files.forget(profile);
                     }

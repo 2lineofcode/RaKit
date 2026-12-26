@@ -14,6 +14,7 @@ mod grid;
 mod keys;
 mod menu;
 mod mongo_browser;
+mod passwords;
 mod properties;
 mod query;
 mod result;
@@ -360,11 +361,61 @@ impl DatabaseView {
             .any(|entry| entry.id == profile && entry.postgres.is_some());
         if postgres && !self.postgres_passwords.contains_key(&profile) {
             if !self.catalog_tasks.contains_key(&profile) {
-                self.open_postgres_password(profile, window, cx);
+                self.connect_remembered(profile, window, cx);
             }
         } else {
             self.open_catalog(profile, cx);
         }
+    }
+
+    /// Connect with the remembered password, or ask for one.
+    fn connect_remembered(&mut self, profile: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self
+            .profiles
+            .iter()
+            .find(|entry| entry.id == profile)
+            .and_then(|entry| entry.postgres.clone())
+        else {
+            return;
+        };
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let saved = cx
+                .background_spawn(async move { passwords::get(&data, profile, &target) })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| match saved {
+                Some(password) => view.open_catalog_with_password(profile, Some(password), cx),
+                None => view.open_postgres_password(profile, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Save or forget a profile's password without blocking the window.
+    fn remember_password(
+        &self,
+        profile: i64,
+        entry: Option<(postgres::Target, Arc<Zeroizing<Vec<u8>>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let data = self.data.clone();
+        cx.spawn(async move |view, cx| {
+            let saved = cx
+                .background_spawn(async move {
+                    let entry = entry
+                        .as_ref()
+                        .map(|(target, password)| (target, password.as_slice()));
+                    passwords::set(&data, profile, entry)
+                })
+                .await;
+            if let Err(error) = saved {
+                let _ = view.update(cx, |view, cx| {
+                    view.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn refresh_catalog(&mut self, profile: i64, cx: &mut Context<Self>) {
@@ -436,6 +487,13 @@ impl DatabaseView {
                         || !matches!(view.catalogs.get(&profile), Some(Catalog::Postgres(_))))
                 {
                     view.postgres_passwords.remove(&profile);
+                }
+                // A rejected password must not be tried again by itself.
+                if loaded
+                    .as_ref()
+                    .is_err_and(|error| postgres::authentication_failed(error))
+                {
+                    view.remember_password(profile, None, cx);
                 }
                 match loaded {
                     Ok(loaded) => {
