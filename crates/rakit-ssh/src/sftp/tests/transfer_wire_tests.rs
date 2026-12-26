@@ -137,7 +137,7 @@ fn remote_relay_streams_both_directions_and_preserves_overwrite_and_source_guard
     let right_path = fixture.0.join("right");
     std::fs::create_dir_all(left_path.join("nested")).unwrap();
     std::fs::create_dir_all(&right_path).unwrap();
-    let bytes = vec![42u8; 100_003];
+    let bytes = vec![42u8; 3 * 8 * 32768 + 7];
     std::fs::write(left_path.join("nested/α ; $(literal).txt"), &bytes).unwrap();
     std::fs::write(left_path.join("empty"), []).unwrap();
     let host = Host {
@@ -295,11 +295,29 @@ fn remote_relay_cancellation_preserves_the_existing_destination() {
     )
     .unwrap();
     assert!(
-        run_clients(&plan, right, Some(left), cancel.clone(), true, |_, _| {
-            cancel.store(true, Ordering::Release)
-        })
+        run_clients_with_cleanup(
+            &plan,
+            right,
+            Some(left),
+            cancel.clone(),
+            true,
+            |_, _| {
+                assert!(std::fs::read_dir(&right_path).unwrap().any(|entry| {
+                    entry.unwrap().path().extension().is_some_and(|ext| ext == "part")
+                }));
+                cancel.store(true, Ordering::Release);
+            },
+            |host, path| {
+                assert_eq!(host.id, plan.host.id);
+                let mut client = Client::fixture(&right_path, Arc::default()).unwrap();
+                assert!(remove_partial(&mut client, path));
+            },
+        )
         .is_err()
     );
+    assert!(std::fs::read_dir(&right_path).unwrap().all(|entry| {
+        entry.unwrap().path().extension().is_none_or(|ext| ext != "part")
+    }));
     assert_eq!(
         std::fs::read(right_path.join("file")).unwrap(),
         b"keep destination"

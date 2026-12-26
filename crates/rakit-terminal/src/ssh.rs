@@ -89,6 +89,7 @@ impl Target {
             "-oPermitLocalCommand=no",
             "-oRemoteCommand=none",
             "-oServerAliveInterval=15",
+            "-oServerAliveCountMax=3",
         ]);
         if password {
             command.args([

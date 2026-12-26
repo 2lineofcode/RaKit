@@ -174,6 +174,7 @@ fn private_channel_is_owner_only_and_removed() {
     let root = directory.0.clone();
     let mode = std::fs::metadata(&root).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("control.temp")).unwrap();
     drop(directory);
     assert!(!root.exists());
 }
@@ -186,6 +187,20 @@ fn synthetic_pty_is_nonblocking_and_dropped_clients_are_killed_and_reaped() {
     assert!(client.alive().unwrap());
     drop(client);
     assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+}
+
+#[test]
+fn detecting_an_exited_master_keeps_its_pid_until_cleanup() {
+    let mut client = sleeper("exit 0");
+    let pid = client.pid as i32;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while client.alive().unwrap() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    drop(client);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
 }
 
 #[test]

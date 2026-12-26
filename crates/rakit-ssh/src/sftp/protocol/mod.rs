@@ -28,6 +28,7 @@ pub struct Client {
     output: ChildStdout,
     _auth: Option<Broker>,
     cancel: Arc<AtomicBool>,
+    deadline: Option<Instant>,
     id: u32,
     pub replace: bool,
     pub broken: bool,
@@ -104,6 +105,15 @@ impl Client {
         password: Option<Zeroizing<Vec<u8>>>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, String> {
+        Self::connect_until(host, password, cancel, None)
+    }
+
+    pub(super) fn connect_until(
+        host: &Host,
+        password: Option<Zeroizing<Vec<u8>>>,
+        cancel: Arc<AtomicBool>,
+        deadline: Option<Instant>,
+    ) -> Result<Self, String> {
         let mut builder = command(host)?;
         let auth = match password {
             Some(password) => Some(Broker::start(password, &mut builder)?),
@@ -129,12 +139,27 @@ impl Client {
                 }
             }
         }
-        Self::spawn(cmd, auth, cancel)
+        Self::spawn_with_deadline(cmd, auth, cancel, deadline)
     }
-    fn spawn(
+
+    #[cfg(test)]
+    fn spawn(cmd: Command, auth: Option<Broker>, cancel: Arc<AtomicBool>) -> Result<Self, String> {
+        Self::spawn_with_deadline(cmd, auth, cancel, None)
+    }
+
+    pub(super) fn connect_mux(
+        cmd: Command,
+        cancel: Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Self, String> {
+        Self::spawn_with_deadline(cmd, None, cancel, Some(deadline))
+    }
+
+    fn spawn_with_deadline(
         mut cmd: Command,
         auth: Option<Broker>,
         cancel: Arc<AtomicBool>,
+        deadline: Option<Instant>,
     ) -> Result<Self, String> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -158,6 +183,7 @@ impl Client {
             output,
             _auth: auth,
             cancel,
+            deadline,
             id: 0,
             replace: false,
             broken: false,
@@ -199,7 +225,8 @@ impl Client {
             if self.cancel.load(Ordering::Acquire) {
                 return Err("Transfer cancelled.".into());
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline || self.deadline.is_some_and(|deadline| now >= deadline) {
                 return Err("SFTP request timed out.".into());
             }
             let mut p = libc::pollfd {

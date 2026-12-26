@@ -133,7 +133,12 @@ def action():
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
             try:
                 with os.fdopen(fd, 'wb') as output:
-                    output.write(new_name)
+                    # The preview shows CRLF files with LF, so put them back.
+                    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                           dir_fd=parent), 'rb') as source:
+                        crlf = b'\r\n' in source.read(65537)
+                    output.write(new_name.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+                                 if crlf else new_name)
                     output.flush()
                     os.fchmod(output.fileno(), stat.S_IMODE(current.st_mode) & 0o777)
                     os.fsync(output.fileno())

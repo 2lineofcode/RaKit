@@ -440,30 +440,9 @@ impl Pane {
     }
 
     pub(super) fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {
-        // Remote paths go out as bracketed paste, so the agent must accept it; the local
-        // clipboard route only presses Ctrl+V.
         let Some(agent) = self.detected_agent() else {
             return false;
         };
-        if let Some(remote) = self.remote_tools() {
-            if self.agent() != Some(agent) {
-                return false;
-            }
-            let images: Vec<_> = paths
-                .iter()
-                .filter(|path| is_image(path))
-                .cloned()
-                .collect();
-            if images.is_empty() {
-                return false;
-            }
-            if images.len() > 16 {
-                self.attachment_error = Some("Select up to 16 supported images.".into());
-                cx.notify();
-                return true;
-            }
-            return self.upload_attachment(remote, agent, move || path_images(images), cx);
-        }
         let images: Vec<_> = paths
             .iter()
             .filter(|path| is_image(path))
@@ -477,7 +456,11 @@ impl Pane {
             cx.notify();
             return true;
         }
-        self.paste_local_images(agent, images, cx);
+        if self.in_ssh() {
+            self.upload_attachment(agent, move || path_images(images), cx);
+        } else {
+            self.paste_local_images(agent, images, cx);
+        }
         true
     }
 
@@ -525,7 +508,7 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             for (format, bytes) in images {
                 let pasted = this.update(cx, |this, cx| {
-                    if this.detected_agent() != Some(agent) {
+                    if this.in_ssh() || this.detected_agent() != Some(agent) {
                         return false;
                     }
                     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
@@ -547,23 +530,39 @@ impl Pane {
 
     fn upload_attachment(
         &mut self,
-        remote: rakit_terminal::RemoteTarget,
         agent: &'static str,
         load: impl FnOnce() -> Result<Vec<(u8, Vec<u8>)>, String> + Send + 'static,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
+        let Some(remote) = self.remote_tools().filter(|_| self.agent() == Some(agent)) else {
+            self.attachment_error = Some(
+                t("SSH image attachments require an integrated agent with bracketed paste.").into(),
+            );
+            cx.notify();
+            return;
+        };
         let format = remote_format(agent);
         if self.attachment_upload.is_some() {
-            return true;
+            return;
         }
         let stop = Arc::new(AtomicBool::new(false));
         self.attachment_upload = Some(stop.clone());
         self.attachment_error = None;
         let target = remote.clone();
-        let job = cx.background_spawn(async move { target.upload_images(load()?, &stop) });
+        let cancelled = stop.clone();
+        let job = cx.background_spawn(async move {
+            rakit_ssh::sftp::upload_terminal_images(&target, load()?, stop)
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if this
+                    .attachment_upload
+                    .as_ref()
+                    .is_none_or(|upload| !Arc::ptr_eq(upload, &cancelled))
+                {
+                    return;
+                }
                 this.attachment_upload = None;
                 this.attachment_error = result
                     .and_then(|paths| {
@@ -583,7 +582,6 @@ impl Pane {
         })
         .detach();
         cx.notify();
-        true
     }
 
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -600,10 +598,11 @@ impl Pane {
                 // These agents read the image from the clipboard on Ctrl+V.
                 ClipboardEntry::Image(image) => {
                     let agent = self.detected_agent();
-                    if let (Some(remote), Some(agent)) = (self.remote_tools(), agent) {
+                    if self.in_ssh()
+                        && let Some(agent) = agent
+                    {
                         let image = image.clone();
-                        if self.upload_attachment(
-                            remote,
+                        self.upload_attachment(
                             agent,
                             move || {
                                 let kind = image_kind(image.format().extension())
@@ -617,9 +616,8 @@ impl Pane {
                                 Ok(vec![(kind, image.bytes().to_vec())])
                             },
                             cx,
-                        ) {
-                            return;
-                        }
+                        );
+                        return;
                     }
                     if self.in_ssh() {
                         continue;
@@ -714,5 +712,71 @@ mod tests {
         assert!(matches!(clipboard_format(0), Some(ImageFormat::Png)));
         assert!(matches!(clipboard_format(1), Some(ImageFormat::Jpeg)));
         assert!(clipboard_format(6).is_none());
+    }
+
+    #[test]
+    fn only_direct_agent_launches_are_recognized() {
+        for (command, name) in [
+            ("codex", "Codex"),
+            ("FOO=1 /usr/local/bin/claude --resume", "Claude Code"),
+            ("agy", "Antigravity"),
+            ("cursor-agent", "Cursor"),
+            ("muse", "Muse Code"),
+        ] {
+            assert_eq!(agent_name(command), Some(name), "{command}");
+        }
+        for command in [
+            "codex login",
+            "claude auth",
+            "echo codex",
+            "codex | cat",
+            "codex && ls",
+            "vim",
+        ] {
+            assert_eq!(agent_name(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn image_paths_become_bracketed_pastes_without_submitting() {
+        let paths: Vec<PathBuf> = ["/a b/é.png", "/a/notes.txt", "relative.png", "/a/\n.png"]
+            .map(PathBuf::from)
+            .into();
+        assert_eq!(
+            frames(&paths, PathFormat::FileUrl).unwrap(),
+            "\x1b[200~file:///a%20b/%C3%A9.png\x1b[201~"
+        );
+        assert_eq!(
+            frames(&paths, PathFormat::Path).unwrap(),
+            "\x1b[200~/a b/é.png\x1b[201~"
+        );
+        let many: Vec<PathBuf> = (0..17)
+            .map(|index| PathBuf::from(format!("/a/{index}.png")))
+            .collect();
+        assert!(frames(&many, PathFormat::Path).is_none());
+        assert!(frames(&paths[1..], PathFormat::Path).is_none());
+    }
+
+    #[test]
+    fn attachments_must_be_small_regular_image_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("a.png");
+        std::fs::write(&image, b"png").unwrap();
+        assert_eq!(
+            path_images(vec![image.clone()]).unwrap(),
+            vec![(0, b"png".to_vec())]
+        );
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        let folder = dir.path().join("folder.png");
+        std::fs::create_dir(&folder).unwrap();
+        let big = dir.path().join("big.png");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(BATCH_LIMIT as u64 + 1)
+            .unwrap();
+        for path in [link, folder, big, dir.path().join("a.txt")] {
+            assert!(path_images(vec![path.clone()]).is_err(), "{path:?}");
+        }
     }
 }

@@ -1,8 +1,8 @@
 //! `ssh_tunnels` rows, ported from RaKit src-tauri/src/core/storage/tunnels.rs.
 
 use super::Tunnel;
-use rakit_core::{DataDir, layout, ssh};
-use rusqlite::{Connection, params};
+use rakit_core::{DataDir, layout};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 const LOAD_FAILED: &str = "Unable to load SSH tunnels.";
 const SAVE_FAILED: &str = "Unable to save SSH tunnel.";
@@ -51,8 +51,19 @@ fn writable(data: &DataDir) -> Result<Connection, &'static str> {
 pub(super) fn save(data: &DataDir, tunnel: Tunnel) -> Result<Tunnel, &'static str> {
     let mut tunnel = tunnel.validate()?;
     let mut connection = writable(data)?;
-    ssh::host(data, tunnel.host_id)?;
-    let tx = connection.transaction().map_err(|_| SAVE_FAILED)?;
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| SAVE_FAILED)?;
+    let host_exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ssh_hosts WHERE id=?1)",
+            [tunnel.host_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| SAVE_FAILED)?;
+    if !host_exists {
+        return Err("SSH host not found.");
+    }
     if tunnel.id == 0 {
         let count: i64 = tx
             .query_row("SELECT COUNT(*) FROM ssh_tunnels", [], |row| row.get(0))
@@ -110,7 +121,9 @@ pub(super) fn reorder(data: &DataDir, ids: &[i64]) -> Result<(), &'static str> {
         return Err("Invalid SSH tunnel order.");
     }
     let mut connection = writable(data)?;
-    let transaction = connection.transaction().map_err(|_| ORDER_FAILED)?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| ORDER_FAILED)?;
     let mut saved: Vec<i64> = list_in(&transaction)?.iter().map(|row| row.id).collect();
     saved.sort_unstable();
     let mut sorted = ids.to_vec();

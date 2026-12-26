@@ -2,15 +2,16 @@
 
 use super::model::{self, Sort};
 use super::{Action, LEFT, SftpView};
-use crate::icons::{icon, icon_button};
+use crate::icons::{icon, icon_button_base};
 use crate::prefs::ui_text;
 use crate::workspace::{FindTerminal, HiddenFiles};
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::{input::Input, kbd::Kbd, tooltip::Tooltip};
 use rakit_core::{
     i18n::{t, tf},
     theme::Theme,
 };
+use std::rc::Rc;
 
 const ROW: f32 = 30.;
 
@@ -18,8 +19,8 @@ const ROW: f32 = 30.;
 #[derive(Clone)]
 pub(super) struct FileDrag {
     panel: usize,
-    epoch: u64,
-    names: Vec<String>,
+    revision: u64,
+    names: Rc<Vec<String>>,
 }
 
 struct DragPreview {
@@ -44,13 +45,35 @@ impl Render for DragPreview {
 fn tool(
     id: (&'static str, usize),
     glyph: &'static str,
-    label: &'static str,
+    (label, shortcut): (&'static str, Option<&'static str>),
     enabled: bool,
     theme: Theme,
     cx: &mut Context<SftpView>,
     click: impl Fn(&mut SftpView, &ClickEvent, &mut Window, &mut Context<SftpView>) + 'static,
 ) -> Stateful<Div> {
-    icon_button(id, glyph, label, theme)
+    icon_button_base(id, glyph, theme)
+        .role(Role::Button)
+        .aria_label(label)
+        .when_some(shortcut, |button, shortcut| {
+            button.aria_keyshortcuts(match shortcut {
+                "⌘F" => "Meta+F",
+                "⌘⇧." => "Meta+Shift+.",
+                _ => "Escape",
+            })
+        })
+        .tooltip(move |window, cx| {
+            let key = shortcut.map(|shortcut| {
+                let binding = match id.0 {
+                    "sftp-filter" if shortcut == "⌘F" => {
+                        Kbd::global_binding_for_action(&FindTerminal, window)
+                    }
+                    "sftp-hidden" => Kbd::global_binding_for_action(&HiddenFiles, window),
+                    _ => None,
+                };
+                binding.unwrap_or_else(|| Kbd::label(shortcut))
+            });
+            Tooltip::new(label).key_binding(key).build(window, cx)
+        })
         .border_1()
         .border_color(transparent_black())
         .map(|button| {
@@ -66,7 +89,7 @@ fn tool(
 }
 
 impl SftpView {
-    fn transfer_label(&self, index: usize) -> &'static str {
+    pub(super) fn transfer_label(&self, index: usize) -> &'static str {
         t(if self.left_remote {
             "Transfer"
         } else if index == LEFT {
@@ -84,8 +107,7 @@ impl SftpView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Navigation or a reconnect since the drag started cancels it.
-        if drag.panel == target || self.panels[drag.panel].epoch != drag.epoch {
+        if drag.panel == target || self.gesture_revision != drag.revision || !self.connected() {
             return;
         }
         let Some(directory) = &self.panels[target].directory else {
@@ -98,11 +120,12 @@ impl SftpView {
         self.act(
             drag.panel,
             Action::Transfer,
-            drag.names.clone(),
+            drag.names.as_ref().clone(),
             Some(destination),
             window,
             cx,
         );
+        cx.stop_propagation();
     }
 
     pub(super) fn render_panel(
@@ -135,6 +158,13 @@ impl SftpView {
                 div()
                     .id(("sftp-identity", index))
                     .track_focus(&panel.identity)
+                    .role(Role::Button)
+                    .aria_label(t(if index == LEFT {
+                        "Select location"
+                    } else {
+                        "Select host"
+                    }))
+                    .aria_description(title.clone())
                     .min_w_0()
                     .h(px(28.))
                     .px(px(6.))
@@ -156,7 +186,7 @@ impl SftpView {
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(title),
+                            .child(title.clone()),
                     )
                     .child(icon("chevron-down", 12., theme.muted))
                     .when(!busy, |item| {
@@ -178,38 +208,51 @@ impl SftpView {
                 tool(
                     ("sftp-filter", index),
                     if panel.filtering { "x" } else { "search" },
-                    t(if panel.filtering {
-                        "Close filter"
+                    if panel.filtering {
+                        (t("Close filter"), Some("Esc"))
                     } else {
-                        "Filter files"
-                    }),
+                        (t("Filter files"), Some("⌘F"))
+                    },
                     true,
                     theme,
                     cx,
                     move |view, _, window, cx| view.toggle_filter(index, window, cx),
                 )
-                .track_focus(&panel.filter_toggle),
+                .track_focus(&panel.filter_toggle)
+                .aria_toggled(if panel.filtering {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                }),
             )
             .child(
                 tool(
                     ("sftp-hidden", index),
                     "eye",
-                    t(if panel.hidden {
-                        "Hide hidden files"
-                    } else {
-                        "Show hidden files"
-                    }),
+                    (
+                        t(if panel.hidden {
+                            "Hide hidden files"
+                        } else {
+                            "Show hidden files"
+                        }),
+                        Some("⌘⇧."),
+                    ),
                     open,
                     theme,
                     cx,
                     move |view, _, _, cx| view.toggle_hidden(index, cx),
                 )
+                .aria_toggled(if panel.hidden {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .when(panel.hidden, |button| button.bg(rgb(theme.accent_soft))),
             )
             .child(tool(
                 ("sftp-mkdir", index),
                 "new-folder",
-                t("New folder"),
+                (t("New folder"), None),
                 open && !busy,
                 theme,
                 cx,
@@ -221,7 +264,7 @@ impl SftpView {
                 bar.child(tool(
                     ("sftp-cancel-connect", index),
                     "x",
-                    t("Disconnect"),
+                    (t("Disconnect"), None),
                     true,
                     theme,
                     cx,
@@ -231,7 +274,7 @@ impl SftpView {
             .child(tool(
                 ("sftp-actions", index),
                 "ellipsis",
-                t("Actions"),
+                (t("Actions"), None),
                 open && !busy,
                 theme,
                 cx,
@@ -364,7 +407,7 @@ impl SftpView {
             .child(tool(
                 ("sftp-refresh", index),
                 "refresh",
-                t("Refresh"),
+                (t("Refresh"), None),
                 open && !busy,
                 theme,
                 cx,
@@ -382,6 +425,13 @@ impl SftpView {
             };
             div()
                 .id((id, index))
+                .role(Role::ColumnHeader)
+                .aria_label(t(label))
+                .aria_column_index(match sort {
+                    Sort::Name => 0,
+                    Sort::Size => 1,
+                    Sort::Modified => 2,
+                })
                 .tab_index(0)
                 .px(px(8.))
                 .border_1()
@@ -393,6 +443,9 @@ impl SftpView {
                 .on_click(cx.listener(move |view, _, _, cx| view.sort_by(index, sort, cx)))
         };
         let header = div()
+            .id(("sftp-file-header", index))
+            .role(Role::Row)
+            .aria_row_index(0)
             .flex_none()
             .flex()
             .items_center()
@@ -415,6 +468,8 @@ impl SftpView {
             });
 
         let count = panel.rows.len();
+        let items = Rc::new(panel.items());
+        let can_transfer = !busy && self.connected() && panel.can_transfer(&items);
         let body = if count == 0 {
             let empty = div()
                 .flex_1()
@@ -486,13 +541,23 @@ impl SftpView {
             }
             .into_any_element()
         } else {
+            let selected = can_transfer.then(|| items.clone());
             uniform_list(
                 ("sftp-files", index),
                 count,
                 cx.processor(
                     move |view: &mut Self, range: std::ops::Range<usize>, _, cx| {
                         range
-                            .map(|row| view.render_row(index, row, modified, active, theme, cx))
+                            .map(|row| {
+                                view.render_row(
+                                    (index, row),
+                                    modified,
+                                    active,
+                                    selected.as_ref(),
+                                    theme,
+                                    cx,
+                                )
+                            })
                             .collect()
                     },
                 ),
@@ -503,6 +568,16 @@ impl SftpView {
         };
         let list = div()
             .id(("sftp-list", index))
+            .role(Role::Grid)
+            .aria_label(t(if remote {
+                "Remote files"
+            } else {
+                "Local files"
+            }))
+            .aria_description(title)
+            .aria_row_count(count + 1)
+            .aria_column_count(if modified { 3 } else { 2 })
+            .aria_keyshortcuts("F6")
             .track_focus(&panel.list)
             .flex_1()
             .min_h_0()
@@ -515,8 +590,10 @@ impl SftpView {
                 cx.listener(move |view, event, window, cx| view.list_key(index, event, window, cx)),
             )
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.panels[index].selected.clear();
-                view.panels[index].anchor = None;
+                let panel = &mut view.panels[index];
+                panel.selected.clear();
+                panel.anchor = None;
+                panel.cursor = None;
                 cx.notify();
             }))
             .on_mouse_down(
@@ -557,10 +634,9 @@ impl SftpView {
                     cx.notify();
                 }),
             )
+            .child(header)
             .child(body);
 
-        let items = panel.items();
-        let can_transfer = !busy && self.connected() && panel.can_transfer(&items);
         let mut summary = tf("{0} items", &[&count.to_string()]);
         if !items.is_empty() {
             summary.push_str(" · ");
@@ -615,7 +691,11 @@ impl SftpView {
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 let key = event.keystroke.key.as_str();
-                if event.is_held || view.modal.is_some() {
+                if event.is_held
+                    || event.prefer_character_input
+                    || view.modal.is_some()
+                    || view.panels[index].query.read(cx).is_composing()
+                {
                     return;
                 }
                 if key == "f6" && !modifiers.platform && !modifiers.control && !modifiers.alt {
@@ -642,17 +722,16 @@ impl SftpView {
             )
             .child(heading)
             .child(path_bar)
-            .child(header)
             .child(list)
             .child(footer)
     }
 
     fn render_row(
         &self,
-        index: usize,
-        row: usize,
+        (index, row): (usize, usize),
         modified: bool,
         active: bool,
+        selected_items: Option<&Rc<Vec<String>>>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -669,19 +748,23 @@ impl SftpView {
         let selected = panel.selected.contains(&name);
         let cursor = active && panel.cursor.as_ref() == Some(&name);
         let folder = entry.kind == "folder";
-        let drag = (!self.panel_busy(index)
-            && self.connected()
-            && matches!(entry.kind.as_str(), "file" | "folder"))
-        .then(|| FileDrag {
-            panel: index,
-            epoch: panel.epoch,
-            names: if selected {
-                panel.items()
+        let drag = if self.panel_busy(index)
+            || !self.connected()
+            || !matches!(entry.kind.as_str(), "file" | "folder")
+        {
+            None
+        } else {
+            let names = if selected {
+                selected_items.cloned()
             } else {
-                vec![name.clone()]
-            },
-        })
-        .filter(|drag| panel.can_transfer(&drag.names));
+                Some(Rc::new(vec![name.clone()]))
+            };
+            names.map(|names| FileDrag {
+                panel: index,
+                revision: self.gesture_revision,
+                names,
+            })
+        };
         let label = if entry.kind == "link" {
             format!("{name} ↗")
         } else {
@@ -693,6 +776,10 @@ impl SftpView {
         let target = name.clone();
         div()
             .id(("sftp-row", row))
+            .role(Role::Row)
+            .aria_row_index(row + 1)
+            .aria_selected(selected)
+            .when(cursor, |item| item.aria_active_descendant())
             .w_full()
             .h(px(ROW))
             .flex()
@@ -712,6 +799,10 @@ impl SftpView {
             .when(cursor, |item| item.border_color(rgb(theme.accent)))
             .child(
                 div()
+                    .id("name")
+                    .role(Role::GridCell)
+                    .aria_column_index(0)
+                    .aria_label(label.clone())
                     .flex_1()
                     .min_w_0()
                     .px(px(8.))
@@ -732,6 +823,9 @@ impl SftpView {
             )
             .child(
                 div()
+                    .id("size")
+                    .role(Role::GridCell)
+                    .aria_column_index(1)
                     .w(px(84.))
                     .flex_none()
                     .px(px(8.))
@@ -746,6 +840,9 @@ impl SftpView {
             .when(modified, |item| {
                 item.child(
                     div()
+                        .id("modified")
+                        .role(Role::GridCell)
+                        .aria_column_index(2)
                         .w(px(104.))
                         .flex_none()
                         .px(px(8.))

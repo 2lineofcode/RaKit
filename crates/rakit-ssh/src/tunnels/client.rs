@@ -2,10 +2,10 @@
 //! src-tauri/src/ssh/tunnels/mod.rs and ssh/mod.rs.
 
 use super::Tunnel;
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rakit_core::{process_wait::run_prepared, ssh::Host};
 use rakit_terminal::{
-    kill_session,
+    ChildGuard,
     ssh::{Target, askpass::Broker},
 };
 use std::{
@@ -106,7 +106,8 @@ pub(super) fn forwarding_args(socket: &Path, tunnel: &Tunnel) -> Vec<String> {
 }
 
 pub(super) struct Client {
-    child: Box<dyn Child + Send + Sync>,
+    child: ChildGuard,
+    #[cfg(test)]
     pub(super) pid: u32,
     master: Box<dyn MasterPty + Send>,
     reader: Box<dyn Read + Send>,
@@ -150,18 +151,8 @@ impl Client {
             let _ = child.wait();
             return Err("SSH tunnel process unavailable.");
         };
-        // Own the child before any fallible setup so every failure kills and reaps it.
-        struct Guard(Option<Box<dyn Child + Send + Sync>>, u32);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                if let Some(child) = &mut self.0 {
-                    let _ = kill_session(self.1);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
-        let mut guard = Guard(Some(child), pid);
+        // Own the child before any fallible setup so every failure cleans it up.
+        let child = ChildGuard::new(child, pid);
         if unsafe { libc::getsid(pid as i32) } != pid as i32 {
             return Err("SSH tunnel session isolation failed.");
         }
@@ -184,7 +175,8 @@ impl Client {
             .take_writer()
             .map_err(|_| "SSH tunnel input unavailable.")?;
         Ok(Self {
-            child: guard.0.take().ok_or("SSH tunnel process unavailable.")?,
+            child,
+            #[cfg(test)]
             pid,
             master: pair.master,
             reader,
@@ -207,21 +199,13 @@ impl Client {
             }
         }
         self.child
-            .try_wait()
-            .map(|status| status.is_none())
+            .exited()
+            .map(|exited| !exited)
             .map_err(|_| "Unable to inspect SSH tunnel.")
     }
 
     pub(super) fn output_fd(&self) -> Result<RawFd, &'static str> {
         self.master.as_raw_fd().ok_or(OUTPUT_UNAVAILABLE)
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        let _ = kill_session(self.pid);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -257,8 +241,8 @@ impl PrivateDirectory {
 
 impl Drop for PrivateDirectory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.0.join("control"));
-        let _ = std::fs::remove_dir(&self.0);
+        // OpenSSH can leave a temporary control socket during an interrupted start.
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

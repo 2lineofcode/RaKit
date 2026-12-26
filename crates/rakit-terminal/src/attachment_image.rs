@@ -9,19 +9,18 @@ const BAD_IMAGE: &str = "Invalid SSH image attachment.";
 const COMPRESS_FROM: usize = 512 * 1024;
 const MAX_EDGE: u32 = 3072;
 
-/// Recompresses one attachment. The returned code indexes the extension list in
-/// `ssh-attachments.py`.
-pub(crate) fn image_bytes(bytes: Vec<u8>) -> Result<(u8, Vec<u8>), String> {
+/// Recompresses one attachment and returns its resulting file extension.
+pub(crate) fn image_bytes(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>), String> {
     if bytes.len() > MAX_BYTES {
         return Err(BAD_IMAGE.into());
     }
     let format = image::guess_format(&bytes).map_err(|_| BAD_IMAGE)?;
-    let (code, convert) = match format {
-        ImageFormat::Png => (0, false),
-        ImageFormat::Jpeg => (1, false),
-        ImageFormat::Gif => return Ok((2, bytes)),
-        ImageFormat::WebP => return Ok((3, bytes)),
-        ImageFormat::Tiff | ImageFormat::Bmp | ImageFormat::Ico => (0, true),
+    let (extension, convert) = match format {
+        ImageFormat::Png => ("png", false),
+        ImageFormat::Jpeg => ("jpg", false),
+        ImageFormat::Gif => return Ok(("gif", bytes)),
+        ImageFormat::WebP => return Ok(("webp", bytes)),
+        ImageFormat::Tiff | ImageFormat::Bmp | ImageFormat::Ico => ("png", true),
         _ => return Err(BAD_IMAGE.into()),
     };
     if convert || bytes.len() >= COMPRESS_FROM {
@@ -29,13 +28,13 @@ pub(crate) fn image_bytes(bytes: Vec<u8>) -> Result<(u8, Vec<u8>), String> {
             Ok(Some(candidate))
                 if candidate.len() <= MAX_BYTES && (convert || candidate.len() < bytes.len()) =>
             {
-                return Ok((code, candidate));
+                return Ok((extension, candidate));
             }
             _ if convert => return Err(BAD_IMAGE.into()),
             _ => {}
         }
     }
-    Ok((code, bytes))
+    Ok((extension, bytes))
 }
 
 fn compress(bytes: &[u8], format: ImageFormat) -> ImageResult<Option<Vec<u8>>> {
@@ -110,7 +109,7 @@ mod tests {
             .write_to(&mut tiff, image::ImageFormat::Tiff)
             .unwrap();
         let (code, bytes) = image_bytes(tiff.into_inner()).unwrap();
-        assert_eq!(code, 0);
+        assert_eq!(code, "png");
         assert_eq!(
             image::guess_format(&bytes).unwrap(),
             image::ImageFormat::Png
@@ -136,7 +135,7 @@ mod tests {
         assert!(source.len() >= COMPRESS_FROM);
         let source_size = source.len();
         let (code, bytes) = image_bytes(source).unwrap();
-        assert_eq!(code, 0);
+        assert_eq!(code, "png");
         assert!(bytes.len() < source_size);
         assert_eq!(
             image::load_from_memory(&bytes).unwrap().to_rgba8(),
@@ -154,7 +153,7 @@ mod tests {
         let mut bytes = source.into_inner();
         bytes.resize(COMPRESS_FROM, 0);
         let (code, bytes) = image_bytes(bytes).unwrap();
-        assert_eq!(code, 1);
+        assert_eq!(code, "jpg");
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (3072, 768));
     }

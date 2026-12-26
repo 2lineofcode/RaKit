@@ -1,14 +1,13 @@
 //! SFTP v3 over the system OpenSSH client, ported from RaKit src-tauri/src/ssh/sftp/.
-//!
-//! Terminal image attachments live in `rakit_terminal::RemoteTarget::upload_images`.
-
 mod commands;
 mod local;
 mod model;
 mod protocol;
+mod terminal_images;
 mod transfer;
 
 pub use model::{Directory, Entry, Preview, Progress, Side, TransferInput};
+pub use terminal_images::upload_terminal_images;
 
 use local::Local;
 use protocol::Client;
@@ -58,9 +57,11 @@ pub struct Sftp {
     peer: Mutex<Option<Remote>>,
     connect_cancel: Mutex<Option<Arc<AtomicBool>>>,
     peer_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    connecting: AtomicBool,
+    connecting: Mutex<()>,
     pending: Mutex<Option<Plan>>,
     jobs: Mutex<Vec<Job>>,
+    // shortcut: retry until quit, add a profile journal if cleanup must survive restarts.
+    partials: Mutex<Vec<(Host, String)>>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     wake: std::sync::Condvar,
     stopped: AtomicBool,
@@ -75,9 +76,10 @@ impl Sftp {
             peer: Mutex::default(),
             connect_cancel: Mutex::default(),
             peer_cancel: Mutex::default(),
-            connecting: AtomicBool::new(false),
+            connecting: Mutex::default(),
             pending: Mutex::default(),
             jobs: Mutex::default(),
+            partials: Mutex::default(),
             worker: Mutex::default(),
             wake: std::sync::Condvar::new(),
             stopped: AtomicBool::new(false),
@@ -99,14 +101,19 @@ impl Sftp {
     /// Cancels everything, closes both connections and joins the queue worker.
     pub fn close(&self) {
         self.stopped.store(true, Ordering::Release);
-        let _ = self.disconnect(Side::Remote);
-        let _ = self.disconnect(Side::Peer);
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.iter() {
                 job.cancel.store(true, Ordering::Release);
             }
         }
         self.wake.notify_all();
+        // A preview holds both browsing slots, so cancel both before waiting on either.
+        let _ = self.cancel_connection(Side::Remote);
+        let _ = self.cancel_connection(Side::Peer);
+        let _ = self.disconnect(Side::Remote);
+        let _ = self.disconnect(Side::Peer);
+        // Connecting clients own the process until publishing the browsing connection.
+        drop(self.connecting.lock());
         let worker = self.worker.lock().ok().and_then(|mut worker| worker.take());
         if let Some(worker) = worker {
             let _ = worker.join();
@@ -129,10 +136,7 @@ impl Sftp {
             Side::Local => Err("Invalid file action.".into()),
         }
     }
-    /// Cancels a pending connect and closes a browsing connection; queued transfers
-    /// keep their own connections. May wait briefly for an in-flight request.
-    pub fn disconnect(&self, side: Side) -> Result<(), String> {
-        let slot = self.connection(side)?;
+    fn cancel_connection(&self, side: Side) -> Result<(), String> {
         if let Some(cancel) = self
             .connection_cancel(side)?
             .lock()
@@ -141,7 +145,16 @@ impl Sftp {
         {
             cancel.store(true, Ordering::Release);
         }
-        *slot.lock().map_err(|_| "SFTP unavailable.")? = None;
+        Ok(())
+    }
+    /// Cancels a pending connect and closes a browsing connection; queued transfers
+    /// keep their own connections. May wait for an in-flight request.
+    pub fn disconnect(&self, side: Side) -> Result<(), String> {
+        self.cancel_connection(side)?;
+        *self
+            .connection(side)?
+            .lock()
+            .map_err(|_| "SFTP unavailable.")? = None;
         Ok(())
     }
     fn local(&self, token: &str) -> Result<Local, String> {

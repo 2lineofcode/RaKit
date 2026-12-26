@@ -7,7 +7,7 @@ mod ai;
 mod document;
 mod editor;
 mod explorer;
-mod native_menu;
+pub(crate) mod native_menu;
 mod rich;
 mod table;
 #[cfg(test)]

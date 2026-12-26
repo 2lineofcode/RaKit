@@ -84,7 +84,12 @@ fn parse(bytes: &[u8], format: Format) -> Vec<String> {
                 }
             }
         }
-        if !current.trim().is_empty() {
+        if !current.trim().is_empty()
+            && current.len() <= 8192
+            && !current
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
             commands.push(std::mem::take(&mut current));
         } else {
             current.clear();
@@ -138,4 +143,68 @@ fn unmetafy(bytes: &[u8]) -> Vec<u8> {
     decoded.push(next);
     decoded.reverse();
     decoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Cases from RaKit `src-tauri/src/terminal/history/tests.rs`.
+    #[test]
+    fn plain_extended_unicode_and_multiline_history_is_bounded_and_deduplicated() {
+        let bytes = "ls\n: 123:0;ssh user@example.test\n: 124:1;echo 日本\nls\nprintf \\\nignored continuation\n: broken;bad\ninvalid\0text\n";
+        assert_eq!(
+            parse(bytes.as_bytes(), Format::Zsh),
+            [
+                "ssh user@example.test",
+                "echo 日本",
+                "ls",
+                "printf \nignored continuation",
+                ": broken;bad"
+            ]
+        );
+    }
+
+    #[test]
+    fn import_matches_multiline_prefix_timestamp_and_unicode_rules() {
+        assert_eq!(parse(b"printf \xc3\x83\xa3\n", Format::Zsh), ["printf Ã"]);
+        let mut zsh = b": 42:0;printf first\\\n: 77:1;literal continuation\n: bad;ordinary command\ntrailing\\\n".to_vec();
+        zsh.extend_from_slice("echo 日😀\n".as_bytes());
+        assert_eq!(
+            parse(&zsh, Format::Zsh),
+            [
+                "printf first\n: 77:1;literal continuation",
+                ": bad;ordinary command",
+                "trailing\necho 日😀"
+            ]
+        );
+        assert!(parse(b"dangling\\\n", Format::Zsh).is_empty());
+        assert_eq!(
+            parse(
+                b"#1700000000\n# shell comment\nprintf one\\\nprintf two\n\n",
+                Format::Bash
+            ),
+            ["printf one\\", "printf two"]
+        );
+    }
+
+    #[test]
+    fn trimmed_tails_discard_the_partial_command() {
+        assert_eq!(
+            parse_tail(
+                b"partial\\\r\ncontinued\\\r\nend partial\r\n: 42:0;kept fixture\n".to_vec(),
+                Format::Zsh,
+                true
+            ),
+            ["kept fixture"]
+        );
+        assert_eq!(
+            parse_tail(
+                b"partial\n#1700000000\nkept bash\n".to_vec(),
+                Format::Bash,
+                true
+            ),
+            ["kept bash"]
+        );
+    }
 }

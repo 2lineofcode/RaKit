@@ -41,6 +41,10 @@ pub struct ShellContext {
     pub ssh_startup: Option<SshStartup>,
     pub busy: bool,
     pub prompt_revision: u64,
+    pub(crate) input_ready: Option<u64>,
+    pub(crate) input_received: Option<u64>,
+    pub(crate) input_done: Option<u64>,
+    pub ssh_submission: Option<(u64, bool)>,
     /// The shell reported that a command started; `busy` is already set on submit.
     pub executing: bool,
     pub exit_status: Option<u8>,
@@ -672,6 +676,16 @@ fn decode_remote(frame: &[u8], context: &mut ShellContext) -> bool {
     if !context.remote {
         return false;
     }
+    for (prefix, receipt) in [
+        (b"input-ready;".as_slice(), &mut context.input_ready),
+        (b"input-received;".as_slice(), &mut context.input_received),
+        (b"input-done;".as_slice(), &mut context.input_done),
+    ] {
+        if let Some(id) = frame.strip_prefix(prefix) {
+            *receipt = std::str::from_utf8(id).ok().and_then(|id| id.parse().ok());
+            return receipt.is_some();
+        }
+    }
     if frame == b"ssh-shell" {
         context.ssh_stage(SshStage::StartingRemoteShell);
         return true;
@@ -712,6 +726,12 @@ fn decode_remote(frame: &[u8], context: &mut ShellContext) -> bool {
         else {
             return false;
         };
+        if !matches!(kind, "bash" | "zsh")
+            || file.len() > MAX_PATH
+            || file.chars().any(char::is_control)
+        {
+            return false;
+        }
         context.remote_history = (!file.is_empty()).then(|| (kind == "zsh", file.to_owned()));
         return true;
     }
@@ -961,7 +981,7 @@ fn codex_frames_are_counted_across_every_split() {
 /// The remote bootstrap runs in a local PTY, standing in for the SSH server. No SSH is used.
 #[cfg(test)]
 #[test]
-fn the_remote_shell_lets_copied_hooks_report() {
+fn the_remote_shell_refreshes_completion_and_lets_copied_hooks_report() {
     use std::io::{Read, Write};
 
     for shell in ["/bin/zsh", "/bin/bash"] {
@@ -1015,7 +1035,9 @@ fn the_remote_shell_lets_copied_hooks_report() {
             ..Default::default()
         };
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        let (mut sent, mut done) = (false, false);
+        let mut sent = false;
+        let mut checked_catalog = false;
+        let mut done = false;
         while !done && Instant::now() < deadline {
             let Ok(bytes) = output.recv_timeout(std::time::Duration::from_millis(100)) else {
                 continue;
@@ -1023,6 +1045,28 @@ fn the_remote_shell_lets_copied_hooks_report() {
             integration.decoder.feed(&bytes, |_| {}, &mut context);
             if !sent && context.prompt_revision > 0 {
                 sent = true;
+                writer.write_all(b"test \"$LC_COLLATE\" = C && alias fixture_git='git checkout'; export RAKIT_FIXTURE_VAR=1; fixture_command() { :; }; false\r").unwrap();
+            }
+            if !checked_catalog && context.prompt_revision > 1 {
+                assert_eq!(context.exit_status, Some(1));
+                let catalog = &context.remote_catalog;
+                assert_eq!(
+                    catalog.aliases.get("fixture_git").map(String::as_str),
+                    Some("git checkout")
+                );
+                assert!(
+                    catalog
+                        .commands
+                        .iter()
+                        .any(|name| name == "fixture_command")
+                );
+                assert!(
+                    catalog
+                        .environment_names
+                        .iter()
+                        .any(|name| name == "RAKIT_FIXTURE_VAR")
+                );
+                checked_catalog = true;
                 writer
                     .write_all(b"sh ~/hook.sh </dev/null; sh ~/relay.sh '{\"type\":\"agent-turn-complete\",}'; sleep 5\r")
                     .unwrap();
@@ -1031,6 +1075,7 @@ fn the_remote_shell_lets_copied_hooks_report() {
         }
         let _ = child.finish();
         assert!(sent, "{shell}: no remote prompt");
+        assert!(checked_catalog, "{shell}: no refreshed catalog");
         assert!(done, "{shell}: the hook or relay reported nothing");
     }
 }

@@ -17,6 +17,7 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::{
     IndexPath,
     input::{InputEvent, InputState},
+    searchable_list::SearchableListItem,
     select::{SearchableVec, Select, SelectState},
 };
 use rakit_core::{
@@ -34,13 +35,30 @@ use std::{
 /// Created on first use, off the main thread.
 type Backend = Arc<OnceLock<Result<(Tunnels, bool), &'static str>>>;
 
-type HostChoice = SelectState<SearchableVec<SharedString>>;
+type HostChoice = SelectState<SearchableVec<HostOption>>;
+
+#[derive(Clone)]
+struct HostOption {
+    id: i64,
+    label: SharedString,
+}
+
+impl SearchableListItem for HostOption {
+    type Value = i64;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &i64 {
+        &self.id
+    }
+}
 
 /// The backend and whether the profile accepts writes.
-fn open(backend: &Backend) -> Result<(&Tunnels, bool), &'static str> {
+fn open(backend: &Backend, data: DataDir) -> Result<(&Tunnels, bool), &'static str> {
     backend
         .get_or_init(|| {
-            let data = DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?;
             let writable = data.is_writable();
             Ok((Tunnels::new(data, Arc::new(Keychain)), writable))
         })
@@ -54,7 +72,6 @@ struct Editor {
     /// Name, local port, destination host, destination port.
     fields: [Entity<InputState>; 4],
     host: Entity<HostChoice>,
-    host_ids: Vec<i64>,
     _submit: Vec<Subscription>,
 }
 
@@ -80,6 +97,7 @@ impl Render for DragTunnel {
 
 pub(super) struct TunnelsView {
     backend: Backend,
+    data: DataDir,
     /// Saved hosts in vault order.
     hosts: Vec<Host>,
     rows: Vec<Snapshot>,
@@ -94,9 +112,8 @@ pub(super) struct TunnelsView {
     epoch: u64,
     /// The snapshot may change without another action from this view.
     stale: bool,
-    polling: bool,
-    /// Set by `render`; polling ends once a notify no longer reaches the screen.
-    seen: bool,
+    visible: bool,
+    polling: Option<Task<()>>,
     search: Entity<InputState>,
     editor: Option<Editor>,
     removing: Option<Tunnel>,
@@ -104,13 +121,14 @@ pub(super) struct TunnelsView {
     cancel_focus: FocusHandle,
     focus: FocusHandle,
     _searched: Subscription,
+    _visibility: Subscription,
     _quit: Subscription,
 }
 
 impl EventEmitter<ConnectInTerminal> for TunnelsView {}
 
 impl TunnelsView {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(data: DataDir, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find a tunnel…")));
         let searched = cx.subscribe_in(&search, window, |_, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
@@ -120,6 +138,7 @@ impl TunnelsView {
         });
         Self {
             backend: Backend::default(),
+            data,
             hosts: Vec::new(),
             rows: Vec::new(),
             ready: false,
@@ -130,8 +149,8 @@ impl TunnelsView {
             busy: false,
             epoch: 0,
             stale: true,
-            polling: false,
-            seen: false,
+            visible: false,
+            polling: None,
             search,
             editor: None,
             removing: None,
@@ -139,6 +158,9 @@ impl TunnelsView {
             cancel_focus: cx.focus_handle(),
             focus: cx.focus_handle(),
             _searched: searched,
+            _visibility: cx.observe_window_visibility(window, |view, _, window, cx| {
+                view.update_polling(window, cx);
+            }),
             _quit: cx.on_app_quit(Self::shutdown),
         }
     }
@@ -149,9 +171,38 @@ impl TunnelsView {
         cx.notify();
     }
 
+    pub(super) fn set_visible(
+        &mut self,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.visible = visible;
+        self.update_polling(window, cx);
+    }
+
+    fn update_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visible && window.is_visible() {
+            self.poll(cx);
+        } else {
+            self.polling = None;
+            self.stale = true;
+            if self.visible {
+                cx.stop_active_drag(window);
+            }
+        }
+    }
+
     /// Escape: close the open dialog. False when there is none.
     pub(super) fn dialog_open(&self) -> bool {
         self.editor.is_some() || self.removing.is_some()
+    }
+
+    pub(super) fn dialog_focus(&self, cx: &App) -> FocusHandle {
+        self.editor.as_ref().map_or_else(
+            || self.cancel_focus.clone(),
+            |editor| editor.fields[0].focus_handle(cx),
+        )
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -163,10 +214,13 @@ impl TunnelsView {
     }
 
     /// App quit: stop every tunnel and resolve once it is cleaned up.
-    fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    pub(super) fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.visible = false;
+        self.polling = None;
         let backend = self.backend.clone();
         cx.background_spawn(async move {
-            if let Some(Ok((tunnels, _))) = backend.get() {
+            if let Ok((tunnels, _)) = backend.get_or_init(|| Err("SSH tunnels are shutting down."))
+            {
                 tunnels.close();
             }
         })
@@ -174,14 +228,14 @@ impl TunnelsView {
 
     /// Read the state every second while it can change and the view is on screen.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        if self.polling || !self.stale {
+        if self.polling.is_some() || !self.stale {
             return;
         }
-        self.polling = true;
-        cx.spawn(async move |view, cx| {
+        self.polling = Some(cx.spawn(async move |view, cx| {
             loop {
-                let Ok((busy, epoch, backend)) =
-                    view.read_with(cx, |view, _| (view.busy, view.epoch, view.backend.clone()))
+                let Ok((busy, epoch, backend, data)) = view.read_with(cx, |view, _| {
+                    (view.busy, view.epoch, view.backend.clone(), view.data.clone())
+                })
                 else {
                     return;
                 };
@@ -193,7 +247,7 @@ impl TunnelsView {
                 }
                 let result = cx
                     .background_spawn(async move {
-                        let (tunnels, writable) = open(&backend)?;
+                        let (tunnels, writable) = open(&backend, data)?;
                         Ok::<_, &'static str>((tunnels.snapshot()?, writable))
                     })
                     .await;
@@ -210,23 +264,18 @@ impl TunnelsView {
                             Err(error) => view.load_error = Some(error),
                         }
                     }
-                    view.seen = false;
                     cx.notify();
+                    if !view.stale {
+                        view.polling = None;
+                    }
+                    view.stale
                 });
-                if applied.is_err() {
+                if !matches!(applied, Ok(true)) {
                     return;
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let again = view.update(cx, |view, _| {
-                    view.polling = view.seen && view.stale;
-                    view.polling
-                });
-                if !matches!(again, Ok(true)) {
-                    return;
-                }
             }
-        })
-        .detach();
+        }));
     }
 
     /// Run one backend call off the main thread, then refresh.
@@ -246,7 +295,8 @@ impl TunnelsView {
         self.action_error = None;
         self.form_error = None;
         let backend = self.backend.clone();
-        let task = cx.background_spawn(async move { work(open(&backend)?.0) });
+        let data = self.data.clone();
+        let task = cx.background_spawn(async move { work(open(&backend, data)?.0) });
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |view, window, cx| {
@@ -369,16 +419,18 @@ impl TunnelsView {
                 })
             })
             .collect();
-        let host_ids: Vec<i64> = self.hosts.iter().map(|host| host.id).collect();
-        let labels: Vec<SharedString> = self
+        let choices: Vec<HostOption> = self
             .hosts
             .iter()
-            .map(|host| host.label.clone().into())
+            .map(|host| HostOption {
+                id: host.id,
+                label: format!("{} · {}", host.label, super::ssh::endpoint(host)).into(),
+            })
             .collect();
-        let selected = host_ids.iter().position(|id| *id == tunnel.host_id);
+        let selected = choices.iter().position(|host| host.id == tunnel.host_id);
         let host = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(labels),
+                SearchableVec::new(choices),
                 selected.map(IndexPath::new),
                 window,
                 cx,
@@ -389,7 +441,6 @@ impl TunnelsView {
             id: tunnel.id,
             fields,
             host,
-            host_ids,
             _submit: submit,
         });
         cx.notify();
@@ -454,12 +505,7 @@ impl TunnelsView {
         // Zero fails the backend's validation with the matching message.
         let tunnel = Tunnel {
             id: editor.id,
-            host_id: editor
-                .host
-                .read(cx)
-                .selected_index(cx)
-                .and_then(|index| editor.host_ids.get(index.row).copied())
-                .unwrap_or(0),
+            host_id: editor.host.read(cx).selected_value().copied().unwrap_or(0),
             label,
             local_port: local.parse().unwrap_or(0),
             remote_host,
@@ -897,8 +943,9 @@ fn active(status: Status) -> bool {
 
 impl Render for TunnelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.seen = true;
-        self.poll(cx);
+        if self.visible && window.is_visible() {
+            self.poll(cx);
+        }
         let theme = Prefs::get(cx).theme;
         let modal = self.editor.is_some() || self.removing.is_some();
         let query = self.search.read(cx).value().trim().to_lowercase();

@@ -1,7 +1,7 @@
 //! The workspace layout around the panels: divider, queue, menu and dialogs.
 
 use super::model;
-use super::{Action, LEFT, MenuCommand, Modal, RIGHT, SftpView};
+use super::{Action, LEFT, Modal, RIGHT, SftpView};
 use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
@@ -97,7 +97,10 @@ impl SftpView {
             )
             .focus(move |item| item.bg(rgb(theme.accent_soft)))
             .hover(move |item| item.bg(rgb(theme.accent_soft)))
+            .role(Role::Splitter)
+            .aria_orientation(Orientation::Vertical)
             .aria_label(t("Resize file panels"))
+            .aria_keyshortcuts("ArrowLeft ArrowRight")
             .on_drag(DragDivider, |_, _, _, cx| cx.new(|_| DragDivider))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 let step = match event.keystroke.key.as_str() {
@@ -175,7 +178,6 @@ impl SftpView {
             .children(error)
             .child(panels)
             .children(self.render_queue(theme, cx))
-            .children(self.render_menu(theme, cx))
             .children(self.render_dialog(theme, window, cx))
     }
 
@@ -317,141 +319,6 @@ impl SftpView {
                             .children(rows),
                     )
                 }),
-        )
-    }
-
-    fn render_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
-        let index = menu.panel;
-        let panel = &self.panels[index];
-        if menu.epoch != panel.epoch {
-            return None;
-        }
-        let transfer = if self.left_remote {
-            "Transfer"
-        } else if index == LEFT {
-            "Upload"
-        } else {
-            "Download"
-        };
-        // Label, command, enabled, separator above.
-        let mut items = vec![
-            (
-                t(transfer),
-                MenuCommand::Act(Action::Transfer),
-                self.connected() && panel.can_transfer(&menu.names),
-                false,
-            ),
-            (t("New folder"), MenuCommand::Act(Action::Mkdir), true, true),
-            (
-                t("Rename"),
-                MenuCommand::Act(Action::Rename),
-                menu.names.len() == 1,
-                false,
-            ),
-            (
-                t("Delete"),
-                MenuCommand::Act(Action::Delete),
-                !menu.names.is_empty(),
-                false,
-            ),
-        ];
-        if self.is_remote(index) {
-            items.push((t("Disconnect"), MenuCommand::Disconnect, true, true));
-        }
-        items.push((t("Refresh"), MenuCommand::Refresh, true, true));
-        let enabled: Vec<bool> = items.iter().map(|item| item.2).collect();
-        let highlighted = (0..enabled.len()).filter(|&i| enabled[i]).nth(menu.active);
-        let choices = enabled.iter().filter(|enabled| **enabled).count();
-        let commands: Vec<Option<Action>> = items
-            .iter()
-            .map(|item| match item.1 {
-                MenuCommand::Act(action) => Some(action),
-                _ => None,
-            })
-            .collect();
-        let disconnect = items
-            .iter()
-            .position(|item| matches!(item.1, MenuCommand::Disconnect));
-        let rows =
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(row, (label, command, enabled, separated))| {
-                    let command = std::cell::Cell::new(Some(command));
-                    div()
-                        .flex()
-                        .flex_col()
-                        .when(separated, |group| {
-                            group.child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
-                        })
-                        .child(
-                            div()
-                                .id(("sftp-menu", row))
-                                .px(px(8.))
-                                .py(px(5.))
-                                .rounded(px(4.))
-                                .when(highlighted == Some(row), |item| {
-                                    item.bg(rgb(theme.accent_soft))
-                                })
-                                .when(!enabled, |item| item.opacity(0.4))
-                                .when(enabled, |item| {
-                                    item.cursor_pointer()
-                                        .hover(move |item| item.bg(rgb(theme.accent_soft)))
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            if let Some(command) = command.take() {
-                                                view.run_menu(command, window, cx);
-                                            }
-                                        }))
-                                })
-                                .child(label),
-                        )
-                });
-        let list = div()
-            .track_focus(&self.menu_focus)
-            .occlude()
-            .min_w(px(180.))
-            .p(px(4.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.surface))
-            .text_size(ui_text(12.))
-            .text_color(rgb(theme.text))
-            .children(rows)
-            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-                view.menu = None;
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                let Some(menu) = &mut view.menu else { return };
-                cx.stop_propagation();
-                match event.keystroke.key.as_str() {
-                    "up" => menu.active = (menu.active + choices - 1) % choices,
-                    "down" => menu.active = (menu.active + 1) % choices,
-                    "enter" | "space" => {
-                        if let Some(row) = highlighted {
-                            let command = match commands[row] {
-                                Some(action) => MenuCommand::Act(action),
-                                None if disconnect == Some(row) => MenuCommand::Disconnect,
-                                None => MenuCommand::Refresh,
-                            };
-                            view.run_menu(command, window, cx);
-                        }
-                    }
-                    _ => {}
-                }
-                cx.notify();
-            }));
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.position)
-                    .snap_to_window()
-                    .child(list.menu_in("sftp-menu-in")),
-            )
-            .with_priority(1)
-            .into_any_element(),
         )
     }
 

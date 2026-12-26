@@ -7,7 +7,7 @@ use objc2_foundation::{NSObject, NSPoint, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 
-pub(super) enum Item {
+pub(crate) enum Item {
     Separator,
     Action(SharedString, bool, usize),
     Submenu(SharedString, bool, Vec<Item>),
@@ -28,7 +28,7 @@ define_class!(
     }
 );
 
-pub(super) fn view(window: &Window) -> Option<Retained<NSView>> {
+pub(crate) fn view(window: &Window) -> Option<Retained<NSView>> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
     else {
         return None;
@@ -75,7 +75,7 @@ fn build(items: &[Item], target: &NotesMenuTarget) -> Retained<NSMenu> {
     menu
 }
 
-pub(super) fn popup(view: &NSView, position: Point<Pixels>, items: &[Item]) -> Option<usize> {
+pub(crate) fn popup(view: &NSView, position: Point<Pixels>, items: &[Item]) -> Option<usize> {
     let mtm = MainThreadMarker::new()?;
     let window = view.window()?;
     if !window.isKeyWindow() {

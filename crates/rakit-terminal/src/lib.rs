@@ -15,7 +15,7 @@ mod shell;
 pub mod ssh;
 pub use agent::{AgentStatus, CANCEL_WINDOW};
 pub use blocks::{Block, OutputLine, Span};
-pub use child::kill_session;
+pub use child::{ChildGuard, kill_session};
 pub use remote_tools::RemoteTarget;
 pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
 
@@ -139,6 +139,15 @@ impl EventListener for Replies {
     }
 }
 
+struct SshSubmission {
+    id: u64,
+    session: u64,
+    prompt: u64,
+    deadline: Instant,
+    payload: Option<Vec<u8>>,
+    received: bool,
+}
+
 struct Shared {
     shell_mode: AtomicBool,
     /// The PTY master descriptor while the I/O thread owns it; -1 otherwise.
@@ -158,6 +167,7 @@ struct Shared {
     blocks: Mutex<blocks::Blocks>,
     /// Draft submitted from the composer that has not finished yet.
     command: Mutex<Option<String>>,
+    ssh_submission: Mutex<Option<SshSubmission>>,
 }
 
 #[derive(Clone)]
@@ -341,6 +351,7 @@ impl Terminal {
             colors,
             blocks: Mutex::new(blocks),
             command: Mutex::new(None),
+            ssh_submission: Mutex::new(None),
         });
         let terminal = Self {
             shared: shared.clone(),
@@ -519,6 +530,12 @@ impl Terminal {
         if text.is_empty() {
             return true;
         }
+        if text == b"\x03" {
+            let mut context = self.shared.shell_context.lock().unwrap();
+            if let Some(pending) = self.shared.ssh_submission.lock().unwrap().take() {
+                context.ssh_submission = Some((pending.id, false));
+            }
+        }
         if text.len() > 64 * 1024 || self.input.try_send(text.to_vec()).is_err() {
             return false;
         }
@@ -551,14 +568,16 @@ impl Terminal {
     }
 
     pub fn submit(&self, draft: &str) -> Result<(), &'static str> {
+        self.submit_with_receipt(draft).map(|_| ())
+    }
+
+    pub fn submit_with_receipt(&self, draft: &str) -> Result<Option<u64>, &'static str> {
         let draft = draft.trim_end_matches('\r');
         if draft.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         if draft.len() >= 64 * 1024
-            || draft
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            || draft.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
         {
             return Err("The command contains unsupported characters or exceeds the size limit.");
         }
@@ -569,29 +588,54 @@ impl Terminal {
             }
             term.mode().contains(TermMode::BRACKETED_PASTE)
         };
-        let bytes = if draft.contains(['\n', '\t']) || draft.len() > 1023 {
+        let complex = draft.contains(['\n', '\t']) || draft.len() > 1023;
+        let mut context = self.shared.shell_context.lock().unwrap();
+        if context.cwd.is_none() && context.remote_cwd.is_none() || context.busy {
+            return Err("Wait for the shell prompt before submitting.");
+        }
+        let remote_shell = context
+            .remote_history_host
+            .as_ref()
+            .map(|(shell, _, _)| shell.as_str());
+        if (remote_shell == Some("bash")
+            || context.remote_history.as_ref().is_some_and(|(zsh, _)| !zsh))
+            && draft.lines().any(|line| line.len() > 1023)
+        {
+            return Err("SSH Bash commands are limited to 1,023 bytes per line.");
+        }
+        let (bytes, receipt) = if complex && remote_shell == Some("zsh") {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            // Keep literal line breaks out of OpenSSH's escape-character handling.
+            let escaped = draft.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+            *self.shared.ssh_submission.lock().unwrap() = Some(SshSubmission {
+                id,
+                session: context.remote_session,
+                prompt: context.prompt_revision,
+                deadline: Instant::now() + Duration::from_secs(5),
+                payload: Some(format!("{escaped}\x1b[201~").into_bytes()),
+                received: false,
+            });
+            (format!("\x1b[777~{id}:{};", draft.len()), Some(id))
+        } else if complex {
             if !bracketed {
                 return Err("The shell must support bracketed paste for this command.");
             }
-            format!("\x1b[200~{draft}\x1b[201~\r")
+            (format!("\x1b[200~{draft}\x1b[201~\r"), None)
         } else {
-            format!("{draft}\r")
+            (format!("{draft}\r"), None)
         };
         if bytes.len() > 64 * 1024 {
             return Err("The command exceeds the size limit.");
         }
-        {
-            let mut context = self.shared.shell_context.lock().unwrap();
-            if context.cwd.is_none() && context.remote_cwd.is_none() || context.busy {
-                return Err("Wait for the shell prompt before submitting.");
-            }
-            context.busy = true;
-        }
+        context.busy = true;
+        drop(context);
         *self.shared.command.lock().unwrap() = Some(draft.to_owned());
         if self.send(bytes.as_bytes()) {
-            Ok(())
+            Ok(receipt)
         } else {
             self.shared.shell_context.lock().unwrap().busy = false;
+            self.shared.ssh_submission.lock().unwrap().take();
             self.shared.command.lock().unwrap().take();
             Err("Unable to submit the command.")
         }
@@ -1173,6 +1217,23 @@ fn run_shell(
         let mut cwd: Option<String> = None;
         let mut remote_session = shared.shell_context.lock().unwrap().remote_session;
         while !commands.is_closed() {
+            {
+                let mut context = shared.shell_context.lock().unwrap();
+                let mut submission = shared.ssh_submission.lock().unwrap();
+                if submission.as_ref().is_some_and(|pending| Instant::now() >= pending.deadline) {
+                    let pending = submission.take().unwrap();
+                    context.ssh_submission = Some((pending.id, false));
+                    if pending.payload.is_some()
+                        && !context.executing
+                        && context.remote_session == pending.session
+                        && context.prompt_revision == pending.prompt
+                    {
+                        context.busy = false;
+                        shared.command.lock().unwrap().take();
+                    }
+                    let _ = changed.try_send(());
+                }
+            }
             if let Some(size) = shared.size.lock().unwrap().take() {
                 pair.master
                     .resize(size.pty().map_err(|_| failed)?)
@@ -1317,6 +1378,30 @@ fn run_shell(
                         if let Some(duration) = duration {
                             context.command_duration = duration;
                         }
+                        let ready = context.input_ready.take();
+                        let received = context.input_received.take();
+                        let done = context.input_done.take();
+                        let mut submission = shared.ssh_submission.lock().unwrap();
+                        if let Some(pending) = submission.as_mut() {
+                            let same_session = context.remote_session == pending.session;
+                            pending.received |= same_session
+                                && received == Some(pending.id)
+                                && pending.payload.is_none();
+                            if same_session && pending.received && done == Some(pending.id) {
+                                context.ssh_submission = Some((pending.id, true));
+                                submission.take();
+                            } else if !same_session || context.prompt_revision != pending.prompt {
+                                context.ssh_submission = Some((pending.id, false));
+                                submission.take();
+                            } else if ready == Some(pending.id)
+                                && Instant::now() < pending.deadline
+                                && let Some(payload) = pending.payload.take()
+                            {
+                                shared.replies.lock().unwrap().extend(payload);
+                                pending.deadline = Instant::now() + Duration::from_secs(8);
+                            }
+                        }
+                        drop(submission);
                         *current = context;
                         drop(current);
                         replies = std::mem::take(&mut *shared.replies.lock().unwrap());
@@ -1387,6 +1472,10 @@ fn run_shell(
     })();
     shared.pty_fd.store(-1, Ordering::Release);
     let _ = shared.poller.delete(fd);
+    // A child exiting with unread output can wait for the PTY to close.
+    drop(read);
+    drop(write);
+    drop(pair.master);
     let cleanup = child
         .finish()
         .map_err(|_| "Unable to clean up the terminal session.");
@@ -1584,6 +1673,26 @@ exec /bin/sh -c "$remote"
             wait(&|shell| !shell.busy && shell.prompt_revision > connected.prompt_revision);
         assert!(remote_prompt.remote);
         assert_eq!(remote_prompt.exit_status, Some(0));
+        let payload = format!("é{}\tend\n~.\\nsecond line", "x".repeat(2048));
+        let draft = format!("printf '%s' '{payload}' > receipt-fixture");
+        let id = terminal.submit_with_receipt(&draft).unwrap().unwrap();
+        wait(&|shell| shell.ssh_submission == Some((id, true)) && !shell.busy);
+        assert_eq!(
+            std::fs::read_to_string(remote_home.join("receipt-fixture")).unwrap(),
+            payload
+        );
+        let accepted = terminal.shell_context().prompt_revision;
+        terminal.submit("zle -D _rakit_ssh_submit").unwrap();
+        wait(&|shell| !shell.busy && shell.prompt_revision > accepted);
+        let id = terminal
+            .submit_with_receipt("touch rejected-fixture\n:")
+            .unwrap()
+            .unwrap();
+        wait(&|shell| shell.ssh_submission == Some((id, false)));
+        assert!(!remote_home.join("rejected-fixture").exists());
+        let rejected = terminal.shell_context().prompt_revision;
+        assert!(terminal.send(b"\x03"));
+        wait(&|shell| !shell.busy && shell.prompt_revision > rejected);
         terminal.submit("exit").unwrap();
         let restored = wait(&|shell| {
             !shell.busy && !shell.remote && shell.prompt_revision > remote_prompt.prompt_revision
@@ -1636,6 +1745,25 @@ exec /bin/sh -c "$remote"
         });
         assert!(cancelled.ssh_startup.is_none());
         worker.join();
+    }
+
+    #[test]
+    fn remote_bash_refuses_an_oversized_line_before_enqueuing_it() {
+        let (terminal, _, _worker) =
+            Terminal::disconnected_ssh(Size { cols: 80, rows: 24 }).unwrap();
+        {
+            let mut context = terminal.shared.shell_context.lock().unwrap();
+            context.remote_cwd = Some("/fixture".into());
+            context.remote_history = Some((false, String::new()));
+        }
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *terminal.shared.grid.lock().unwrap(), b"\x1b[?2004h");
+        assert_eq!(
+            terminal.submit(&"é".repeat(512)),
+            Err("SSH Bash commands are limited to 1,023 bytes per line.")
+        );
+        assert!(!terminal.shell_context().busy);
+        assert!(terminal.shared.command.lock().unwrap().is_none());
     }
 
     #[test]

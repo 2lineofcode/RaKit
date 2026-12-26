@@ -71,6 +71,7 @@ pub struct Pane {
     _submit: Subscription,
     ai: ai::Ai,
     composer_error: Option<&'static str>,
+    composer_receipt: Option<(u64, SharedString)>,
     attachment_error: Option<String>,
     attachment_upload: Option<std::sync::Arc<AtomicBool>>,
     highlight: highlight::Highlight,
@@ -226,6 +227,7 @@ impl Pane {
         self.live_since = None;
         self.live_rows = 0;
         self.composer_error = None;
+        self.composer_receipt = None;
         self.attachment_error = None;
         if let Some(stop) = self.attachment_upload.take() {
             stop.store(true, std::sync::atomic::Ordering::Release);
@@ -287,8 +289,12 @@ impl Pane {
     /// Submit a command as the composer does.
     fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.track(command);
-        match self.terminal.submit(command) {
-            Ok(()) => {
+        match self.terminal.submit_with_receipt(command) {
+            Ok(receipt) => {
+                self.composer_receipt = receipt.map(|id| (id, command.to_owned().into()));
+                if let Some(running) = &mut self.running {
+                    running.receipt = receipt;
+                }
                 self.nav = None;
                 self.close_menu(cx);
                 self.history.clear_selection();
@@ -297,7 +303,7 @@ impl Pane {
                 self.return_to_composer = true;
                 self.focus.focus(window, cx);
                 cx.notify();
-                true
+                receipt.is_none()
             }
             Err(error) => {
                 self.running = None;
@@ -378,6 +384,11 @@ impl Pane {
                     cx.notify();
                 }
                 InputEvent::Change => {
+                    if this.composer_receipt.as_ref().is_some_and(|(_, submitted)| {
+                        composer.read(cx).value() != *submitted
+                    }) {
+                        this.composer_receipt = None;
+                    }
                     this.cancel_ai_hint();
                     this.composer_error = None;
                     this.clear_selection(cx);
@@ -476,6 +487,7 @@ impl Pane {
             _submit: submit,
             ai: ai::Ai::default(),
             composer_error: None,
+            composer_receipt: None,
             attachment_error: None,
             attachment_upload: None,
             history: BlockList::default(),
@@ -971,6 +983,18 @@ impl Render for Pane {
             rgba(0)
         };
         let shell = self.terminal.shell_context();
+        if let Some((id, received)) = shell.ssh_submission
+            && self.composer_receipt.as_ref().is_some_and(|(pending, _)| *pending == id)
+            && let Some((_, draft)) = self.composer_receipt.take()
+        {
+            if received {
+                if self.composer.read(cx).value() == draft {
+                    self.composer.update(cx, |editor, cx| editor.set_value("", window, cx));
+                }
+            } else {
+                self.composer_error = Some("SSH did not confirm receipt of the command.");
+            }
+        }
         let attachment_error = self.attachment_error.clone();
         let composer_error = self.composer_error.map(t);
         let message = self

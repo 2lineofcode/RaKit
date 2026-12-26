@@ -11,6 +11,9 @@ case ${SHELL##*/} in
   zsh) ;;
   *) raw_shell ;;
 esac
+if [ -z "${LC_ALL:-}" ] && [ -z "${LC_COLLATE:-}" ]; then
+  export LC_COLLATE=C
+fi
 printf '\033]777;rakit;RAKIT_REMOTE_TOKEN;ssh-shell\007'
 saved_umask=$(umask)
 umask 077

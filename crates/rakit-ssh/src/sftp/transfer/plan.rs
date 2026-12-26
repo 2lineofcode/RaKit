@@ -253,15 +253,18 @@ pub fn prepare(
     .list(dst)?;
     let deadline = Instant::now() + Duration::from_secs(60);
     for n in names {
-        walk(
-            &mut plan,
-            clients,
-            &join(src, n)?,
-            &join(dst, n)?,
-            0,
-            deadline,
-            true,
-        )?;
+        let source = join(src, n)?;
+        let destination = join(dst, n)?;
+        if matches!(&plan.left, Left::Remote(peer) if peer.id == plan.host.id)
+            && (source == destination
+                || dst == source
+                || dst
+                    .strip_prefix(&source)
+                    .is_some_and(|suffix| suffix.starts_with('/')))
+        {
+            return Err("Choose a destination outside the source.".into());
+        }
+        walk(&mut plan, clients, &source, &destination, 0, deadline, true)?;
     }
     if plan.footprint() > 16 * 1024 * 1024 {
         return Err("Transfer plan is too large.".into());

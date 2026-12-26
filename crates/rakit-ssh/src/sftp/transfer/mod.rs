@@ -40,6 +40,9 @@ impl Sftp {
             return Err("SFTP unavailable.".into());
         }
         let staged = pending.as_ref().unwrap();
+        if staged.conflicts > 0 && !replace {
+            return Err("Confirm replacing existing files first.".into());
+        }
         if jobs.len() >= 100
             || jobs.iter().map(|j| j.plan.steps.len()).sum::<usize>() + staged.steps.len() > 20_000
             || jobs.iter().map(|j| j.plan.footprint()).sum::<usize>() + staged.footprint()
@@ -116,7 +119,9 @@ impl Sftp {
         if !matches!(job.progress.status.as_str(), "failed" | "cancelled") {
             return Err("Invalid transfer action.".into());
         }
-        let plan = job.plan.retry(job.completed)?;
+        let (plan, completed) = (job.plan.clone(), job.completed);
+        drop(jobs);
+        let plan = plan.retry(completed)?;
         let preview = plan.preview();
         *pending = Some(plan);
         Ok(preview)
@@ -211,6 +216,31 @@ fn verify_target(
 }
 
 impl Sftp {
+    pub(super) fn clean_partials(&self, host: &Host, cancel: Arc<AtomicBool>) {
+        let Ok(mut partials) = self.partials.lock() else {
+            return;
+        };
+        let same_endpoint = |saved: &Host| {
+            saved.id == host.id && saved.address == host.address
+                && saved.username == host.username && saved.port == host.port
+        };
+        if !partials.iter().any(|(saved, _)| same_endpoint(saved)) {
+            return;
+        }
+        let password = host.password(&self.data, &*self.credentials);
+        let Ok(mut client) = Client::connect_until(
+            host,
+            password,
+            cancel,
+            Some(Instant::now() + Duration::from_secs(3)),
+        ) else {
+            return;
+        };
+        partials.retain(|(saved, path)| {
+            !same_endpoint(saved) || !remove_partial(&mut client, path)
+        });
+    }
+
     fn run(
         &self,
         plan: &Plan,
@@ -219,21 +249,48 @@ impl Sftp {
         progress: impl FnMut(u64, usize),
     ) -> Result<(), String> {
         let remote = self.client(&plan.host, cancel.clone())?;
+        self.clean_partials(&plan.host, cancel.clone());
+        if let Left::Remote(host) = &plan.left {
+            self.clean_partials(host, cancel.clone());
+        }
+        if (plan.side == Side::Local || matches!(plan.left, Left::Remote(_)))
+            && self.partials.lock().map_err(|_| "SFTP unavailable.")?.len() >= 100
+        {
+            return Err("Reconnect to the destination to clean up interrupted transfers.".into());
+        }
         let peer = if let Left::Remote(host) = &plan.left {
             Some(self.client(host, cancel.clone())?)
         } else {
             None
         };
-        run_clients(plan, remote, peer, cancel, replace, progress)
+        run_clients_with_cleanup(plan, remote, peer, cancel, replace, progress, |host, path| {
+            if let Ok(mut partials) = self.partials.lock() {
+                partials.push((host.clone(), path.to_owned()));
+            }
+            self.clean_partials(host, Arc::default());
+        })
     }
 }
+#[cfg(test)]
 fn run_clients(
+    plan: &Plan,
+    remote: Client,
+    peer: Option<Client>,
+    cancel: Arc<AtomicBool>,
+    replace: bool,
+    progress: impl FnMut(u64, usize),
+) -> Result<(), String> {
+    run_clients_with_cleanup(plan, remote, peer, cancel, replace, progress, |_, _| {})
+}
+
+fn run_clients_with_cleanup(
     plan: &Plan,
     mut remote: Client,
     mut peer: Option<Client>,
     cancel: Arc<AtomicBool>,
     replace: bool,
     mut progress: impl FnMut(u64, usize),
+    cleanup: impl Fn(&Host, &str),
 ) -> Result<(), String> {
     if matches!(plan.left, Left::Remote(_)) && peer.is_none() {
         return Err("Connect to an SFTP host first.".into());
@@ -327,14 +384,33 @@ fn run_clients(
                 progress(done, index + 1);
             }
             Err(error) => {
-                // shortcut: a disconnected server may retain a private .part file; clean it on the server after reconnecting.
-                let _ = source(&plan.left, &mut clients, dest_side).remove(&temp, false);
+                let mut destination = source(&plan.left, &mut clients, dest_side);
+                if let Some(client) = destination.remote.as_mut() {
+                    let host = match (dest_side, &plan.left) {
+                        (Side::Local, Left::Remote(host)) => host,
+                        _ => &plan.host,
+                    };
+                    if !remove_partial(client, &temp) {
+                        drop(remote);
+                        drop(peer);
+                        cleanup(host, &temp);
+                    }
+                } else {
+                    let _ = destination.remove(&temp, false);
+                }
                 return Err(error);
             }
         }
     }
     Ok(())
 }
+fn remove_partial(client: &mut Client, path: &str) -> bool {
+    match client.remove(path, false) {
+        Ok(()) => true,
+        Err(error) => error == "File or folder not found.",
+    }
+}
+
 fn relay(
     source: &mut Client,
     destination: &mut Client,

@@ -88,10 +88,11 @@ impl ChildState {
     }
 }
 
-pub(super) struct ChildGuard(Box<dyn portable_pty::Child + Send + Sync>, u32, ChildState);
+/// Owns a PTY child and cleans its POSIX session before releasing the child's PID.
+pub struct ChildGuard(Box<dyn portable_pty::Child + Send + Sync>, u32, ChildState);
 
 impl ChildGuard {
-    pub(super) fn new(child: Box<dyn portable_pty::Child + Send + Sync>, pid: u32) -> Self {
+    pub fn new(child: Box<dyn portable_pty::Child + Send + Sync>, pid: u32) -> Self {
         Self(child, pid, ChildState::default())
     }
 
@@ -109,7 +110,7 @@ impl ChildGuard {
         cleanup.and(waited.map(|_| ()))
     }
 
-    pub(super) fn exited(&self) -> Result<bool, String> {
+    pub fn exited(&self) -> Result<bool, String> {
         // Observe the exit without releasing the PID for reuse before descendant cleanup.
         // SAFETY: waitid writes to a valid siginfo_t. The worker still owns the child's PID.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };

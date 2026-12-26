@@ -37,14 +37,23 @@ impl PartialEq for RemoteTarget {
 impl RemoteTarget {
     pub(crate) fn new(terminal: Terminal) -> Option<Self> {
         let shell = terminal.shell_context();
-        let cwd = shell.remote_cwd.filter(|_| shell.remote_session != 0)?;
+        let cwd = shell
+            .remote_cwd
+            .filter(|_| shell.remote_session != 0 && !terminal.input.is_closed())?;
+        // A saved connection owns its whole socket directory. A local shell reuses
+        // its directory and names each manual connection after its generation.
+        let socket_number = if terminal.is_ssh() {
+            1
+        } else {
+            shell.remote_session
+        };
         let socket = terminal
             .shared
             .remote_sockets
             .lock()
             .unwrap()
             .as_ref()?
-            .join(format!("m-{}", shell.remote_session));
+            .join(format!("m-{socket_number}"));
         Some(Self {
             terminal,
             session: shell.remote_session,
@@ -146,7 +155,7 @@ impl RemoteTarget {
         {
             return Err(invalid());
         }
-        let child = mux_command(&self.socket)
+        let child = mux_command(&self.socket, false)
             .arg(remote)
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -698,12 +707,14 @@ exec python3 -I -c "$2"
         Ok(())
     }
 
-    pub fn upload_images(
+    pub fn prepare_attachment_images(
         &self,
         images: Vec<(u8, Vec<u8>)>,
-        stop: &AtomicBool,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
         const LIMIT: usize = 16 * 1024 * 1024;
+        if !self.is_current() {
+            return Err("The SSH session or prompt changed.".into());
+        }
         if !(1..=16).contains(&images.len())
             || images
                 .iter()
@@ -711,7 +722,6 @@ exec python3 -I -c "$2"
         {
             return Err("Select up to 16 supported images.".into());
         }
-        // RaKit shrinks large images and turns TIFF, BMP and ICO into PNG first.
         let images = images
             .into_iter()
             .map(|(_, bytes)| crate::attachment_image::image_bytes(bytes))
@@ -720,50 +730,21 @@ exec python3 -I -c "$2"
         if total > LIMIT {
             return Err("SSH image attachments are limited to 16 MiB per batch.".into());
         }
-        let count = images.len();
-        let mut request = Vec::with_capacity(1 + count * 5 + total);
-        request.push(count as u8);
-        for (format, bytes) in images {
-            request.push(format);
-            request.extend((bytes.len() as u32).to_be_bytes());
-            request.extend(bytes);
+        Ok(images)
+    }
+
+    /// Open the subsystem only on this pane's existing connection. Cleanup may
+    /// still use it after a prompt change, while that connection is alive.
+    pub fn sftp_command(&self) -> Result<Command, String> {
+        if self.terminal.input.is_closed()
+            || self.terminal.shell_context().remote_session != self.session
+            || !fs::symlink_metadata(&self.socket).is_ok_and(|meta| meta.file_type().is_socket())
+        {
+            return Err("The SSH tools channel is unavailable.".into());
         }
-        let bytes = self.invoke(
-            "sh",
-            r#"exec python3 -I -c "$1""#,
-            &[include_str!("ssh-attachments.py")],
-            &request,
-            false,
-            stop,
-        )?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid SSH attachment response.")?;
-        let paths: Vec<_> = text.lines().collect();
-        let mut folder = None;
-        for path in &paths {
-            let Some((parent, name)) = path.rsplit_once('/') else {
-                return Err("Invalid SSH attachment path.".into());
-            };
-            if !parent
-                .strip_prefix("/tmp/rakit-images-")
-                .is_some_and(|suffix| {
-                    !suffix.is_empty()
-                        && suffix
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                })
-                || !name.starts_with("image-")
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-.".contains(&byte))
-                || *folder.get_or_insert(parent) != parent
-            {
-                return Err("Invalid SSH attachment path.".into());
-            }
-        }
-        if paths.len() != count {
-            return Err("Incomplete SSH attachment response.".into());
-        }
-        Ok(paths.into_iter().map(PathBuf::from).collect())
+        let mut command = mux_command(&self.socket, true);
+        command.arg("sftp");
+        Ok(command)
     }
 
     pub fn send_attachment(&self, frames: &[u8]) -> bool {
@@ -860,9 +841,12 @@ exec python3 -I -c "$2"
     }
 }
 
-fn mux_command(socket: &Path) -> Command {
+fn mux_command(socket: &Path, subsystem: bool) -> Command {
     // A disappearing socket must fail instead of dialing another connection.
     let mut command = Command::new("/usr/bin/ssh");
+    if subsystem {
+        command.arg("-s");
+    }
     command
         .args(["-F", "/dev/null", "-T", "-S"])
         .arg(socket)
@@ -923,13 +907,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_connections_use_their_own_socket_regardless_of_session_id() {
+        let (mut terminal, _, _worker) =
+            Terminal::disconnected_ssh(crate::Size { cols: 80, rows: 24 }).unwrap();
+        let (input, _commands) = async_channel::bounded(1);
+        terminal.input = input;
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let sockets = temp.path().to_owned();
+        *terminal.shared.remote_sockets.lock().unwrap() = Some(sockets.clone());
+        {
+            let mut shell = terminal.shared.shell_context.lock().unwrap();
+            shell.remote_cwd = Some("/workspace".into());
+            shell.remote_session = 42;
+        }
+        let saved = terminal.remote_target().unwrap();
+        assert_eq!(saved.session, 42);
+        assert_eq!(saved.socket, sockets.join("m-1"));
+        let _socket = std::os::unix::net::UnixListener::bind(&saved.socket).unwrap();
+        let mux = saved.sftp_command().unwrap();
+        assert_eq!(mux.get_args().last().unwrap(), "sftp");
+
+        terminal.ssh = false;
+        let manual = terminal.remote_target().unwrap();
+        assert_eq!(manual.socket, sockets.join("m-42"));
+        assert!(manual.sftp_command().is_err());
+        let _socket = std::os::unix::net::UnixListener::bind(&manual.socket).unwrap();
+        terminal
+            .shared
+            .shell_context
+            .lock()
+            .unwrap()
+            .prompt_revision += 1;
+        assert!(!manual.is_current());
+        assert!(manual.sftp_command().is_ok());
+        terminal.stop();
+        assert!(terminal.remote_target().is_none());
+        assert!(manual.sftp_command().is_err());
+    }
+
+    #[test]
     fn mux_has_no_network_fallback_and_directory_entries_stay_inside_root() {
-        let command = mux_command(Path::new("/tmp/rakit/control"));
-        assert!(
-            command
-                .get_args()
-                .any(|arg| arg == "-oProxyCommand=/usr/bin/false")
-        );
+        for subsystem in [false, true] {
+            let command = mux_command(Path::new("/tmp/rakit/control"), subsystem);
+            assert!(
+                command
+                    .get_args()
+                    .any(|arg| arg == "-oProxyCommand=/usr/bin/false")
+            );
+            assert_eq!(command.get_args().any(|arg| arg == "-s"), subsystem);
+        }
         let directory =
             parse_directory("/remote", b"dsrc\0fREADME\0lref\0f../outside\0!\0").unwrap();
         assert!(directory.limited);

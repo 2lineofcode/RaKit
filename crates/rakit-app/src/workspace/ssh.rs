@@ -51,9 +51,11 @@ const GRIP: usize = 0;
 const CONNECT: usize = 1;
 const EDIT: usize = 2;
 const REMOVE: usize = 3;
+const TOOLS: usize = 4;
 
 pub(super) struct Vault {
     workspace: WeakEntity<Workspace>,
+    data: DataDir,
     tab: Tab,
     tab_focus: [FocusHandle; 3],
     sftp: Entity<SftpView>,
@@ -64,7 +66,7 @@ pub(super) struct Vault {
     search: Entity<InputState>,
     /// The one host whose controls take part in Tab order.
     current: Option<i64>,
-    handles: HashMap<i64, [FocusHandle; 4]>,
+    handles: HashMap<i64, [FocusHandle; 5]>,
     writable: bool,
     pending: bool,
     editor: Option<Editor>,
@@ -72,6 +74,7 @@ pub(super) struct Vault {
     create_pending: bool,
     /// An address from a network tool, waiting for the hosts to load.
     offered: Option<String>,
+    add_focus: FocusHandle,
     cancel_focus: FocusHandle,
     /// Where the keyboard returns when a dialog closes.
     opener: Option<FocusHandle>,
@@ -79,7 +82,7 @@ pub(super) struct Vault {
     focus: FocusHandle,
     last_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
-    _events: [Subscription; 3],
+    _events: [Subscription; 4],
 }
 
 struct Editor {
@@ -155,7 +158,8 @@ impl Workspace {
             pane.reconnecting = true;
             cx.notify();
         });
-        let task = cx.background_spawn(async move { read_host(host_id) });
+        let data = self.data_dir.clone();
+        let task = cx.background_spawn(async move { ssh::host(&data, host_id) });
         cx.spawn_in(window, async move |workspace, cx| {
             let host = task.await.and_then(|host| {
                 let target =
@@ -248,7 +252,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = cx.background_spawn(async move { read_host(saved.id) });
+        let data = self.data_dir.clone();
+        let read = cx.background_spawn(async move { ssh::host(&data, saved.id) });
         cx.spawn_in(window, async move |workspace, cx| {
             let host = read.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -286,7 +291,7 @@ impl Workspace {
         }
         let workspace = cx.entity().downgrade();
         let focus = self.ssh_focus.clone();
-        let vault = cx.new(|cx| Vault::new(workspace, focus, window, cx));
+        let vault = cx.new(|cx| Vault::new(workspace, self.data_dir.clone(), focus, window, cx));
         self.ssh = Some(vault.clone());
         vault
     }
@@ -300,7 +305,9 @@ impl Workspace {
     ) {
         self.open_ssh(window, cx);
         self.vault(window, cx).update(cx, |vault, cx| {
-            vault.tab = Tab::Hosts;
+            if vault.tab != Tab::Hosts {
+                vault.select_tab(0, window, cx);
+            }
             vault.offered = Some(address);
             cx.notify();
         });
@@ -320,7 +327,7 @@ impl Workspace {
             self.close_notes(window, cx);
             self.ssh_page = Some(self.ssh_anchor());
             self.ssh_focus.focus(window, cx);
-            vault.update(cx, |_, cx| cx.notify());
+            vault.update(cx, |vault, cx| vault.set_visible(true, window, cx));
         }
         cx.notify();
     }
@@ -335,7 +342,9 @@ impl Workspace {
         self.open_ssh(window, cx);
         let vault = self.vault(window, cx);
         vault.update(cx, |vault, cx| {
-            vault.tab = Tab::Hosts;
+            if vault.tab != Tab::Hosts {
+                vault.select_tab(0, window, cx);
+            }
             match host {
                 Some(id) => vault.connect(id, window, cx),
                 None => {
@@ -347,7 +356,7 @@ impl Workspace {
     }
 
     pub(super) fn close_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ssh_page = None;
+        self.hide_ssh(window, cx);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -357,15 +366,24 @@ impl Workspace {
         let Some(pane) = self.spawn_session(None, Some(host), window, cx) else {
             return false;
         };
-        self.ssh_page = None;
+        self.hide_ssh(window, cx);
         self.show_new_tab(pane, Some(label), window, cx);
         true
     }
 }
 
 impl Vault {
+    pub(super) fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let sftp = self.sftp.update(cx, SftpView::shutdown);
+        let tunnels = self.tunnels.update(cx, TunnelsView::shutdown);
+        cx.spawn(async move |_, _| {
+            futures_lite::future::zip(sftp, tunnels).await;
+        })
+    }
+
     fn new(
         workspace: WeakEntity<Workspace>,
+        data: DataDir,
         focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -385,7 +403,7 @@ impl Vault {
                     InputEvent::PressEnter {
                         secondary: false,
                         shift: false,
-                    } => {
+                    } if !super::key_is_repeating() => {
                         if let Some(id) = vault.current_host(cx) {
                             vault.connect(id, window, cx);
                         }
@@ -393,8 +411,8 @@ impl Vault {
                     _ => {}
                 },
             );
-        let sftp = cx.new(|cx| SftpView::new(window, cx));
-        let tunnels = cx.new(|cx| TunnelsView::new(window, cx));
+        let sftp = cx.new(|cx| SftpView::new(data.clone(), window, cx));
+        let tunnels = cx.new(|cx| TunnelsView::new(data.clone(), window, cx));
         let from_sftp = cx.subscribe_in(&sftp, window, |vault, _, event, window, cx| {
             let ConnectInTerminal(id) = event;
             vault.connect(*id, window, cx);
@@ -403,8 +421,14 @@ impl Vault {
             let ConnectInTerminal(id) = event;
             vault.connect(*id, window, cx);
         });
+        let visibility = cx.observe_window_visibility(window, |vault, visibility, window, cx| {
+            if !visibility.is_visible() && vault.focus.is_rendered(window) {
+                cx.stop_active_drag(window);
+            }
+        });
         let mut vault = Self {
             workspace,
+            data,
             tab: Tab::Hosts,
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             sftp,
@@ -421,12 +445,13 @@ impl Vault {
             removing: None,
             create_pending: false,
             offered: None,
+            add_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             opener: None,
             focus,
             last_focus: None,
             scroll: ScrollHandle::new(),
-            _events: [searched, from_sftp, from_tunnels],
+            _events: [searched, from_sftp, from_tunnels, visibility],
         };
         vault.load(cx);
         vault
@@ -443,8 +468,8 @@ impl Vault {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.ready = false;
         self.status = None;
-        let task = cx.background_spawn(async {
-            let data = DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?;
+        let data = self.data.clone();
+        let task = cx.background_spawn(async move {
             let writable = data.is_writable();
             Ok((ssh::hosts(&data)?, writable))
         });
@@ -487,6 +512,7 @@ impl Vault {
         if !self.writable || self.pending || self.editor.is_some() || self.removing.is_some() {
             return;
         }
+        cx.stop_active_drag(window);
         self.opener = window.focused(cx);
         let empty = Host::default();
         let host = host.unwrap_or(&empty);
@@ -549,9 +575,10 @@ impl Vault {
     }
 
     fn ask_remove(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.writable || self.pending || self.editor.is_some() {
+        if !self.writable || self.pending || self.editor.is_some() || self.removing.is_some() {
             return;
         }
+        cx.stop_active_drag(window);
         self.opener = window.focused(cx);
         self.status = None;
         self.removing = Some(host);
@@ -634,9 +661,8 @@ impl Vault {
         }
         self.pending = true;
         self.status = None;
-        let task = cx.background_spawn(async move {
-            write(&DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?)
-        });
+        let data = self.data.clone();
+        let task = cx.background_spawn(async move { write(&data) });
         cx.spawn_in(window, async move |vault, cx| {
             let result = task.await;
             let _ = vault.update_in(cx, |vault, window, cx| {
@@ -645,12 +671,16 @@ impl Vault {
                     Ok(hosts) => {
                         vault.set_hosts(hosts, cx);
                         if vault.editor.is_some() || vault.removing.is_some() {
+                            if vault.removing.is_some() {
+                                vault.opener = None;
+                            }
                             // Leave the keyboard alone if the page is closed or elsewhere.
                             if vault.focus.contains_focused(window, cx) {
                                 vault.close_dialog(window, cx);
                             } else {
                                 vault.editor = None;
                                 vault.removing = None;
+                                vault.opener = None;
                                 vault.last_focus = None;
                             }
                         }
@@ -736,9 +766,31 @@ impl Vault {
         self.focus_row(next, window, cx);
     }
 
+    pub(super) fn set_visible(
+        &mut self,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !visible {
+            cx.stop_active_drag(window);
+        }
+        if !visible && self.tab == Tab::Sftp && self.sftp.read(cx).dialog_open() {
+            self.last_focus = None;
+        }
+        self.sftp.update(cx, |view, cx| {
+            view.set_visible(visible && self.tab == Tab::Sftp, window, cx);
+        });
+        self.tunnels.update(cx, |view, cx| {
+            view.set_visible(visible && self.tab == Tab::Tunnels, window, cx);
+        });
+        cx.notify();
+    }
+
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_active_drag(window);
         self.tab = TABS[index].0;
+        self.set_visible(true, window, cx);
         self.tab_focus[index].focus(window, cx);
         cx.notify();
     }
@@ -748,6 +800,8 @@ impl Vault {
     fn focus_home(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.hosts.is_empty() {
             self.search.focus_handle(cx).focus(window, cx);
+        } else if self.writable && !self.pending {
+            self.add_focus.focus(window, cx);
         } else if self.ready {
             self.tab_focus[0].focus(window, cx);
         } else {
@@ -758,9 +812,11 @@ impl Vault {
 
     fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_active_drag(window);
-        let _ = self
-            .workspace
-            .update(cx, |workspace, cx| workspace.close_ssh(window, cx));
+        let workspace = self.workspace.clone();
+        // Closing the page updates this vault's visibility.
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| workspace.close_ssh(window, cx));
+        });
     }
 
     /// Escape: a drag first, then the dialog, then the page.
@@ -788,24 +844,38 @@ impl Vault {
         }
         self.pending = true;
         self.status = None;
-        let task = cx.background_spawn(async move { read_host(id) });
+        let requested_tab = self.tab;
+        let data = self.data.clone();
+        let task = cx.background_spawn(async move { ssh::host(&data, id) });
         cx.spawn_in(window, async move |vault, cx| {
             let host = task.await;
-            let _ = vault.update_in(cx, |vault, window, cx| {
-                vault.pending = false;
-                vault.status = match host {
-                    Ok(host) => match vault
-                        .workspace
-                        .update(cx, |workspace, cx| workspace.connect_ssh(host, window, cx))
-                    {
-                        Ok(true) => None,
-                        _ => Some(
-                            "Unable to open an SSH pane. Check the host or close a terminal pane.",
-                        ),
-                    },
-                    Err(error) => Some(error),
-                };
-                cx.notify();
+            let completion = vault.clone();
+            let _ = vault.update_in(cx, |view, window, cx| {
+                if view.tab != requested_tab {
+                    view.pending = false;
+                    cx.notify();
+                    return;
+                }
+                let workspace = view.workspace.clone();
+                // A successful handoff changes the visibility of this entity.
+                window.defer(cx, move |window, cx| {
+                    let result = workspace.update(cx, |workspace, cx| {
+                        if workspace.closing || workspace.ssh_page != Some(workspace.ssh_anchor()) {
+                            return None;
+                        }
+                        match host {
+                            Ok(host) => (!workspace.connect_ssh(host, window, cx)).then_some(
+                                "Unable to open an SSH pane. Check the host or close a terminal pane.",
+                            ),
+                            Err(error) => Some(error),
+                        }
+                    });
+                    let _ = completion.update(cx, |view, cx| {
+                        view.pending = false;
+                        view.status = result.ok().flatten();
+                        cx.notify();
+                    });
+                });
             });
         })
         .detach();
@@ -949,9 +1019,11 @@ impl Vault {
                 )
             } else {
                 can_add.then(|| {
-                    button("first-ssh-host", t("New host"), true, theme).on_click(
-                        cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
-                    )
+                    button("first-ssh-host", t("New host"), true, theme)
+                        .track_focus(&self.add_focus.clone().tab_stop(true))
+                        .on_click(
+                            cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
+                        )
                 })
             };
             parts.push(
@@ -962,7 +1034,7 @@ impl Vault {
             return parts;
         }
         let order: Vec<i64> = self.hosts.iter().map(|host| host.id).collect();
-        let sortable = self.writable && !modal && self.hosts.len() > 1;
+        let sortable = self.writable && !self.pending && !modal && self.hosts.len() > 1;
         let cards = rows.into_iter().map(|host| {
             let id = host.id;
             let handles = &self.handles[&id];
@@ -1091,6 +1163,9 @@ impl Vault {
                         .h(px(26.))
                         .p_0()
                         .child(icon("ellipsis", 15., theme.secondary))
+                        .track_focus(&handle(TOOLS))
+                        .tab_stop(tab_stop)
+                        .accessibility_label(t("Open in another tool"))
                         .tooltip(t("Open in another tool"))
                         .dropdown_menu(move |menu, _, _| {
                             [
@@ -1458,11 +1533,6 @@ pub(super) fn empty_state(glyph: &'static str, title: &'static str, theme: Theme
         )
 }
 
-pub(super) fn read_host(id: i64) -> Result<Host, &'static str> {
-    let data = DataDir::from_env().map_err(|_| "The SSH vault is unavailable.")?;
-    ssh::host(&data, id)
-}
-
 pub(crate) fn endpoint(host: &Host) -> String {
     let mut title = String::new();
     if !host.username.is_empty() {
@@ -1480,6 +1550,9 @@ impl Render for Vault {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         if self.ready
+            && !self.pending
+            && self.editor.is_none()
+            && self.removing.is_none()
             && let Some(address) = self.offered.take()
         {
             cx.defer_in(window, |vault, window, cx| {
@@ -1491,6 +1564,7 @@ impl Render for Vault {
                     vault
                         .search
                         .update(cx, |search, cx| search.set_value(address, window, cx));
+                    vault.search.focus_handle(cx).focus(window, cx);
                 } else {
                     let host = Host {
                         label: address.clone(),
@@ -1501,7 +1575,12 @@ impl Render for Vault {
                 }
             });
         }
-        if self.create_pending && self.ready {
+        if self.create_pending
+            && self.ready
+            && !self.pending
+            && self.editor.is_none()
+            && self.removing.is_none()
+        {
             self.create_pending = false;
             cx.defer_in(window, |vault, window, cx| {
                 vault.start_edit(None, window, cx);
@@ -1514,8 +1593,19 @@ impl Render for Vault {
                 if !vault.focus.is_focused(window) {
                     return;
                 }
-                match restore {
+                match restore.filter(|handle| vault.focus.contains(handle, window)) {
                     Some(handle) => handle.focus(window, cx),
+                    None if vault.tab == Tab::Hosts && vault.editor.is_some() => {
+                        if let Some(editor) = &vault.editor {
+                            editor.fields[0].focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                    None if vault.tab == Tab::Hosts && vault.removing.is_some() => {
+                        vault.cancel_focus.focus(window, cx);
+                    }
+                    None if vault.tab == Tab::Tunnels && vault.tunnels.read(cx).dialog_open() => {
+                        vault.tunnels.read(cx).dialog_focus(cx).focus(window, cx);
+                    }
                     None if vault.tab == Tab::Hosts => vault.focus_home(window, cx),
                     None => {
                         let index = TABS.iter().position(|(tab, _)| *tab == vault.tab);
@@ -1552,15 +1642,19 @@ impl Render for Vault {
             .on_action(
                 cx.listener(|vault, _: &super::CloseTab, window, cx| vault.close_page(window, cx)),
             )
-            .capture_key_down(cx.listener(|vault, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|vault, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    vault.dismiss(window, cx);
+                    if !event.is_held {
+                        vault.dismiss(window, cx);
+                    }
                 }
             }))
-            .capture_action(cx.listener(|vault, _: &Escape, window, cx| {
+            .on_action(cx.listener(|vault, _: &Escape, window, cx| {
                 cx.stop_propagation();
-                vault.dismiss(window, cx);
+                if !super::key_is_repeating() {
+                    vault.dismiss(window, cx);
+                }
             }))
             // Only Search moves into the list; other inputs keep their arrows.
             .capture_action(cx.listener(|vault, _: &MoveUp, window, cx| {
@@ -1587,5 +1681,72 @@ impl Render for Vault {
             }))
             .children(body)
             .children(dialog)
+    }
+}
+
+#[cfg(test)]
+mod phase3_headless {
+    use super::{DataDir, Prefs, Tab, Workspace};
+    use crate::{history::History, workspace::Sessions};
+    use gpui::{TestAppContext, VisualTestContext};
+    use rakit_core::settings::Settings;
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn ssh_workspace_shortcut_and_tab_navigation(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        let keys = rakit_core::keybindings::load(&data);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::pane::bind_composer(cx);
+            crate::notes::bind(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+            cx.set_global(History::default());
+            cx.bind_keys(crate::workspace::bindings(&keys, cx));
+        });
+        let sessions = Rc::new(RefCell::new(Sessions::default()));
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(sessions.clone(), data, None, Vec::new(), None, window, cx)
+        });
+        settle(cx);
+        cx.simulate_keystrokes("alt-3");
+        settle(cx);
+        let vault = view.read_with(cx, |view, _| {
+            assert!(view.ssh_page.is_some());
+            view.ssh.clone().unwrap()
+        });
+        assert!(vault.read_with(cx, |vault, _| vault.ready));
+        cx.update(|window, cx| {
+            vault.update(cx, |vault, cx| {
+                vault.tab_focus[0].focus(window, cx);
+            });
+        });
+        cx.simulate_keystrokes("right");
+        settle(cx);
+        assert!(vault.read_with(cx, |vault, _| vault.tab == Tab::Sftp));
+        cx.simulate_keystrokes("right");
+        settle(cx);
+        assert!(vault.read_with(cx, |vault, _| vault.tab == Tab::Tunnels));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(view.read_with(cx, |view, _| view.ssh_page.is_none()));
+        cx.simulate_keystrokes("alt-3");
+        settle(cx);
+        assert!(view.read_with(cx, |view, _| view.ssh_page.is_some()));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.request_quit(window, cx));
+        });
+        settle(cx);
+        assert!(sessions.borrow().shutting_down);
+        assert!(sessions.borrow().active.is_empty());
     }
 }

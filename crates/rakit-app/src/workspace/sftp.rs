@@ -21,7 +21,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -33,6 +36,7 @@ struct Panel {
     /// Indexes of the visible entries.
     rows: Rc<Vec<usize>>,
     loading: bool,
+    disconnecting: bool,
     epoch: u64,
     query: Entity<InputState>,
     filtering: bool,
@@ -58,6 +62,7 @@ impl Panel {
             directory: None,
             rows: Rc::default(),
             loading: false,
+            disconnecting: false,
             epoch: 0,
             query: cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter files"))),
             filtering: false,
@@ -146,18 +151,11 @@ enum Modal {
     },
 }
 
+#[derive(Clone, Copy)]
 enum MenuCommand {
     Act(Action),
     Disconnect,
     Refresh,
-}
-
-struct Menu {
-    panel: usize,
-    epoch: u64,
-    position: Point<Pixels>,
-    names: Vec<String>,
-    active: usize,
 }
 
 pub(super) struct SftpView {
@@ -170,6 +168,7 @@ pub(super) struct SftpView {
     initialized: bool,
     /// One pick or connect at a time.
     connecting: bool,
+    connect_cancel: Option<(usize, Arc<AtomicBool>)>,
     /// A preview, write or queue action is running.
     busy: bool,
     error: Option<String>,
@@ -179,8 +178,9 @@ pub(super) struct SftpView {
     modal_serial: u64,
     opener: Option<FocusHandle>,
     dialog_focus: FocusHandle,
-    menu: Option<Menu>,
-    menu_focus: FocusHandle,
+    visible: bool,
+    window_visible: bool,
+    gesture_revision: u64,
     jobs: Vec<Progress>,
     statuses: HashMap<String, String>,
     queue_open: bool,
@@ -190,13 +190,13 @@ pub(super) struct SftpView {
     ratio: f32,
     width: Rc<Cell<Pixels>>,
     divider: FocusHandle,
-    _events: [Subscription; 4],
+    _events: [Subscription; 6],
 }
 
 impl EventEmitter<ConnectInTerminal> for SftpView {}
 
 impl SftpView {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(data: DataDir, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let panels = [Panel::new(window, cx), Panel::new(window, cx)];
         let [left, right] = [LEFT, RIGHT].map(|index| {
             cx.subscribe(&panels[index].query, move |view, _, event, cx| {
@@ -208,13 +208,23 @@ impl SftpView {
                 }
             })
         });
-        let service = DataDir::from_env()
-            .ok()
-            .map(|data| Arc::new(Sftp::new(data, Arc::new(Keychain))));
+        let service = Some(Arc::new(Sftp::new(data, Arc::new(Keychain))));
         let quit = cx.on_app_quit(Self::shutdown);
         let release = cx.on_release(|view, cx| {
             if let Some(service) = view.service.take() {
                 cx.background_spawn(async move { service.close() }).detach();
+            }
+        });
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            if view.visible && !window.is_window_active() {
+                view.gesture_revision += 1;
+                cx.stop_active_drag(window);
+            }
+        });
+        let visibility = cx.observe_window_visibility(window, |view, visibility, window, cx| {
+            view.window_visible = visibility == WindowVisibility::Visible;
+            if view.visible {
+                view.update_visibility(window, cx);
             }
         });
         Self {
@@ -225,14 +235,16 @@ impl SftpView {
             left_remote: false,
             initialized: false,
             connecting: false,
+            connect_cancel: None,
             busy: false,
             form_error: None,
             modal: None,
             modal_serial: 0,
             opener: None,
             dialog_focus: cx.focus_handle().tab_stop(true),
-            menu: None,
-            menu_focus: cx.focus_handle(),
+            visible: false,
+            window_visible: window.visibility() == WindowVisibility::Visible,
+            gesture_revision: 0,
             jobs: Vec::new(),
             statuses: HashMap::new(),
             queue_open: true,
@@ -241,7 +253,7 @@ impl SftpView {
             ratio: 50.,
             width: Rc::default(),
             divider: cx.focus_handle().tab_stop(true),
-            _events: [left, right, quit, release],
+            _events: [left, right, quit, release, activation, visibility],
         }
     }
 
@@ -252,23 +264,51 @@ impl SftpView {
     }
 
     /// App quit: stop every transfer and resolve once it is cleaned up.
-    fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    pub(super) fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.poll = None;
+        if let Some((_, cancel)) = self.connect_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
         match self.service.take() {
             Some(service) => cx.background_spawn(async move { service.close() }),
             None => Task::ready(()),
         }
     }
 
-    /// Escape: close the menu, filter or dialog. False leaves it to the page.
+    pub(super) fn set_visible(
+        &mut self,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.visible != visible {
+            self.visible = visible;
+            self.update_visibility(window, cx);
+        }
+    }
+
+    fn update_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visible && self.window_visible {
+            self.start_poll(cx);
+        } else {
+            self.poll = None;
+            self.gesture_revision += 1;
+            cx.stop_active_drag(window);
+            self.modal_serial += 1;
+            self.dismissed_preview(cx);
+            if !self.visible {
+                self.opener = None;
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn dialog_open(&self) -> bool {
         self.modal.is_some()
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(menu) = self.menu.take() {
-            self.panels[menu.panel].list.focus(window, cx);
-        } else if self.modal.is_some() {
+        if self.modal.is_some() {
             self.close_modal(window, cx);
         } else if let Some(index) = [LEFT, RIGHT].into_iter().find(|&index| {
             let panel = &self.panels[index];
@@ -289,7 +329,7 @@ impl SftpView {
     }
 
     fn panel_busy(&self, index: usize) -> bool {
-        self.busy || self.panels[index].loading
+        self.busy || self.panels[index].loading || self.panels[index].disconnecting
     }
 
     fn is_remote(&self, index: usize) -> bool {
@@ -329,7 +369,7 @@ impl SftpView {
         {
             panel.cursor = None;
         }
-        self.menu = None;
+        self.gesture_revision += 1;
         cx.notify();
     }
 
@@ -390,7 +430,7 @@ impl SftpView {
         panel.epoch += 1;
         panel.loading = true;
         let epoch = panel.epoch;
-        self.menu = None;
+        self.gesture_revision += 1;
         let side = Self::side(index, directory.remote);
         let token = directory.token.clone();
         let from = directory.path.clone();
@@ -466,7 +506,9 @@ impl SftpView {
     }
 
     fn flush_refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refresh_pending
+        if self.visible
+            && self.window_visible
+            && self.refresh_pending
             && !self.busy
             && !self.connecting
             && self.panels.iter().all(|panel| !panel.loading)
@@ -482,7 +524,7 @@ impl SftpView {
         let Some(service) = self.service.clone() else {
             return;
         };
-        if self.connecting {
+        if self.connecting || self.panel_busy(LEFT) {
             return;
         }
         self.connecting = true;
@@ -536,6 +578,7 @@ impl SftpView {
                         None => {}
                     }
                 }
+                view.flush_refresh(cx);
                 cx.notify();
             });
         })
@@ -547,7 +590,7 @@ impl SftpView {
         let Some(service) = self.service.clone() else {
             return;
         };
-        if self.connecting {
+        if self.connecting || self.panel_busy(index) {
             return;
         }
         self.connecting = true;
@@ -564,18 +607,14 @@ impl SftpView {
         }
         self.set_directory(index, None, cx);
         let side = Self::side(index, true);
-        let worker = service.clone();
-        let task = cx.background_spawn(async move { worker.connect(side, host) });
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.connect_cancel = Some((index, cancel.clone()));
+        let task = cx.background_spawn(async move { service.connect(side, host, cancel) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
-            let current = view.update(cx, |view, _| view.panels[index].epoch == epoch);
-            if !matches!(current, Ok(true)) && result.is_ok() {
-                cx.background_spawn(async move { service.disconnect(side) })
-                    .await
-                    .ok();
-            }
             let _ = view.update(cx, |view, cx| {
                 view.connecting = false;
+                view.connect_cancel = None;
                 if view.panels[index].epoch == epoch {
                     view.panels[index].loading = false;
                     match result {
@@ -583,6 +622,7 @@ impl SftpView {
                         Err(error) => view.error = Some(error),
                     }
                 }
+                view.flush_refresh(cx);
                 cx.notify();
             });
         })
@@ -595,18 +635,30 @@ impl SftpView {
             return;
         };
         let panel = &mut self.panels[index];
+        if panel.disconnecting {
+            return;
+        }
+        panel.disconnecting = true;
         panel.epoch += 1;
         panel.loading = false;
+        if let Some((connecting, cancel)) = &self.connect_cancel
+            && *connecting == index
+        {
+            cancel.store(true, Ordering::Release);
+        }
         self.set_directory(index, None, cx);
         let side = Self::side(index, true);
         let task = cx.background_spawn(async move { service.disconnect(side) });
         cx.spawn(async move |view, cx| {
-            if let Err(error) = task.await {
-                let _ = view.update(cx, |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.panels[index].disconnecting = false;
+                if let Err(error) = result {
                     view.error = Some(error);
-                    cx.notify();
-                });
-            }
+                }
+                view.flush_refresh(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -615,7 +667,7 @@ impl SftpView {
         if self.modal.is_none() {
             self.opener = window.focused(cx);
         }
-        self.menu = None;
+        self.gesture_revision += 1;
         self.form_error = None;
         self.modal_serial += 1;
         match &modal {
@@ -633,14 +685,18 @@ impl SftpView {
         cx.notify();
     }
 
-    /// Close the dialog, dropping a staged transfer.
-    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismissed_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(Modal::Transfer { preview, .. }) = self.modal.take()
             && !self.busy
         {
             self.discard(preview.id, cx);
         }
         self.form_error = None;
+    }
+
+    /// Close the dialog, dropping a staged transfer.
+    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismissed_preview(cx);
         if let Some(opener) = self.opener.take() {
             opener.focus(window, cx);
         }
@@ -792,13 +848,18 @@ impl SftpView {
             return;
         }
         self.busy = true;
+        let serial = self.modal_serial;
         let task = cx.background_spawn(async move { preview() });
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.busy = false;
+                let current = view.visible
+                    && view.window_visible
+                    && view.modal_serial == serial
+                    && view.modal.is_none();
                 match result {
-                    Ok(preview) if view.modal.is_none() => view.show_modal(
+                    Ok(preview) if current => view.show_modal(
                         Modal::Transfer {
                             preview,
                             replace: false,
@@ -806,9 +867,9 @@ impl SftpView {
                         window,
                         cx,
                     ),
-                    // Another dialog opened while scanning.
                     Ok(preview) => view.discard(preview.id, cx),
-                    Err(error) => view.error = Some(error),
+                    Err(error) if current => view.error = Some(error),
+                    Err(_) => {}
                 }
                 view.flush_refresh(cx);
                 cx.notify();
@@ -828,12 +889,14 @@ impl SftpView {
         }
         type Write = Box<dyn FnOnce() -> Result<(), String> + Send>;
         let mut written = None;
+        let mut staged = None;
         let write: Write = match &self.modal {
             Some(Modal::Transfer { preview, replace }) => {
                 if preview.conflicts > 0 && !replace {
                     return;
                 }
                 let (id, replace) = (preview.id.clone(), *replace);
+                staged = Some(id.clone());
                 Box::new(move || service.enqueue(&id, replace))
             }
             Some(Modal::Name {
@@ -894,7 +957,12 @@ impl SftpView {
                         }
                     }
                     Err(error) if open => view.form_error = Some(error),
-                    Err(error) => view.error = Some(error),
+                    Err(error) => {
+                        if let Some(id) = staged {
+                            view.discard(id, cx);
+                        }
+                        view.error = Some(error);
+                    }
                 }
                 // Also after a failure: a recursive delete is not a transaction.
                 if let Some((index, token)) = written
@@ -934,8 +1002,10 @@ impl SftpView {
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
-                if let Err(error) = result {
-                    view.error = Some(error);
+                match result {
+                    Err(error) => view.error = Some(error),
+                    Ok(()) if !cancel => view.refresh_pending = true,
+                    Ok(()) => {}
                 }
                 view.start_poll(cx);
                 cx.notify();
@@ -946,6 +1016,9 @@ impl SftpView {
 
     /// Follow the queue until nothing is running. `jobs` and `clear` do no I/O.
     fn start_poll(&mut self, cx: &mut Context<Self>) {
+        if !self.visible || !self.window_visible {
+            return;
+        }
         self.poll = Some(cx.spawn(async move |view, cx| {
             while matches!(view.update(cx, Self::read_jobs), Ok(true)) {
                 cx.background_executor()
@@ -965,7 +1038,7 @@ impl SftpView {
             Err(error) => {
                 self.error = Some(error);
                 cx.notify();
-                return true;
+                return false;
             }
         };
         let finished = |status: &str| matches!(status, "completed" | "failed" | "cancelled");
@@ -1097,7 +1170,7 @@ impl SftpView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel_busy(index) || self.modal.is_some() || self.menu.is_some() {
+        if self.panel_busy(index) || self.modal.is_some() {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -1108,7 +1181,13 @@ impl SftpView {
         if command && key == "a" {
             let names: HashSet<String> = panel.names().into_iter().map(str::to_owned).collect();
             self.panels[index].selected = names;
-        } else if (modifiers.platform && key == "backspace") || key == "f2" {
+        } else if (!modifiers.modified() && key == "f2")
+            || (modifiers.platform
+                && !modifiers.alt
+                && !modifiers.control
+                && !modifiers.shift
+                && matches!(key, "backspace" | "delete"))
+        {
             let action = if key == "f2" {
                 Action::Rename
             } else {
@@ -1154,16 +1233,28 @@ impl SftpView {
     fn switch_panel(&mut self, from: usize, window: &mut Window, cx: &mut Context<Self>) {
         let other = &mut self.panels[1 - from];
         if other.rows.is_empty() || other.loading {
-            other.identity.focus(window, cx);
-        } else {
-            if other.cursor.is_none() {
-                let first = other
-                    .items()
-                    .last()
-                    .cloned()
-                    .or_else(|| other.names().first().map(|name| name.to_string()));
-                other.cursor = first;
+            if other.filtering {
+                other.filter_toggle.focus(window, cx);
+            } else {
+                other.identity.focus(window, cx);
             }
+        } else {
+            let names = other.names();
+            let previous = other
+                .cursor
+                .as_deref()
+                .and_then(|cursor| names.iter().position(|name| *name == cursor));
+            let row = previous
+                .filter(|&row| other.selected.contains(names[row]))
+                .or_else(|| {
+                    names
+                        .iter()
+                        .rposition(|name| other.selected.contains(*name))
+                })
+                .or(previous)
+                .unwrap_or(0);
+            other.cursor = Some(names[row].to_owned());
+            other.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             other.list.focus(window, cx);
         }
         cx.notify();
@@ -1191,40 +1282,89 @@ impl SftpView {
             panel.cursor = Some(name.to_owned());
         } else if blank {
             panel.selected.clear();
+            panel.anchor = None;
+            panel.cursor = None;
         }
-        self.menu = Some(Menu {
-            panel: index,
-            epoch: panel.epoch,
-            position,
-            names: panel.items(),
-            active: 0,
-        });
-        self.menu_focus.focus(window, cx);
-        cx.notify();
-    }
-
-    fn run_menu(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.menu.take() else { return };
-        self.panels[menu.panel].list.focus(window, cx);
-        if menu.epoch != self.panels[menu.panel].epoch {
+        let epoch = panel.epoch;
+        let names = panel.items();
+        panel.list.focus(window, cx);
+        let Some(native_view) = crate::notes::native_menu::view(window) else {
             return;
+        };
+        let revision = self.gesture_revision;
+        let mut commands = Vec::new();
+        let mut items = Vec::new();
+        let mut add = |label, enabled, command, separate| {
+            use crate::notes::native_menu::Item;
+            if separate {
+                items.push(Item::Separator);
+            }
+            items.push(Item::Action(
+                SharedString::from(label),
+                enabled,
+                commands.len(),
+            ));
+            commands.push(command);
+        };
+        add(
+            self.transfer_label(index),
+            self.connected() && self.panels[index].can_transfer(&names),
+            MenuCommand::Act(Action::Transfer),
+            false,
+        );
+        add(t("New folder"), true, MenuCommand::Act(Action::Mkdir), true);
+        add(
+            t("Rename"),
+            names.len() == 1,
+            MenuCommand::Act(Action::Rename),
+            false,
+        );
+        add(
+            t("Delete"),
+            !names.is_empty(),
+            MenuCommand::Act(Action::Delete),
+            false,
+        );
+        if self.is_remote(index) {
+            add(t("Disconnect"), true, MenuCommand::Disconnect, true);
         }
-        match command {
-            MenuCommand::Act(action) => self.act(menu.panel, action, menu.names, None, window, cx),
-            MenuCommand::Disconnect => self.disconnect(menu.panel, cx),
-            MenuCommand::Refresh => self.refresh(menu.panel, cx),
-        }
+        add(t("Refresh"), true, MenuCommand::Refresh, true);
+
+        cx.spawn_in(window, async move |view, cx| {
+            if let Some(choice) = crate::notes::native_menu::popup(&native_view, position, &items) {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if !view.visible
+                        || view.modal.is_some()
+                        || view.panel_busy(index)
+                        || view.panels[index].epoch != epoch
+                        || view.gesture_revision != revision
+                    {
+                        return;
+                    }
+                    match commands[choice] {
+                        MenuCommand::Act(action) => {
+                            view.act(index, action, names, None, window, cx)
+                        }
+                        MenuCommand::Disconnect => view.disconnect(index, cx),
+                        MenuCommand::Refresh => view.refresh(index, cx),
+                    }
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 }
 
 impl Render for SftpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.initialized {
+        if self.visible && self.window_visible && !self.initialized {
             self.initialized = true;
             cx.defer_in(window, |view, _, cx| view.open_local(false, cx));
         }
-        if self.modal.is_none()
+        if self.visible
+            && self.window_visible
+            && self.modal.is_none()
             && let Some(opener) = self.opener.take()
         {
             opener.focus(window, cx);

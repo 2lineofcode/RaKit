@@ -188,6 +188,7 @@ pub(super) struct Running {
     cwd: Option<String>,
     scope: Option<Scope>,
     revision: u64,
+    pub(super) receipt: Option<u64>,
     started: Instant,
     started_at: i64,
 }
@@ -827,6 +828,7 @@ impl Pane {
             },
             scope,
             revision: shell.prompt_revision,
+            receipt: None,
             started: Instant::now(),
             started_at: now_ms(),
         });
@@ -849,7 +851,11 @@ impl Pane {
         let Some(run) = self.running.take() else {
             return;
         };
-        if scope.is_none() || run.scope != scope || !storable(&run.command) {
+        if run.receipt.is_some_and(|id| shell.ssh_submission != Some((id, true)))
+            || scope.is_none()
+            || run.scope != scope
+            || !storable(&run.command)
+        {
             return;
         }
         self.queue_ai_hint(&run.command, run.cwd.as_deref(), &shell, cx);

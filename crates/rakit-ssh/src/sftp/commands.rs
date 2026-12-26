@@ -35,31 +35,39 @@ impl Sftp {
 
     /// Connects a saved host to `Side::Remote` or `Side::Peer` and lists its home.
     /// Blocks on the network; `disconnect` from another thread cancels it.
-    pub fn connect(&self, side: Side, host_id: i64) -> Result<Directory, String> {
-        self.connection(side)?;
+    pub fn connect(
+        &self,
+        side: Side,
+        host_id: i64,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Directory, String> {
+        let slot = self.connection(side)?;
         if host_id <= 0 {
             return Err("Choose a saved SSH host.".into());
         }
-        if self.connecting.swap(true, Ordering::AcqRel) {
-            return Err("SFTP is busy. Try again shortly.".into());
-        }
-        struct Guard<'a>(&'a AtomicBool);
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
+        let _connecting = self
+            .connecting
+            .try_lock()
+            .map_err(|_| "SFTP is busy. Try again shortly.")?;
+        {
+            let mut registered = self
+                .connection_cancel(side)?
+                .lock()
+                .map_err(|_| "SFTP unavailable.")?;
+            if self.stopped.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
+                return Err("Transfer cancelled.".into());
+            }
+            if let Some(previous) = registered.replace(cancel.clone()) {
+                previous.store(true, Ordering::Release);
             }
         }
-        let _guard = Guard(&self.connecting);
-        self.disconnect(side)?;
-        let cancel = Arc::new(AtomicBool::new(false));
-        *self
-            .connection_cancel(side)?
-            .lock()
-            .map_err(|_| "SFTP unavailable.")? = Some(cancel.clone());
+        *slot.lock().map_err(|_| "SFTP unavailable.")? = None;
         let host = rakit_core::ssh::host(&self.data, host_id)?;
         let mut client = self.client(&host, cancel.clone())?;
+        self.clean_partials(&host, cancel.clone());
         let p = client.realpath(".")?;
         let entries = client.list(&p)?;
+        let mut slot = slot.lock().map_err(|_| "SFTP unavailable.")?;
         if cancel.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) {
             return Err("Transfer cancelled.".into());
         }
@@ -71,10 +79,7 @@ impl Sftp {
             entries,
             remote: true,
         };
-        *self
-            .connection(side)?
-            .lock()
-            .map_err(|_| "SFTP unavailable.")? = Some(Remote {
+        *slot = Some(Remote {
             token,
             host,
             client,
@@ -87,6 +92,9 @@ impl Sftp {
         host: &super::Host,
         cancel: Arc<AtomicBool>,
     ) -> Result<Client, String> {
+        if cancel.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) {
+            return Err("Transfer cancelled.".into());
+        }
         let password = host.password(&self.data, &*self.credentials);
         Client::connect(host, password, cancel)
     }

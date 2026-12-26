@@ -153,8 +153,8 @@ impl Tunnels {
 
     /// Saved tunnels in their saved order, each with its current state.
     pub fn snapshot(&self) -> Result<Vec<Snapshot>, &'static str> {
-        let tunnels = storage::list(&self.data)?;
         let runs = self.runs()?;
+        let tunnels = storage::list(&self.data)?;
         tunnels
             .into_iter()
             .map(|tunnel| {
@@ -274,9 +274,7 @@ impl Tunnels {
         if id <= 0 {
             return Err("SSH tunnel not found.");
         }
-        if let Some(run) = self.runs()?.get_mut(&id) {
-            run.stop();
-        }
+        self.runs()?.remove(&id);
         Ok(())
     }
 

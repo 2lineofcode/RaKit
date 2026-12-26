@@ -184,6 +184,15 @@ pub fn icon_button(
     theme: Theme,
 ) -> Stateful<Div> {
     let label = label.into();
+    icon_button_base(id, name, theme)
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+}
+
+pub(crate) fn icon_button_base(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    theme: Theme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -194,7 +203,6 @@ pub fn icon_button(
         .rounded(px(4.))
         .cursor_pointer()
         .hover(move |item| item.bg(rgb(theme.raised)))
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         .child(icon(name, 16., theme.secondary))
 }
 

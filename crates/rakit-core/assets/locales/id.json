@@ -3424,5 +3424,11 @@
 "Adds hooks to ~/.gemini/config/hooks.json. Waiting for approval is not reported.": "Menambahkan hook ke ~/.gemini/config/hooks.json. Status menunggu persetujuan tidak dilaporkan.",
 "Creates ~/.copilot/hooks/rakit.json. Restart Copilot CLI.": "Membuat ~/.copilot/hooks/rakit.json. Mulai ulang Copilot CLI.",
 "Adds hooks to ~/.factory/settings.json, or hooks.json if it exists.": "Menambahkan hook ke ~/.factory/settings.json, atau hooks.json jika sudah ada.",
-"Creates ~/.config/amp/plugins/rakit.ts. Waiting for approval is not reported.": "Membuat ~/.config/amp/plugins/rakit.ts. Status menunggu persetujuan tidak dilaporkan."
+"Creates ~/.config/amp/plugins/rakit.ts. Waiting for approval is not reported.": "Membuat ~/.config/amp/plugins/rakit.ts. Status menunggu persetujuan tidak dilaporkan.",
+  "SSH image attachments require an integrated agent with bracketed paste.": "Lampiran gambar SSH memerlukan agent terintegrasi yang mendukung bracketed paste.",
+  "Choose a destination outside the source.": "Pilih tujuan di luar sumber.",
+  "Confirm replacing existing files first.": "Konfirmasikan penimpaan file yang sudah ada.",
+  "SSH Bash commands are limited to 1,023 bytes per line.": "Perintah Bash lewat SSH dibatasi 1.023 byte per baris.",
+  "SSH did not confirm receipt of the command.": "SSH tidak mengonfirmasi penerimaan perintah.",
+  "Reconnect to the destination to clean up interrupted transfers.": "Sambungkan ulang ke tujuan untuk membersihkan transfer yang terputus."
 }

@@ -423,6 +423,91 @@ mod tests {
     }
 
     #[test]
+    fn failed_password_commit_preserves_old_item_and_cleans_up_new_item() {
+        let home = tempfile::tempdir().unwrap();
+        let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
+        let credentials = Memory::default();
+        let draft = Host {
+            address: "jump.test".into(),
+            username: "ops".into(),
+            ..Host::default()
+        };
+        let saved = save(&data, draft, b"before", false, &credentials)
+            .unwrap()
+            .remove(0);
+        layout::open(&data)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
+                 CREATE TABLE fixture_child (
+                   id INTEGER REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED
+                 );
+                 CREATE TRIGGER fail_credential_commit AFTER UPDATE OF credential_ref ON ssh_hosts
+                 BEGIN INSERT INTO fixture_child VALUES (1); END;",
+            )
+            .unwrap();
+
+        assert!(save(&data, saved.clone(), b"after", false, &credentials).is_err());
+        let reopened = host(&data, saved.id).unwrap();
+        assert_eq!(reopened.credential_ref, saved.credential_ref);
+        assert_eq!(
+            reopened.password(&data, &credentials).unwrap().as_slice(),
+            b"before"
+        );
+        assert_eq!(credentials.values.borrow().len(), 1);
+    }
+
+    #[test]
+    fn host_order_is_atomic_and_edit_keeps_position() {
+        let home = tempfile::tempdir().unwrap();
+        let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
+        let credentials = Memory::default();
+        let make = |address: &str| {
+            save(
+                &data,
+                Host {
+                    address: address.into(),
+                    ..Host::default()
+                },
+                b"",
+                false,
+                &credentials,
+            )
+            .unwrap()
+        };
+        let first = make("one.test")[0].id;
+        let second = make("two.test")[1].id;
+        let connection = layout::open(&data).unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_host_order BEFORE UPDATE OF sort_order ON ssh_hosts
+                 WHEN NEW.id = {first} BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+            ))
+            .unwrap();
+        assert!(place_host(&data, second, first).is_err());
+        assert_eq!(
+            hosts(&data)
+                .unwrap()
+                .iter()
+                .map(|host| host.id)
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+
+        connection
+            .execute_batch("DROP TRIGGER fail_host_order")
+            .unwrap();
+        let mut moved = place_host(&data, second, first).unwrap().remove(0);
+        assert_eq!(moved.id, second);
+        moved.label = "Renamed".into();
+        assert_eq!(
+            save(&data, moved, b"", false, &credentials).unwrap()[0].id,
+            second
+        );
+        assert_eq!(make("three.test")[2].address, "three.test");
+    }
+
+    #[test]
     fn reads_existing_hosts_in_saved_order() {
         let home = tempfile::tempdir().unwrap();
         let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();

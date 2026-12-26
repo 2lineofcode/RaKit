@@ -43,6 +43,17 @@ fn queue_cancel_retry_and_capacity_preserve_staged_data_without_opening_connecti
     assert_eq!(state.jobs.lock().unwrap()[0].progress.status, "cancelled");
     let preview = state.retry(&plan.id).unwrap();
     assert_ne!(preview.id, plan.id);
+    {
+        let mut pending = state.pending.lock().unwrap();
+        pending.as_mut().unwrap().conflicts = 1;
+    }
+    assert_eq!(
+        state.enqueue(&preview.id, false).unwrap_err(),
+        "Confirm replacing existing files first."
+    );
+    assert_eq!(state.jobs().unwrap().len(), 1);
+    assert!(state.worker.lock().unwrap().is_none());
+    state.pending.lock().unwrap().as_mut().unwrap().conflicts = 0;
     for _ in 1..100 {
         state.jobs.lock().unwrap().push(Job {
             progress: Progress {

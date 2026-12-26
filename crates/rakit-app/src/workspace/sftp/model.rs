@@ -184,6 +184,8 @@ pub(super) fn message(text: &str) -> String {
     const KNOWN: &[&str] = &[
         "A file or folder with this name already exists.",
         "Choose a saved SSH host.",
+        "Choose a destination outside the source.",
+        "Confirm replacing existing files first.",
         "Connect to an SFTP host first.",
         "Destination changed during transfer. Prepare the transfer again.",
         "Destination changed during transfer. Try again.",

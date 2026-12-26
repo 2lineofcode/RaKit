@@ -1247,10 +1247,18 @@ impl Workspace {
                     .is_some_and(|(notes, _)| notes.read(cx).dialog_open()))
     }
 
+    fn hide_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ssh_page.take().is_some()
+            && let Some(vault) = &self.ssh
+        {
+            vault.update(cx, |vault, cx| vault.set_visible(false, window, cx));
+        }
+    }
+
     fn open_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_monitor(window, cx);
         // One page at a time, as in RaKit.
-        self.ssh_page = None;
+        self.hide_ssh(window, cx);
         self.close_notes(window, cx);
         self.network_visible = true;
         self.network.0.update(cx, |tools, cx| {
@@ -1290,7 +1298,7 @@ impl Workspace {
             }
         };
         self.close_network(window, cx);
-        self.ssh_page = None;
+        self.hide_ssh(window, cx);
         self.notes_visible = true;
         notes.update(cx, |notes, cx| {
             notes.set_visible(true, window, cx);
@@ -1345,7 +1353,7 @@ impl Workspace {
                 workspace.closing = false;
                 match answer {
                     Ok(1) => workspace.request_quit(window, cx),
-                    Ok(2) => cx.quit(),
+                    Ok(2) => workspace.finish_quit(cx),
                     _ => {}
                 }
             });
@@ -1448,7 +1456,7 @@ impl Workspace {
     fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_network(window, cx);
         self.close_notes(window, cx);
-        self.ssh_page = None;
+        self.hide_ssh(window, cx);
         if self.monitor.is_none() {
             let data = self.data_dir.clone();
             let monitor = cx.new(|cx| crate::system_monitor::Monitor::new(data, window, cx));
@@ -1549,7 +1557,8 @@ impl Workspace {
             self.finish_split(axis, self.current_cwd(cx), None, window, cx);
             return;
         };
-        let read = cx.background_spawn(async move { ssh::read_host(saved.id) });
+        let data = self.data_dir.clone();
+        let read = cx.background_spawn(async move { rakit_core::ssh::host(&data, saved.id) });
         cx.spawn_in(window, async move |workspace, cx| {
             let host = read.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -1647,7 +1656,7 @@ impl Workspace {
             .values()
             .any(|view| view.preview.read(cx).has_drafts(cx))
         {
-            cx.quit();
+            self.finish_quit(cx);
             return;
         }
         self.closing = true;
@@ -1661,11 +1670,30 @@ impl Workspace {
         cx.spawn(async move |workspace, cx| {
             let confirm = answer.await == Ok(1);
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.closing = false;
                 if confirm {
-                    cx.quit();
+                    workspace.finish_quit(cx);
+                } else {
+                    workspace.closing = false;
                 }
             });
+        })
+        .detach();
+    }
+
+    fn finish_quit(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
+        let sessions = self.sessions.borrow_mut().shutdown(cx);
+        let ssh = self
+            .ssh
+            .as_ref()
+            .map(|vault| vault.update(cx, ssh::Vault::shutdown));
+        // Start cleanup before GPUI applies its short application-quit deadline.
+        cx.spawn(async move |_, cx| {
+            sessions.await;
+            if let Some(ssh) = ssh {
+                ssh.await;
+            }
+            cx.update(|cx| cx.quit());
         })
         .detach();
     }
@@ -1834,7 +1862,7 @@ impl Render for Workspace {
             self.tab_scroll.scroll_to_item(self.active_tab);
         }
         if self.ssh_page.is_some_and(|over| over != self.ssh_anchor()) {
-            self.ssh_page = None;
+            self.hide_ssh(window, cx);
         }
         let theme = Prefs::get(cx).theme;
         let vertical = Prefs::get(cx).settings.vertical_tabs;
