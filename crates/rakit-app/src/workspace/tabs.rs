@@ -1086,7 +1086,7 @@ impl Workspace {
                     }))
             }))
             .children(terminal.then(|| {
-                icon_button("app-menu", "ellipsis", "Workspace menu (⌥`)", theme)
+                icon_button("app-menu", "apps", "Workspace menu (⌥`)", theme)
                     .when(menu_open, |trigger| trigger.bg(rgb(theme.accent_soft)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx)))

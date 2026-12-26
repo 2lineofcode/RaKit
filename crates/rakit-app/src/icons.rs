@@ -56,6 +56,7 @@ assets![
     "discard",
     "dock",
     "ellipsis",
+    "apps",
     "eye",
     "exclude",
     "eye-off",
