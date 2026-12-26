@@ -580,6 +580,8 @@
 "Invalid Git changes reply.": "Respons perubahan Git tidak valid.",
 "Git changes did not finish normally. Inspect Changes and reconnect older SSH sessions before trying again.": "Aksi Git terhenti. Periksa Changes dan sambungkan ulang sesi SSH lama sebelum mencoba lagi.",
 "Command Palette": "Palet Perintah",
+"Don't show again": "Jangan tampilkan lagi",
+"Show shortcuts in empty terminals": "Tampilkan shortcut saat terminal kosong",
 "Search hosts, notes, actions…": "Cari host, catatan, aksi…",
 "Workspace": "Ruang kerja",
 "No notes yet.": "Belum ada catatan.",

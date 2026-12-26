@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use rakit_core::i18n::{self, t, tf};
 use rakit_core::{
     DataDir,
-    settings::{self, FONTS, POPUP_SECTIONS, Settings},
+    settings::{self, FONTS, POPUP_SECTIONS, SHOW_TERMINAL_SHORTCUTS, Settings},
     theme::Theme,
 };
 use rakit_terminal::agent::hooks;
@@ -36,6 +36,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
             "Color theme",
             "Accent color",
             "Language",
+            "Show shortcuts in empty terminals",
             "Close to menu bar",
             "Hide from Dock",
             "Window opacity",
@@ -335,6 +336,7 @@ fn choices(cx: &App) -> Vec<Choice> {
         .unwrap_or(("Super+Shift", "X"));
     let menu = s.menu_bar;
     let mut choices = vec![
+        switch(SHOW_TERMINAL_SHORTCUTS, s.show_terminal_shortcuts),
         switch("/general/closeToTray", menu.close_to_tray),
         switch("/general/hideFromDock", menu.hide_from_dock),
         switch("/systray/showIcon", menu.show_icon),
@@ -1818,8 +1820,16 @@ impl SettingsPanel {
                 let language = self.select(choices, "/general/language", 166., theme, cx);
                 let close = self.check(choices, "/general/closeToTray", theme, cx);
                 let dock = self.check(choices, "/general/hideFromDock", theme, cx);
+                let shortcuts = self.check(choices, SHOW_TERMINAL_SHORTCUTS, theme, cx);
                 let app = vec![
                     self.row(theme, t("Language"), "", language, cx),
+                    self.row(
+                        theme,
+                        t("Show shortcuts in empty terminals"),
+                        "",
+                        shortcuts,
+                        cx,
+                    ),
                     self.row(
                         theme,
                         t("Close to menu bar"),

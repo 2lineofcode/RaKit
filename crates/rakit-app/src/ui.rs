@@ -5,6 +5,7 @@ use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Sizable,
+    checkbox::Checkbox,
     input::{Input, InputState},
     tooltip::Tooltip,
 };
@@ -234,6 +235,15 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, theme: Theme) -> Stateful<Div>
                 .rounded_full()
                 .bg(rgb(theme.accent_contrast)),
         )
+}
+
+pub fn checkbox(id: impl Into<ElementId>, label: &'static str, on: bool, theme: Theme) -> Checkbox {
+    Checkbox::new(id)
+        .accessibility_label(label)
+        .checked(on)
+        .small()
+        .text_size(ui_text(12.))
+        .child(div().text_color(rgb(theme.muted)).child(label))
 }
 
 /// A named group of rows: a quiet label above a borderless card.

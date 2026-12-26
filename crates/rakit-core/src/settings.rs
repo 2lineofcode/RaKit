@@ -9,7 +9,12 @@ use std::sync::Mutex;
 const DEFAULTS: &str = include_str!("../assets/settings-defaults.json");
 /// Preferences RaKit does not have; it would reset a `settings.json` holding them.
 const NATIVE_FILE: &str = "native-settings.json";
-const NATIVE_KEYS: [&str; 2] = ["/terminal/agentBar", "/terminal/agentCommands"];
+pub const SHOW_TERMINAL_SHORTCUTS: &str = "/general/showTerminalShortcuts";
+const NATIVE_KEYS: [&str; 3] = [
+    "/terminal/agentBar",
+    "/terminal/agentCommands",
+    SHOW_TERMINAL_SHORTCUTS,
+];
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 pub(crate) static SETTINGS_WRITE_TEST: Mutex<()> = Mutex::new(());
@@ -75,6 +80,7 @@ pub struct Settings {
     pub accent: String,
     /// `en` or `id`, as in RaKit's Settings → General → App.
     pub language: String,
+    pub show_terminal_shortcuts: bool,
     pub appearance_dark: String,
     pub appearance_light: String,
     pub custom_dark: Option<Value>,
@@ -189,6 +195,7 @@ impl Default for Settings {
             notify_long_commands: true,
             window_opacity: 100,
             language: "en".into(),
+            show_terminal_shortcuts: true,
             ui_font_scale: 100,
             window_blur: false,
             window_blur_radius: 0,
@@ -460,6 +467,10 @@ impl Settings {
             settings.option_as_meta_mode = mode.into();
         }
         for (pointer, field) in [
+            (
+                SHOW_TERMINAL_SHORTCUTS,
+                &mut settings.show_terminal_shortcuts,
+            ),
             ("/ping/notifications", &mut settings.ping_notifications),
             (
                 "/ping/resumeOnStartup",

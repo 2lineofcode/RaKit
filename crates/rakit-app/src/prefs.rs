@@ -201,13 +201,13 @@ pub fn toggle_sticky_headers(cx: &mut App) {
 /// Write one preference changed outside Settings. The caller has already applied
 /// it, and a read-only profile keeps it for this run only.
 pub fn remember(pointer: &'static str, value: serde_json::Value, _: &mut App) {
-    let Ok(data) = DataDir::from_env() else {
-        return;
-    };
-    if !data.is_writable() {
-        return;
-    }
     let written = crate::settings_writer::submit(Some(pointer), move || {
+        let Ok(data) = DataDir::from_env() else {
+            return;
+        };
+        if !data.is_writable() {
+            return;
+        }
         if let Err(error) = rakit_core::settings::update(&data, pointer, value) {
             eprintln!("{error}");
         }

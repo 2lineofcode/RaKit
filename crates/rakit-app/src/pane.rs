@@ -34,6 +34,7 @@ use gpui_kit::component::{
     input::{Copy, InputEvent, InputState, Textarea, TextareaState},
 };
 use rakit_core::i18n::t;
+use rakit_core::settings::SHOW_TERMINAL_SHORTCUTS;
 use rakit_core::{history::Record, theme::Theme};
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
 use std::cell::Cell;
@@ -1040,6 +1041,20 @@ impl Pane {
                 },
             ))
         });
+        let dismiss = crate::ui::checkbox(
+            "hide-terminal-shortcuts",
+            t("Don't show again"),
+            false,
+            theme,
+        )
+        .on_click(cx.listener(|pane, checked: &bool, window, cx| {
+            if *checked {
+                cx.global_mut::<Prefs>().settings.show_terminal_shortcuts = false;
+                crate::prefs::remember(SHOW_TERMINAL_SHORTCUTS, false.into(), cx);
+                pane.input_focus(cx).focus(window, cx);
+                cx.refresh_windows();
+            }
+        }));
         div()
             .id("terminal-shortcuts")
             .absolute()
@@ -1063,7 +1078,18 @@ impl Pane {
                             .text_size(ui_text(13.))
                             .text_color(rgb(theme.secondary))
                             .children(rows)
-                            .children(ask),
+                            .children(ask)
+                            .child(
+                                div()
+                                    .mt(px(8.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .justify_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(dismiss),
+                            ),
                     ),
             )
     }
@@ -1188,7 +1214,8 @@ impl Render for Pane {
         // grid is left unpainted then, so the list needs no opaque backdrop.
         let covered = blocks.is_some() && below.is_none();
         let show_background = !self.terminal.alternate_screen() && self.detected_agent().is_none();
-        let show_shortcuts = show_background
+        let show_shortcuts = Prefs::get(cx).settings.show_terminal_shortcuts
+            && show_background
             && status.is_none()
             && message.is_none()
             && shell.ssh_startup.is_none()
