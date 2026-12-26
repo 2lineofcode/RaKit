@@ -23,6 +23,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::Duration;
 
 const ANIMATION: Duration = Duration::from_millis(200);
+const HIDE_POLL: Duration = Duration::from_millis(20);
+const HIDE_SETTLE: Duration = Duration::from_millis(120);
 
 enum Message {
     Toggle(u32),
@@ -120,6 +122,7 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
                         // Without a hotkey the panel could never be dismissed.
                         if let Some(previous) = saved.take() {
                             restore(&native, &previous);
+                            native.setAlphaValue(previous.alpha);
                         }
                     } else if saved.is_some()
                         && size != presented_size
@@ -156,10 +159,23 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
                     animate(&native, frame, fades.then_some(0.));
                     cx.background_executor().timer(ANIMATION).await;
                 }
-                if let Some(main) = MainThreadMarker::new() {
-                    NSApplication::sharedApplication(main).hide(None);
+                // Hiding lands later than the restore, which would flash the
+                // normal window, so it stays clear until the app is gone.
+                native.setAlphaValue(0.);
+                let app = MainThreadMarker::new().map(NSApplication::sharedApplication);
+                if let Some(app) = &app {
+                    app.hide(None);
                 }
                 restore(&native, &previous);
+                for _ in 0..25 {
+                    if app.as_ref().is_none_or(|app| app.isHidden()) {
+                        break;
+                    }
+                    cx.background_executor().timer(HIDE_POLL).await;
+                }
+                // `isHidden` turns true slightly before the window leaves the screen.
+                cx.background_executor().timer(HIDE_SETTLE).await;
+                native.setAlphaValue(previous.alpha);
             } else if present(&native, &mut saved, size, animation) {
                 presented_size = size;
                 if animation != "off" {
@@ -193,7 +209,6 @@ fn restore(window: &NSWindow, previous: &Saved) {
     window.setLevel(previous.level);
     window.setCollectionBehavior(previous.behavior);
     window.setFrame_display(previous.frame, false);
-    window.setAlphaValue(previous.alpha);
     window.setMinSize(previous.min_size);
 }
 
