@@ -2,13 +2,13 @@
 //! SchemaChangeDialog.tsx.
 
 use super::{Catalog, Content, DatabaseView, Tab, dialog::Dialog};
+use crate::dropdown::{Dropdown, Picked};
 use crate::{icons::icon_button, prefs::ui_text};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Disableable, IndexPath, Sizable,
+    Disableable,
     checkbox::Checkbox,
     input::{Input, InputState, TextareaState},
-    select::{SearchableVec, Select, SelectEvent, SelectState},
 };
 use rakit_core::{
     database::{
@@ -20,7 +20,7 @@ use rakit_core::{
 };
 use std::path::PathBuf;
 
-type Choices = Entity<SelectState<SearchableVec<SharedString>>>;
+type Choices = Entity<Dropdown>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Area {
@@ -164,26 +164,19 @@ fn text_area(
 fn choices(
     labels: impl IntoIterator<Item = impl Into<SharedString>>,
     index: usize,
-    window: &mut Window,
     cx: &mut Context<DatabaseView>,
 ) -> Choices {
     let labels: Vec<_> = labels.into_iter().map(Into::into).collect();
     cx.new(|cx| {
-        SelectState::new(
-            SearchableVec::new(labels),
-            Some(IndexPath::new(index)),
-            window,
-            cx,
-        )
+        let mut dropdown = Dropdown::new(Vec::new(), "Choose", 0., cx);
+        dropdown.items = labels;
+        dropdown.selected = index;
+        dropdown
     })
 }
 
 fn selected(value: &Choices, cx: &App) -> usize {
-    value
-        .read(cx)
-        .selected_index(cx)
-        .map(|index| index.row)
-        .unwrap_or(0)
+    value.read(cx).selected
 }
 
 fn read(value: &Entity<InputState>, cx: &App) -> String {
@@ -203,7 +196,7 @@ impl NewColumn {
             id,
             name,
             _changes: changes,
-            kind: choices(types, usize::from(id != 0), window, cx),
+            kind: choices(types, usize::from(id != 0), cx),
             primary: id == 0,
             required: id == 0,
         }
@@ -298,17 +291,16 @@ impl Fields {
                 window,
                 cx,
             ),
-            object: choices(names, 0, window, cx),
+            object: choices(names, 0, cx),
             kind: choices(
                 ["Integer", "Text", "Real", "Boolean", "Binary"].map(t),
                 1,
-                window,
                 cx,
             ),
-            update: choices(schema::RULES, 0, window, cx),
-            delete: choices(schema::RULES, 0, window, cx),
-            timing: choices(schema::TIMINGS, 0, window, cx),
-            event: choices(schema::EVENTS, 0, window, cx),
+            update: choices(schema::RULES, 0, cx),
+            delete: choices(schema::RULES, 0, cx),
+            timing: choices(schema::TIMINGS, 0, cx),
+            event: choices(schema::EVENTS, 0, cx),
             checked: false,
         }
     }
@@ -679,16 +671,11 @@ impl DatabaseView {
             }
             Area::Triggers => vec![Action::SaveTrigger],
         };
-        let selector = choices(
-            actions.iter().map(|action| t(action.label())),
-            0,
-            window,
-            cx,
-        );
+        let selector = choices(actions.iter().map(|action| t(action.label())), 0, cx);
         let subscription = cx.subscribe_in(
             &selector,
             window,
-            |view, selector, _: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+            |view, selector, _: &Picked, window, cx| {
                 let index = selected(&selector, cx);
                 let Some(Dialog::Schema(form)) = &mut view.dialog else {
                     return;
@@ -954,12 +941,9 @@ impl DatabaseView {
             crate::ui::form_field(caption, input, self.busy, window, cx, theme)
         };
         let area = |state, cx: &App| crate::ui::form_area(state, self.busy, window, cx, theme);
-        let pick = |caption, state: &Choices| {
-            label(caption).child(
-                Select::new(state)
-                    .accessibility_label(t(caption))
-                    .disabled(self.busy),
-            )
+        let pick = |caption: &'static str, state: &Choices, cx: &mut App| {
+            state.update(cx, |dropdown, _| dropdown.disabled = self.busy);
+            crate::ui::dialog_field(t(caption), state.clone(), theme)
         };
         let body = div().flex().flex_col().gap(px(10.));
         match &form.form {
@@ -1007,14 +991,7 @@ impl DatabaseView {
                                         theme,
                                     ),
                                 ))
-                                .child(
-                                    div().w(px(100.)).child(
-                                        Select::new(&column.kind)
-                                            .small()
-                                            .accessibility_label(t("Data type"))
-                                            .disabled(self.busy),
-                                    ),
-                                )
+                                .child(div().w(px(100.)).child(column.kind.clone()))
                                 .child(toggle(true, column.primary, "PK"))
                                 .child(toggle(false, column.primary || column.required, "Required"))
                                 .when(columns.len() > 1 && !self.busy, |row| {
@@ -1112,56 +1089,58 @@ impl DatabaseView {
                     Action::RenameTable => parts.child(text("Name", &fields.name, cx)),
                     Action::AddColumn => parts
                         .child(text("Name", &fields.name, cx))
-                        .child(pick("Data type", &fields.kind))
+                        .child(pick("Data type", &fields.kind, cx))
                         .child(text("Default SQL literal", &fields.default, cx))
                         .child(check("Not Null", cx)),
                     Action::RenameColumn => parts
-                        .child(pick("Column", &fields.object))
+                        .child(pick("Column", &fields.object, cx))
                         .child(text("New name", &fields.name, cx)),
-                    Action::DropColumn => parts.child(pick("Column", &fields.object)),
+                    Action::DropColumn => parts.child(pick("Column", &fields.object, cx)),
                     Action::ColumnType => parts
-                        .child(pick("Column", &fields.object))
-                        .child(pick("Data type", &fields.kind)),
+                        .child(pick("Column", &fields.object, cx))
+                        .child(pick("Data type", &fields.kind, cx)),
                     Action::ColumnDefault => parts
-                        .child(pick("Column", &fields.object))
+                        .child(pick("Column", &fields.object, cx))
                         .child(text("Default SQL literal", &fields.default, cx))
                         .child(note(t("Leave blank to drop the default.").into())),
                     Action::ColumnRequired => parts
-                        .child(pick("Column", &fields.object))
+                        .child(pick("Column", &fields.object, cx))
                         .child(check("Not Null", cx)),
                     Action::TableComment | Action::ColumnComment => parts
                         .when(matches!(action, Action::ColumnComment), |parts| {
-                            parts.child(pick("Column", &fields.object))
+                            parts.child(pick("Column", &fields.object, cx))
                         })
                         .child(label("Comment").child(area(&fields.body, cx))),
                     Action::Reference => parts
                         .child(text("New column name", &fields.name, cx))
-                        .child(pick("Data type", &fields.kind))
+                        .child(pick("Data type", &fields.kind, cx))
                         .child(text("Referenced table", &fields.target_table, cx))
                         .child(text("Referenced column", &fields.target_column, cx))
-                        .child(pick("Update rule", &fields.update))
-                        .child(pick("Delete rule", &fields.delete)),
+                        .child(pick("Update rule", &fields.update, cx))
+                        .child(pick("Delete rule", &fields.delete, cx)),
                     Action::SaveForeignKey => parts
-                        .child(pick("Replace existing", &fields.object))
+                        .child(pick("Replace existing", &fields.object, cx))
                         .child(text("Name for new or renamed object", &fields.name, cx))
                         .child(label("Columns").child(area(&fields.body, cx)))
                         .child(text("Referenced schema", &fields.target_schema, cx))
                         .child(text("Referenced table", &fields.target_table, cx))
                         .child(label("Referenced columns").child(area(&fields.target_columns, cx)))
-                        .child(pick("Update rule", &fields.update))
-                        .child(pick("Delete rule", &fields.delete)),
-                    Action::DropForeignKey => parts.child(pick("Foreign key name", &fields.object)),
+                        .child(pick("Update rule", &fields.update, cx))
+                        .child(pick("Delete rule", &fields.delete, cx)),
+                    Action::DropForeignKey => {
+                        parts.child(pick("Foreign key name", &fields.object, cx))
+                    }
                     Action::SaveIndex => parts
-                        .child(pick("Replace existing", &fields.object))
+                        .child(pick("Replace existing", &fields.object, cx))
                         .child(text("Name for new or renamed object", &fields.name, cx))
                         .child(label("Columns").child(area(&fields.body, cx)))
                         .child(check("Unique", cx)),
-                    Action::DropIndex => parts.child(pick("Index name", &fields.object)),
+                    Action::DropIndex => parts.child(pick("Index name", &fields.object, cx)),
                     Action::SaveTrigger => parts
-                        .child(pick("Replace existing", &fields.object))
+                        .child(pick("Replace existing", &fields.object, cx))
                         .child(text("Name for new or renamed object", &fields.name, cx))
-                        .child(pick("Timing", &fields.timing))
-                        .child(pick("Event", &fields.event))
+                        .child(pick("Timing", &fields.timing, cx))
+                        .child(pick("Event", &fields.event, cx))
                         .map(|parts| {
                             if matches!(form.destination, Destination::Postgres { .. }) {
                                 parts
@@ -1171,9 +1150,9 @@ impl DatabaseView {
                                 parts.child(label("Trigger body").child(area(&fields.body, cx)))
                             }
                         }),
-                    Action::DropTrigger => parts.child(pick("Trigger name", &fields.object)),
+                    Action::DropTrigger => parts.child(pick("Trigger name", &fields.object, cx)),
                 };
-                body.child(pick("Action", &edit.selector)).child(parts)
+                body.child(pick("Action", &edit.selector, cx)).child(parts)
             }
         }
     }

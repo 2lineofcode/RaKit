@@ -132,6 +132,38 @@ pub fn icon_button_base(
         .child(crate::icons::icon(name, 16., theme.secondary))
 }
 
+/// A toolbar action with an icon and a name. The caller attaches the click.
+pub fn action_button(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    color: u32,
+    theme: Theme,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(COMPACT_HEIGHT + 2.))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .px(px(8.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .text_size(ui_text(11.))
+        .text_color(rgb(color))
+        .hover(move |button| button.bg(rgb(theme.raised)))
+        .focus_visible(move |button| button.border_color(rgb(theme.heading)))
+        .child(crate::icons::icon(glyph, 14., color))
+        .child(label)
+}
+
 /// A card on the window frame. GPUI clips to rectangles only, so the corners
 /// are masked with the frame color over whatever the content paints.
 pub fn card(content: impl IntoElement, frame: Rgba) -> Div {

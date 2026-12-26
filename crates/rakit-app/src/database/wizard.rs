@@ -3,7 +3,7 @@
 
 mod server;
 
-use super::{DatabaseView, dialog::Dialog, explorer::sqlite_logo};
+use super::{DatabaseView, dialog::Dialog, explorer::driver_logo};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use crate::ui::{self, Kind};
@@ -575,10 +575,7 @@ impl DatabaseView {
                         }
                         let driver = driver_label(index);
                         let picked = picked && index == wizard.driver;
-                        let mark = match engine {
-                            Some(_) => icon("server", 18., theme.secondary).into_any_element(),
-                            None => img(sqlite_logo()).size(px(18.)).into_any_element(),
-                        };
+                        let mark = driver_logo(engine, 22., theme);
                         let detail = if engine.is_some() {
                             "Connect to a server over the network"
                         } else {
@@ -701,10 +698,7 @@ impl DatabaseView {
                 )
             }
             step => {
-                let logo = match wizard.engine() {
-                    Some(_) => icon("server", 16., theme.secondary).into_any_element(),
-                    None => img(sqlite_logo()).size(px(16.)).into_any_element(),
-                };
+                let logo = driver_logo(wizard.engine(), 18., theme);
                 let heading = div()
                     .flex()
                     .items_center()

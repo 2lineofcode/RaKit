@@ -1155,24 +1155,11 @@ impl DatabaseView {
         }
     }
 
-    fn query_toolbar(&self, id: u64, theme: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn query_toolbar(&self, id: u64, theme: Theme, cx: &mut Context<Self>) -> Div {
         let button = |name: &'static str, glyph: &'static str, label: &'static str| {
-            icon_button(name, glyph, t(label), theme)
-                .size(px(30.))
-                .border_1()
-                .border_color(rgb(theme.control_border))
-                .bg(rgb(theme.control))
+            icon_button(name, glyph, t(label), theme).size(px(26.))
         };
-        let mut bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .px(px(8.))
-            .py(px(4.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel));
+        let bar = div().flex().flex_none().items_center().gap(px(6.));
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return bar;
         };
@@ -1191,9 +1178,17 @@ impl DatabaseView {
         let running = query.running.clone();
         let target_pending = query.file.as_ref().is_some_and(|file| file.target_pending);
         let run_blocked = self.busy || target_pending || self.query_in_progress();
+        let mut bar = bar.when(!embedded, |bar| {
+            bar.px(px(8.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+        });
         bar = if embedded {
             bar.child(
                 div()
+                    .flex_1()
+                    .text_right()
                     .min_w_0()
                     .truncate()
                     .text_size(ui_text(11.))
@@ -1269,64 +1264,53 @@ impl DatabaseView {
         }
         let mut actions = div().flex().flex_none().gap(px(5.)).ml_auto();
         actions = actions.child(match running {
-            Some(running) => button("database-stop", "debug-stop", "Cancel query")
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(theme.control))
-                        .child(icon("debug-stop", 15., theme.error)),
-                )
-                .relative()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.query_engine(id).is_some_and(postgres::Engine::search) {
-                        if let Some(tab) = view.tab(id) {
-                            tab.generation += 1;
-                            tab.load = None;
-                        }
-                        view.finish(id, &running, Err("Query canceled."), cx);
-                        return;
+            Some(running) => crate::ui::action_button(
+                "database-stop",
+                "debug-stop",
+                t("Cancel query"),
+                theme.error,
+                theme,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.query_engine(id).is_some_and(postgres::Engine::search) {
+                    if let Some(tab) = view.tab(id) {
+                        tab.generation += 1;
+                        tab.load = None;
                     }
-                    if view
-                        .query(id)
-                        .is_some_and(|query| query.postgres_run.is_some() && !query.postgres_write)
-                        && view.query_engine(id) != Some(postgres::Engine::Postgres)
-                    {
-                        view.finish(id, &running, Err("Query canceled."), cx);
-                    } else {
-                        running.store(true, Ordering::Release);
-                        cx.notify();
-                    }
-                })),
-            None => button(
-                "database-run",
-                "play",
-                if self.query_engine(id).is_some_and(postgres::Engine::search) {
-                    "Run search"
+                    view.finish(id, &running, Err("Query canceled."), cx);
+                    return;
+                }
+                if view
+                    .query(id)
+                    .is_some_and(|query| query.postgres_run.is_some() && !query.postgres_write)
+                    && view.query_engine(id) != Some(postgres::Engine::Postgres)
+                {
+                    view.finish(id, &running, Err("Query canceled."), cx);
                 } else {
-                    "Run statement or selection"
-                },
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(theme.control))
-                    .child(icon("play", 16., theme.success)),
-            )
-            .relative()
-            .when(run_blocked, |button| button.opacity(0.35))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                if !run_blocked {
-                    view.run(id, window, cx);
+                    running.store(true, Ordering::Release);
+                    cx.notify();
                 }
             })),
+            None => {
+                crate::ui::action_button("database-run", "play", t("Run"), theme.success, theme)
+                    .bg(rgb(theme.control))
+                    .tooltip({
+                        let hint = if self.query_engine(id).is_some_and(postgres::Engine::search) {
+                            "Run search"
+                        } else {
+                            "Run statement or selection"
+                        };
+                        move |window, cx| {
+                            crate::ui::tooltip(format!("{} ⌘↩", t(hint))).build(window, cx)
+                        }
+                    })
+                    .when(run_blocked, |button| button.opacity(0.35))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if !run_blocked {
+                            view.run(id, window, cx);
+                        }
+                    }))
+            }
         });
         if self.snippet_dialect(id).is_some() {
             actions = actions.child(
@@ -1690,9 +1674,9 @@ impl DatabaseView {
         );
         let editor = query.editor.clone();
         let state = editor.read(cx);
-        let lines = state.value().split('\n').count().clamp(3, 10);
+        let lines = state.value().split('\n').count().clamp(1, 10);
         let line = state.line_height().map_or(LINE, f32::from);
-        let min = if embedded { line * 3. + PADDING } else { 64. };
+        let min = if embedded { line + PADDING } else { 64. };
         let room = query.pane_height.get();
         // Below the 39px toolbar, keep the result's header and some rows.
         let max = (room - RESULT - 39.).max(min);
@@ -1723,7 +1707,7 @@ impl DatabaseView {
         let measure_editor = editor.clone();
         let input = div()
             .flex_none()
-            .min_h(px(64.))
+            .min_h(px(min.min(64.)))
             .font_family("Menlo")
             .text_size(ui_text(12.))
             .h(px(preferred))
@@ -1926,7 +1910,8 @@ impl DatabaseView {
                 view.query_save_shortcut(id, window, cx);
             }
         }))
-        .child(self.query_toolbar(id, theme, cx))
+        // A table tab shows these actions in its header row.
+        .children((!embedded).then(|| self.query_toolbar(id, theme, cx)))
         .child(input)
         .child(divider)
         .children(query.running.as_ref().map(|flag| {

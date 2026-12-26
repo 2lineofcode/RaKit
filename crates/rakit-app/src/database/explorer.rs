@@ -30,16 +30,30 @@ use std::{
 const STEP: f32 = 12.;
 const ICON_START: f32 = 25.;
 
-pub fn sqlite_logo() -> Arc<Image> {
-    SQLITE_LOGO.clone()
-}
-
 static SQLITE_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Svg,
         include_bytes!("../../assets/icons/driver-sqlite.svg").to_vec(),
     ))
 });
+
+static POSTGRES_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        include_bytes!("../../assets/icons/driver-postgresql.svg").to_vec(),
+    ))
+});
+
+/// The mark of a connection: SQLite for a file (`None`), the PostgreSQL
+/// elephant for PostgreSQL, and a server for the rest.
+pub fn driver_logo(engine: Option<postgres::Engine>, size: f32, theme: Theme) -> AnyElement {
+    let image = match engine {
+        None => SQLITE_LOGO.clone(),
+        Some(postgres::Engine::Postgres) => POSTGRES_LOGO.clone(),
+        Some(_) => return icon("server", size, theme.secondary).into_any_element(),
+    };
+    img(image).flex_none().size(px(size)).into_any_element()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -950,12 +964,11 @@ impl DatabaseView {
         let logo = div()
             .relative()
             .flex_none()
-            .when(profile.postgres.is_some(), |logo| {
-                logo.child(icon("server", 15., theme.secondary))
-            })
-            .when(profile.postgres.is_none(), |logo| {
-                logo.child(img(SQLITE_LOGO.clone()).size(px(15.)))
-            })
+            .child(driver_logo(
+                profile.postgres.as_ref().map(|target| target.engine),
+                15.,
+                theme,
+            ))
             .when(catalog.is_some_and(Catalog::is_open), |logo| {
                 logo.child(
                     div()

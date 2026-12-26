@@ -1,11 +1,7 @@
 //! Query files, their explorer actions, and file-backed query tabs.
 use super::{Command, DatabaseView, dialog::Dialog, menu::Item};
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    IndexPath,
-    input::{InputEvent, InputState},
-    select::{SearchableVec, Select, SelectState},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use rakit_core::{
     database::query_files::{Action, Files, Link, Snapshot, Source},
     i18n::{t, tf},
@@ -75,7 +71,7 @@ enum Change {
 }
 
 struct Destination {
-    select: Entity<SelectState<SearchableVec<SharedString>>>,
+    select: Entity<crate::dropdown::Dropdown>,
     ids: Vec<Option<i64>>,
 }
 
@@ -1016,7 +1012,7 @@ impl DatabaseView {
             }
             Change::Move(item) => {
                 let folder = form.destination.as_ref().and_then(|destination| {
-                    let index = destination.select.read(cx).selected_index(cx)?.row;
+                    let index = destination.select.read(cx).selected;
                     destination.ids.get(index).copied().flatten()
                 });
                 self.documents.open.insert((source.clone(), None));
@@ -1185,11 +1181,7 @@ impl DatabaseView {
                     .flex_col()
                     .gap(px(4.))
                     .child(t("Folder"))
-                    .child(
-                        Select::new(&destination.select)
-                            .accessibility_label(t("Folder"))
-                            .disabled(pending),
-                    )
+                    .child(destination.select.clone())
             }))
             .children(self.documents.error.as_ref().map(|error| {
                 div()
@@ -1242,7 +1234,7 @@ impl DatabaseView {
         &self,
         source: &Source,
         item: Entry,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Destination {
         let folders = self
@@ -1305,12 +1297,10 @@ impl DatabaseView {
             .map(|(id, name)| (id, name.into()))
             .unzip();
         let select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(labels),
-                Some(IndexPath::new(selected)),
-                window,
-                cx,
-            )
+            let mut dropdown = crate::dropdown::Dropdown::new(Vec::new(), "Folder", 0., cx);
+            dropdown.items = labels.into_iter().map(Into::into).collect();
+            dropdown.selected = selected;
+            dropdown
         });
         Destination { select, ids }
     }

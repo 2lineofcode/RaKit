@@ -345,14 +345,10 @@ impl DatabaseView {
                         .justify_center()
                         .rounded(px(crate::ui::CONTROL_RADIUS))
                         .bg(rgb(theme.control))
-                        .child(icon(
-                            if profile.path.is_some() {
-                                "database"
-                            } else {
-                                "server"
-                            },
-                            16.,
-                            theme.accent,
+                        .child(super::explorer::driver_logo(
+                            profile.postgres.as_ref().map(|target| target.engine),
+                            18.,
+                            theme,
                         )),
                 )
                 .child(

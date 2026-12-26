@@ -1606,7 +1606,22 @@ impl DatabaseView {
                 }
             }))
             .w(px(width))
-            .child(heading)
+            .child(heading.when(
+                !matches!(
+                    dialog,
+                    Dialog::Wizard(_) | Dialog::Snippets(_) | Dialog::Details { .. }
+                ),
+                |heading| {
+                    heading.child(ui::dialog_close("database-dialog-close", theme).when(
+                        cancellable,
+                        |close| {
+                            close.on_click(
+                                cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
+                            )
+                        },
+                    ))
+                },
+            ))
             .child(body)
             .children(
                 self.dialog_error

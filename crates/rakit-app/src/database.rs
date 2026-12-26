@@ -1265,17 +1265,30 @@ impl DatabaseView {
                     })),
             );
         }
+        let data = !table.show_diagram && !table.properties && table.mongo.is_none();
         div()
             .flex()
             .flex_none()
-            .px(px(10.))
-            .py(px(6.))
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(40.))
+            .px(px(8.))
             .border_b_1()
             .border_color(rgb(theme.line))
             .child(rail)
+            .when(data, |row| {
+                row.child(self.query_toolbar(id, theme, cx).flex_1().min_w_0())
+            })
     }
 
-    fn table_body(&self, id: u64, table: &Table, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn table_body(
+        &self,
+        id: u64,
+        table: &Table,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if let Some(keys) = &table.keys {
             return div()
                 .flex()
@@ -1301,7 +1314,7 @@ impl DatabaseView {
         if table.properties {
             return body.child(self.properties(id, theme, cx));
         }
-        let results = match self.result_view(id, theme, cx) {
+        let results = match self.result_view(id, theme, window, cx) {
             Some(result) => result.into_any_element(),
             // A change reports its count above; there are no rows to show.
             None if table.query.note.is_some() => Empty.into_any_element(),
@@ -1365,8 +1378,8 @@ impl DatabaseView {
             })
     }
 
-    fn query_body(&self, id: u64, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let results = self.result_view(id, theme, cx);
+    fn query_body(&self, id: u64, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let results = self.result_view(id, theme, window, cx);
         self.query_pane(id, theme, cx).children(results)
     }
 }
@@ -1404,8 +1417,8 @@ impl Render for DatabaseView {
         let tab = self.tabs.iter().find(|tab| Some(tab.id) == self.active);
         let body = match tab {
             Some(tab) => match &tab.content {
-                Content::Table(table) => self.table_body(tab.id, table, theme, cx),
-                Content::Query(_) => self.query_body(tab.id, theme, cx),
+                Content::Table(table) => self.table_body(tab.id, table, theme, window, cx),
+                Content::Query(_) => self.query_body(tab.id, theme, window, cx),
                 Content::Diagram(diagram) => div()
                     .flex()
                     .flex_col()

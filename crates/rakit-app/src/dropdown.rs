@@ -20,7 +20,9 @@ pub struct Dropdown {
     label: &'static str,
     /// An icon trigger in place of the current value.
     glyph: Option<&'static str>,
+    /// Zero fills the width of the parent, as a form field does.
     width: f32,
+    scroll: ScrollHandle,
     /// The highlighted row while the list is open.
     open: Option<usize>,
     focus: FocusHandle,
@@ -45,6 +47,7 @@ impl Dropdown {
             label,
             glyph: None,
             width,
+            scroll: ScrollHandle::new(),
             open: None,
             focus: cx.focus_handle(),
             trigger: Rc::default(),
@@ -71,6 +74,9 @@ impl Dropdown {
 
     fn set_open(&mut self, open: Option<usize>, cx: &mut Context<Self>) {
         self.open = open.filter(|_| !self.disabled);
+        if let Some(at) = self.open {
+            self.scroll.scroll_to_item(at);
+        }
         cx.notify();
     }
 
@@ -117,7 +123,11 @@ impl Render for Dropdown {
                 theme,
             )
             .aria_label(t(self.label))
-            .w(px(self.width))
+            .map(|button| match self.width {
+                0. => button.w_full(),
+                width => button.w(px(width)),
+            })
+            .tab_index(0)
             .when(self.disabled, |button| button.opacity(0.45)),
         }
         .track_focus(&self.focus)
@@ -152,6 +162,7 @@ impl Render for Dropdown {
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
             });
             let list = ui::menu(theme)
+                .track_scroll(&self.scroll)
                 .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     // The trigger closes it itself; closing here would reopen it.
                     if !this.trigger.get().contains(&event.position) {
@@ -170,6 +181,7 @@ impl Render for Dropdown {
             .flex_none()
             .flex()
             .flex_col()
+            .when(self.width == 0., |root| root.w_full())
             .child(button)
             .children(list)
     }

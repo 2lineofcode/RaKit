@@ -913,7 +913,13 @@ impl DatabaseView {
     }
 
     /// The data tab of a grid: toolbar, rows, and status bar.
-    pub(super) fn result_view(&self, id: u64, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn result_view(
+        &self,
+        id: u64,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         // A query without a result has nothing to show.
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
         match &tab.content {
@@ -930,7 +936,7 @@ impl DatabaseView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(self.result_toolbar(id, &view, theme, cx))
+                .child(self.result_toolbar(id, &view, theme, window, cx))
                 .child(self.result_grid(id, &view, theme, cx))
                 .child(self.result_status(id, &view, theme, cx)),
         )

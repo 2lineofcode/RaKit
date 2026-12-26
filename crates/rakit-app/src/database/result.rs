@@ -2,7 +2,7 @@
 //! RaKit's `DataGrid.tsx` (3cab6227), and what a grid shows of its data.
 
 use super::{Command, Content, DatabaseView, menu::Item};
-use crate::icons::{icon, icon_button};
+use crate::icons::icon_button;
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -683,14 +683,14 @@ impl DatabaseView {
         id: u64,
         view: &View<'_>,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let button = |name: &'static str, glyph: &'static str, label: &'static str| {
-            icon_button(name, glyph, t(label), theme)
-                .size(px(30.))
-                .border_1()
-                .border_color(rgb(theme.control_border))
-                .bg(rgb(theme.control))
+            icon_button(name, glyph, t(label), theme).size(px(26.))
+        };
+        let action = |name: &'static str, glyph: &'static str, label: &'static str, color| {
+            crate::ui::action_button(name, glyph, t(label), color, theme)
         };
         let chosen = view.chosen();
         let edit_row = match chosen.as_slice() {
@@ -713,27 +713,29 @@ impl DatabaseView {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(8.))
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(6.))
             .border_b_1()
             .border_color(rgb(theme.line))
             .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
             .child(
                 div()
-                    .w(px(180.))
+                    .w(px(220.))
+                    .mr(px(4.))
                     .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
                         if this.enter_grid(id, window, cx) {
                             cx.stop_propagation();
                         }
                     }))
-                    .child(
-                        Input::new(&view.grid.search)
-                            .small()
-                            .cleanable(true)
-                            .prefix(icon("search", 14., theme.secondary)),
-                    ),
+                    .child(crate::ui::text_field_control(
+                        Input::new(&view.grid.search).cleanable(true),
+                        view.grid.search.focus_handle(cx).is_focused(window),
+                        Some("search"),
+                        Vec::new(),
+                        theme,
+                    )),
             )
             .child(
                 button("database-reload", "refresh", "Reload")
@@ -752,52 +754,63 @@ impl DatabaseView {
         }
         if self.can_add_row(view) {
             bar = bar.child(
-                button("database-add-row", "plus", "Add row").on_click(cx.listener(
+                action("database-add-row", "plus", "Add row", theme.text).on_click(cx.listener(
                     move |this, _, window, cx| this.command(Command::AddRow(id), window, cx),
                 )),
             );
         }
         if let Some(index) = edit_row {
-            bar = bar.child(button("database-edit-row", "pencil", "Edit row").on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.command(Command::EditRow(id, index), window, cx)
-                }),
-            ));
+            bar = bar.child(
+                action("database-edit-row", "pencil", "Edit row", theme.text).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.command(Command::EditRow(id, index), window, cx)
+                    }),
+                ),
+            );
         }
         if deletable {
             let rows: Vec<_> = chosen.clone();
             bar = bar.child(
-                button("database-delete-rows", "trash", "Delete rows").on_click(cx.listener(
-                    move |this, _, window, cx| {
+                action("database-delete-rows", "trash", "Delete rows", theme.error).on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.command(Command::DeleteRows(id, rows.clone()), window, cx)
-                    },
-                )),
+                    }),
+                ),
             );
         }
         let empty = view.rows.is_empty() || self.grid_busy(id);
         bar = bar.child(
-            button("database-result-actions", "ellipsis", "Result actions")
-                .when(empty, |button| button.opacity(0.35))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    let items = vec![
-                        Item::new("Copy results", Command::CopyResults(id)).disabled(empty),
-                        Item::new("Export results", Command::ExportResults(id))
-                            .disabled(empty || this.result_export.is_some()),
-                    ];
-                    this.open_menu(event.position(), items, window, cx);
-                })),
+            action(
+                "database-result-actions",
+                "cloud-download",
+                "Export",
+                theme.secondary,
+            )
+            .when(empty, |button| button.opacity(0.35))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let items = vec![
+                    Item::new("Copy results", Command::CopyResults(id)).disabled(empty),
+                    Item::new("Export results", Command::ExportResults(id))
+                        .disabled(empty || this.result_export.is_some()),
+                ];
+                this.open_menu(event.position(), items, window, cx);
+            })),
         );
         if view.grid.filtered() {
             bar = bar.child(
-                button("database-reset", "discard", "Reset filters and sort").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.browse(id, cx, |grid| {
-                            grid.filters.clear();
-                            grid.sort = None;
-                            grid.offset = 0;
-                        })
-                    }),
-                ),
+                action(
+                    "database-reset",
+                    "discard",
+                    "Reset filters and sort",
+                    theme.warning,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.browse(id, cx, |grid| {
+                        grid.filters.clear();
+                        grid.sort = None;
+                        grid.offset = 0;
+                    })
+                })),
             );
         }
         if !chosen.is_empty() {
@@ -867,19 +880,18 @@ impl DatabaseView {
             .px(px(12.))
             .border_t_1()
             .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
             .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
-            .child(badge(range, None, theme))
+            .child(div().text_color(rgb(theme.secondary)).child(range))
             .children(
                 view.total
-                    .map(|total| badge(tf("Total {0}", &[&format_count(total)]), None, theme)),
+                    .map(|total| tf("Total {0}", &[&format_count(total)])),
             )
-            .child(badge(
-                format!("{} ms", format_count(elapsed)),
-                Some(tone),
-                theme,
-            ));
+            .child(
+                div()
+                    .text_color(rgb(tone))
+                    .child(format!("{} ms", format_count(elapsed))),
+            );
         if view.data.truncated {
             status = status.child(t("Result truncated"));
         }
