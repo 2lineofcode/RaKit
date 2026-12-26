@@ -394,7 +394,7 @@ impl DatabaseView {
                         ui::form_area(sql, self.busy, window, cx, theme).font_family("Menlo"),
                         theme,
                     ))
-                    .child(ui::dialog_footer().child(cancel).child(
+                    .child(ui::dialog_footer(theme).child(cancel).child(
                         button("database-save-snippet", "Save", Kind::Primary).on_click(
                             cx.listener(|view, _, window, cx| view.save_snippet_form(window, cx)),
                         ),
@@ -404,7 +404,7 @@ impl DatabaseView {
                 let id = item.id;
                 return body
                     .child(tf("Remove snippet “{0}”?", &[&item.name]))
-                    .child(ui::dialog_footer().child(cancel).child(
+                    .child(ui::dialog_footer(theme).child(cancel).child(
                         button("database-remove-snippet", "Remove", Kind::Danger).on_click(
                             cx.listener(move |view, _, window, cx| {
                                 view.update_snippets(Update::Remove(id), window, cx);

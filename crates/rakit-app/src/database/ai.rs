@@ -719,7 +719,7 @@ impl DatabaseView {
 
     pub(super) fn ai_actions(&self, dialog: &SqlAi, theme: Theme, cx: &mut Context<Self>) -> Div {
         let busy = dialog.abort.is_some();
-        let mut actions = ui::dialog_footer();
+        let mut actions = ui::dialog_footer(theme);
         if let Some(result) = &dialog.result {
             let result = result.clone();
             let copy = if dialog.copied {

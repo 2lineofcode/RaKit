@@ -1345,8 +1345,8 @@ impl Palette {
         let action = |id: &'static str, label: &'static str, kind: ui::Kind, enabled: bool| {
             ui::dialog_button(id, t(label), kind, enabled, theme)
         };
-        let heading = |title: SharedString| {
-            ui::dialog_header(title, theme).child(
+        let heading = |glyph: &'static str, title: SharedString| {
+            ui::dialog_header(glyph, title, theme).child(
                 ui::dialog_close("form-close", theme)
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
             )
@@ -1394,7 +1394,7 @@ impl Palette {
         let body = match &self.mode {
             Mode::List => return None,
             Mode::Edit(editor) if editor.deleting => body
-                .child(heading(t("Delete saved command?").into()))
+                .child(heading("trash", t("Delete saved command?").into()))
                 .child(
                     div()
                         .text_color(rgb(theme.muted))
@@ -1402,7 +1402,7 @@ impl Palette {
                 )
                 .children(self.error.map(error))
                 .child(
-                    actions()
+                    actions(theme)
                         .child(
                             action("cancel-command", "Cancel", ui::Kind::Plain, true)
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
@@ -1418,6 +1418,7 @@ impl Palette {
                 let problem = parsed.as_ref().err().copied();
                 let arguments = parsed.unwrap_or_default();
                 body.child(heading(
+                    "bookmark",
                     if id.is_some() {
                         t("Edit saved command")
                     } else {
@@ -1500,7 +1501,7 @@ impl Palette {
                 }))
                 .children(self.error.map(error))
                 .child(
-                    actions()
+                    actions(theme)
                         .children(id.map(|_| {
                             action("ask-delete", "Delete", ui::Kind::Danger, true).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1536,7 +1537,7 @@ impl Palette {
                     .collect();
                 let preview = saved::expand(&fill.entry.command, &optional, &values)
                     .unwrap_or_else(|_| fill.entry.command.clone());
-                body.child(heading(fill.entry.name.clone().into()))
+                body.child(heading("terminal", fill.entry.name.clone().into()))
                     .children(fill.entry.arguments.iter().zip(&fill.values).map(
                         |(argument, input)| {
                             let label = if argument.required {
@@ -1578,7 +1579,7 @@ impl Palette {
                     )
                     .children(self.error.map(error))
                     .child(
-                        actions()
+                        actions(theme)
                             .child(
                                 action("cancel-fill", "Cancel", ui::Kind::Plain, true).on_click(
                                     cx.listener(|this, _, window, cx| this.back(window, cx)),

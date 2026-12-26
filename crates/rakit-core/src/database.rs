@@ -305,7 +305,7 @@ pub fn remove(data: &DataDir, id: i64) -> Result<(), &'static str> {
         [id],
         profile,
     ).map_err(|_| MISSING)?;
-    if current.has_credential || (current.kind != "sqlite" && current.postgres.is_none()) {
+    if current.kind != "sqlite" && current.postgres.is_none() {
         return Err(MISSING);
     }
     transaction
@@ -368,6 +368,16 @@ mod tests {
 
         save_postgres(&data, Some(&saved()), "Renamed", &target).unwrap();
         assert!(saved().has_credential);
+
+        let other = save_postgres(&data, None, "Legacy", &target).unwrap();
+        layout::open(&data)
+            .unwrap()
+            .execute(
+                "UPDATE database_profiles SET credential_ref = 'kept' WHERE id = ?1",
+                [other],
+            )
+            .unwrap();
+        remove(&data, other).unwrap();
 
         target.host = "other.test".into();
         assert_eq!(

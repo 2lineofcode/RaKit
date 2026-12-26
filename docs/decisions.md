@@ -193,7 +193,7 @@ Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi
 
 ## D31. Profil server dengan password lama boleh diedit
 
-**26 Desember 2026, dipilih pemilik proyek.** Profil yang menyimpan referensi Keychain dari RaKit lama sekarang bisa diedit. Kalau target koneksi (host, port, database, user, atau opsi lain) berubah, referensi password dilepas dan password diisi ulang saat menyambung. Kalau hanya nama yang berubah, referensi tetap disimpan. RaKit Native tidak pernah membaca atau menghapus item Keychain lama, jadi item itu tertinggal.
+**26 Desember 2026, dipilih pemilik proyek.** Profil yang menyimpan referensi Keychain dari RaKit lama sekarang bisa diedit. Kalau target koneksi (host, port, database, user, atau opsi lain) berubah, referensi password dilepas dan password diisi ulang saat menyambung. Kalau hanya nama yang berubah, referensi tetap disimpan. RaKit Native tidak pernah membaca atau menghapus item Keychain lama, jadi item itu tertinggal. Profil seperti ini juga boleh dihapus, dengan item Keychain yang sama tertinggal.
 
 ## D32. Kata sandi PostgreSQL bisa diingat di file lokal
 

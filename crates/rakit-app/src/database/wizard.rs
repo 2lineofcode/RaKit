@@ -685,7 +685,7 @@ impl DatabaseView {
                 )
                 .child(list)
                 .child(
-                    ui::dialog_footer().child(cancel).child(
+                    ui::dialog_footer(theme).child(cancel).child(
                         button("database-wizard-next", "Next", Kind::Primary, picked).when(
                             picked,
                             |next| {
@@ -873,7 +873,7 @@ impl DatabaseView {
                 } else {
                     wizard.path.is_some()
                 };
-                let mut actions = ui::dialog_footer();
+                let mut actions = ui::dialog_footer(theme);
                 if step == 1 {
                     actions = actions.child(
                         button(

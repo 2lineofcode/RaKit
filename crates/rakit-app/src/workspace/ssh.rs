@@ -1252,7 +1252,7 @@ impl Vault {
                 "Edit host"
             });
             dialog(window, theme)
-                .child(dialog_heading(title, theme).child(
+                .child(dialog_heading("server", title, theme).child(
                     dialog_close("close-ssh-dialog", theme).on_click(
                         cx.listener(|vault, _, window, cx| vault.close_dialog(window, cx)),
                     ),
@@ -1290,7 +1290,7 @@ impl Vault {
                 .child(note(t("Stored in macOS Keychain."), theme))
                 .children(status)
                 .child(
-                    actions().child(cancel).child(
+                    actions(theme).child(cancel).child(
                         button(
                             "save-ssh-host",
                             t(if self.pending {
@@ -1307,12 +1307,12 @@ impl Vault {
         } else {
             let host = self.removing.as_ref()?;
             dialog(window, theme)
-                .child(dialog_heading(t("Remove host?"), theme))
+                .child(dialog_heading("trash", t("Remove host?"), theme))
                 .child(host.label.clone())
                 .child(note(t("Also removes the saved password."), theme))
                 .children(status)
                 .child(
-                    actions()
+                    actions(theme)
                         .child(cancel.track_focus(&self.cancel_focus.clone().tab_stop(true)))
                         .child(
                             dialog_button(

@@ -917,7 +917,7 @@ impl Render for TraceroutePane {
                         .text_color(rgb(theme.error))
                         .children(self.error.as_deref().map(translate))
                         .into_any_element(),
-                    ui::dialog_actions()
+                    ui::dialog_actions(theme)
                         .child(ui::text_button(
                             "trace-delete-cancel",
                             None,

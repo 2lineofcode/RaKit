@@ -556,25 +556,48 @@ pub fn dialog(theme: Theme) -> Div {
         .text_color(rgb(theme.text))
 }
 
-pub fn dialog_title(title: impl Into<SharedString>, theme: Theme) -> Div {
+pub fn dialog_title(glyph: &'static str, title: impl Into<SharedString>, theme: Theme) -> Div {
+    // What destroys or interrupts something is marked in red.
+    let tone = match glyph {
+        "trash" | "discard" | "debug-stop" => theme.error,
+        _ => theme.accent,
+    };
     div()
         .flex_1()
         .min_w_0()
-        .text_size(ui_text(14.))
-        .line_height(ui_text(20.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(theme.heading))
-        .child(title.into())
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(CARD_RADIUS))
+                .bg(rgba((tone << 8) | 0x1f))
+                .child(crate::icons::icon(glyph, 16., tone)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_size(ui_text(14.))
+                .line_height(ui_text(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.heading))
+                .child(title.into()),
+        )
 }
 
 /// The title row; add the close button as a child.
-pub fn dialog_header(title: impl Into<SharedString>, theme: Theme) -> Div {
+pub fn dialog_header(glyph: &'static str, title: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
-        .min_h(px(COMPACT_HEIGHT))
-        .child(dialog_title(title, theme))
+        .min_h(px(32.))
+        .child(dialog_title(glyph, title, theme))
 }
 
 /// The close button of a dialog header.
@@ -585,15 +608,24 @@ pub fn dialog_close(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
         .tab_index(0)
 }
 
-/// The right-aligned buttons at the bottom of a dialog.
-pub fn dialog_footer() -> Div {
+/// The buttons at the bottom of a dialog: a bar across the panel's lower edge.
+/// It takes back the panel's padding, so it has to be the last thing in it.
+pub fn dialog_footer(theme: Theme) -> Div {
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .justify_end()
         .gap(px(8.))
-        .mt(px(8.))
+        .mt(px(6.))
+        .mx(px(-20.))
+        .mb(px(-20.))
+        .px(px(20.))
+        .py(px(12.))
+        .border_t_1()
+        .border_color(rgb(theme.line))
+        .rounded_b(px(13.))
+        .bg(rgb(theme.panel))
 }
 
 /// A labelled control inside a dialog.

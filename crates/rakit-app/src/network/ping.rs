@@ -1152,7 +1152,7 @@ impl PingPane {
             ),
         };
         body.push(
-            ui::dialog_actions()
+            ui::dialog_actions(theme)
                 .child(cancel)
                 .child(confirm)
                 .into_any_element(),

@@ -581,7 +581,7 @@ pub(super) fn modal(
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .w(px(420.))
                 .child(
-                    controls::dialog_header(heading, theme).when(close, |header| {
+                    controls::dialog_header("globe", heading, theme).when(close, |header| {
                         header.child(
                             controls::dialog_close("modal-close", theme)
                                 .on_click(move |_, window, cx| button(window, cx)),
@@ -624,8 +624,8 @@ pub(super) fn use_host(
         ))
 }
 
-pub(super) fn dialog_actions() -> Div {
-    controls::dialog_footer()
+pub(super) fn dialog_actions(theme: Theme) -> Div {
+    controls::dialog_footer(theme)
 }
 
 /// The `…` menu: clear the current result, or open the host in another tool.

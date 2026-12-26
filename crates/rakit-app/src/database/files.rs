@@ -1190,7 +1190,7 @@ impl DatabaseView {
                     .child(rakit_core::i18n::translate(error))
             }))
             .child(
-                crate::ui::dialog_footer()
+                crate::ui::dialog_footer(theme)
                     .child(
                         crate::ui::dialog_button(
                             "query-file-cancel",

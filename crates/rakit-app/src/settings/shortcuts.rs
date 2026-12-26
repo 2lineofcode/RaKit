@@ -533,7 +533,7 @@ impl SettingsPanel {
         let dialog = modal(theme)
             .w(px(460.))
             .child(
-                ui::dialog_header(editing.label.clone(), theme).child(
+                ui::dialog_header("symbol-event", editing.label.clone(), theme).child(
                     ui::dialog_close("keybinding-close", theme)
                         .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                 ),
@@ -562,7 +562,7 @@ impl SettingsPanel {
                 ),
             )
             .child(
-                ui::dialog_footer()
+                ui::dialog_footer(theme)
                     .child(
                         ui::dialog_button(
                             "keybinding-clear",

@@ -855,6 +855,7 @@ impl TunnelsView {
             dialog(window, theme)
                 .child(
                     dialog_heading(
+                        "plug",
                         t(if editor.id == 0 {
                             "New tunnel"
                         } else {
@@ -904,7 +905,7 @@ impl TunnelsView {
                 ))
                 .children(error)
                 .child(
-                    actions().child(cancel).child(
+                    actions(theme).child(cancel).child(
                         button(
                             "save-tunnel",
                             t(if self.busy {
@@ -921,11 +922,11 @@ impl TunnelsView {
         } else {
             let tunnel = self.removing.as_ref()?;
             dialog(window, theme)
-                .child(dialog_heading(t("Remove tunnel?"), theme))
+                .child(dialog_heading("trash", t("Remove tunnel?"), theme))
                 .child(tunnel.label.clone())
                 .children(error)
                 .child(
-                    actions()
+                    actions(theme)
                         .child(cancel.track_focus(&self.cancel_focus.clone().tab_stop(true)))
                         .child(
                             dialog_button(

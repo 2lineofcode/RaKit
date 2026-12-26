@@ -878,7 +878,7 @@ impl SettingsPanel {
                     .items_center()
                     .justify_between()
                     .mb(px(10.))
-                    .child(heading(title, theme))
+                    .child(heading("color-mode", title, theme))
                     .child(
                         icon_button("picker-close", "x", t("Close"), theme).on_click(
                             cx.listener(|this, _, window, cx| this.cancel_picker(window, cx)),

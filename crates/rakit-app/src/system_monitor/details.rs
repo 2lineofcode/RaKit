@@ -199,7 +199,7 @@ impl Monitor {
                             .aria_label(t(label))
                             .w(px(400.).min(viewport.width - px(32.)))
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(crate::ui::dialog_header(t(label), theme))
+                            .child(crate::ui::dialog_header("debug-stop", t(label), theme))
                             .child(
                                 div()
                                     .flex()
@@ -221,7 +221,7 @@ impl Monitor {
                                     .child(rakit_core::i18n::translate(error))
                             }))
                             .child(
-                                crate::ui::dialog_footer()
+                                crate::ui::dialog_footer(theme)
                                     .child(
                                         crate::ui::dialog_button(
                                             "monitor-stop-cancel",
@@ -873,7 +873,7 @@ impl Monitor {
                         .child(rakit_core::i18n::translate(message))
                 }))
                 .child(
-                    crate::ui::dialog_footer()
+                    crate::ui::dialog_footer(theme)
                         .flex_none()
                         .justify_between()
                         .mt(px(0.))

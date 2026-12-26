@@ -7,7 +7,7 @@ use crate::icons::icon;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{
     CARD_RADIUS, CONTROL_RADIUS, Enabled, Kind as Tone, choice_card, dialog_button, dialog_close,
-    dialog_footer, dialog_title, text_field,
+    dialog_footer, text_field,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -297,7 +297,12 @@ pub(super) fn render(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(dialog_title(t("Notes AI"), theme))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(ui_text(14.))
+                        .child(t("Notes AI")),
+                )
                 .child(
                     div()
                         .text_size(ui_text(11.))
@@ -409,7 +414,7 @@ pub(super) fn render(
     let button = |id: &'static str, label: &'static str, kind: Tone| {
         dialog_button(id, t(label), kind, true, theme)
     };
-    let footer = dialog_footer().mt_0().map(|footer| {
+    let footer = dialog_footer(theme).mt_0().map(|footer| {
         let Some(result) = result.clone() else {
             return footer
                 .child(

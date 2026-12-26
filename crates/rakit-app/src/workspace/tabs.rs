@@ -288,65 +288,68 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let rename = self.rename.as_ref()?;
         let theme = Prefs::get(cx).theme;
-        let dialog =
-            crate::ui::dialog(theme)
-                .w(px(400.))
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    this.finish_rename(false, window, cx);
-                }))
-                // Workspace shortcuts wait until the dialog is gone.
-                .capture_action(|_: &CloseTab, _, cx| cx.stop_propagation())
-                .capture_action(|_: &super::ClosePane, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(
-                    cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
-                )
-                .child(crate::ui::dialog_header(t("Rename tab"), theme).child(
+        let dialog = crate::ui::dialog(theme)
+            .w(px(400.))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.finish_rename(false, window, cx);
+            }))
+            // Workspace shortcuts wait until the dialog is gone.
+            .capture_action(|_: &CloseTab, _, cx| cx.stop_propagation())
+            .capture_action(|_: &super::ClosePane, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(
+                cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
+            )
+            .child(
+                crate::ui::dialog_header("pencil", t("Rename tab"), theme).child(
                     crate::ui::dialog_close("rename-dismiss", theme).on_click(
                         cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
                     ),
-                ))
-                .child(crate::ui::dialog_field(
+                ),
+            )
+            .child(crate::ui::dialog_field(
+                t("Tab name"),
+                crate::ui::text_field(
+                    &rename.input,
                     t("Tab name"),
-                    crate::ui::text_field(
-                        &rename.input,
-                        t("Tab name"),
-                        None,
-                        Vec::new(),
-                        window,
-                        cx,
-                        theme,
-                    )
-                    .h(px(32.)),
+                    None,
+                    Vec::new(),
+                    window,
+                    cx,
                     theme,
-                ))
-                .child(
-                    crate::ui::dialog_footer()
-                        .child(
-                            crate::ui::dialog_button(
-                                "rename-cancel",
-                                t("Cancel"),
-                                crate::ui::Kind::Plain,
-                                true,
-                                theme,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| this.finish_rename(false, window, cx),
-                            )),
+                )
+                .h(px(32.)),
+                theme,
+            ))
+            .child(
+                crate::ui::dialog_footer(theme)
+                    .child(
+                        crate::ui::dialog_button(
+                            "rename-cancel",
+                            t("Cancel"),
+                            crate::ui::Kind::Plain,
+                            true,
+                            theme,
                         )
-                        .child(
-                            crate::ui::dialog_button(
-                                "rename-save",
-                                t("Save"),
-                                crate::ui::Kind::Primary,
-                                true,
-                                theme,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| this.finish_rename(true, window, cx),
-                            )),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.finish_rename(false, window, cx)
+                            }),
                         ),
-                );
+                    )
+                    .child(
+                        crate::ui::dialog_button(
+                            "rename-save",
+                            t("Save"),
+                            crate::ui::Kind::Primary,
+                            true,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.finish_rename(true, window, cx)),
+                        ),
+                    ),
+            );
         Some(
             crate::ui::scrim()
                 .child(dialog.dialog_in("rename-dialog"))

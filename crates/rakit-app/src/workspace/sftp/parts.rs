@@ -331,7 +331,7 @@ impl SftpView {
         let body = dialog(window, theme)
             .max_h(window.viewport_size().height - px(96.))
             .child(
-                dialog_heading(t(title), theme).child(
+                dialog_heading("folder", t(title), theme).child(
                     dialog_close("sftp-dialog-close", theme)
                         .on_click(cx.listener(|view, _, window, cx| view.close_modal(window, cx))),
                 ),
@@ -395,7 +395,7 @@ impl SftpView {
         }));
         let body = body.children(confirm.map(|(label, allowed, danger)| {
             let enabled = allowed && !self.busy;
-            actions()
+            actions(theme)
                 .child(
                     button("sftp-cancel", t("Cancel"), false, theme)
                         .track_focus(&self.dialog_focus)

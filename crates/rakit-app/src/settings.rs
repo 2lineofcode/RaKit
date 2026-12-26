@@ -2208,12 +2208,12 @@ impl SettingsPanel {
     fn confirm(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.confirm_clear_trace {
             let dialog = modal(theme)
-                .child(heading(t("Clear trace history?"), theme))
+                .child(heading("trash", t("Clear trace history?"), theme))
                 .child(div().text_color(rgb(theme.secondary)).child(t(
                     "Saved traceroute results are removed. Settings and hosts are kept.",
                 )))
                 .child(
-                    crate::ui::dialog_footer()
+                    crate::ui::dialog_footer(theme)
                         .child(
                             crate::ui::dialog_button(
                                 "clear-trace-cancel",
@@ -2241,12 +2241,12 @@ impl SettingsPanel {
             return None;
         }
         let dialog = modal(theme)
-            .child(heading(t("Restore default settings?"), theme))
+            .child(heading("discard", t("Restore default settings?"), theme))
             .child(div().text_color(rgb(theme.secondary)).child(t(
                 "Resets all app preferences. Keeps custom shortcuts, hosts, and history.",
             )))
             .child(
-                crate::ui::dialog_footer()
+                crate::ui::dialog_footer(theme)
                     .child(
                         crate::ui::dialog_button(
                             "restore-cancel",
@@ -2279,8 +2279,8 @@ fn modal(theme: Theme) -> Div {
         .font_family(".SystemUIFont")
 }
 
-fn heading(title: impl Into<SharedString>, theme: Theme) -> Div {
-    crate::ui::dialog_title(title, theme)
+fn heading(glyph: &'static str, title: impl Into<SharedString>, theme: Theme) -> Div {
+    crate::ui::dialog_title(glyph, title, theme)
 }
 
 /// Dim everything behind `dialog`; a click outside dismisses it.

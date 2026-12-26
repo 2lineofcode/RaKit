@@ -1295,8 +1295,8 @@ impl NotesView {
         };
         let cancel = action("notes-cancel", "Cancel", Tone::Plain, true)
             .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)));
-        let buttons = dialog_footer();
-        let heading = |text: &'static str| dialog_header(text, theme);
+        let buttons = dialog_footer(theme);
+        let heading = |glyph: &'static str, text: &'static str| dialog_header(glyph, text, theme);
         let error = self
             .error
             .as_ref()
@@ -1312,7 +1312,7 @@ impl NotesView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(heading(t("Delete selected items?")))
+                    .child(heading("trash", t("Delete selected items?")))
                     .child(t("Moved to .trash."))
                     .child(
                         div()
@@ -1341,7 +1341,7 @@ impl NotesView {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(heading(t("Reload notes from disk?")))
+                .child(heading("refresh", t("Reload notes from disk?")))
                 .child(t("Unsaved drafts will be lost."))
                 .child(
                     buttons.child(cancel).child(
@@ -1363,11 +1363,14 @@ impl NotesView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(heading(if item.is_none() {
-                        t("New folder")
-                    } else {
-                        t("Rename")
-                    }))
+                    .child(heading(
+                        "folder",
+                        if item.is_none() {
+                            t("New folder")
+                        } else {
+                            t("Rename")
+                        },
+                    ))
                     .child(Input::new(input))
                     .children(error)
                     .child(buttons.child(cancel).child(
@@ -1384,7 +1387,7 @@ impl NotesView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(heading(t("Import folder")))
+                    .child(heading("cloud-download", t("Import folder")))
                     .child(data.folders[0].name.clone())
                     .child(
                         div()

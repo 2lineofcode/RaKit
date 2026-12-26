@@ -707,9 +707,7 @@ impl DatabaseView {
                     .disabled(!self.writable),
             );
             items.push(rename);
-            if !entry.has_credential {
-                items.push(remove.disabled(!self.writable));
-            }
+            items.push(remove.disabled(!self.writable));
             return items;
         }
         if entry.path.is_none() {

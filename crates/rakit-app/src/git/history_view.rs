@@ -2,12 +2,9 @@
 
 use super::selection::Row;
 use super::{Ask, GitPanel, Loaded, Menu, Picked, Source, Tab, date, diff_rows, graph, view};
-use crate::motion::Motion;
+use crate::motion::{self, Motion};
 use crate::prefs::ui_text;
-use crate::{
-    explorer::view::file_icon,
-    icons::{icon, icon_button},
-};
+use crate::{explorer::view::file_icon, icons::icon};
 use gpui::{prelude::*, *};
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
@@ -41,24 +38,27 @@ fn label(text: String, theme: Theme) -> Div {
 fn pill(text: String, theme: Theme) -> Div {
     div()
         .flex_none()
-        .px(px(5.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
+        .px(px(7.))
+        .rounded_full()
+        .bg(rgb(theme.accent_soft))
         .text_size(ui_text(10.))
+        .line_height(ui_text(16.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(theme.accent))
         .child(text)
 }
 
 fn ref_badge(text: &str, kind: &str, theme: Theme) -> Div {
-    let (background, foreground) = match kind {
-        "remote" | "tag" => (theme.control, theme.secondary),
-        _ => (theme.accent_soft, theme.heading),
+    let (background, foreground, border) = match kind {
+        "remote" | "tag" => (theme.control, theme.secondary, theme.control_border),
+        _ => (theme.accent_soft, theme.accent, theme.accent_soft),
     };
     div()
         .min_w_0()
-        .px(px(5.))
-        .rounded(px(4.))
+        .px(px(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(border))
         .bg(rgb(background))
         .text_color(rgb(foreground))
         .text_size(ui_text(10.))
@@ -68,8 +68,60 @@ fn ref_badge(text: &str, kind: &str, theme: Theme) -> Div {
         .child(text.to_owned())
 }
 
+/// The first letter of the author in a tinted circle.
+fn avatar(author: &str) -> Div {
+    let initial: String = author
+        .trim()
+        .chars()
+        .next()
+        .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().collect());
+    let color = LANES[author.bytes().map(usize::from).sum::<usize>() % LANES.len()];
+    div()
+        .flex_none()
+        .size(px(32.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba((color << 8) | 0x33))
+        .text_color(rgb(color))
+        .text_size(ui_text(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initial)
+}
+
+/// The lanes passing a month heading, so the graph has no gaps.
+fn passing(row: &graph::Row, width: f32) -> impl IntoElement {
+    let mut through: Vec<(usize, usize)> = row
+        .edges
+        .iter()
+        .filter(|edge| !edge.parent)
+        .map(|edge| (edge.from, edge.color))
+        .collect();
+    if row.incoming {
+        through.push((row.lane, row.color));
+    }
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for &(lane, color) in &through {
+                let x = px(lane as f32 * LANE + LANE);
+                let mut path = PathBuilder::stroke(px(1.5));
+                path.move_to(bounds.origin + point(x, px(0.)));
+                path.line_to(bounds.origin + point(x, bounds.size.height));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(LANES[color % 6]));
+                }
+            }
+        },
+    )
+    .flex_none()
+    .w(px(width))
+    .h_full()
+}
+
 /// One row of the graph: passing lanes, the commit's dot and its parents.
-fn lanes(row: graph::Row, width: f32, theme: Theme) -> impl IntoElement {
+fn lanes(row: graph::Row, width: f32, selected: bool, theme: Theme) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -98,7 +150,11 @@ fn lanes(row: graph::Row, width: f32, theme: Theme) -> impl IntoElement {
             window.paint_quad(quad(
                 dot,
                 px(4.),
-                rgb(theme.surface),
+                rgb(if selected {
+                    LANES[row.color % 6]
+                } else {
+                    theme.surface
+                }),
                 px(1.8),
                 rgb(LANES[row.color % 6]),
                 BorderStyle::Solid,
@@ -138,7 +194,7 @@ impl GitPanel {
         for row in &graph_rows {
             lanes_width = lanes_width.max((row.width as f32 * LANE + LANE).min(120.));
         }
-        let mut graph_rows = graph_rows.into_iter();
+        let mut graph_rows = graph_rows.into_iter().peekable();
         let mut rows = Vec::new();
         let mut month = String::new();
         for (index, commit) in page.commits.iter().enumerate() {
@@ -147,13 +203,26 @@ impl GitPanel {
             if starts_month {
                 month = heading.clone();
                 rows.push(
-                    label(heading, theme)
-                        .h(px(24.))
-                        .py(px(4.))
-                        .text_size(ui_text(10.))
-                        .text_color(rgb(theme.muted))
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(graphed, |label| label.pl(px(lanes_width + 8.)))
+                    div()
+                        .flex_none()
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .mx(px(6.))
+                        .pr(px(6.))
+                        .map(|line| match graph_rows.peek() {
+                            Some(next) => line.child(passing(next, lanes_width)),
+                            None => line.pl(px(6.)),
+                        })
+                        .child(
+                            div()
+                                .text_size(ui_text(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.muted))
+                                .child(heading.to_uppercase()),
+                        )
+                        .child(div().flex_1().h(px(1.)).bg(rgb(theme.line)))
                         .into_any_element(),
                 );
             }
@@ -194,7 +263,9 @@ impl GitPanel {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .pr(px(10.))
+                    .mx(px(6.))
+                    .pr(px(8.))
+                    .rounded(px(7.))
                     .cursor_pointer()
                     .map(|row| {
                         if selected {
@@ -204,8 +275,8 @@ impl GitPanel {
                         }
                     })
                     .map(|row| match graph_rows.next() {
-                        Some(graph) => row.child(lanes(graph, lanes_width, theme)),
-                        None => row.pl(px(12.)),
+                        Some(graph) => row.child(lanes(graph, lanes_width, selected, theme)),
+                        None => row.pl(px(10.)),
                     })
                     .child(
                         div()
@@ -215,10 +286,7 @@ impl GitPanel {
                             .flex()
                             .flex_col()
                             .justify_center()
-                            .gap(px(2.))
-                            .when(!starts_month, |entry| {
-                                entry.border_t_1().border_color(rgb(theme.line))
-                            })
+                            .gap(px(3.))
                             .child(
                                 div()
                                     .truncate()
@@ -281,6 +349,10 @@ impl GitPanel {
                                 cx,
                             );
                         }),
+                    )
+                    .row_in(
+                        ElementId::Name(format!("commit-in-{}", commit.hash).into()),
+                        index,
                     )
                     .into_any_element(),
             );
@@ -364,6 +436,10 @@ impl GitPanel {
                             );
                         }),
                     )
+                    .row_in(
+                        ElementId::Name(format!("branch-in-{}", branch.reference).into()),
+                        index,
+                    )
                     .into_any_element(),
             );
         }
@@ -436,6 +512,7 @@ impl GitPanel {
                             .child(format!("{author} · {state}")),
                     )
                     .on_click(cx.listener(move |panel, _, _, cx| panel.open_pull(number, cx)))
+                    .row_in(("pull-in", number as usize), index)
                     .into_any_element()
             })
             .collect()
@@ -504,17 +581,26 @@ impl GitPanel {
         };
         let mut rows = Vec::new();
         for (index, (status, path)) in opened.files.iter().enumerate() {
-            let (glyph, color) = file_icon(path.rsplit('/').next().unwrap_or(path), theme);
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let (glyph, color) = file_icon(name, theme);
             let shown = self.file == Some(index);
+            let letter = view::badge(status);
+            let tone = match letter {
+                "D" | "!" => theme.error,
+                "A" | "U" => theme.success,
+                _ => theme.warning,
+            };
             rows.push(
                 div()
                     .id(("git-file", index))
                     .flex_none()
+                    .h(px(28.))
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .px(px(12.))
-                    .py(px(5.))
+                    .mx(px(8.))
+                    .px(px(6.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .map(|row| {
                         if shown {
@@ -523,13 +609,39 @@ impl GitPanel {
                             row.hover(move |row| row.bg(rgb(theme.control)))
                         }
                     })
+                    .child(icon(
+                        if shown {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.,
+                        theme.muted,
+                    ))
                     .child(icon(glyph, 14., color))
-                    .child(div().flex_1().min_w_0().truncate().child(path.clone()))
+                    .child(div().min_w_0().truncate().child(name.to_owned()))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(ui_text(11.))
-                            .text_color(rgb(theme.secondary))
-                            .child(view::badge(status)),
+                            .text_color(rgb(theme.muted))
+                            .child(folder.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba((tone << 8) | 0x26))
+                            .text_size(ui_text(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(tone))
+                            .child(letter),
                     )
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         if panel.file == Some(index) {
@@ -542,12 +654,47 @@ impl GitPanel {
                     .into_any_element(),
             );
             if shown {
-                rows.push(if !self.lines.is_empty() {
+                let ready = !self.lines.is_empty();
+                let content = if ready {
                     self.inline_diff(theme, family.to_owned(), false)
                 } else if self.loading {
                     empty(t("Loading Git diff…"), theme)
                 } else {
                     empty(t("No text changes to display."), theme)
+                };
+                let frame = div()
+                    .flex_none()
+                    .mx(px(8.))
+                    .my(px(4.))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(content);
+                rows.push(if ready {
+                    // Unfolds to its height, then sizes itself again.
+                    let count = match self.rows.as_ref() {
+                        Some(_) => 18,
+                        None => self.lines.len(),
+                    };
+                    let height = view::LINE * count.min(18) as f32;
+                    frame
+                        .with_animation(
+                            ElementId::Name(format!("git-diff-{path}").into()),
+                            motion::timing(200),
+                            move |frame, delta| {
+                                if delta >= 1. {
+                                    frame
+                                } else {
+                                    frame.max_h(height * delta)
+                                }
+                            },
+                        )
+                        .into_any_element()
+                } else {
+                    frame.into_any_element()
                 });
             }
         }
@@ -668,85 +815,141 @@ impl GitPanel {
         };
         let short: String = commit.hash.chars().take(8).collect();
         let hash = commit.hash.clone();
-        let meta = |name: &str, value: String| {
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .w(px(80.))
-                        .flex_none()
-                        .text_color(rgb(theme.muted))
-                        .child(name.to_owned()),
-                )
-                .child(div().min_w_0().truncate().child(value))
+        let text = if self.message_text.trim().is_empty() {
+            commit.subject.as_str()
+        } else {
+            self.message_text.trim()
         };
-        let initial = commit
-            .author
-            .trim()
-            .chars()
-            .next()
-            .map_or_else(|| "?".to_owned(), |c| c.to_uppercase().collect());
+        let (title, rest) = text.split_once('\n').unwrap_or((text, ""));
+        let chip = div()
+            .id("copy-hash")
+            .flex_none()
+            .h(px(24.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(theme.control_border))
+            .bg(rgb(theme.control))
+            .cursor_pointer()
+            .hover(move |chip| chip.bg(rgb(theme.raised)))
+            .active(move |chip| chip.bg(rgb(theme.accent_soft)))
+            .text_size(ui_text(11.))
+            .child(div().font_family(family.clone()).child(short))
+            .child(icon("copy", 12., theme.secondary))
+            .tooltip(|window, cx| crate::ui::tooltip(t("Copy commit hash")).build(window, cx))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()))
+            });
+        let card = div()
+            .flex_none()
+            .m(px(8.))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .child(
+                div()
+                    .text_size(ui_text(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.heading))
+                    .child(title.to_owned()),
+            )
+            .when(!rest.trim().is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_color(rgb(theme.secondary))
+                        .child(rest.trim().to_owned()),
+                )
+            })
+            .when(!commit.refs.is_empty(), |card| {
+                card.child(
+                    div().flex().flex_wrap().gap(px(4.)).children(
+                        commit
+                            .refs
+                            .iter()
+                            .map(|name| ref_badge(name, "branch", theme)),
+                    ),
+                )
+            })
+            .child(div().h(px(1.)).bg(rgb(theme.line)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(avatar(&commit.author))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(commit.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui_text(11.))
+                                    .text_color(rgb(theme.secondary))
+                                    .child(date::long(commit.timestamp)),
+                            ),
+                    )
+                    .child(chip),
+            );
         let mut children = vec![
-            heading()
-                .child(div().font_family(family.clone()).child(short))
-                .child(
-                    icon_button("copy-hash", "copy", t("Copy commit hash"), theme)
-                        .size(px(22.))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()))
-                        }),
-                )
-                .into_any_element(),
-            div()
-                .flex_none()
-                .flex()
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .text_size(ui_text(11.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(meta(t("Author"), commit.author.clone()))
-                        .child(meta("Author date", date::long(commit.timestamp)))
-                        .when(!commit.refs.is_empty(), |list| {
-                            list.child(meta("Refs", commit.refs.join(", ")))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(32.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(theme.accent_soft))
-                        .text_color(rgb(theme.accent))
-                        .text_size(ui_text(14.))
-                        .child(initial),
-                )
+            card.drop_in(ElementId::Name(format!("git-card-{}", commit.hash).into()))
                 .into_any_element(),
         ];
-        if !self.message_text.is_empty() {
-            children.push(message(self.message_text.clone()).into_any_element());
-        }
         if let Some(opened) = &self.opened {
             children.push(
-                label(format!("{} Changed files", opened.files.len()), theme)
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .py(px(6.))
+                    .child(
+                        div()
+                            .text_size(ui_text(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.secondary))
+                            .child("Changed files"),
+                    )
+                    .child(pill(opened.files.len().to_string(), theme))
                     .into_any_element(),
             );
         } else if self.loading {
             children.push(empty("Loading commit details…", theme));
         }
-        children.extend(self.detail_files(theme, &family, cx));
+        children.extend(
+            self.detail_files(theme, &family, cx)
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(row)
+                        .row_in(
+                            ElementId::Name(format!("git-file-in-{}-{index}", commit.hash).into()),
+                            index,
+                        )
+                        .into_any_element()
+                }),
+        );
         body(children)
     }
 

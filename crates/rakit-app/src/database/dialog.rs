@@ -1019,7 +1019,20 @@ impl DatabaseView {
         };
         let mut width = 500.;
         let mut heading = div().flex().items_center().justify_between().gap(px(14.));
-        let title = |text: String| dialog_title(text, theme);
+        let glyph = match dialog {
+            Dialog::QueryFile(_) => "save",
+            Dialog::Snippets(_) => "bookmark",
+            Dialog::PostgresPassword { .. } => "key",
+            Dialog::Rename { .. } | Dialog::Cell { .. } => "pencil",
+            Dialog::Remove { .. } | Dialog::Delete { .. } => "trash",
+            Dialog::Filter { .. } => "filter",
+            Dialog::Results { .. } => "cloud-download",
+            Dialog::SqlAi(_) => "sparkles",
+            Dialog::Write { .. } => "play",
+            Dialog::Wizard(_) => "database",
+            _ => "table",
+        };
+        let title = |text: String| dialog_title(glyph, text, theme);
         let cancellable = !self.busy || self.connecting();
         let cancel = button("database-dialog-cancel", "Cancel", Tone::Plain, cancellable).when(
             cancellable,
@@ -1032,7 +1045,7 @@ impl DatabaseView {
                 submit.on_click(cx.listener(|view, _, window, cx| view.submit_dialog(window, cx)))
             })
         };
-        let mut actions = dialog_footer();
+        let mut actions = dialog_footer(theme);
         let body: AnyElement = match dialog {
             Dialog::QueryFile(form) => {
                 width = 440.;
@@ -1649,12 +1662,12 @@ impl DatabaseView {
                     ))
                 },
             ))
-            .child(body)
             .children(
                 self.dialog_error
                     .filter(|_| !matches!(dialog, Dialog::Wizard(_)))
                     .map(|error| div().text_color(rgb(theme.error)).child(t(error))),
             )
+            .child(body)
             .when(
                 !matches!(
                     dialog,

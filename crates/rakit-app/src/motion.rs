@@ -21,6 +21,21 @@ pub trait Motion: Styled + IntoElement + Sized + 'static {
         })
     }
 
+    /// List rows slide in from the left, the later ones taking a little longer.
+    fn row_in(self, id: impl Into<ElementId>, index: usize) -> AnimationElement<Self> {
+        let millis = 140 + index.min(16) as u64 * 18;
+        self.with_animation(id, timing(millis), |element, delta| {
+            element.relative().left(px(-18. * (1. - delta)))
+        })
+    }
+
+    /// Content replaced in place drops in from just above.
+    fn drop_in(self, id: impl Into<ElementId>) -> AnimationElement<Self> {
+        self.with_animation(id, timing(180), |element, delta| {
+            element.relative().top(px(-10. * (1. - delta)))
+        })
+    }
+
     /// Menus, popups and bars under their anchor slide down.
     fn menu_in(self, id: &'static str) -> AnimationElement<Self> {
         self.with_animation(id, timing(140), |element, delta| {

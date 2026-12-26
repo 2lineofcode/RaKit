@@ -74,9 +74,17 @@ pub(super) fn badge(status: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
+struct Folder<'a> {
+    folders: std::collections::BTreeMap<&'a str, Folder<'a>>,
+    files: Vec<&'a Change>,
+}
+
 /// Folder rows and files of one group, as a tree or a flat list.
 enum Entry<'a> {
-    Folder(String, usize),
+    /// The folder's path, its depth, and the name it is shown with, which
+    /// joins a chain of folders that hold nothing but the next one.
+    Folder(String, usize, String),
     File(&'a Change, usize),
 }
 
@@ -85,38 +93,57 @@ impl GitPanel {
         if !self.tree {
             return members.iter().map(|file| Entry::File(file, 0)).collect();
         }
-        let mut sorted = members.to_vec();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut rows = Vec::new();
-        let mut open: Vec<&str> = Vec::new();
-        for file in sorted {
+        let mut root = Folder::default();
+        for &file in members {
+            let mut folder = &mut root;
             let mut parts: Vec<&str> = file.path.split('/').collect();
             parts.pop();
-            let shared = open.iter().zip(&parts).take_while(|(a, b)| a == b).count();
-            open.truncate(shared);
-            let hidden = |folders: &[&str]| {
-                (1..=folders.len()).any(|depth| {
-                    self.collapsed
-                        .contains(&format!("{group}/{}", folders[..depth].join("/")))
-                })
-            };
-            for part in parts.iter().skip(shared) {
-                if !hidden(&open) {
-                    let path = open
-                        .iter()
-                        .chain([part])
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    rows.push(Entry::Folder(path, open.len()));
-                }
-                open.push(part);
+            for part in parts {
+                folder = folder.folders.entry(part).or_default();
             }
-            if !hidden(&open) {
-                rows.push(Entry::File(file, open.len()));
+            folder.files.push(file);
+        }
+        let mut rows = Vec::new();
+        self.list_folder(group, "", 0, root, &mut rows);
+        rows
+    }
+
+    /// The rows of one folder: its folders, then its files.
+    fn list_folder<'a>(
+        &self,
+        group: &str,
+        path: &str,
+        depth: usize,
+        mut folder: Folder<'a>,
+        rows: &mut Vec<Entry<'a>>,
+    ) {
+        for (name, mut child) in std::mem::take(&mut folder.folders) {
+            let mut label = name.to_owned();
+            while child.files.is_empty() && child.folders.len() == 1 {
+                let Some((next, only)) = child.folders.pop_first() else {
+                    break;
+                };
+                label = format!("{label}/{next}");
+                child = only;
+            }
+            let path = if path.is_empty() {
+                label.clone()
+            } else {
+                format!("{path}/{label}")
+            };
+            let closed = self.collapsed.contains(&format!("{group}/{path}"));
+            rows.push(Entry::Folder(path.clone(), depth, label));
+            if !closed {
+                self.list_folder(group, &path, depth + 1, child, rows);
             }
         }
-        rows
+        folder.files.sort_by(|a, b| a.path.cmp(&b.path));
+        rows.extend(
+            folder
+                .files
+                .into_iter()
+                .map(|file| Entry::File(file, depth)),
+        );
     }
 
     fn toggle_group(&mut self, key: String, cx: &mut Context<Self>) {
@@ -176,10 +203,12 @@ impl GitPanel {
         let discard = (path.clone(), group.clone());
         row(("change", index), selected, theme)
             .group("change")
+            .h(px(24.))
             .relative()
             .children(guides(depth, theme))
             .pl(px(if self.tree {
-                14. + depth as f32 * 12.
+                // The file icon lines up with the folder icons beside it.
+                24. + depth as f32 * 14.
             } else {
                 8.
             }))
@@ -255,9 +284,13 @@ impl GitPanel {
             .child(
                 div()
                     .flex_none()
-                    .w(px(14.))
-                    .text_center()
-                    .text_size(ui_text(11.))
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .bg(alpha(status, 0x1f))
+                    .text_size(ui_text(10.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(status))
                     .child(badge(&file.status)),
@@ -331,12 +364,16 @@ impl GitPanel {
                     .id(("group", number))
                     .flex_none()
                     .h(px(28.))
-                    .mt(px(4.))
+                    .mt(px(6.))
+                    .mb(px(2.))
+                    .mx(px(ui::GAP))
+                    .rounded(px(ui::CONTROL_RADIUS))
+                    .bg(alpha(theme.heading, 0x0a))
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .pl(px(ui::GAP + 4.))
-                    .pr(px(ui::GAP + 4.))
+                    .pl(px(8.))
+                    .pr(px(4.))
                     .cursor_pointer()
                     .text_size(ui_text(11.))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -415,15 +452,15 @@ impl GitPanel {
                     Entry::File(file, depth) => {
                         self.file_row(index, file, depth, &order, theme, cx)
                     }
-                    Entry::Folder(path, depth) => {
+                    Entry::Folder(path, depth, name) => {
                         let key = format!("{group}/{path}");
                         let closed = self.collapsed.contains(&key);
-                        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
                         row(("folder", index), false, theme)
+                            .h(px(24.))
                             .relative()
                             .children(guides(depth, theme))
-                            .gap(px(5.))
-                            .pl(px(4. + depth as f32 * 12.))
+                            .gap(px(4.))
+                            .pl(px(8. + depth as f32 * 14.))
                             .text_color(rgb(theme.secondary))
                             .child(icon(
                                 if closed {
@@ -432,12 +469,12 @@ impl GitPanel {
                                     "chevron-down"
                                 },
                                 12.,
-                                theme.secondary,
+                                theme.muted,
                             ))
                             .child(icon(
                                 if closed { "folder" } else { "folder-open" },
                                 14.,
-                                theme.muted,
+                                theme.secondary,
                             ))
                             .child(grow(name))
                             .on_click(cx.listener(move |panel, _, _, cx| {
@@ -937,7 +974,7 @@ impl GitPanel {
                     }))
             })
             .child(
-                ui::dialog_header(title, theme)
+                ui::dialog_header("git-branch", title, theme)
                     .flex_none()
                     .when(!self.busy, |header| {
                         header.child(ui::dialog_close("git-action-close", theme).on_click(
@@ -947,7 +984,7 @@ impl GitPanel {
             )
             .child(body)
             .child(
-                ui::dialog_footer()
+                ui::dialog_footer(theme)
                     .flex_none()
                     .child(
                         ui::dialog_button(
