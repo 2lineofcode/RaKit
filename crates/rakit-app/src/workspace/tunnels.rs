@@ -5,11 +5,11 @@
 
 use super::ssh::{
     ConnectInTerminal, actions, add_button, backdrop, button, count_badge, dialog, dialog_heading,
-    empty_state, field, note, search_box, toolbar,
+    empty_state, field, host_tile, note, search_box, toolbar,
 };
 use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::{
-    icons::icon_button,
+    icons::{icon, icon_button},
     motion::Motion,
     prefs::{Prefs, ui_text},
     ssh_keychain::Keychain,
@@ -546,10 +546,11 @@ impl TunnelsView {
         );
     }
 
-    fn render_row(
+    fn render_card(
         &self,
         row: &Snapshot,
         modal: bool,
+        columns: u16,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -591,28 +592,34 @@ impl TunnelsView {
                 .when(!enabled, |button| button.opacity(0.4).cursor_default())
         };
 
-        div()
-            .id(("ssh-tunnel", key))
-            .flex_none()
-            .w_full()
-            .mb(px(8.))
-            .min_h(px(58.))
-            .flex()
-            .items_center()
-            .py(px(8.))
-            .rounded(px(crate::ui::CARD_RADIUS))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
-            .hover(move |row| row.border_color(rgba((theme.accent << 8) | 0x80)))
+        let address = |label: &'static str, value: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(ui_text(11.))
+                .child(
+                    div()
+                        .w(px(80.))
+                        .flex_none()
+                        .text_color(rgb(theme.muted))
+                        .child(t(label)),
+                )
+                .child(div().min_w_0().flex_1().child(value))
+        };
+
+        crate::ui::grid_card(("ssh-tunnel", key), theme)
+            .flex_1()
+            .debug_selector(move || format!("ssh-tunnel-{key}"))
             .when(sortable, |row| {
                 row.drag_over::<DragTunnel>(move |row, drag, _, _| {
                     let source = order.iter().position(|other| *other == drag.id);
                     let row = row.border_color(rgb(theme.accent));
-                    if source < from {
-                        row.border_b_2()
-                    } else {
-                        row.border_t_2()
+                    match (columns > 1, source < from) {
+                        (true, true) => row.border_r_2(),
+                        (true, false) => row.border_l_2(),
+                        (false, true) => row.border_b_2(),
+                        (false, false) => row.border_t_2(),
                     }
                 })
                 .on_drop(cx.listener(
@@ -623,59 +630,10 @@ impl TunnelsView {
             })
             .child(
                 div()
-                    .w(relative(0.22))
-                    .px(px(10.))
-                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .when(self.writable, |cell| {
-                        cell.child(
-                            icon_button(
-                                ("ssh-tunnel-grip", key),
-                                "gripper",
-                                t("Drag to reorder · Alt+↑/↓"),
-                                theme,
-                            )
-                            .w(px(16.))
-                            .h(px(26.))
-                            .border_1()
-                            .border_color(transparent_black())
-                            .focus_visible(ring)
-                            .tab_index(0)
-                            .tab_stop(!modal)
-                            .on_key_down(cx.listener(
-                                move |view, event: &KeyDownEvent, window, cx| {
-                                    let key = event.keystroke.key.as_str();
-                                    if !event.keystroke.modifiers.alt
-                                        || !matches!(key, "up" | "down")
-                                    {
-                                        return;
-                                    }
-                                    cx.stop_propagation();
-                                    let index =
-                                        view.rows.iter().position(|row| row.tunnel.id == id);
-                                    let other = index.and_then(|index| {
-                                        if key == "up" {
-                                            index.checked_sub(1)
-                                        } else {
-                                            Some(index + 1)
-                                        }
-                                    });
-                                    if let Some(row) = other.and_then(|other| view.rows.get(other))
-                                        && !event.is_held
-                                    {
-                                        view.reorder(id, row.tunnel.id, window, cx);
-                                    }
-                                },
-                            ))
-                            .when(!sortable, |grip| grip.opacity(0.4).cursor_default())
-                            .when(sortable, |grip| {
-                                grip.cursor_grab()
-                                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                            }),
-                        )
-                    })
+                    .gap(px(12.))
+                    .child(host_tile(icon("plug", 16., theme.accent), theme))
                     .child(
                         div()
                             .flex_1()
@@ -687,6 +645,8 @@ impl TunnelsView {
                                 div()
                                     .truncate()
                                     .font_weight(FontWeight::MEDIUM)
+                                    .text_size(ui_text(13.))
+                                    .text_color(rgb(theme.heading))
                                     .child(tunnel.label.clone()),
                             )
                             .child(
@@ -698,45 +658,45 @@ impl TunnelsView {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .w(relative(0.22))
-                    .px(px(10.))
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme.secondary))
-                    .child(format!("127.0.0.1:{port}")),
-            )
-            .child(div().w(relative(0.2)).px(px(10.)).min_w_0().child(if link {
-                let tooltip = tf("Open {0} in web browser", &[&format!("localhost:{port}")]);
-                div()
-                    .id(("ssh-tunnel-link", key))
-                    .truncate()
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus_visible(ring)
-                    .tab_index(0)
-                    .tab_stop(!modal)
-                    .cursor_pointer()
-                    .text_color(rgb(theme.accent))
-                    .hover(|link| link.underline())
-                    .tooltip(move |window, cx| {
-                        crate::ui::tooltip(tooltip.clone()).build(window, cx)
-                    })
-                    .child(destination)
-                    .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}/")))
-                    .into_any_element()
-            } else {
+            .child(address(
+                "Local address",
                 div()
                     .truncate()
                     .text_color(rgb(theme.secondary))
-                    .child(destination)
-                    .into_any_element()
-            }))
+                    .child(format!("127.0.0.1:{port}"))
+                    .into_any_element(),
+            ))
+            .child(address(
+                "Destination",
+                if link {
+                    let tooltip = tf("Open {0} in web browser", &[&format!("localhost:{port}")]);
+                    div()
+                        .id(("ssh-tunnel-link", key))
+                        .truncate()
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(ring)
+                        .tab_index(0)
+                        .tab_stop(!modal)
+                        .cursor_pointer()
+                        .text_color(rgb(theme.accent))
+                        .hover(|link| link.underline())
+                        .tooltip(move |window, cx| {
+                            crate::ui::tooltip(tooltip.clone()).build(window, cx)
+                        })
+                        .child(destination)
+                        .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}/")))
+                        .into_any_element()
+                } else {
+                    div()
+                        .truncate()
+                        .text_color(rgb(theme.secondary))
+                        .child(destination)
+                        .into_any_element()
+                },
+            ))
             .child(
                 div()
-                    .flex_1()
-                    .px(px(10.))
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -777,14 +737,58 @@ impl TunnelsView {
             )
             .child(
                 div()
-                    .flex_none()
-                    .w(px(106.))
-                    .px(px(10.))
                     .flex()
                     .items_center()
-                    .justify_end()
                     .gap(px(2.))
                     .child(
+                    .mt_auto()
+                    .when(self.writable, |cell| {
+                        cell.child(
+                            icon_button(
+                                ("ssh-tunnel-grip", key),
+                                "gripper",
+                                t("Drag to reorder · Alt+↑/↓"),
+                                theme,
+                            )
+                            .size(px(26.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus_visible(ring)
+                            .tab_index(0)
+                            .tab_stop(!modal)
+                            .on_key_down(cx.listener(
+                                move |view, event: &KeyDownEvent, window, cx| {
+                                    let key = event.keystroke.key.as_str();
+                                    if !event.keystroke.modifiers.alt
+                                        || !matches!(key, "up" | "down")
+                                    {
+                                        return;
+                                    }
+                                    cx.stop_propagation();
+                                    let index =
+                                        view.rows.iter().position(|row| row.tunnel.id == id);
+                                    let other = index.and_then(|index| {
+                                        if key == "up" {
+                                            index.checked_sub(1)
+                                        } else {
+                                            Some(index + 1)
+                                        }
+                                    });
+                                    if let Some(row) = other.and_then(|other| view.rows.get(other))
+                                        && !event.is_held
+                                    {
+                                        view.reorder(id, row.tunnel.id, window, cx);
+                                    }
+                                },
+                            ))
+                            .when(!sortable, |grip| grip.opacity(0.4).cursor_default())
+                            .when(sortable, |grip| {
+                                grip.cursor_grab()
+                                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            }),
+                        )
+                    })
+                    .child(div().flex_1())
                         action(
                             icon_button(
                                 ("ssh-tunnel-toggle", key),
@@ -984,8 +988,9 @@ impl Render for TunnelsView {
             .collect();
         let count = shown.len();
         let cards: Vec<AnyElement> = shown
+        let columns = crate::ui::card_grid_columns(window);
             .into_iter()
-            .map(|row| self.render_row(row, modal, theme, cx))
+            .map(|row| self.render_card(row, columns, modal, theme, cx))
             .collect();
         let can_add = self.editable() && !self.hosts.is_empty() && !modal;
 
@@ -1040,21 +1045,12 @@ impl Render for TunnelsView {
 
         let has_rows = !cards.is_empty();
         let body = if has_rows {
-            div()
-                .id("ssh-tunnel-list")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .px(px(16.))
-                .pb(px(12.))
-                .overflow_y_scroll()
-                .children(cards.into_iter().enumerate().map(|(index, card)| {
-                    div()
-                        .flex_none()
-                        .child(card)
-                        .row_in(("tunnel-card-in", index), index)
-                }))
+            crate::ui::card_grid("ssh-tunnel-grid", columns)
+                .children(
+                    cards
+                        .into_iter()
+                        .map(|card| div().min_w_0().flex().child(card)),
+                )
                 .into_any_element()
         } else if self.load_error.is_some() {
             div().flex_1().into_any_element()
@@ -1072,27 +1068,6 @@ impl Render for TunnelsView {
                 .children(empty_action)
                 .into_any_element()
         };
-        let heading = has_rows.then(|| {
-            div()
-                .flex_none()
-                .w_full()
-                .px(px(16.))
-                .flex()
-                .items_center()
-                .h(px(24.))
-                .text_size(ui_text(11.))
-                .text_color(rgb(theme.muted))
-                .child(div().w(relative(0.22)).px(px(10.)).child(t("Tunnel")))
-                .child(
-                    div()
-                        .w(relative(0.22))
-                        .px(px(10.))
-                        .child(t("Local address")),
-                )
-                .child(div().w(relative(0.2)).px(px(10.)).child(t("Destination")))
-                .child(div().flex_1().px(px(10.)).child(t("Status")))
-                .child(div().flex_none().w(px(106.)))
-        });
         let dialog = self.render_dialog(theme, window, cx);
 
         div()
@@ -1106,8 +1081,54 @@ impl Render for TunnelsView {
             .children(load_error)
             .children(self.action_error.map(notice))
             .children(read_only)
-            .children(heading)
             .child(body)
             .children(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DataDir, Prefs, Snapshot, Status, Tunnel, TunnelsView};
+    use gpui::{AppContext, TestAppContext, px, size};
+
+    #[gpui::test]
+    fn tunnel_cards_wrap_when_the_window_narrows(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(rakit_core::settings::Settings::default()));
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = TunnelsView::new(data, window, cx);
+                view.ready = true;
+                view.rows = (1..=3)
+                    .map(|id| Snapshot {
+                        tunnel: Tunnel {
+                            id,
+                            ..Tunnel::default()
+                        },
+                        status: Status::Stopped,
+                        error: None,
+                    })
+                    .collect();
+                view
+            });
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        for (width, same_row) in [(825., true), (490., false)] {
+            cx.simulate_resize(size(px(width), px(640.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let first = cx.debug_bounds("ssh-tunnel-1").unwrap();
+            let second = cx.debug_bounds("ssh-tunnel-2").unwrap();
+            if same_row {
+                assert_eq!(first.top(), second.top());
+                assert!(first.left() < second.left());
+            } else {
+                assert_eq!(first.left(), second.left());
+                assert!(first.top() < second.top());
+            }
+        }
     }
 }

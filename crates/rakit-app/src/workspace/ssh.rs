@@ -58,14 +58,6 @@ const CONNECT: usize = 1;
 const EDIT: usize = 2;
 const REMOVE: usize = 3;
 const TOOLS: usize = 4;
-const HOST_GRID_PADDING: f32 = 16.;
-const HOST_GRID_GAP: f32 = 8.;
-
-fn host_columns(window: &Window) -> u16 {
-    // The workspace card has a 6 pt inset on each side.
-    let width = f32::from(window.viewport_size().width) - 12. - 2. * HOST_GRID_PADDING;
-    ((width + HOST_GRID_GAP) / (248. + HOST_GRID_GAP)).max(1.) as u16
-}
 
 pub(super) struct Vault {
     workspace: WeakEntity<Workspace>,
@@ -786,7 +778,7 @@ impl Vault {
         if modifiers.modified() {
             return;
         }
-        let columns = usize::from(host_columns(window));
+        let columns = usize::from(crate::ui::card_grid_columns(window));
         let row = index / columns;
         let next = match key {
             "up" if row > 0 => index - columns,
@@ -1038,7 +1030,7 @@ impl Vault {
         }
         let order: Vec<i64> = self.hosts.iter().map(|host| host.id).collect();
         let sortable = self.writable && !self.pending && !modal && self.hosts.len() > 1;
-        let columns = host_columns(window);
+        let columns = crate::ui::card_grid_columns(window);
         let cards = rows.into_iter().map(|host| {
             let id = host.id;
             let handles = &self.handles[&id];
@@ -1070,19 +1062,8 @@ impl Vault {
                 })
             };
             let initial = host_initial(&host);
-            div()
-                .id(("ssh-host", id as usize))
+            crate::ui::grid_card(("ssh-host", id as usize), theme)
                 .group(group.clone())
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(CARD_RADIUS))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.panel))
-                .hover(move |row| row.border_color(rgba((theme.accent << 8) | 0x80)))
                 .when(focused, |row| row.bg(rgb(theme.raised)))
                 .when(sortable, |row| {
                     row.drag_over::<DragHost>(move |row, drag, _, _| {
@@ -1238,25 +1219,10 @@ impl Vault {
                 }))
         });
         parts.push(
-            div()
-                .id("ssh-host-grid")
-                .flex_1()
-                .min_h_0()
-                .grid()
-                .grid_cols(columns)
-                .content_start()
-                .gap(px(HOST_GRID_GAP))
-                .px(px(HOST_GRID_PADDING))
-                .pb(px(12.))
-                .overflow_y_scroll()
+            crate::ui::card_grid("ssh-host-grid", columns)
                 .track_scroll(&self.scroll)
                 .on_key_down(cx.listener(Self::host_grid_key))
-                .children(cards.into_iter().enumerate().map(|(index, card)| {
-                    div()
-                        .min_w_0()
-                        .child(card)
-                        .row_in(("ssh-card-in", index), index)
-                }))
+                .children(cards.map(|card| div().min_w_0().child(card)))
                 .into_any_element(),
         );
         parts

@@ -23,6 +23,43 @@ pub const CARD_RADIUS: f32 = 10.;
 /// Space between cards and around the window edge.
 pub const GAP: f32 = 6.;
 
+const CARD_GRID_PADDING: f32 = 16.;
+const CARD_GRID_GAP: f32 = 8.;
+
+pub fn card_grid_columns(window: &Window) -> u16 {
+    let width = f32::from(window.viewport_size().width) - 2. * (GAP + CARD_GRID_PADDING);
+    ((width + CARD_GRID_GAP) / (248. + CARD_GRID_GAP)).max(1.) as u16
+}
+
+pub fn card_grid(id: &'static str, columns: u16) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .grid()
+        .grid_cols(columns)
+        .content_start()
+        .gap(px(CARD_GRID_GAP))
+        .px(px(CARD_GRID_PADDING))
+        .pb(px(12.))
+        .overflow_y_scroll()
+}
+
+pub fn grid_card(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(8.))
+        .p(px(12.))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.panel))
+        .hover(move |card| card.border_color(rgba((theme.accent << 8) | 0x80)))
+}
+
 pub fn segmented(theme: Theme) -> Stateful<Div> {
     div()
         .id("segmented")
