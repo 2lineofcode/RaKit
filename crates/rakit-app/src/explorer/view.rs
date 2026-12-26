@@ -287,16 +287,23 @@ impl Explorer {
                     )
                 },
             )
-            .when(!self.ssh_context && entry.is_dir && !entry.symlink, |row| {
-                let folder = entry.path.clone();
-                row.drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(rgb(theme.accent_soft)))
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                        cx.stop_propagation();
-                        if !drop_scope.load(Ordering::Acquire) {
-                            this.import(folder.clone(), paths.paths().to_vec(), window, cx);
-                        }
-                    }))
-            })
+            .when(
+                self.accepts_drops() && entry.is_dir && !entry.symlink,
+                |row| {
+                    let folder = entry.path.clone();
+                    row.drag_over::<ExternalPaths>(move |row, _, _, _| {
+                        row.bg(rgb(theme.accent_soft))
+                    })
+                    .on_drop(cx.listener(
+                        move |this, paths: &ExternalPaths, window, cx| {
+                            cx.stop_propagation();
+                            if !drop_scope.load(Ordering::Acquire) {
+                                this.import(folder.clone(), paths.paths().to_vec(), window, cx);
+                            }
+                        },
+                    ))
+                },
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -854,7 +861,9 @@ impl Explorer {
             self.listings.values().any(|listing| listing.limited)
         };
         let status = self.error.clone().or_else(|| {
-            if self.loading {
+            if self.uploading.is_some() {
+                Some("Uploading…".into())
+            } else if self.loading {
                 Some(t("Loading…").into())
             } else if self.ssh_context && self.root.is_none() {
                 Some("Waiting for the SSH directory.".into())
@@ -885,7 +894,7 @@ impl Explorer {
             };
             (entry.name.clone(), size)
         });
-        let root = self.local_root();
+        let root = self.root.clone().filter(|_| self.accepts_drops());
         let drop_scope = self.scope.clone();
         div()
             .flex_1()

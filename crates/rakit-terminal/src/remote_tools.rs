@@ -24,7 +24,12 @@ pub struct RemoteTarget {
     terminal: Terminal,
     session: u64,
     revision: u64,
+    /// The folder that file requests are confined to.
     cwd: String,
+    /// The shell's folder; differs from `cwd` for a file opened before a `cd`.
+    shell_cwd: String,
+    /// The server account, so a draft is found again after reconnecting.
+    host: Option<String>,
     socket: PathBuf,
 }
 
@@ -45,7 +50,7 @@ impl RemoteTarget {
         let socket_number = if terminal.is_ssh() {
             1
         } else {
-            shell.remote_session
+            shell.ssh_generation
         };
         let socket = terminal
             .shared
@@ -58,8 +63,36 @@ impl RemoteTarget {
             terminal,
             session: shell.remote_session,
             revision: shell.prompt_revision,
+            shell_cwd: cwd.clone(),
+            host: shell
+                .remote_history_host
+                .map(|(_, user, hostname)| format!("{user}@{hostname}")),
             cwd,
             socket,
+        })
+    }
+
+    /// This connection state, confined to the folder `file` was opened from.
+    pub fn rooted_at(mut self, file: &Self) -> Self {
+        self.cwd.clone_from(&file.cwd);
+        self
+    }
+
+    /// The shell's folder as the server resolves it inside a Git work tree.
+    pub fn resolved_cwd(&self, stop: &AtomicBool) -> Result<String, String> {
+        let text = self.git_read(
+            None,
+            &["rev-parse", "--show-toplevel", "--show-prefix"],
+            stop,
+        )?;
+        let mut lines = text.split('\n');
+        let root = lines.next().filter(|root| Path::new(root).is_absolute());
+        let prefix = lines.next().unwrap_or_default().trim_end_matches('/');
+        let root = root.ok_or("Working directory is unavailable.")?;
+        Ok(if prefix.is_empty() {
+            root.to_owned()
+        } else {
+            format!("{}/{prefix}", root.trim_end_matches('/'))
         })
     }
 
@@ -76,7 +109,10 @@ impl RemoteTarget {
     }
 
     pub fn draft_key(&self, path: &str) -> String {
-        format!("{}:{}:{path}", self.terminal.shared.id, self.session)
+        match &self.host {
+            Some(host) => format!("{host}:{path}"),
+            None => format!("{}:{}:{path}", self.terminal.shared.id, self.session),
+        }
     }
 
     pub fn idle(&self) -> bool {
@@ -88,7 +124,7 @@ impl RemoteTarget {
         !self.terminal.input.is_closed()
             && context.remote_session == self.session
             && context.prompt_revision == self.revision
-            && context.remote_cwd.as_deref() == Some(&self.cwd)
+            && context.remote_cwd.as_deref() == Some(&self.shell_cwd)
     }
 
     fn invoke(
@@ -383,7 +419,8 @@ _rakit_commit_action "$2" "$git_path" "$work"
         parse_directory(path, &self.read("list", &[path], stop)?)
     }
 
-    pub(crate) fn completion_files(
+    /// Names in any absolute folder of the server, following links.
+    pub fn completion_files(
         &self,
         path: &str,
         stop: &AtomicBool,
@@ -403,6 +440,11 @@ _rakit_commit_action "$2" "$git_path" "$work"
     ) -> Result<Vec<u8>, String> {
         let paths: Vec<_> = paths.iter().map(String::as_str).collect();
         self.read("makefile", &paths, stop)
+    }
+
+    /// The server user's `~/.ssh/config`, empty when there is none.
+    pub(crate) fn completion_ssh_config(&self, stop: &AtomicBool) -> Result<String, String> {
+        self.text("ssh-config", &[], stop)
     }
 
     /// Git's `alias.*` settings as NUL-separated records.
@@ -785,7 +827,7 @@ exec python3 -I -c "$2"
         let context = self.terminal.shared.shell_context.lock().unwrap();
         if context.remote_session != self.session
             || context.prompt_revision != self.revision
-            || context.remote_cwd.as_deref() != Some(&self.cwd)
+            || context.remote_cwd.as_deref() != Some(&self.shell_cwd)
             || !context.busy
             || frames.is_empty()
             || frames.len() > 64 * 1024
@@ -960,6 +1002,7 @@ mod tests {
             let mut shell = terminal.shared.shell_context.lock().unwrap();
             shell.remote_cwd = Some("/workspace".into());
             shell.remote_session = 42;
+            shell.ssh_generation = 3;
         }
         let saved = terminal.remote_target().unwrap();
         assert_eq!(saved.session, 42);
@@ -970,7 +1013,7 @@ mod tests {
 
         terminal.ssh = false;
         let manual = terminal.remote_target().unwrap();
-        assert_eq!(manual.socket, sockets.join("m-42"));
+        assert_eq!(manual.socket, sockets.join("m-3"));
         assert!(manual.sftp_command().is_err());
         let _socket = std::os::unix::net::UnixListener::bind(&manual.socket).unwrap();
         terminal
@@ -1004,6 +1047,46 @@ mod tests {
         assert_eq!(directory.entries[0].path, "/remote/src");
         assert!(directory.entries.iter().any(|entry| entry.symlink));
         assert!(parse_directory("/remote", b"dunfinished").is_err());
+    }
+
+    #[test]
+    fn remote_completion_lists_server_hosts_and_cdpath_folders() {
+        let (mut terminal, _, _worker) =
+            Terminal::disconnected_ssh(crate::Size { cols: 80, rows: 24 }).unwrap();
+        let (input, _commands) = async_channel::bounded(1);
+        terminal.input = input;
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        std::fs::create_dir_all(home_path.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home_path.join("work/project")).unwrap();
+        std::fs::write(home_path.join(".ssh/config"), "Host jump *.internal\n").unwrap();
+        *terminal.shared.remote_sockets.lock().unwrap() = Some(home_path.clone());
+        {
+            let mut shell = terminal.shared.shell_context.lock().unwrap();
+            shell.remote_cwd = Some(home_path.display().to_string());
+            shell.remote_session = 7;
+        }
+        let target = terminal.remote_target().unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(&target.socket).unwrap();
+        SERVER_HOME.with_borrow_mut(|server| *server = Some(home_path.clone()));
+        let catalog = crate::completion::ShellCatalog {
+            cwd: home_path.display().to_string(),
+            home: home_path.display().to_string(),
+            cdpath: "~/work".into(),
+            ..Default::default()
+        };
+        let values = |draft: &str| -> Vec<String> {
+            let stop = AtomicBool::new(false);
+            crate::completion::complete_remote_on(draft, draft.len(), &catalog, &target, &stop)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.value)
+                .collect()
+        };
+        assert_eq!(values("ssh "), ["jump"]);
+        assert_eq!(values("cd pro"), ["project/"]);
+        SERVER_HOME.with_borrow_mut(|server| *server = None);
     }
 
     #[test]

@@ -1030,7 +1030,8 @@ impl NotesView {
         let new_note = self.tooltip("New note", "notes:new");
         let reading_hint = self.tooltip("Reading view", "notes:preview");
         let note = self.note().is_some();
-        let ai = Prefs::get(cx).settings.ai.enabled && note && !self.reading;
+        let settings = &Prefs::get(cx).settings;
+        let ai = settings.ai.enabled && settings.ai_features.notes && note && !self.reading;
         let shut = |id: &'static str, name: &'static str, label: String| {
             icon_button(id, name, label, theme)
         };
@@ -1635,7 +1636,18 @@ impl Render for NotesView {
                                 .child(t_owned(&error))
                                 .child("×")
                         }))
-                        .child(document),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .child(document)
+                                .drop_in(ElementId::Name(
+                                    format!("note-{:?}-{}", self.selected, self.reading).into(),
+                                )),
+                        ),
                     frame,
                 )
                 .flex_1(),

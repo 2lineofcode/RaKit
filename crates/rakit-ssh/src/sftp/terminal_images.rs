@@ -17,13 +17,47 @@ pub fn upload_terminal_images(
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<PathBuf>, String> {
     if stop.load(Ordering::Acquire) {
-        return Err("SSH image upload cancelled.".into());
+        return Err("SSH upload cancelled.".into());
     }
-    let images = target.prepare_attachment_images(images)?;
+    let images = target
+        .prepare_attachment_images(images)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, (extension, bytes))| (format!("image-{}.{extension}", index + 1), bytes))
+        .collect::<Vec<_>>();
+    send(target, &images, stop)
+}
+
+/// Copy files dropped on an SSH pane into a private temporary folder, keeping their names.
+pub fn upload_terminal_files(
+    target: &RemoteTarget,
+    files: Vec<(String, Vec<u8>)>,
+    stop: Arc<AtomicBool>,
+) -> Result<Vec<PathBuf>, String> {
+    let bad = |name: &str| {
+        matches!(name, "" | "." | "..")
+            || name.len() > 255
+            || name.contains('/')
+            || name.chars().any(char::is_control)
+    };
+    if !(1..=16).contains(&files.len())
+        || files.iter().any(|(name, _)| bad(name))
+        || files.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > 16 * 1024 * 1024
+    {
+        return Err("SSH uploads are limited to 16 files and 16 MiB per batch.".into());
+    }
+    send(target, &files, stop)
+}
+
+fn send(
+    target: &RemoteTarget,
+    files: &[(String, Vec<u8>)],
+    stop: Arc<AtomicBool>,
+) -> Result<Vec<PathBuf>, String> {
     let dir = format!("/tmp/rakit-images-{}", uuid::Uuid::new_v4());
     let paths = upload(
         &dir,
-        &images,
+        files,
         |cancel, deadline| Client::connect_mux(target.sftp_command()?, cancel, deadline),
         || target.is_current(),
         stop,
@@ -33,7 +67,7 @@ pub fn upload_terminal_images(
 
 fn upload(
     dir: &str,
-    images: &[(&str, Vec<u8>)],
+    images: &[(String, Vec<u8>)],
     connect: impl Fn(Arc<AtomicBool>, Instant) -> Result<Client, String>,
     current: impl Fn() -> bool,
     stop: Arc<AtomicBool>,
@@ -42,7 +76,7 @@ fn upload(
     let deadline = Instant::now() + Duration::from_secs(60);
     let check = || -> Result<(), String> {
         if stop.load(Ordering::Acquire) || !current() || Instant::now() >= deadline {
-            return Err("SSH image upload cancelled.".into());
+            return Err("SSH upload cancelled.".into());
         }
         Ok(())
     };
@@ -52,9 +86,16 @@ fn upload(
     client.mkdir(dir)?;
     let mut paths = Vec::with_capacity(images.len());
     let result = (|| -> Result<(), String> {
-        for (index, (extension, bytes)) in images.iter().enumerate() {
+        for (name, bytes) in images {
             check()?;
-            let path = format!("{dir}/image-{}.{extension}", index + 1);
+            // Two dropped files may share a name; the second keeps both.
+            let mut path = format!("{dir}/{name}");
+            for copy in 2.. {
+                if !paths.contains(&path) {
+                    break;
+                }
+                path = format!("{dir}/{copy}-{name}");
+            }
             let handle = client.open(&path, true);
             paths.push(path);
             let handle = handle?;
@@ -90,7 +131,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let connect = |cancel, _| Client::fixture(tmp.path(), cancel);
         let dir = tmp.path().join("complete");
-        let images = [("png", vec![7; 300_000]), ("jpg", vec![2; 77])];
+        // A repeated name must not overwrite the first file.
+        let images = [
+            ("shot.png".to_owned(), vec![7; 300_000]),
+            ("shot.png".to_owned(), vec![2; 77]),
+        ];
         let paths = upload(
             dir.to_str().unwrap(),
             &images,

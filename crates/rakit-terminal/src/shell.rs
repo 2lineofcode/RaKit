@@ -30,6 +30,8 @@ pub struct SshStartup {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellContext {
     pub cwd: Option<String>,
+    /// The last local folder, kept while an SSH connection hides `cwd`.
+    pub local_cwd: Option<String>,
     /// Remote paths are display-only. Local I/O uses `cwd`.
     pub remote_cwd: Option<String>,
     pub remote: bool,
@@ -37,7 +39,8 @@ pub struct ShellContext {
     pub remote_session: u64,
     /// Remote shell, user and hostname from the integrated shell.
     pub remote_history_host: Option<(String, String, String)>,
-    ssh_generation: u64,
+    /// Counts this shell's manual connections; `manual-ssh.zsh` names sockets by it.
+    pub(crate) ssh_generation: u64,
     pub ssh_startup: Option<SshStartup>,
     pub busy: bool,
     pub prompt_revision: u64,
@@ -97,6 +100,12 @@ impl ShellContext {
         });
         progress.stage = stage;
     }
+}
+
+/// Identifies one SSH connection across all panes.
+pub(crate) fn next_ssh_session() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Terminal output, split at the shell's command boundaries.
@@ -422,7 +431,7 @@ fn remote_bootstrap(token: &str, agent: &str, cwd: Option<&str>) -> String {
 enum Notice {
     /// The older Codex relay.
     Relay(Event),
-    Hook(Event),
+    Hook(Agent, Event),
 }
 
 pub(crate) struct Decoder {
@@ -456,7 +465,7 @@ impl Decoder {
             .chain(Agent::ALL.into_iter().flat_map(|agent| {
                 Event::ALL.map(|(name, event)| {
                     let frame = format!("agent;{token};{};{name}\x07", agent.name());
-                    (frame.into_bytes(), Notice::Hook(event))
+                    (frame.into_bytes(), Notice::Hook(agent, event))
                 })
             }));
         self.notices.extend(notices);
@@ -502,7 +511,10 @@ impl Decoder {
                     emit(Chunk::Output(&pending[..start]));
                     match *notice {
                         Notice::Relay(event) => context.agent.relay(event),
-                        Notice::Hook(event) => context.agent.apply(event),
+                        Notice::Hook(agent, event) => {
+                            context.agent.name = Some(agent.name());
+                            context.agent.apply(event)
+                        }
                     }
                     pending = &payload[frame.len()..];
                     continue;
@@ -595,7 +607,7 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
         if context.remote {
             context.ssh_stage(SshStage::OpeningConnection);
             context.ssh_generation = context.ssh_generation.saturating_add(1);
-            context.remote_session = context.ssh_generation;
+            context.remote_session = next_ssh_session();
         } else {
             context.remote_session = 0;
             context.ssh_startup = None;
@@ -663,6 +675,7 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
         catalog.cdpath = cdpath.to_owned();
     }
     context.cwd = (!cwd.is_empty()).then(|| cwd.to_owned());
+    context.local_cwd.clone_from(&context.cwd);
     context.ssh_startup = None;
     context.busy = false;
     context.executing = false;
@@ -742,7 +755,8 @@ fn decode_remote(frame: &[u8], context: &mut ShellContext) -> bool {
     else {
         return false;
     };
-    let (home, status) = rest.split_once('\x1e').unwrap_or(("", rest));
+    let (home, rest) = rest.split_once('\x1e').unwrap_or(("", rest));
+    let (cdpath, status) = rest.split_once('\x1e').unwrap_or(("", rest));
     let Ok(status) = status.parse::<u8>() else {
         return false;
     };
@@ -754,10 +768,18 @@ fn decode_remote(frame: &[u8], context: &mut ShellContext) -> bool {
     if !valid_path(cwd) || !home.is_empty() && !valid_path(home) {
         return false;
     }
-    if context.remote_catalog.cwd != cwd || context.remote_catalog.home != home {
+    // An unusable CDPATH must not cost the prompt.
+    let cdpath = if cdpath.len() > MAX_PATH || cdpath.chars().any(char::is_control) {
+        ""
+    } else {
+        cdpath
+    };
+    let catalog = &context.remote_catalog;
+    if catalog.cwd != cwd || catalog.home != home || catalog.cdpath != cdpath {
         let catalog = Arc::make_mut(&mut context.remote_catalog);
         catalog.cwd = cwd.to_owned();
         catalog.home = home.to_owned();
+        catalog.cdpath = cdpath.to_owned();
     }
     context.exit_status = context.remote_cwd.as_ref().map(|_| status);
     context.remote_cwd = Some(cwd.to_owned());
@@ -790,9 +812,11 @@ fn decode_catalog(frame: &[u8], catalog: &mut Arc<ShellCatalog>) -> bool {
         .filter(|name| name.starts_with('_'))
         .cloned()
         .collect();
+    // The remote script ends a list it had to cut short with `!`.
+    catalog.truncated = commands.iter().any(|name| name == "!");
     catalog.commands = commands
         .into_iter()
-        .filter(|name| !name.starts_with('_'))
+        .filter(|name| !name.starts_with('_') && name != "!")
         .collect();
     catalog.paths = paths;
     catalog.environment_names = environment_names;
@@ -1045,7 +1069,7 @@ fn the_remote_shell_refreshes_completion_and_lets_copied_hooks_report() {
             integration.decoder.feed(&bytes, |_| {}, &mut context);
             if !sent && context.prompt_revision > 0 {
                 sent = true;
-                writer.write_all(b"test \"$LC_COLLATE\" = C && alias fixture_git='git checkout'; export RAKIT_FIXTURE_VAR=1; fixture_command() { :; }; false\r").unwrap();
+                writer.write_all(b"test \"$LC_COLLATE\" = C && alias fixture_git='git checkout'; export RAKIT_FIXTURE_VAR=1; fixture_command() { :; }; CDPATH=/tmp:.; false\r").unwrap();
             }
             if !checked_catalog && context.prompt_revision > 1 {
                 assert_eq!(context.exit_status, Some(1));
@@ -1066,6 +1090,8 @@ fn the_remote_shell_refreshes_completion_and_lets_copied_hooks_report() {
                         .iter()
                         .any(|name| name == "RAKIT_FIXTURE_VAR")
                 );
+                assert_eq!(catalog.cdpath, "/tmp:.");
+                assert!(!catalog.truncated);
                 checked_catalog = true;
                 writer
                     .write_all(b"sh ~/hook.sh </dev/null; sh ~/relay.sh '{\"type\":\"agent-turn-complete\",}'; sleep 5\r")

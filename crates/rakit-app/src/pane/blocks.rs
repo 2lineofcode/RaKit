@@ -5,12 +5,12 @@ use super::{
     PAD, Pane,
     block_tools::{Filter, FilterFields, Status},
     find::Match,
-    select::{Pos, Selection, links},
+    select::{Found, Pos, Selection, links},
 };
 use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
 use crate::{
-    icons::{icon, icon_button, short_path},
+    icons::{icon, icon_button, short_home, short_path},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
@@ -134,7 +134,7 @@ pub(super) struct Menu {
     pub(super) block: u64,
     position: Point<Pixels>,
     /// A path's own menu, which replaces the block actions.
-    path: Option<std::path::PathBuf>,
+    path: Option<Found>,
     live: Option<LiveMenu>,
     /// The row the arrow keys are on.
     cursor: usize,
@@ -281,6 +281,13 @@ pub(super) struct BlockList {
     links: RefCell<OutputLinks>,
     /// The word under the pointer, and whether it named a file or folder.
     pub(super) hovered_path: Option<HoveredPath>,
+    /// The wait before asking the server about the hovered word.
+    pub(super) hover_probe: Option<Task<()>>,
+    /// Cancels the server request of the previous hovered word.
+    pub(super) hover_stop: Arc<std::sync::atomic::AtomicBool>,
+    /// The home folder of each SSH connection seen, and of each block's.
+    session_homes: HashMap<u64, String>,
+    pub(super) homes: HashMap<u64, String>,
     pub(super) menu: Option<Menu>,
     /// Text selected across the finished blocks.
     pub(super) selection: Option<Selection>,
@@ -347,6 +354,13 @@ impl BlockList {
             self.anchor = self.anchor.filter(kept);
             self.filters.retain(|id, _| kept(id));
             self.filter_fields.retain(|id, _| kept(id));
+            self.homes.retain(|id, _| kept(id));
+            // A block keeps the home it first had, whatever the shell does next.
+            for block in blocks {
+                if let Some(home) = self.session_homes.get(&block.remote_session) {
+                    self.homes.entry(block.id).or_insert_with(|| home.clone());
+                }
+            }
             self.marks.clear();
             self.links.get_mut().clear();
             self.hovered_path = None;
@@ -355,6 +369,29 @@ impl BlockList {
             self.follow();
         }
         changed
+    }
+
+    /// Remember where `~` is on an SSH connection, before its blocks arrive.
+    pub(super) fn note_home(&mut self, session: u64, home: &str) {
+        if session != 0
+            && !home.is_empty()
+            && self
+                .session_homes
+                .get(&session)
+                .is_none_or(|old| old != home)
+        {
+            self.session_homes.insert(session, home.to_owned());
+        }
+    }
+
+    /// A new terminal numbers its connections afresh.
+    pub(super) fn forget_sessions(&mut self) {
+        self.session_homes.clear();
+    }
+
+    /// The server home folder of a block, when it is known.
+    pub(super) fn home(&self, block: u64) -> Option<&String> {
+        self.homes.get(&block)
     }
 
     /// Wrap to `cols` columns; true when the rows changed.
@@ -765,6 +802,16 @@ fn match_row(rows: &[Row], blocks: &[Arc<Block>], found: &Match) -> Option<usize
     })
 }
 
+/// The folder of a block for its heading, with `~` of the machine it ran on.
+pub(super) fn block_place(block: &Block, homes: &HashMap<u64, String>) -> Option<String> {
+    let cwd = block.cwd.as_deref()?;
+    Some(if block.remote_session == 0 {
+        short_path(cwd)
+    } else {
+        short_home(cwd, homes.get(&block.id).map_or("", String::as_str))
+    })
+}
+
 /// `0.055s` or `2s`: up to three decimals, without trailing zeros.
 pub(super) fn duration(seconds: f64) -> String {
     let text = format!("{seconds:.3}");
@@ -923,7 +970,7 @@ impl Pane {
         let sticky_enabled = Prefs::get(cx).settings.sticky_headers;
         let block = self.history.blocks[index].clone();
         let id = block.id;
-        let place = block.cwd.as_deref().map(short_path).unwrap_or_default();
+        let place = block_place(&block, &self.history.homes).unwrap_or_default();
         let meta = format!("{place}{}", status(&block));
         // Only the exit code is colored.
         let failure = meta.find("· Exit").map(|at| {
@@ -1093,7 +1140,7 @@ impl Pane {
         &mut self,
         id: u64,
         position: Point<Pixels>,
-        path: Option<std::path::PathBuf>,
+        path: Option<Found>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1119,7 +1166,7 @@ impl Pane {
         &mut self,
         id: u64,
         position: Point<Pixels>,
-        path: std::path::PathBuf,
+        path: Found,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1204,13 +1251,27 @@ impl Pane {
             }
             return items;
         }
-        if let Some(path) = menu.path.clone() {
-            let folder = path.is_dir();
+        if let Some(Found {
+            path,
+            folder,
+            session,
+        }) = menu.path.clone()
+        {
             let shown = path.clone();
+            // A server path is only good on the connection that has it, and its
+            // preview only reads under the current folder.
+            let remote = session != 0;
+            let target = remote
+                .then(|| self.remote_tools())
+                .flatten()
+                .filter(|_| self.terminal.shell_context().remote_session == session);
+            if remote && target.is_none() {
+                return items;
+            }
             if !folder && let Some(file) = path.to_str().map(str::to_owned) {
                 item(
                     t("Preview file"),
-                    true,
+                    target.is_none_or(|target| path.starts_with(target.cwd())),
                     false,
                     Box::new(move |_, window, cx| {
                         window.dispatch_action(
@@ -1227,7 +1288,7 @@ impl Pane {
                     false,
                     Box::new(move |pane, window, cx| pane.change_directory(&target, window, cx)),
                 );
-            } else {
+            } else if !remote {
                 item(
                     t("Open file"),
                     true,
@@ -1235,12 +1296,14 @@ impl Pane {
                     Box::new(move |_, _, cx| cx.open_with_system(&path)),
                 );
             }
-            item(
-                t("Show in Finder"),
-                true,
-                false,
-                Box::new(move |_, _, cx| cx.reveal_path(&shown)),
-            );
+            if !remote {
+                item(
+                    t("Show in Finder"),
+                    true,
+                    false,
+                    Box::new(move |_, _, cx| cx.reveal_path(&shown)),
+                );
+            }
             return items;
         }
         let id = menu.block;
@@ -1653,7 +1716,7 @@ impl Pane {
                     if this.selected_text().is_none()
                         && let Some(at) = over(&menu, position)
                     {
-                        this.with_path(at, cx, move |this, path, cx| {
+                        this.with_path(at, Default::default(), cx, move |this, path, cx| {
                             if let Some(open) = &mut this.history.menu {
                                 open.path = Some(path);
                                 open.cursor = 0;

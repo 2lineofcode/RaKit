@@ -238,9 +238,42 @@ pub fn command_status(context: &ShellCatalog, name: &str) -> Option<bool> {
         .then_some(false)
 }
 
+/// `command_status` for a shell on another machine: only its catalog is
+/// consulted, never this Mac's filesystem.
+pub fn remote_command_status(context: &ShellCatalog, name: &str) -> Option<bool> {
+    if name.is_empty() || name.len() > 512 {
+        return None;
+    }
+    if context.commands.iter().any(|known| known == name)
+        || context.private_functions.iter().any(|known| known == name)
+        || context.aliases.contains_key(name)
+    {
+        return Some(true);
+    }
+    // The catalog leaves out paths and names such as `[` or `:`.
+    let listed = !name.contains('/')
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric() || "_.+-".contains(c));
+    (listed && !context.truncated && !context.commands.is_empty()).then_some(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_commands_are_unknown_only_against_a_complete_catalog() {
+        let mut catalog = ShellCatalog {
+            commands: vec!["ls".into()],
+            cwd: "/".into(),
+            ..ShellCatalog::default()
+        };
+        assert_eq!(remote_command_status(&catalog, "ls"), Some(true));
+        assert_eq!(remote_command_status(&catalog, "nope"), Some(false));
+        assert_eq!(remote_command_status(&catalog, "/bin/ls"), None);
+        assert_eq!(remote_command_status(&catalog, "["), None);
+        catalog.truncated = true;
+        assert_eq!(remote_command_status(&catalog, "nope"), None);
+    }
 
     #[test]
     fn splits_commands_flags_strings_and_variables() {

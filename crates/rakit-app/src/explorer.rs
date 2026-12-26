@@ -100,6 +100,8 @@ pub struct Explorer {
     loading: bool,
     error: Option<String>,
     stop: Arc<AtomicBool>,
+    /// Stops the SFTP upload of dropped files.
+    uploading: Option<Arc<AtomicBool>>,
     _events: [Subscription; 3],
     /// Focus of the tree, for its keys.
     focus: FocusHandle,
@@ -119,6 +121,9 @@ impl Drop for Explorer {
     fn drop(&mut self) {
         self.scope.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
+        if let Some(stop) = &self.uploading {
+            stop.store(true, Ordering::Release);
+        }
         for (stop, _) in self.measuring.iter().chain(self.seeking.iter()) {
             stop.store(true, Ordering::Release);
         }
@@ -126,22 +131,18 @@ impl Drop for Explorer {
 }
 
 /// Git names files under the resolved work tree, while the tree shows the folder
-/// as the shell spelled it (`/tmp` rather than `/private/tmp`).
-fn under_shown_root<T>(changes: Vec<(String, T)>, root: &str) -> Vec<(String, T)> {
-    let Ok(real) = std::fs::canonicalize(root) else {
-        return changes;
-    };
+/// as the shell spelled it (`/tmp` rather than `/private/tmp`). `real` is the
+/// resolved form of `root`, on whichever machine holds them.
+fn under_shown_root<T>(changes: Vec<(String, T)>, real: &Path, root: &str) -> Vec<(String, T)> {
     changes
         .into_iter()
-        .map(
-            |(path, change)| match Path::new(&path).strip_prefix(&real) {
-                Ok(rest) => (
-                    Path::new(root).join(rest).to_string_lossy().into_owned(),
-                    change,
-                ),
-                Err(_) => (path, change),
-            },
-        )
+        .map(|(path, change)| match Path::new(&path).strip_prefix(real) {
+            Ok(rest) => (
+                Path::new(root).join(rest).to_string_lossy().into_owned(),
+                change,
+            ),
+            Err(_) => (path, change),
+        })
         .collect()
 }
 
@@ -221,6 +222,7 @@ impl Explorer {
             loading: false,
             error: None,
             stop: Arc::default(),
+            uploading: None,
             _events: events,
             focus: cx.focus_handle(),
             size: None,
@@ -363,7 +365,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         if self.ssh_context {
-            return;
+            return self.upload(folder, paths, window, cx);
         }
         self.run(
             window,
@@ -373,20 +375,143 @@ impl Explorer {
         );
     }
 
-    fn reload_keeping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ssh_context {
-            if let Some(path) = self.root.clone() {
-                self.list(path, window, cx);
-            }
-            self.refresh_marks(cx);
+    /// Send dropped files to the server. A finished command or a `cd` must not
+    /// cancel this, so it has a stop flag of its own; closing the window does.
+    fn upload(
+        &mut self,
+        folder: String,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = self.remote.clone() else {
+            return;
+        };
+        if self.uploading.is_some() {
+            self.error = Some("Another upload is running.".into());
+            cx.notify();
             return;
         }
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let target = remote.clone();
+        let job = cx.background_spawn(async move {
+            rakit_ssh::sftp::upload_dropped(&target, &folder, &paths, flag)
+        });
+        self.uploading = Some(stop);
+        self.error = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.uploading = None;
+                if this
+                    .remote
+                    .as_ref()
+                    .is_some_and(|now| now.same_connection(&remote))
+                {
+                    this.reload_keeping(window, cx);
+                }
+                if let Err(error) = result {
+                    this.error = Some(error);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reload_keeping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut open: Vec<_> = self.expanded.iter().cloned().collect();
-        open.extend(self.root.clone());
-        for path in open {
-            self.list(path, window, cx);
+        // Parents sort before their children, and the root is read first.
+        open.sort();
+        open.splice(0..0, self.root.clone());
+        if self.ssh_context {
+            self.list_remote(open, window, cx);
+        } else {
+            for path in open {
+                self.list(path, window, cx);
+            }
         }
         self.refresh_marks(cx);
+    }
+
+    /// Read several remote folders in one job; one SSH request runs at a time.
+    fn list_remote(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.remote.clone() else {
+            return;
+        };
+        if self.loading || paths.is_empty() {
+            return;
+        }
+        self.loading = true;
+        self.error = None;
+        let scope = self.scope.clone();
+        let stop = scope.clone();
+        let source = remote.clone();
+        let job = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let listed = remote.list(&path, &stop);
+                    (path, listed)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = job.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if scope.load(Ordering::Acquire) {
+                    return;
+                }
+                this.loading = false;
+                // A newer prompt reloads again; keep what is shown until then.
+                if !source.is_current() {
+                    this.expanded
+                        .retain(|path| this.listings.contains_key(path));
+                    cx.notify();
+                    return;
+                }
+                for (path, listed) in listed {
+                    this.listed(path, listed, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn listed(&mut self, path: String, listed: Result<Directory, String>, cx: &mut Context<Self>) {
+        match listed {
+            Ok(directory) => {
+                // A file opened before its folder was read is selected now.
+                let shown = self.preview.read(cx).path();
+                let entry = shown.filter(|_| self.selected.is_none()).and_then(|shown| {
+                    directory
+                        .entries
+                        .iter()
+                        .find(|entry| entry.path == shown)
+                        .cloned()
+                });
+                self.listings.insert(path, directory);
+                if let Some(entry) = entry {
+                    self.select(entry, cx);
+                }
+            }
+            Err(error) => {
+                if self.ssh_context {
+                    // A removed or renamed folder closes without a message.
+                    if self.expanded.remove(&path) {
+                        self.listings.remove(&path);
+                    } else {
+                        self.error = Some(error);
+                    }
+                } else {
+                    self.error = Some(error);
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn set_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -449,8 +574,9 @@ impl Explorer {
         self.reset_root(root, window, cx);
     }
 
-    fn local_root(&self) -> Option<String> {
-        self.root.clone().filter(|_| !self.ssh_context)
+    /// Files from Finder need a folder to land in, here or on the server.
+    fn accepts_drops(&self) -> bool {
+        !self.ssh_context || self.remote.is_some()
     }
 
     fn reset_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -472,9 +598,6 @@ impl Explorer {
         self.renaming = None;
         self.finding = false;
         self.found = None;
-        if self.ssh_context {
-            self.searching = false;
-        }
         self.matches = None;
         self.error = None;
         self.loading = false;
@@ -488,10 +611,8 @@ impl Explorer {
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
         // Remembered where the profile may be written.
-        if !self.ssh_context {
-            cx.global_mut::<Prefs>().settings.explorer_show_hidden = self.hidden;
-            crate::prefs::remember("/terminal/explorerShowHidden", self.hidden.into(), cx);
-        }
+        cx.global_mut::<Prefs>().settings.explorer_show_hidden = self.hidden;
+        crate::prefs::remember("/terminal/explorerShowHidden", self.hidden.into(), cx);
         cx.notify();
     }
 
@@ -588,30 +709,14 @@ impl Explorer {
                         return;
                     }
                 }
-                match listed {
-                    Ok(directory) => {
-                        // A file opened before its folder was read is selected now.
-                        let shown = this.preview.read(cx).path();
-                        let entry = shown.filter(|_| this.selected.is_none()).and_then(|shown| {
-                            directory
-                                .entries
-                                .iter()
-                                .find(|entry| entry.path == shown)
-                                .cloned()
-                        });
-                        this.listings.insert(path, directory);
-                        if let Some(entry) = entry {
-                            this.select(entry, cx);
-                        }
-                    }
-                    Err(error) => {
-                        if ssh_context {
-                            this.expanded.remove(&path);
-                        }
-                        this.error = Some(error);
-                    }
+                // A single remote folder is one the user just opened.
+                if ssh_context && listed.is_err() {
+                    this.expanded.remove(&path);
+                    this.error = listed.err();
+                    cx.notify();
+                    return;
                 }
-                cx.notify();
+                this.listed(path, listed, cx);
             });
         })
         .detach();
@@ -629,13 +734,8 @@ impl Explorer {
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut open: Vec<_> = self.expanded.iter().cloned().collect();
-        open.extend(self.root.clone());
         self.selected = None;
-        for path in open {
-            self.list(path, window, cx);
-        }
-        self.refresh_marks(cx);
+        self.reload_keeping(window, cx);
     }
 
     /// Read Git status off the main thread to color changed files and their folders.
@@ -648,15 +748,25 @@ impl Explorer {
         let scope = self.scope.clone();
         let stop = scope.clone();
         let job = cx.background_spawn(async move {
-            match remote {
+            let changes = match &remote {
                 Some(target) => rakit_terminal::git::changed_paths_in(
-                    rakit_terminal::git::Repository::Remote(&target),
+                    rakit_terminal::git::Repository::Remote(target),
                     &stop,
                 ),
-                None => rakit_terminal::git::changed_paths(&cwd, &stop)
-                    .map(|changes| under_shown_root(changes, &cwd)),
+                None => rakit_terminal::git::changed_paths(&cwd, &stop),
             }
-            .unwrap_or_default()
+            .unwrap_or_default();
+            if changes.is_empty() {
+                return changes;
+            }
+            let real = match &remote {
+                Some(target) => target.resolved_cwd(&stop).ok().map(PathBuf::from),
+                None => std::fs::canonicalize(&cwd).ok(),
+            };
+            match real {
+                Some(real) => under_shown_root(changes, &real, &cwd),
+                None => changes,
+            }
         });
         cx.spawn(async move |this, cx| {
             let changes = job.await;

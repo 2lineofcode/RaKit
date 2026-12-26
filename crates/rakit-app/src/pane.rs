@@ -1,7 +1,9 @@
 mod agent_keys;
 mod ai;
 mod ai_answer;
-pub(crate) use ai::{configured_provider as terminal_ai_provider, runtime as terminal_ai_runtime};
+pub(crate) use ai::{
+    configured_provider as terminal_ai_provider, runtime as terminal_ai_runtime, with_instructions,
+};
 mod attach;
 mod block_tools;
 mod blocks;
@@ -21,7 +23,7 @@ use crate::dropdown::{Dropdown, Picked};
 use crate::motion;
 use crate::prefs::ui_text;
 use crate::{
-    icons::{icon, icon_button, short_path},
+    icons::{icon, icon_button, short_home, short_path},
     prefs::Prefs,
 };
 pub use block_tools::BlockCommand;
@@ -233,6 +235,7 @@ impl Pane {
         self.link_press = None;
         self.right_menu = false;
         self.history.menu = None;
+        self.history.forget_sessions();
         self.nav = None;
         self.menu = None;
         self.lookup = None;
@@ -697,11 +700,47 @@ impl Pane {
             .line_height(ui_text(14.))
             .font_weight(FontWeight::BOLD)
             .font_family("Menlo")
+            .children(
+                shell
+                    .remote_cwd
+                    .as_ref()
+                    .and_then(|_| {
+                        shell
+                            .remote_history_host
+                            .as_ref()
+                            .map(|(_, user, host)| format!("{user}@{host}"))
+                            .or_else(|| self.ssh_identity.as_ref().map(|(_, at)| at.to_string()))
+                    })
+                    .map(|host| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(5.))
+                            .py(px(1.))
+                            .min_w_0()
+                            .max_w(px(220.))
+                            .rounded(px(crate::ui::CONTROL_RADIUS))
+                            .bg(rgb(theme.accent_soft))
+                            .text_color(rgb(theme.accent))
+                            .whitespace_nowrap()
+                            .child(icon("server", 11., theme.accent))
+                            .child(div().truncate().child(host))
+                    }),
+            )
             .children(shell.remote_cwd.as_ref().map(|cwd| {
                 chip("chip-ssh", theme.accent)
                     .max_w(px(320.))
-                    .child(icon("server", 11., theme.accent))
-                    .child(div().truncate().child(cwd.clone()))
+                    .tooltip({
+                        let full = SharedString::from(cwd.clone());
+                        move |window, cx| crate::ui::tooltip(full.clone()).build(window, cx)
+                    })
+                    .child(icon("folder", 11., theme.accent))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(short_home(cwd, &shell.remote_catalog.home)),
+                    )
                     .relative()
                     .child(measure(0))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -786,12 +825,28 @@ impl Pane {
     }
 
     fn showing_blocks(&self) -> bool {
+        // A saved host that disconnected or exited keeps its output, whatever the
+        // session left on the screen.
+        if self.terminal.status().is_some() {
+            return !self.shell_mode && self.terminal.is_ssh() && !self.history.blocks.is_empty();
+        }
         let shell = self.terminal.shell_context();
         !self.shell_mode
             && (shell.busy
                 || !self.raw && (!self.history.blocks.is_empty() || shell.prompt_revision > 0))
-            && self.terminal.status().is_none()
             && !self.terminal.alternate_screen()
+    }
+
+    /// The folder of the prompt or running command as shown, `~` being that of its machine.
+    fn live_place(&self, shell: &rakit_terminal::ShellContext) -> Option<String> {
+        if shell.remote {
+            shell
+                .remote_cwd
+                .as_deref()
+                .map(|cwd| short_home(cwd, &shell.remote_catalog.home))
+        } else {
+            shell.cwd.as_deref().map(short_path)
+        }
     }
 
     fn heads_blocks(&self) -> bool {
@@ -800,7 +855,9 @@ impl Pane {
 
     /// A command is running inside the block list.
     fn live(&self) -> bool {
-        self.terminal.shell_context().busy && self.showing_blocks()
+        self.terminal.shell_context().busy
+            && self.terminal.status().is_none()
+            && self.showing_blocks()
     }
 
     /// Track the running command's height and age. Returns whether the composer
@@ -848,8 +905,9 @@ impl Pane {
             self.live_rows = rows;
             self.history.follow();
         }
-        let cwd = self.terminal.shell_context().cwd;
-        let place = cwd.as_deref().map(short_path).unwrap_or_default();
+        let place = self
+            .live_place(&self.terminal.shell_context())
+            .unwrap_or_default();
         self.history
             .set_live(self.running.as_ref().filter(|_| started).map(|run| {
                 (
@@ -954,6 +1012,7 @@ impl Pane {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
+                "v" if self.pastes_files(cx) => self.paste_clipboard(cx),
                 "v" => match cx.read_from_clipboard().and_then(|item| item.text()) {
                     Some(text) if self.composer_ready() => self.compose(&text, window, cx),
                     _ => self.paste_clipboard(cx),
@@ -1157,7 +1216,6 @@ impl Render for Pane {
         let composer_error = self.composer_error.map(t);
         let status = self.terminal.status();
         let ssh_failure = status.filter(|_| self.terminal.is_ssh());
-        let ssh_empty = ssh_failure == Some(Terminal::SSH_DISCONNECTED);
         let message = status
             .map(t)
             .or(composer_error)
@@ -1165,7 +1223,7 @@ impl Render for Pane {
             .or(self
                 .attachment_upload
                 .is_some()
-                .then_some(t("Uploading images…")))
+                .then_some(t("Uploading files…")))
             .or(self.input_busy.then_some(t("Input buffer is full.")));
         let (ssh_overlay, ssh_status) = self.render_ssh_startup(shell.ssh_startup, theme, cx);
         if shell.prompt_revision != self.prompt_revision {
@@ -1176,6 +1234,8 @@ impl Render for Pane {
                 self.composer.focus_handle(cx).focus(window, cx);
             }
         }
+        self.history
+            .note_home(shell.remote_session, &shell.remote_catalog.home);
         let terminal = &self.terminal;
         if self
             .history
@@ -1184,6 +1244,9 @@ impl Render for Pane {
         {
             self.search_blocks(false, cx);
         }
+        // Only a pane with nothing to keep gets the full recovery screen.
+        let ssh_empty =
+            ssh_failure == Some(Terminal::SSH_DISCONNECTED) && self.history.blocks.is_empty();
         self.update_ai(&shell, window, cx);
         self.watch_foreground(cx);
         let composer_hidden = self.update_live(window, cx);
@@ -1616,11 +1679,7 @@ impl Render for Pane {
             }))
             .children(self.block_menu(cx))
             .children(self.render_ai(theme, cx))
-            .children(self.render_agent_bar(
-                shell.remote_cwd.as_deref().or(shell.cwd.as_deref()),
-                theme,
-                cx,
-            ))
+            .children(self.render_agent_bar(self.live_place(&shell), theme, cx))
             .children(message.filter(|_| self.shell_mode).map(|message| {
                 div()
                     .px(px(14.))

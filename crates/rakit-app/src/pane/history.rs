@@ -49,6 +49,48 @@ impl Scope {
     }
 }
 
+/// Remote commands run in this app, shared live by every pane on the same host.
+#[derive(Default)]
+struct HostHistory(VecDeque<(HistoryHost, EntityId, Entry)>);
+
+impl Global for HostHistory {}
+
+impl HostHistory {
+    fn push(&mut self, host: HistoryHost, pane: EntityId, entry: Entry) {
+        if self.0.len() == LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back((host, pane, entry));
+    }
+
+    fn newest<'a>(&'a self, host: &'a HistoryHost) -> impl Iterator<Item = &'a Entry> {
+        self.0
+            .iter()
+            .rev()
+            .filter(move |(found, ..)| found == host)
+            .map(|(.., entry)| entry)
+    }
+
+    /// Commands this pane ran, which search ranks above other sessions'.
+    fn session_commands(&self, host: &HistoryHost, pane: EntityId) -> HashSet<String> {
+        self.0
+            .iter()
+            .filter(|(found, owner, _)| found == host && *owner == pane)
+            .map(|(.., entry)| entry.command.clone())
+            .collect()
+    }
+
+    fn remove(&mut self, host: &HistoryHost, command: &str) {
+        self.0
+            .retain(|(found, _, entry)| found != host || entry.command != command);
+    }
+}
+
+/// A prompt that turned a local command into a remote shell: a hand-typed `ssh`.
+fn entered_ssh(run: Option<Scope>, now: Option<Scope>) -> bool {
+    run == Some(Scope::Local) && matches!(now, Some(Scope::Remote(_)))
+}
+
 #[derive(Default)]
 pub(super) struct ComposerHistory {
     scope: Option<Scope>,
@@ -735,10 +777,16 @@ impl Pane {
         let remote = (matches!(scope, Scope::Remote(_))
             && self.command_history.scope == Some(scope))
         .then(|| {
-            self.command_history
-                .remote
-                .iter()
-                .rev()
+            let shared = self
+                .command_history
+                .remote_host
+                .as_ref()
+                .zip(cx.try_global::<HostHistory>())
+                .map(|(host, history)| history.newest(host));
+            shared
+                .into_iter()
+                .flatten()
+                .chain(self.command_history.remote.iter().rev())
                 .chain(self.command_history.remote_saved.iter().rev())
                 .chain(self.command_history.remote_file.iter().rev())
         });
@@ -771,7 +819,26 @@ impl Pane {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let current = stop.clone();
-        let session = History::session_commands(cx, self.history_owner);
+        let session = match scope {
+            Scope::Local => History::session_commands(cx, self.history_owner),
+            Scope::Remote(_) => {
+                let mut session: HashSet<String> = self
+                    .command_history
+                    .remote
+                    .iter()
+                    .map(|entry| entry.command.clone())
+                    .collect();
+                if let Some((host, history)) = self
+                    .command_history
+                    .remote_host
+                    .as_ref()
+                    .zip(cx.try_global::<HostHistory>())
+                {
+                    session.extend(history.session_commands(host, self.history_owner));
+                }
+                session
+            }
+        };
         let searched = cx.background_spawn({
             let query = query.clone();
             async move {
@@ -873,13 +940,37 @@ impl Pane {
         let Some(run) = self.running.take() else {
             return;
         };
+        let entered = entered_ssh(run.scope, scope);
         if run
             .receipt
             .is_some_and(|id| shell.ssh_submission != Some((id, true)))
             || scope.is_none()
-            || run.scope != scope
+            || run.scope != scope && !entered
             || !storable(&run.command)
         {
+            return;
+        }
+        if entered {
+            // The connection is up, so keep `ssh` in the local history; it has
+            // no exit status until the remote shell ends.
+            let duration = run.started.elapsed().as_secs_f64() * 1000.;
+            let entry = Entry {
+                command: run.command.clone(),
+                cwd: run.cwd.clone(),
+                started_at: Some(run.started_at),
+                exit_code: None,
+                duration_ms: None,
+            };
+            History::push(cx, entry, self.history_owner, run.started);
+            self.record = Some(Record {
+                host: None,
+                command: run.command,
+                cwd: run.cwd,
+                started_at: run.started_at,
+                completed_at: now_ms(),
+                duration_ms: duration,
+                exit_code: 0,
+            });
             return;
         }
         self.queue_ai_hint(&run.command, run.cwd.as_deref(), &shell, cx);
@@ -892,14 +983,16 @@ impl Pane {
             duration_ms: Some(duration),
         };
         let host = if matches!(scope, Some(Scope::Remote(_))) {
-            let entries = &mut self.command_history.remote;
-            if entries.len() == LIMIT {
-                entries.pop_front();
-            }
-            entries.push_back(entry);
             let Some(host) = history_host(&shell) else {
+                let entries = &mut self.command_history.remote;
+                if entries.len() == LIMIT {
+                    entries.pop_front();
+                }
+                entries.push_back(entry);
                 return;
             };
+            cx.default_global::<HostHistory>()
+                .push(host.clone(), self.history_owner, entry);
             Some(host)
         } else {
             History::push(cx, entry, self.history_owner, run.started);
@@ -949,6 +1042,7 @@ impl Pane {
                     history.remote_forgotten.insert(command.clone());
                 }
                 if let Some(host) = &history.remote_host {
+                    cx.default_global::<HostHistory>().remove(host, &command);
                     self.forgotten.push((command.clone(), Some(host.clone())));
                 }
             }
@@ -1416,6 +1510,37 @@ mod scope_tests {
         assert_eq!(last_argument(r"ls a\ b"), Some(r"a\ b"));
         assert_eq!(last_argument("pwd"), Some("pwd"));
         assert_eq!(last_argument("# comment"), None);
+    }
+
+    #[test]
+    fn a_hand_typed_ssh_stays_in_local_history_and_hosts_share_theirs() {
+        use super::{HistoryHost, HostHistory, entered_ssh};
+        use gpui::EntityId;
+
+        assert!(entered_ssh(Some(Scope::Local), Some(Scope::Remote(1))));
+        assert!(!entered_ssh(Some(Scope::Remote(1)), Some(Scope::Remote(2))));
+        assert!(!entered_ssh(Some(Scope::Local), Some(Scope::Local)));
+
+        let host = |name: &str| HistoryHost {
+            shell: "zsh".into(),
+            user: "ops".into(),
+            hostname: name.into(),
+        };
+        let entry = |command: &str| Entry {
+            command: command.into(),
+            ..Entry::default()
+        };
+        let (first, second) = (EntityId::from(1), EntityId::from(2));
+        let mut history = HostHistory::default();
+        history.push(host("a"), first, entry("one"));
+        history.push(host("a"), second, entry("two"));
+        history.push(host("b"), first, entry("other"));
+        let a = host("a");
+        let commands: Vec<_> = history.newest(&a).map(|entry| &entry.command).collect();
+        assert_eq!(commands, ["two", "one"]);
+        assert_eq!(history.session_commands(&a, first), ["one".into()].into());
+        history.remove(&a, "one");
+        assert_eq!(history.newest(&a).count(), 1);
     }
 
     #[test]

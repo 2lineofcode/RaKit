@@ -5,7 +5,7 @@ use crate::prefs::ui_text;
 use crate::ui;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
-    icons::{icon, icon_button, short_path},
+    icons::{icon, icon_button},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
@@ -684,13 +684,18 @@ impl Workspace {
         let focused = tab.is_some_and(|tab| tab.active == pane);
         let group = SharedString::from(format!("pane-{pane}"));
         let header = split.then(|| {
-            let folder = content
-                .read(cx)
-                .shell_context()
-                .cwd
-                .map_or_else(|| "~".to_owned(), |cwd| short_path(&cwd));
+            let ssh = content.read(cx).in_ssh();
+            let folder =
+                super::tabs::folder_label(content.read(cx)).unwrap_or_else(|| "~".to_owned());
             let ghost = SharedString::from(folder.clone());
-            let label = div().flex_1().min_w_0().truncate().child(folder);
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .children(ssh.then(|| icon("server", 11., theme.muted)))
+                .child(div().min_w_0().truncate().child(folder));
             let title = if maximized {
                 label.into_any_element()
             } else {

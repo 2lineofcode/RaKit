@@ -13,3 +13,5 @@ for _rakit_profile in ~/.bash_profile ~/.bash_login ~/.profile ~/.bashrc; do
   fi
 done
 unset _rakit_profile
+# Multiline drafts need bracketed paste, which Bash before 5.1 leaves off.
+builtin bind 'set enable-bracketed-paste on' 2>/dev/null

@@ -190,12 +190,15 @@ pub use crate::ui::{icon_button, icon_button_base};
 
 /// `~/…` for paths under the home folder.
 pub fn short_path(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if path == home => "~".into(),
-        Ok(home) => path
-            .strip_prefix(&home)
-            .filter(|rest| rest.starts_with('/'))
-            .map_or_else(|| path.to_owned(), |rest| format!("~{rest}")),
-        Err(_) => path.to_owned(),
+    short_home(path, &std::env::var("HOME").unwrap_or_default())
+}
+
+/// `short_path` with the home folder of another machine; empty when unknown.
+pub fn short_home(path: &str, home: &str) -> String {
+    if home.len() > 1 && path == home {
+        return "~".into();
     }
+    path.strip_prefix(home)
+        .filter(|rest| home.len() > 1 && rest.starts_with('/'))
+        .map_or_else(|| path.to_owned(), |rest| format!("~{rest}"))
 }

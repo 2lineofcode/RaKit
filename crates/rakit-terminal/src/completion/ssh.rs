@@ -98,11 +98,7 @@ fn config(
             continue;
         };
         if key.eq_ignore_ascii_case("host") {
-            for value in parts.iter().skip(1).filter(|value| host(value)) {
-                if names.len() < 1000 {
-                    names.push((value.clone(), String::new()));
-                }
-            }
+            host_line(&parts, names);
         } else if key.eq_ignore_ascii_case("include") {
             for value in parts.iter().skip(1) {
                 // shortcut: literal Includes only, expand globbed Includes when their host aliases are required.
@@ -120,6 +116,28 @@ fn config(
             }
         }
     }
+}
+fn host_line(parts: &[String], names: &mut Vec<(String, String)>) {
+    for value in parts.iter().skip(1).filter(|value| host(value)) {
+        if names.len() < 1000 {
+            names.push((value.clone(), String::new()));
+        }
+    }
+}
+/// Hosts from a server's `~/.ssh/config`.
+// shortcut: its Includes are not followed, read them when their host aliases are required.
+pub(super) fn complete_config(text: &str, fragment: &str) -> Vec<Candidate> {
+    let mut names = vec![];
+    for line in text.lines() {
+        let parts = words(line);
+        if parts
+            .first()
+            .is_some_and(|key| key.eq_ignore_ascii_case("host"))
+        {
+            host_line(&parts, &mut names);
+        }
+    }
+    ranked(names, fragment)
 }
 fn known_hosts(text: &str, names: &mut Vec<(String, String)>) {
     for line in text.lines().take(4000) {
@@ -165,6 +183,9 @@ pub(super) fn complete(home: &str, fragment: &str, saved: Vec<SavedHost>) -> Vec
         &mut names,
     );
     known_hosts(&read(&home.join(".ssh/known_hosts")), &mut names);
+    ranked(names, fragment)
+}
+fn ranked(names: Vec<(String, String)>, fragment: &str) -> Vec<Candidate> {
     let (user, prefix) = fragment
         .rsplit_once('@')
         .map(|(user, prefix)| (Some(user), prefix))

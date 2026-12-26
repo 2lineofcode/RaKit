@@ -1322,6 +1322,7 @@ impl DatabaseView {
         if !embedded
             && !query.detached
             && super::Prefs::get(cx).settings.ai.enabled
+            && super::Prefs::get(cx).settings.ai_features.sql
             && (self.path(tab.profile).is_some()
                 || self.server_engine(tab.profile) == Some(postgres::Engine::Postgres))
         {

@@ -2,16 +2,17 @@
 
 use super::Pane;
 use crate::agent_send::Host;
-use crate::icons::{icon, short_path};
+use crate::icons::icon;
 use crate::prefs::{Prefs, ui_text};
 use crate::workspace::{ToggleExplorer, ToggleGit};
 use gpui::{
-    AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
-    Window, div, prelude::*, px, rgb,
+    AnyElement, AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat,
+    PathPromptOptions, Window, div, prelude::*, px, rgb,
 };
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use std::{
+    collections::HashMap,
     fs::OpenOptions,
     io::Read,
     os::unix::fs::OpenOptionsExt,
@@ -69,6 +70,43 @@ fn path_images(paths: Vec<PathBuf>) -> Result<Vec<(u8, Vec<u8>)>, String> {
         images.push((kind, bytes));
     }
     Ok(images)
+}
+
+const NO_UPLOAD: &str = "Files can't be uploaded from this SSH session.";
+
+/// Dropped files of any type with their names, for an upload.
+fn read_files(paths: Vec<PathBuf>) -> Result<Vec<(String, Vec<u8>)>, String> {
+    const LIMITS: &str = "SSH uploads take up to 16 regular files, 16 MiB in total.";
+    if paths.len() > 16 {
+        return Err(LIMITS.into());
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    let mut remaining = BATCH_LIMIT;
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("Unable to read an attachment.")?
+            .to_owned();
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| "Unable to read an attachment.")?;
+        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return Err(LIMITS.into());
+        }
+        let mut bytes = Vec::new();
+        file.take(remaining as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Unable to read an attachment.")?;
+        if bytes.len() > remaining {
+            return Err(LIMITS.into());
+        }
+        remaining -= bytes.len();
+        files.push((name, bytes));
+    }
+    Ok(files)
 }
 
 /// The agent started by a direct launch command, as RaKit recognizes it.
@@ -169,6 +207,39 @@ fn custom_agent(args: &str, commands: &str) -> Option<&'static str> {
         .then_some("CLI Agent")
 }
 
+/// The agent a command typed on a server starts, through its aliases and the user's list.
+fn remote_agent(
+    command: &str,
+    aliases: &HashMap<String, String>,
+    commands: &str,
+) -> Option<&'static str> {
+    let mut words = command
+        .split_whitespace()
+        .skip_while(|word| word.contains('='));
+    let first = words.next()?;
+    let rest: Vec<_> = words.collect();
+    let expanded = match aliases.get(first) {
+        Some(value) => format!("{value} {}", rest.join(" ")),
+        None => command.to_owned(),
+    };
+    agent_name(&expanded).or_else(|| {
+        let mut words = expanded
+            .split_whitespace()
+            .skip_while(|word| word.contains('='));
+        let executable = words.next()?;
+        // Only an interpreter's first argument is also a program.
+        let script = matches!(
+            executable.rsplit('/').next(),
+            Some("sh" | "bash" | "zsh" | "node" | "bun" | "deno" | "python" | "python3")
+        );
+        let run = match words.next().filter(|_| script) {
+            Some(argument) => format!("{executable} {argument}"),
+            None => executable.to_owned(),
+        };
+        custom_agent(&run, commands).or_else(|| custom_agent(first, commands))
+    })
+}
+
 /// How an SSH agent receives an image path, which only the remote machine can read.
 fn remote_format(agent: &str) -> PathFormat {
     match agent {
@@ -240,11 +311,12 @@ impl Pane {
             return None;
         }
         // The PTY's job also covers aliases, scripts and commands typed outside the composer.
-        // Only local jobs are probed.
+        // A server's jobs cannot be probed: its aliases and hooks stand in.
         self.running
             .as_ref()
             .and_then(|running| agent_name(running.command()))
-            .or((!shell.remote).then_some(self.foreground_agent).flatten())
+            .or(self.foreground_agent)
+            .or_else(|| agent_named(shell.agent.name.filter(|_| shell.remote)?, None))
     }
 
     /// For the tab of a pane running an agent: its logo and what its hooks report.
@@ -284,11 +356,24 @@ impl Pane {
         true
     }
 
-    /// Keep `foreground_agent` in step with the PTY's job while a local command runs.
+    /// Keep `foreground_agent` in step with the PTY's job while a local command runs,
+    /// or with the typed command while a server one does.
     pub(super) fn watch_foreground(&mut self, cx: &mut Context<Self>) {
         let shell = self.terminal.shell_context();
         if !shell.busy || shell.remote {
-            if self.foreground_agent.take().is_some() {
+            let agent = self
+                .running
+                .as_ref()
+                .filter(|_| shell.busy)
+                .and_then(|running| {
+                    remote_agent(
+                        running.command(),
+                        &shell.remote_catalog.aliases,
+                        &Prefs::get(cx).settings.agent_commands,
+                    )
+                });
+            if self.foreground_agent != agent {
+                self.foreground_agent = agent;
                 cx.notify();
             }
             return;
@@ -314,6 +399,7 @@ impl Pane {
                     });
                     let shell = pane.terminal.shell_context();
                     if !shell.busy || shell.remote {
+                        // The next render reads a server command instead.
                         pane.foreground_agent = None;
                         pane.probing_agent = false;
                         cx.notify();
@@ -337,7 +423,7 @@ impl Pane {
     /// The bar under a running CLI agent: its logo, actions and folder.
     pub(super) fn render_agent_bar(
         &self,
-        cwd: Option<&str>,
+        place: Option<String>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -374,7 +460,7 @@ impl Pane {
         let status = self.attachment_error.clone().or_else(|| {
             self.attachment_upload
                 .is_some()
-                .then(|| t("Uploading images…").to_owned())
+                .then(|| t("Uploading files…").to_owned())
         });
         Some(
             div()
@@ -423,7 +509,7 @@ impl Pane {
                         .text_color(rgb(theme.warning))
                         .child(status)
                 }))
-                .children(cwd.map(|cwd| {
+                .children(place.map(|place| {
                     div()
                         .flex()
                         .items_center()
@@ -432,7 +518,7 @@ impl Pane {
                         .ml_auto()
                         .text_color(rgb(theme.muted))
                         .child(icon("folder", 12., theme.muted))
-                        .child(div().truncate().child(short_path(cwd)))
+                        .child(div().truncate().child(place))
                 }))
                 .into_any_element(),
         )
@@ -583,6 +669,71 @@ impl Pane {
         cx.notify();
     }
 
+    /// The clipboard holds Finder files that this SSH pane cannot read by path.
+    pub(super) fn pastes_files(&self, cx: &App) -> bool {
+        self.in_ssh()
+            && cx.read_from_clipboard().is_some_and(|item| {
+                item.entries()
+                    .iter()
+                    .any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)))
+            })
+    }
+
+    /// Copy this Mac's files to the server, then insert where they landed.
+    pub(super) fn upload_files(
+        &mut self,
+        paths: &[PathBuf],
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = self.remote_tools() else {
+            self.attachment_error = Some(t(NO_UPLOAD).into());
+            cx.notify();
+            return;
+        };
+        if self.attachment_upload.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.attachment_upload = Some(stop.clone());
+        self.attachment_error = None;
+        let target = remote.clone();
+        let cancelled = stop.clone();
+        let paths = paths.to_vec();
+        let job = cx.background_spawn(async move {
+            rakit_ssh::sftp::upload_terminal_files(&target, read_files(paths)?, stop)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if this
+                        .attachment_upload
+                        .as_ref()
+                        .is_none_or(|upload| !Arc::ptr_eq(upload, &cancelled))
+                    {
+                        return;
+                    }
+                    this.attachment_upload = None;
+                    let same = this
+                        .remote_tools()
+                        .is_some_and(|now| now.same_connection(&remote));
+                    match result {
+                        Ok(paths) if same => this.drop_paths(&paths, window, cx),
+                        Ok(_) => {
+                            this.attachment_error =
+                                Some("The SSH session changed during the upload.".into());
+                        }
+                        Err(error) => this.attachment_error = Some(error),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -591,6 +742,14 @@ impl Pane {
             match entry {
                 ClipboardEntry::ExternalPaths(paths) => {
                     if self.attach_paths(paths.paths(), cx) {
+                        return;
+                    }
+                    if self.in_ssh() {
+                        match cx.active_window() {
+                            Some(window) => self.upload_files(paths.paths(), window, cx),
+                            None => self.attachment_error = Some(t(NO_UPLOAD).into()),
+                        }
+                        cx.notify();
                         return;
                     }
                 }
@@ -681,6 +840,17 @@ mod tests {
             agent_from_process("/Users/me/.local/bin/codex fix a & b; c > out"),
             Some("Codex")
         );
+    }
+
+    #[test]
+    fn server_aliases_and_listed_commands_name_agents() {
+        let aliases = HashMap::from([("cc".to_owned(), "claude --resume".to_owned())]);
+        let agent = |command| remote_agent(command, &aliases, "aider");
+        assert_eq!(agent("cc"), Some("Claude Code"));
+        assert_eq!(agent("A=1 aider --model x"), Some("CLI Agent"));
+        assert_eq!(agent("bash bin/aider"), Some("CLI Agent"));
+        assert_eq!(agent("man aider"), None);
+        assert_eq!(agent("ls"), None);
     }
 
     #[test]

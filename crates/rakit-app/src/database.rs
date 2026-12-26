@@ -25,6 +25,7 @@ mod tabs;
 mod templates;
 mod wizard;
 
+use crate::motion::Motion;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{HandleLine, resize_handle};
 use gpui::{prelude::*, *};
@@ -1486,6 +1487,14 @@ impl Render for DatabaseView {
             },
             None => self.empty_content(theme, cx),
         };
+        // Each tab and each of its views drops in when chosen.
+        let shown = tab.map_or_else(String::new, |tab| match &tab.content {
+            Content::Table(table) => {
+                format!("{}-{}-{}", tab.id, table.properties, table.show_diagram)
+            }
+            _ => tab.id.to_string(),
+        });
+        let body = body.drop_in(ElementId::Name(format!("database-body-{shown}").into()));
         let explorer = div()
             .h_full()
             .flex()

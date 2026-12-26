@@ -1,11 +1,11 @@
 //! Block shortcuts, bookmarks, output filter, and the Command Timeline.
 
-use super::{Pane, blocks::duration};
-use crate::prefs::ui_text;
-use crate::{
-    icons::{icon, short_path},
-    prefs::Prefs,
+use super::{
+    Pane,
+    blocks::{block_place, duration},
 };
+use crate::prefs::ui_text;
+use crate::{icons::icon, prefs::Prefs};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{
     Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveToStart, MoveUp,
@@ -14,7 +14,7 @@ use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::Block;
 use regex::{Regex, RegexBuilder};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BlockCommand {
@@ -132,9 +132,10 @@ struct Entry {
     status: Status,
 }
 
-fn detail(outcome: String, cwd: Option<&str>) -> String {
-    match cwd {
-        Some(cwd) => format!("{outcome} · {}", short_path(cwd)),
+/// `place` is the folder as shown, already abbreviated.
+fn detail(outcome: String, place: Option<String>) -> String {
+    match place {
+        Some(place) => format!("{outcome} · {place}"),
         None => outcome,
     }
 }
@@ -144,6 +145,7 @@ fn detail(outcome: String, cwd: Option<&str>) -> String {
 fn timeline(
     running: Option<Entry>,
     blocks: &[Arc<Block>],
+    homes: &HashMap<u64, String>,
     status: Status,
     query: &str,
 ) -> Vec<Entry> {
@@ -164,7 +166,7 @@ fn timeline(
                 id: block.id,
                 block: Some(block.id),
                 command: block.command.replace('\n', " ⏎ "),
-                detail: detail(outcome, block.cwd.as_deref()),
+                detail: detail(outcome, block_place(block, homes)),
                 status: Status::of(block.exit_status),
             }
         });
@@ -464,11 +466,17 @@ impl Pane {
             command: command.clone(),
             detail: detail(
                 t("Running…").into(),
-                self.terminal.shell_context().cwd.as_deref(),
+                self.live_place(&self.terminal.shell_context()),
             ),
             status: Status::Running,
         });
-        timeline(running, &self.history.blocks, status, &query)
+        timeline(
+            running,
+            &self.history.blocks,
+            &self.history.homes,
+            status,
+            &query,
+        )
     }
 
     fn jump_to_entry(&mut self, block: Option<u64>, cx: &mut Context<Self>) {
@@ -676,7 +684,7 @@ mod timeline_tests {
             })
         };
         let ids = |status, query| -> Vec<u64> {
-            timeline(running(), &blocks, status, query)
+            timeline(running(), &blocks, &Default::default(), status, query)
                 .iter()
                 .map(|entry| entry.id)
                 .collect()
@@ -689,7 +697,7 @@ mod timeline_tests {
         assert_eq!(ids(Status::Unknown, ""), [4]);
         assert_eq!(ids(Status::All, "test"), [1]);
         assert_eq!(ids(Status::Failed, "test"), [0; 0]);
-        let entries = timeline(None, &blocks, Status::Unknown, "");
+        let entries = timeline(None, &blocks, &Default::default(), Status::Unknown, "");
         assert_eq!(entries[0].command, "printf a ⏎ printf b");
     }
 }

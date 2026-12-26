@@ -10,7 +10,7 @@ mod ssh;
 mod tokens;
 
 pub use ssh::SavedHost;
-pub use tokens::{Token, TokenKind, command_status, tokens};
+pub use tokens::{Token, TokenKind, command_status, remote_command_status, tokens};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,6 +29,8 @@ pub struct ShellCatalog {
     pub private_functions: Vec<String>,
     pub environment_names: Vec<String>,
     pub aliases: HashMap<String, String>,
+    /// `commands` was cut short, so a missing name may still exist.
+    pub truncated: bool,
 }
 
 // The match ranges are kept by the ranking code for highlighting, not ported yet.
@@ -165,6 +167,13 @@ fn candidates(
         && aliases::ssh_target(&words, fragment)
     {
         return Ok((0, ssh::complete(&context.home, fragment, hosts())));
+    }
+    // Over SSH the server's own `~/.ssh/config` names the hosts.
+    if let CompletionSource::Remote(Some((target, stopped))) = source
+        && aliases::ssh_target(&words, fragment)
+    {
+        let config = target.completion_ssh_config(stopped).unwrap_or_default();
+        return Ok((0, ssh::complete_config(&config, fragment)));
     }
     let mut plan = cli_specs::query(&words, fragment, false)?;
     let mut git_aliases = Vec::new();
@@ -310,34 +319,63 @@ impl CompletionSource<'_> {
             if base.starts_with("~/") && catalog.home.is_empty() {
                 return Ok(Vec::new());
             }
-            let directory = resolve(catalog, target.cwd(), &base)?;
-            target
-                .completion_files(&directory.to_string_lossy(), stopped)
-                .map(|directory| {
-                    directory
-                        .entries
-                        .into_iter()
-                        .filter(|entry| {
-                            (!directories || entry.is_dir)
-                                && matching::matches(&entry.name, prefix)
-                                && (!entry.name.starts_with('.') || prefix.starts_with('.'))
-                        })
-                        .map(|entry| Candidate {
-                            value: format!(
-                                "{base}{}{}",
-                                entry.name,
-                                if entry.is_dir { "/" } else { "" }
-                            ),
-                            label: entry.name,
-                            is_dir: entry.is_dir,
-                            kind: if entry.is_dir { "folder" } else { "file" }.into(),
-                            matches: Vec::new(),
-                            prefix_match: None,
-                            source_order: 0,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
+            let list = |directory: PathBuf| -> Vec<Candidate> {
+                let found = target.completion_files(&directory.to_string_lossy(), stopped);
+                let mut found: Vec<_> = found
+                    .map(|directory| directory.entries)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|entry| {
+                        (!directories || entry.is_dir)
+                            && matching::matches(&entry.name, prefix)
+                            && (!entry.name.starts_with('.') || prefix.starts_with('.'))
+                    })
+                    .map(|entry| Candidate {
+                        value: format!(
+                            "{base}{}{}",
+                            entry.name,
+                            if entry.is_dir { "/" } else { "" }
+                        ),
+                        label: entry.name,
+                        is_dir: entry.is_dir,
+                        kind: if entry.is_dir { "folder" } else { "file" }.into(),
+                        matches: Vec::new(),
+                        prefix_match: None,
+                        source_order: 0,
+                    })
+                    .collect();
+                found.sort_by_cached_key(matching::display_order);
+                found
+            };
+            if cdpath && !catalog.cdpath.is_empty() && local::cdpath_eligible(fragment) {
+                // shortcut: each root is one SSH read, so only the first 8 and cwd are listed.
+                let mut seen = HashSet::new();
+                let mut searched = HashSet::new();
+                let mut output = Vec::new();
+                for root in catalog.cdpath.split(':').take(8).chain(["."]) {
+                    if (root == "~" || root.starts_with("~/")) && catalog.home.is_empty() {
+                        continue;
+                    }
+                    let Ok(root) = resolve(catalog, target.cwd(), root) else {
+                        continue;
+                    };
+                    let directory = root.join(&base);
+                    if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    if searched.insert(directory.clone()) {
+                        output.extend(
+                            list(directory)
+                                .into_iter()
+                                .filter(|candidate| seen.insert(candidate.value.clone())),
+                        );
+                    }
+                }
+                // CDPATH order outranks the alphabet.
+                matching::rank_menu(&mut output, fragment);
+                return Ok(output);
+            }
+            list(resolve(catalog, target.cwd(), &base)?)
         } else {
             Vec::new()
         };

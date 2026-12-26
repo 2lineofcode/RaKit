@@ -355,9 +355,9 @@ impl FilePreview {
     }
 
     pub fn matches_remote(&self, target: &RemoteTarget) -> bool {
+        // A `cd` keeps the file open: it is still read from its own folder.
         self.open.as_ref().is_some_and(|open| {
             matches!(&open.source, Source::Remote(previous) if previous.same_connection(target))
-                && Path::new(&open.path).starts_with(target.cwd())
         })
     }
 
@@ -368,9 +368,12 @@ impl FilePreview {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &mut self.open else { return };
-        if !matches!(&open.source, Source::Remote(previous) if previous.same_connection(&target)) {
-            return;
-        }
+        let target = match &open.source {
+            Source::Remote(previous) if previous.same_connection(&target) => {
+                target.rooted_at(previous)
+            }
+            _ => return,
+        };
         if self.remote_read.is_some()
             && matches!(&open.source, Source::Remote(previous) if previous != &target)
         {

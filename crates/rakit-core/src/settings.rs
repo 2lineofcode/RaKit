@@ -10,10 +10,23 @@ const DEFAULTS: &str = include_str!("../assets/settings-defaults.json");
 /// Preferences RaKit does not have; it would reset a `settings.json` holding them.
 const NATIVE_FILE: &str = "native-settings.json";
 pub const SHOW_TERMINAL_SHORTCUTS: &str = "/general/showTerminalShortcuts";
-const NATIVE_KEYS: [&str; 3] = [
+/// Which features may call the AI provider.
+pub const AI_SUGGESTIONS: &str = "/nativeAi/suggestions";
+pub const AI_ASK: &str = "/nativeAi/ask";
+pub const AI_NOTES: &str = "/nativeAi/notes";
+pub const AI_SQL: &str = "/nativeAi/sql";
+pub const AI_INSTRUCTIONS: &str = "/nativeAi/instructions";
+/// Longest custom instruction, in bytes.
+pub const AI_INSTRUCTIONS_LIMIT: usize = 500;
+const NATIVE_KEYS: [&str; 8] = [
     "/terminal/agentBar",
     "/terminal/agentCommands",
     SHOW_TERMINAL_SHORTCUTS,
+    AI_SUGGESTIONS,
+    AI_ASK,
+    AI_NOTES,
+    AI_SQL,
+    AI_INSTRUCTIONS,
 ];
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 #[cfg(test)]
@@ -134,6 +147,7 @@ pub struct Settings {
     /// `off`, `slide`, `fade` or `genie`.
     pub quake_animation: String,
     pub ai: AiSettings,
+    pub ai_features: AiFeatures,
     pub ping_interval_seconds: u64,
     pub ping_notifications: bool,
     pub ping_notification_misses: u64,
@@ -143,6 +157,29 @@ pub struct Settings {
     pub trace_max_hops: u64,
     pub trace_wait_seconds: u64,
     pub trace_save_history: bool,
+}
+
+/// Preferences of the AI features that RaKit does not have.
+#[derive(Clone, Debug)]
+pub struct AiFeatures {
+    pub suggestions: bool,
+    pub ask: bool,
+    pub notes: bool,
+    pub sql: bool,
+    /// Added to the instructions of questions, Notes and SQL requests.
+    pub instructions: String,
+}
+
+impl Default for AiFeatures {
+    fn default() -> Self {
+        Self {
+            suggestions: true,
+            ask: true,
+            notes: true,
+            sql: true,
+            instructions: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -218,6 +255,7 @@ impl Default for Settings {
             completions_while_typing: false,
             tab_behavior: "completions".into(),
             quake_animation: "slide".into(),
+            ai_features: AiFeatures::default(),
             // RaKit's defaults, as in `assets/settings-defaults.json`.
             ai: AiSettings {
                 enabled: false,
@@ -500,6 +538,22 @@ impl Settings {
         {
             settings.quake_animation = animation.into();
         }
+        let features = &mut settings.ai_features;
+        for (pointer, field) in [
+            (AI_SUGGESTIONS, &mut features.suggestions),
+            (AI_ASK, &mut features.ask),
+            (AI_NOTES, &mut features.notes),
+            (AI_SQL, &mut features.sql),
+        ] {
+            if let Some(on) = flag(pointer) {
+                *field = on;
+            }
+        }
+        if let Some(text) = string(AI_INSTRUCTIONS).filter(|text| {
+            text.len() <= AI_INSTRUCTIONS_LIMIT && !text.chars().any(char::is_control)
+        }) {
+            features.instructions = text.into();
+        }
         let ai_text = |key, max| {
             string(key)
                 .filter(|text| text.len() <= max && !text.chars().any(char::is_control))
@@ -737,6 +791,11 @@ mod tests {
             ("/traceroute/maxHops", json!(12)),
             ("/traceroute/waitSeconds", json!(3)),
             ("/traceroute/saveHistory", json!(false)),
+            (AI_SUGGESTIONS, json!(false)),
+            (AI_ASK, json!(false)),
+            (AI_NOTES, json!(false)),
+            (AI_SQL, json!(false)),
+            (AI_INSTRUCTIONS, json!("Jawab dalam Bahasa Indonesia.")),
         ];
         let profile = tempfile::tempdir().unwrap();
         let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();

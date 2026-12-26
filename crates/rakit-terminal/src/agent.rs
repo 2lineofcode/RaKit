@@ -47,6 +47,8 @@ pub struct AgentState {
     /// The agent's lifecycle hooks have reported since the last shell prompt. The older Codex
     /// relay reports only approvals and finished turns.
     pub tracked: bool,
+    /// The command name the last hook frame reported.
+    pub name: Option<&'static str>,
     /// How often the agent started waiting, finished and failed, for notifications.
     pub blocked: u64,
     pub done: u64,
@@ -103,6 +105,7 @@ impl AgentState {
     pub(crate) fn clear(&mut self) {
         self.status = None;
         self.tracked = false;
+        self.name = None;
         self.interrupt = None;
     }
 

@@ -414,6 +414,8 @@ struct View {
     preview: Entity<crate::preview::FilePreview>,
     _preview: [Subscription; 2],
     ssh: Option<rakit_core::ssh::Host>,
+    /// The server folder to return to if a reconnect fails once.
+    resume: Option<PathBuf>,
     /// The keyboard focus of the pane's move handle.
     handle: FocusHandle,
     _focus: Subscription,
@@ -567,7 +569,8 @@ impl Workspace {
                     let ssh = view.ssh.clone();
                     if view.pane.read(cx).in_ssh() {
                         if let Some(host) = ssh {
-                            this.open_saved_ssh_at(host, PathBuf::from(path), window, cx);
+                            let cwd = Some(PathBuf::from(path));
+                            this.open_saved_ssh_at(host, cwd, window, cx);
                         }
                     } else {
                         this.open_tab_at(PathBuf::from(path), window, cx);
@@ -579,9 +582,11 @@ impl Workspace {
             };
             if let Some(tab) = this.tabs.get(this.active_tab) {
                 this.views[&tab.active].pane.update(cx, |pane, cx| {
+                    // A newer prompt or a running command still takes the path.
                     if (path.1.is_none() && !pane.in_ssh())
                         || path.1.as_ref().is_some_and(|remote| {
-                            remote.idle() && pane.remote_tools().as_ref() == Some(remote)
+                            pane.remote_tools()
+                                .is_some_and(|now| now.same_connection(remote))
                         })
                     {
                         pane.insert_command(path.0, window, cx);
@@ -1011,6 +1016,7 @@ impl Workspace {
                 preview,
                 _preview: [preview_changed, preview_saved],
                 ssh,
+                resume: None,
                 handle: cx.focus_handle(),
                 _focus: focus,
                 _output: output,
@@ -1545,8 +1551,26 @@ impl Workspace {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.current_cwd(cx);
+        // From a saved host's pane: the same host in the same folder.
+        let ssh = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.views.get(&tab.active))
+            .and_then(|view| Some((view.ssh.clone()?, view.pane.read(cx))));
+        if let Some((saved, pane)) = ssh {
+            let cwd = pane.shell_context().remote_cwd.map(PathBuf::from);
+            return self.open_saved_ssh_at(saved, cwd, window, cx);
+        }
+        let cwd = self.inherited_cwd(cx);
         self.open_tab(cwd, window, cx);
+    }
+
+    /// Where a new local shell starts: the pane's folder, or the one it had
+    /// before `ssh` was typed in it.
+    fn inherited_cwd(&self, cx: &App) -> Option<PathBuf> {
+        let tab = self.tabs.get(self.active_tab)?;
+        let shell = self.views.get(&tab.active)?.pane.read(cx).shell_context();
+        shell.cwd.or(shell.local_cwd).map(PathBuf::from)
     }
 
     fn open_tab_at(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -1658,7 +1682,7 @@ impl Workspace {
         }
         let source = tab.active;
         let Some(saved) = self.views[&source].ssh.clone() else {
-            self.finish_split(axis, self.current_cwd(cx), None, window, cx);
+            self.finish_split(axis, self.inherited_cwd(cx), None, window, cx);
             return;
         };
         let data = self.data_dir.clone();

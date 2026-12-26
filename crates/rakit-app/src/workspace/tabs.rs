@@ -8,7 +8,8 @@ use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
 use crate::ui;
 use crate::{
-    icons::{icon, icon_button, short_path},
+    icons::{icon, icon_button, short_home, short_path},
+    pane::Pane,
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
@@ -156,14 +157,21 @@ fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
     items.insert(to.min(items.len()), item);
 }
 
+/// The pane's folder as shown in titles; the server's one over SSH.
+pub(super) fn folder_label(pane: &Pane) -> Option<String> {
+    let shell = pane.shell_context();
+    if pane.in_ssh() {
+        shell
+            .remote_cwd
+            .map(|cwd| short_home(&cwd, &shell.remote_catalog.home))
+    } else {
+        shell.cwd.map(|cwd| short_path(&cwd))
+    }
+}
+
 impl Workspace {
     fn cwd_label(&self, tab: &Tab, cx: &App) -> Option<String> {
-        self.views[&tab.active]
-            .pane
-            .read(cx)
-            .shell_context()
-            .cwd
-            .map(|cwd| short_path(&cwd))
+        folder_label(self.views[&tab.active].pane.read(cx))
     }
 
     /// The logo of the agent in this tab, the active pane first, and the most urgent status.
@@ -391,7 +399,8 @@ impl Workspace {
         let color = tint(tab, theme);
         let full = self.title(tab, cx);
         let folder = tab.name.is_none() && self.cwd_label(tab, cx).is_some() && full != "~";
-        let glyph = if self.views[&tab.active].ssh.is_some() {
+        let active = &self.views[&tab.active];
+        let glyph = if active.ssh.is_some() || active.pane.read(cx).in_ssh() {
             "server"
         } else if folder {
             "folder"
@@ -422,7 +431,7 @@ impl Workspace {
             .layout
             .panes()
             .iter()
-            .any(|pane| self.views[pane].pane.read(cx).session_busy());
+            .any(|pane| self.views[pane].pane.read(cx).shell_context().busy);
         let drag = self.pane_drag.as_ref();
         let preview = drag.and_then(|drag| drag.preview);
         let shown = preview.map_or(index == self.active_tab, |shown| shown == id);

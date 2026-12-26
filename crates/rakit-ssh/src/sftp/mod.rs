@@ -1,13 +1,15 @@
 //! SFTP v3 over the system OpenSSH client, ported from RaKit src-tauri/src/ssh/sftp/.
 mod commands;
+mod dropped;
 mod local;
 mod model;
 mod protocol;
 mod terminal_images;
 mod transfer;
 
+pub use dropped::upload_dropped;
 pub use model::{Directory, Entry, Preview, Progress, Side, TransferInput};
-pub use terminal_images::upload_terminal_images;
+pub use terminal_images::{upload_terminal_files, upload_terminal_images};
 
 use local::Local;
 use protocol::Client;

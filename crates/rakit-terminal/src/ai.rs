@@ -121,6 +121,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
+const MODEL_LIST_LIMIT: usize = 2 * 1024 * 1024;
 
 mod codex;
 pub use codex::CodexSession;
@@ -161,7 +162,7 @@ impl Provider {
         match self {
             Self::Codex { session, .. } => session.check_login().await,
             Self::Http(mut provider) if provider.model.is_empty() => {
-                provider.test_model_list().await
+                provider.model_list().await.map(|_| ())
             }
             Self::Http(provider) => provider
                 .complete(
@@ -178,6 +179,14 @@ impl Provider {
                         Ok(())
                     }
                 }),
+        }
+    }
+
+    /// The model names an HTTP server offers.
+    pub async fn models(self) -> Result<Vec<String>, &'static str> {
+        match self {
+            Self::Codex { .. } => Err("The AI server did not return a model list."),
+            Self::Http(mut provider) => provider.model_list().await,
         }
     }
 
@@ -296,7 +305,7 @@ impl HttpProvider {
         }
     }
 
-    async fn test_model_list(&mut self) -> Result<(), &'static str> {
+    async fn model_list(&mut self) -> Result<Vec<String>, &'static str> {
         let key = self.key().await?;
         let mut endpoint = self.endpoint.clone();
         endpoint
@@ -329,16 +338,13 @@ impl HttpProvider {
             .await
             .map_err(|_| "Unable to read the AI model list.")?
         {
-            if chunk.len() > RESPONSE_LIMIT - body.len() {
+            // Hosted providers list hundreds of models with their details.
+            if chunk.len() > MODEL_LIST_LIMIT - body.len() {
                 return Err("The AI model list exceeds its size limit.");
             }
             body.extend_from_slice(&chunk);
         }
-        if serde_json::from_slice::<Value>(&body).is_ok_and(|value| value["data"].is_array()) {
-            Ok(())
-        } else {
-            Err("The AI server did not return a model list.")
-        }
+        model_names(&body).ok_or("The AI server did not return a model list.")
     }
 
     pub async fn complete(
@@ -427,6 +433,22 @@ impl HttpProvider {
             }
         }
     }
+}
+
+/// Names from `{"data": [{"id": …}]}`, sorted, without ones no setting can hold.
+fn model_names(body: &[u8]) -> Option<Vec<String>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let mut names: Vec<String> = value["data"]
+        .as_array()?
+        .iter()
+        .filter_map(|model| model["id"].as_str())
+        .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(500);
+    Some(names)
 }
 
 fn fallback(payload: &mut Value, body: &[u8]) -> bool {

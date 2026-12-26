@@ -129,6 +129,13 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
         &[
             "Enable AI integration",
             "Provider",
+            "Preset",
+            "Available models",
+            "Command suggestions",
+            "Ask AI and Explain error",
+            "AI in Notes",
+            "AI in the SQL editor",
+            "Custom instructions",
             "Name",
             "Server URL",
             "Model",
@@ -505,7 +512,7 @@ fn choices(cx: &App) -> Vec<Choice> {
             ],
         ),
     ];
-    ai::append_choices(&mut choices, &s.ai);
+    ai::append_choices(&mut choices, &s.ai, &s.ai_features, cx);
     let hosts = if cx.has_global::<crate::menu_bar::MenuBarState>() {
         &cx.global::<crate::menu_bar::MenuBarState>().hosts[..]
     } else {
@@ -813,6 +820,7 @@ impl SettingsPanel {
                 input.update(cx, |input, cx| input.set_value(text, window, cx));
             }
         }
+        self.sync_ai(window, cx);
         cx.notify();
     }
 
@@ -841,6 +849,9 @@ impl SettingsPanel {
     }
 
     fn set(&mut self, pointer: &str, value: Value, cx: &mut Context<Self>) {
+        if pointer == ai::PRESET {
+            return self.apply_preset(value.as_str().unwrap_or_default(), cx);
+        }
         let settings = &Prefs::get(cx).settings;
         let hotkey = match pointer {
             HOTKEY => value.as_str().map(str::to_owned),
@@ -2633,7 +2644,17 @@ impl Render for SettingsPanel {
                             .text_color(rgb(theme.warning))
                             .child(i18n::translate(&error))
                     }))
-                    .children(body)
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(24.))
+                            .children(body)
+                            .drop_in(ElementId::Name(
+                                format!("settings-{}-{}", self.destination, self.tab).into(),
+                            )),
+                    )
                     .when(empty, |list| {
                         list.child(div().text_color(rgb(theme.muted)).child(t("No results.")))
                     }),

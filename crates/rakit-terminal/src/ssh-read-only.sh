@@ -11,6 +11,10 @@ inside() {
 }
 
 case $operation in
+  ssh-config)
+    [ -f "$HOME/.ssh/config" ] && [ -r "$HOME/.ssh/config" ] || exit 0
+    head -c 131072 -- "$HOME/.ssh/config"
+    ;;
   list|names)
     root=$(pwd -P) || exit 1
     [ "$operation" = names ] || [ ! -L "$3" ] || exit 1

@@ -142,6 +142,26 @@ pub(crate) fn provider(cx: &App) -> Result<ai::Provider, &'static str> {
     configured_provider(settings, cx)
 }
 
+/// `base` followed by the user's own instructions, if any.
+pub(crate) fn with_instructions(base: &str, cx: &App) -> String {
+    let own = &Prefs::get(cx).settings.ai_features.instructions;
+    if own.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}\n\nThe user also asks: {own}")
+    }
+}
+
+const ASK_OFF: &str = "Ask AI is turned off in Settings.";
+
+/// The provider for questions and error explanations.
+fn ask_provider(cx: &App) -> Result<ai::Provider, &'static str> {
+    if !Prefs::get(cx).settings.ai_features.ask {
+        return Err(ASK_OFF);
+    }
+    provider(cx)
+}
+
 pub(crate) fn configured_provider(
     settings: &rakit_core::settings::AiSettings,
     cx: &App,
@@ -238,9 +258,9 @@ impl Pane {
             self.ai.recent.pop_front();
         }
         self.ai.recent.push_back((context, exit));
-        self.ai.queued = !shell.remote
-            && (Prefs::get(cx).settings.ai.enabled
-                || std::env::var("RAKIT_TERMINAL_AI_HINTS").as_deref() == Ok("1"));
+        self.ai.queued = Prefs::get(cx).settings.ai.enabled
+            && Prefs::get(cx).settings.ai_features.suggestions
+            || std::env::var("RAKIT_TERMINAL_AI_HINTS").as_deref() == Ok("1");
     }
 
     pub(super) fn update_ai(
@@ -316,7 +336,7 @@ impl Pane {
             self.composer_error = Some("Ask AI requires an integrated shell prompt.");
             return true;
         }
-        if let Err(error) = provider(cx) {
+        if let Err(error) = ask_provider(cx) {
             self.composer_error = Some(error);
             return true;
         }
@@ -370,7 +390,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = provider(cx) {
+        if let Err(error) = ask_provider(cx) {
             self.composer_error = Some(error);
             cx.notify();
             return;
@@ -425,7 +445,7 @@ impl Pane {
         if self.asking() {
             return;
         }
-        let Ok(provider) = provider(cx) else {
+        let Ok(provider) = ask_provider(cx) else {
             return;
         };
         let mut details = if request.remote {
@@ -526,6 +546,11 @@ impl Pane {
                 .clone()
                 .map(|cwd| (cwd, request.question.clone()))
         });
+        // Suggestions keep their strict format; only questions take the user's text.
+        let instructions = match &manual {
+            Some(_) => with_instructions(instructions, cx),
+            None => instructions.to_owned(),
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let reader_stop = stop.clone();
         let worker = runtime.spawn(async move {
@@ -539,7 +564,12 @@ impl Pane {
                 Default::default()
             };
             let result = provider
-                .complete(instructions, &(project_details + &details), tokens, timeout)
+                .complete(
+                    &instructions,
+                    &(project_details + &details),
+                    tokens,
+                    timeout,
+                )
                 .await;
             (result, sources)
         });

@@ -22,7 +22,13 @@ impl Pane {
     /// Recolor the composer after an edit or a new prompt.
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
         let draft = self.composer.read(cx).value().to_string();
-        let catalog = self.terminal.shell_context().catalog;
+        let shell = self.terminal.shell_context();
+        let remote = shell.remote;
+        let catalog = if remote {
+            shell.remote_catalog
+        } else {
+            shell.catalog
+        };
         let fresh = Arc::ptr_eq(&catalog, &self.highlight.catalog);
         if fresh && draft == self.highlight.draft {
             return;
@@ -52,7 +58,11 @@ impl Pane {
                         names
                             .into_iter()
                             .map(|name| {
-                                let known = completion::command_status(&catalog, &name);
+                                let known = if remote {
+                                    completion::remote_command_status(&catalog, &name)
+                                } else {
+                                    completion::command_status(&catalog, &name)
+                                };
                                 (name, known)
                             })
                             .collect::<Vec<_>>()

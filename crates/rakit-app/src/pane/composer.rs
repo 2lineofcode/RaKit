@@ -134,6 +134,11 @@ impl Pane {
 
     /// Refuse an oversized paste before the editor takes it.
     pub(super) fn composer_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        // Files copied in Finder are uploaded, not typed as paths of this Mac.
+        if self.pastes_files(cx) {
+            cx.stop_propagation();
+            return self.paste_clipboard(cx);
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
             && !self.fits_draft(&text, cx)
         {

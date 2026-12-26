@@ -48,7 +48,12 @@ fn dropped_text(paths: &[PathBuf], prefix: &str) -> Option<String> {
 }
 
 impl Pane {
-    fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_paths(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let composer = self.composer_ready();
         let draft = self.composer.read(cx).value().to_string();
         let cursor = self.composer.read(cx).cursor();
@@ -77,7 +82,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         if !self.attach_paths(paths.paths(), cx) {
-            self.drop_paths(paths.paths(), window, cx);
+            if self.in_ssh() {
+                // The server cannot read this Mac's paths.
+                self.upload_files(paths.paths(), window.window_handle(), cx);
+            } else {
+                self.drop_paths(paths.paths(), window, cx);
+            }
         }
     }
 
@@ -92,11 +102,11 @@ impl Pane {
             return;
         }
         match &dragged.remote {
+            // A running program on the same connection and folder takes it too.
             Some(source)
-                if source.is_current()
-                    && self.remote_tools().as_ref() == Some(source)
-                    && !self.terminal.shell_context().busy
-                    && !self.terminal.alternate_screen() => {}
+                if self
+                    .remote_tools()
+                    .is_some_and(|now| now.same_directory(source)) => {}
             None if !self.in_ssh() => {}
             _ => return,
         }

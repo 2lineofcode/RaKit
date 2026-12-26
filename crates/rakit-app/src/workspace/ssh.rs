@@ -160,16 +160,30 @@ impl Workspace {
         if view.pane.read(cx).reconnecting {
             return;
         }
+        let pane = view.pane.read(cx);
+        let shell_cwd = pane.shell_context().remote_cwd;
+        let previous = pane.ssh_identity.as_ref().map(|(_, at)| at.clone());
         view.pane.update(cx, |pane, cx| {
             pane.reconnecting = true;
             cx.notify();
+        });
+        // A connection that dies before its first prompt reports no folder; the
+        // saved one is tried once more, so a removed folder cannot loop.
+        let cwd = self.views.get_mut(&id).and_then(|view| match shell_cwd {
+            Some(cwd) => {
+                view.resume = Some(cwd.into());
+                view.resume.clone()
+            }
+            None => view.resume.take(),
         });
         let data = self.data_dir.clone();
         let task = cx.background_spawn(async move { ssh::host(&data, host_id) });
         cx.spawn_in(window, async move |workspace, cx| {
             let host = task.await.and_then(|host| {
-                let target =
-                    crate::ssh_keychain::target(&host).map_err(|_| "Invalid SSH endpoint.")?;
+                let same = previous.as_deref() == Some(&endpoint(&host));
+                let target = crate::ssh_keychain::target(&host)
+                    .and_then(|target| target.at(cwd.as_deref().filter(|_| same)))
+                    .map_err(|_| "Invalid SSH endpoint.")?;
                 Ok((host, target))
             });
             let joined = workspace.update_in(cx, |workspace, _, cx| {
@@ -255,7 +269,7 @@ impl Workspace {
     pub(super) fn open_saved_ssh_at(
         &mut self,
         saved: Host,
-        cwd: std::path::PathBuf,
+        cwd: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -275,7 +289,8 @@ impl Workspace {
                 let cwd = (host.address == saved.address
                     && host.username == saved.username
                     && host.port == saved.port)
-                    .then_some(cwd);
+                    .then_some(cwd)
+                    .flatten();
                 let label = host.label.clone();
                 if let Some(pane) = workspace.spawn_session(cwd, Some(host), window, cx) {
                     workspace.show_new_tab(pane, Some(label), window, cx);
@@ -1227,7 +1242,12 @@ impl Vault {
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .on_key_down(cx.listener(Self::list_key))
-                .children(cards)
+                .children(cards.into_iter().enumerate().map(|(index, card)| {
+                    div()
+                        .flex_none()
+                        .child(card)
+                        .row_in(("ssh-card-in", index), index)
+                }))
                 .into_any_element(),
         );
         parts
@@ -1623,7 +1643,20 @@ impl Render for Vault {
                     .text_color(rgb(theme.warning))
                     .child(t(status))
             }))
-            .children(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(body)
+                    .drop_in((
+                        "ssh-page",
+                        TABS.iter()
+                            .position(|(tab, _)| *tab == self.tab)
+                            .unwrap_or(0),
+                    )),
+            )
             .children(dialog)
     }
 }

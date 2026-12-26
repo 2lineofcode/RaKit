@@ -220,6 +220,7 @@ impl DatabaseView {
     pub(super) fn open_sql_ai(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some()
             || !Prefs::get(cx).settings.ai.enabled
+            || !Prefs::get(cx).settings.ai_features.sql
             || self.tabs.iter().any(|tab| {
                 self.query(tab.id)
                     .is_some_and(|query| query.running.is_some())
@@ -396,10 +397,11 @@ impl DatabaseView {
             let runtime =
                 crate::pane::terminal_ai_runtime().ok_or("Unable to start Terminal AI.")?;
             let provider = crate::pane::terminal_ai_provider(&settings, cx)?;
+            let instructions = crate::pane::with_instructions(action.instructions(), cx);
             Ok(runtime.spawn(async move {
                 provider
                     .complete(
-                        action.instructions(),
+                        &instructions,
                         &details,
                         2048,
                         Duration::from_secs(25),

@@ -596,8 +596,11 @@ impl Terminal {
             }
             term.mode().contains(TermMode::BRACKETED_PASTE)
         };
-        let complex = draft.contains(['\n', '\t']) || draft.len() > 1023;
         let mut context = self.shared.shell_context.lock().unwrap();
+        // OpenSSH reads `~` after a line break as its own escape.
+        let complex = draft.contains(['\n', '\t'])
+            || draft.len() > 1023
+            || context.remote && bracketed && draft.starts_with('~');
         if context.cwd.is_none() && context.remote_cwd.is_none() || context.busy {
             return Err("Wait for the shell prompt before submitting.");
         }
@@ -632,7 +635,12 @@ impl Terminal {
             if !bracketed {
                 return Err("The shell must support bracketed paste for this command.");
             }
-            (format!("\x1b[200~{draft}\x1b[201~\r"), None)
+            let pasted = if context.remote {
+                guard_ssh_escapes(draft)
+            } else {
+                draft.into()
+            };
+            (format!("\x1b[200~{pasted}\x1b[201~\r"), None)
         } else {
             (format!("{draft}\r"), None)
         };
@@ -1085,6 +1093,17 @@ fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     format!("\x1b[200~{clean}\x1b[201~").into_bytes()
 }
 
+/// Keep a `~` from following a line break on the wire, where OpenSSH would take
+/// it as its escape character: the paste is closed and reopened in between. This
+/// holds for saved and hand-typed connections, whatever `EscapeChar` is set to.
+fn guard_ssh_escapes(draft: &str) -> std::borrow::Cow<'_, str> {
+    if draft.contains("\n~") {
+        draft.replace("\n~", "\n\x1b[201~\x1b[200~~").into()
+    } else {
+        draft.into()
+    }
+}
+
 /// SGR 2: two thirds of the way from the background to the text color.
 fn dimmed(fg: u32, bg: u32) -> u32 {
     [16, 8, 0].into_iter().fold(0, |color, shift| {
@@ -1166,9 +1185,7 @@ fn run_shell(
                 .map_err(|_| "Failed to prepare SSH integration.")?;
             let mut context = shared.shell_context.lock().unwrap();
             context.remote = true;
-            static NEXT_SSH_SESSION: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(1);
-            context.remote_session = NEXT_SSH_SESSION.fetch_add(1, Ordering::Relaxed);
+            context.remote_session = shell::next_ssh_session();
             (shell, Some(integration))
         }
         #[cfg(test)]
@@ -1264,6 +1281,8 @@ fn run_shell(
         // Start time of the running command; the first prompt also flushes startup output.
         let mut running: Option<Instant> = None;
         let mut first_prompt = true;
+        // The next block holds the hand-typed `ssh` command, which ran here.
+        let mut entering_ssh = false;
         let mut cwd: Option<String> = None;
         let mut remote_session = shared.shell_context.lock().unwrap().remote_session;
         while !commands.is_closed() {
@@ -1361,6 +1380,7 @@ fn run_shell(
                                 shell::Chunk::SshEnter(session) => {
                                     remote_session = session;
                                     observing_startup = true;
+                                    entering_ssh = true;
                                 }
                                 shell::Chunk::Busy => {
                                     running = Some(Instant::now());
@@ -1384,6 +1404,11 @@ fn run_shell(
                                         return;
                                     }
                                     first_prompt = false;
+                                    let session = if std::mem::take(&mut entering_ssh) {
+                                        0
+                                    } else {
+                                        remote_session
+                                    };
                                     boundaries.push(true);
                                     if parser.sync_bytes_count() != 0 {
                                         parser.stop_sync(&mut *grid);
@@ -1399,7 +1424,7 @@ fn run_shell(
                                             id: 0,
                                             command: command.unwrap_or_default(),
                                             cwd: cwd.clone(),
-                                            remote_session,
+                                            remote_session: session,
                                             exit_status: None,
                                             seconds: elapsed.map(|duration| duration.as_secs_f64()),
                                             lines,
@@ -1721,6 +1746,12 @@ exec /bin/sh -c "$remote"
         assert_eq!(shell, "zsh");
         assert!(!user.is_empty() && !hostname.is_empty());
         assert_eq!(connected.exit_status, None);
+        assert!(
+            terminal
+                .blocks()
+                .iter()
+                .any(|block| block.command == "ssh -p 2222 fixture" && block.remote_session == 0)
+        );
 
         terminal
             .submit("printf 'REMOTE-COMMAND-FIXTURE\\n'")
@@ -1801,6 +1832,15 @@ exec /bin/sh -c "$remote"
         });
         assert!(cancelled.ssh_startup.is_none());
         worker.join();
+    }
+
+    #[test]
+    fn a_tilde_never_follows_a_line_break_over_ssh() {
+        assert_eq!(
+            guard_ssh_escapes("cat <<E\n~.\n~\nE"),
+            "cat <<E\n\x1b[201~\x1b[200~~.\n\x1b[201~\x1b[200~~\nE"
+        );
+        assert_eq!(guard_ssh_escapes("ls ~\nls"), "ls ~\nls");
     }
 
     #[test]

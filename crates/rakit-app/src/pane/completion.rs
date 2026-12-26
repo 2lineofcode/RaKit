@@ -18,6 +18,7 @@ use rakit_terminal::{
 use std::{
     ops::Range,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 const WIDTH: Pixels = px(330.);
@@ -31,6 +32,8 @@ pub(super) struct Menu {
     items: Vec<Suggestion>,
     selected: usize,
     scroll: ScrollHandle,
+    /// Asked for with Tab, not opened by typing.
+    explicit: bool,
 }
 
 struct Source {
@@ -216,11 +219,11 @@ impl Pane {
         let query_end = selection.start;
         let stopped = Arc::new(AtomicBool::new(false));
         let flag = stopped.clone();
-        let searched = cx.background_spawn({
+        let remote = source.session != 0;
+        let target = self.remote_tools();
+        let query = {
             let draft = draft.clone();
             let catalog = source.catalog.clone();
-            let remote = source.session != 0;
-            let target = self.remote_tools();
             async move {
                 if let Some(target) = target.filter(|_| remote) {
                     completion::complete_remote_on(&draft, query_end, &catalog, &target, &flag)
@@ -230,9 +233,15 @@ impl Pane {
                     completion::complete(&draft, query_end, &catalog, &flag, &saved_hosts)
                 }
             }
-        });
+        };
         let task = cx.spawn_in(window, async move |pane, cx| {
-            let found = searched.await;
+            // Each remote lookup is an SSH request, so wait for typing to pause.
+            if remote && !explicit {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+            }
+            let found = cx.background_spawn(query).await;
             let _ = pane.update_in(cx, |pane, window, cx| {
                 let editor = pane.composer.read(cx);
                 if !source.is_current(&pane.terminal.shell_context())
@@ -244,6 +253,8 @@ impl Pane {
                     return;
                 }
                 let Ok(found) = found else {
+                    pane.menu = None;
+                    cx.notify();
                     return;
                 };
                 if found.items.is_empty() {
@@ -256,7 +267,9 @@ impl Pane {
                         .and_then(|menu| menu.items.get(menu.selected))
                         .and_then(|old| found.items.iter().position(|item| item.value == old.value))
                         .unwrap_or(0);
+                    let asked = explicit || pane.current_menu().is_some_and(|menu| menu.explicit);
                     pane.menu = Some(Menu {
+                        explicit: asked,
                         source,
                         draft,
                         cursor,
@@ -417,7 +430,11 @@ impl Pane {
         }
         if self.menu_open() {
             cx.stop_propagation();
-            if !self.extend(window, cx) {
+            let draft = self.composer.read(cx).value();
+            if self.current_menu().is_some_and(|menu| menu.draft != *draft) {
+                // A list still catching up is asked again, not applied.
+                self.look_up(true, window, cx);
+            } else if !self.extend(window, cx) {
                 self.step_menu(true, cx);
             }
             return;
@@ -462,12 +479,21 @@ impl Pane {
         }
         let value = editor.value().to_string();
         let cursor = editor.cursor();
-        if let Some(menu) = self.current_menu() {
-            // A list still catching up with the draft takes nothing.
-            if menu.draft != value || menu.selection != editor.selected_range() {
+        // A list still catching up with the draft takes nothing. One that typing
+        // opened lets Enter through; one asked for with Tab holds it.
+        let selection = editor.selected_range();
+        let stale = self
+            .current_menu()
+            .filter(|menu| menu.draft != value || menu.selection != selection)
+            .map(|menu| menu.explicit);
+        if let Some(explicit) = stale {
+            if explicit {
                 cx.stop_propagation();
                 return;
             }
+            self.close_menu(cx);
+        }
+        if let Some(menu) = self.current_menu() {
             let selected = menu.selected;
             let typed = Prefs::get(cx).settings.completions_while_typing
                 && cursor == value.len()
