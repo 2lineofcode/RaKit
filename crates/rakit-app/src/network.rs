@@ -11,12 +11,21 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
 use rakit_core::{DataDir, i18n::t};
 
-const TABS: [&str; 5] = [
-    "Ping",
-    "Traceroute",
-    "Port Scan",
-    "IP Scanner",
-    "Local Ports",
+/// Name, icon, and what the tool answers.
+const TABS: [(&str, &str, &str); 5] = [
+    ("Ping", "pulse", "Watch whether hosts stay reachable."),
+    (
+        "Traceroute",
+        "hierarchy",
+        "See the route packets take to a host.",
+    ),
+    (
+        "Port Scan",
+        "radio-tower",
+        "Find open TCP ports on one host.",
+    ),
+    ("IP Scanner", "search", "Discover devices on your network."),
+    ("Local Ports", "plug", "See what listens on this Mac."),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -223,8 +232,65 @@ impl NetworkTools {
     }
 }
 
+impl NetworkTools {
+    fn nav_item(&self, index: usize, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Prefs::get(cx).theme;
+        let (name, glyph, _) = TABS[index];
+        let chosen = self.tab == index;
+        crate::ui::list_row(("network-tab", index), chosen, theme)
+            .role(Role::Tab)
+            .aria_selected(chosen)
+            .aria_label(t(name))
+            .h(px(34.))
+            .gap(px(10.))
+            .px(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |item| item.border_color(rgb(theme.accent)))
+            .text_color(rgb(if chosen {
+                theme.heading
+            } else {
+                theme.secondary
+            }))
+            .when(narrow, |item| {
+                item.justify_center()
+                    .tooltip(move |window, cx| crate::ui::tooltip(t(name)).build(window, cx))
+            })
+            .child(crate::icons::icon(
+                glyph,
+                16.,
+                if chosen {
+                    theme.accent
+                } else {
+                    theme.secondary
+                },
+            ))
+            .when(!narrow, |item| item.child(t(name)))
+            .track_focus(&self.tab_focus[index])
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select(index, window, cx);
+                this.focus(window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let next = match event.keystroke.key.as_str() {
+                    "up" | "left" => (index + TABS.len() - 1) % TABS.len(),
+                    "down" | "right" => (index + 1) % TABS.len(),
+                    "home" => 0,
+                    "end" => TABS.len() - 1,
+                    _ => return,
+                };
+                this.select(next, window, cx);
+                this.tab_focus[next].focus(window, cx);
+                cx.stop_propagation();
+            }))
+    }
+}
+
 impl Render for NetworkTools {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let pane: AnyView = match self.tab {
             1 => self.traceroute.as_ref().unwrap().clone().into(),
@@ -233,6 +299,39 @@ impl Render for NetworkTools {
             4 => self.local_ports.as_ref().unwrap().clone().into(),
             _ => self.ping.clone().into(),
         };
+        let narrow = window.viewport_size().width < px(760.);
+        let items: Vec<_> = (0..TABS.len())
+            .map(|index| self.nav_item(index, narrow, cx))
+            .collect();
+        let (name, _, about) = TABS[self.tab];
+        let nav = div()
+            .id("network-nav")
+            .role(Role::TabList)
+            .flex_none()
+            .w(px(if narrow { 52. } else { 184. }))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(8.))
+            .border_r_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .children(items);
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(px(ui::PAGE))
+            .pt(px(16.))
+            .pb(px(14.))
+            .child(
+                div()
+                    .text_size(crate::prefs::ui_text(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.heading))
+                    .child(t(name)),
+            )
+            .child(div().text_color(rgb(theme.muted)).child(t(about)));
         div()
             .id("network-tools")
             .track_focus(&self.focus)
@@ -244,47 +343,23 @@ impl Render for NetworkTools {
                 }),
             )
             .flex()
-            .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .bg(rgb(theme.surface))
             .font_family(".SystemUIFont")
             .text_size(crate::prefs::ui_text(12.))
-            .child(div().flex_none().flex().px(px(12.)).pt(px(12.)).child(
-                crate::ui::segmented(theme).children(TABS.into_iter().enumerate().map(
-                    |(index, label)| {
-                        crate::ui::segment(
-                            ("network-tab", index),
-                            t(label),
-                            self.tab == index,
-                            theme,
-                        )
-                        .track_focus(&self.tab_focus[index])
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select(index, window, cx);
-                            this.focus(window, cx);
-                        }))
-                        .on_key_down(cx.listener(
-                            move |this, event: &KeyDownEvent, window, cx| {
-                                if event.keystroke.modifiers.modified() {
-                                    return;
-                                }
-                                let next = match event.keystroke.key.as_str() {
-                                    "left" => (index + TABS.len() - 1) % TABS.len(),
-                                    "right" => (index + 1) % TABS.len(),
-                                    "home" => 0,
-                                    "end" => TABS.len() - 1,
-                                    _ => return,
-                                };
-                                this.select(next, window, cx);
-                                this.tab_focus[next].focus(window, cx);
-                                cx.stop_propagation();
-                            },
-                        ))
-                    },
-                )),
-            ))
-            .child(div().flex().flex_1().min_h_0().min_w_0().child(pane))
+            .text_color(rgb(theme.text))
+            .child(nav)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(header)
+                    .child(div().flex().flex_1().min_h_0().min_w_0().child(pane)),
+            )
     }
 }

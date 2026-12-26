@@ -273,9 +273,9 @@ impl Render for IpScannerPane {
         rows.sort_unstable_by_key(|row| row.address.parse::<Ipv4Addr>().ok());
         let count = rows.len();
 
-        let toggle = ui::filled_button(
+        let toggle = ui::run_button(
             "ip-toggle",
-            if running { "debug-stop" } else { "play" },
+            running,
             t(if running { "Stop scan" } else { "Start scan" }),
             running || !typed.is_empty(),
             theme,
@@ -312,8 +312,7 @@ impl Render for IpScannerPane {
                 }
                 menu
             });
-        let toolbar = ui::toolbar()
-            .gap_x(px(8.))
+        let toolbar = ui::toolbar(theme)
             .child(
                 ui::input_box(&target, "IPv4 subnet or range", running, theme, window, cx)
                     .flex_1()
@@ -354,15 +353,22 @@ impl Render for IpScannerPane {
                 });
             })
         };
+        let counters = has_result.then(|| {
+            ui::stats(
+                vec![
+                    (
+                        "Responding",
+                        ui::grouped(snapshot.responding),
+                        Tone::Success,
+                    ),
+                    ("Checked", ui::grouped(snapshot.tested), Tone::Accent),
+                    ("Addresses", ui::grouped(snapshot.total), Tone::Neutral),
+                ],
+                theme,
+            )
+        });
         let heading = ui::summary()
             .child(ui::title(t("Hosts")))
-            .when(has_result, |heading| {
-                heading.child(ui::badge(
-                    format!("{} {}", ui::grouped(snapshot.responding), t("responding")),
-                    Tone::Accent,
-                    theme,
-                ))
-            })
             .children(status.map(|(label, tone)| ui::badge(t(label), tone, theme)));
         let results = ui::results_toolbar().child(heading).child(
             ui::actions()
@@ -504,7 +510,7 @@ impl Render for IpScannerPane {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(ui::empty(t(title), None, theme))
+                .child(ui::empty("search", t(title), None, theme))
                 .into_any_element()
         };
         let messages: Vec<String> = self
@@ -526,9 +532,9 @@ impl Render for IpScannerPane {
                     theme,
                 ))
             })
+            .children(counters)
             .child(results)
-            .child(ui::table_head(&COLUMNS, theme))
-            .child(body)
+            .child(ui::table(ui::table_head(&COLUMNS, theme), body, theme))
             .children(ui::notice(messages, theme))
     }
 }

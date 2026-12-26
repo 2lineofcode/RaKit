@@ -635,9 +635,9 @@ impl Render for TraceroutePane {
         let can_trace = running || (!self.busy && !trace_host.trim().is_empty());
         let trace_button = {
             let target = trace_host.clone();
-            ui::filled_button(
+            ui::run_button(
                 "trace-toggle",
-                if running { "debug-stop" } else { "play" },
+                running,
                 trace_label,
                 can_trace,
                 theme,
@@ -676,7 +676,7 @@ impl Render for TraceroutePane {
             Some(date(entry.completed_at))
         });
         let copied = self.copied;
-        let toolbar = ui::toolbar()
+        let toolbar = ui::toolbar(theme)
             .when(live, |toolbar| {
                 toolbar.child(ui::form().child(host.clone()).children(trace_button.take()))
             })
@@ -712,13 +712,13 @@ impl Render for TraceroutePane {
                             }),
                         ))
                     })
-                    .child(ui::filled_button(
+                    .child(ui::text_button(
                         "trace-history-toggle",
-                        if live {
+                        Some(if live {
                             "rotate-ccw-clock"
                         } else {
                             "arrow-left"
-                        },
+                        }),
                         t(if live { "History" } else { "Current trace" }),
                         true,
                         theme,
@@ -836,6 +836,7 @@ impl Render for TraceroutePane {
                     ui::loading(t("Loading history…"), theme)
                 } else {
                     ui::empty(
+                        "rotate-ccw-clock",
                         t("No saved traces yet."),
                         Some(
                             t("Completed traces appear here when history is enabled in Settings.")
@@ -859,6 +860,7 @@ impl Render for TraceroutePane {
             body = body.children(rows);
         } else {
             body = body.child(ui::empty(
+                "hierarchy",
                 t(if running {
                     "Waiting for hop responses…"
                 } else {
@@ -968,8 +970,7 @@ impl Render for TraceroutePane {
                     .text_color(rgb(theme.secondary))
                     .child(note)
             }))
-            .child(ui::table_head(head, theme))
-            .child(body)
+            .child(ui::table(ui::table_head(head, theme), body, theme))
             .children(ui::notice(messages, theme))
             .children(dialog.map(|dialog| ui::window_layer(dialog, 2, theme, window)))
     }

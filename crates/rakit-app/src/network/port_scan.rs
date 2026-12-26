@@ -296,9 +296,9 @@ impl Render for PortScanPane {
         rows.sort_unstable_by_key(|row| row.port);
         let count = rows.len();
 
-        let toggle = ui::filled_button(
+        let toggle = ui::run_button(
             "scan-toggle",
-            if running { "debug-stop" } else { "play" },
+            running,
             t(if running { "Stop scan" } else { "Start scan" }),
             running || !typed.trim().is_empty(),
             theme,
@@ -336,7 +336,7 @@ impl Render for PortScanPane {
         } else {
             snapshot.host.clone()
         };
-        let toolbar = ui::toolbar()
+        let toolbar = ui::toolbar(theme)
             .child(ui::form().child(host.clone()).child(toggle))
             .child(
                 ui::actions()
@@ -349,46 +349,31 @@ impl Render for PortScanPane {
                     )),
             );
 
-        let mut summary = ui::summary();
-        if !idle {
+        let counters = (!idle).then(|| {
             let open = if query.is_empty() {
                 ui::grouped(total)
             } else {
                 format!("{} / {}", ui::grouped(count), ui::grouped(total))
             };
-            summary = summary.child(ui::badge(tf("{0} open", &[&open]), Tone::Success, theme));
-        }
-        if snapshot.total > 0 {
-            summary = summary
-                .child(ui::badge(
-                    tf("{0} closed", &[&ui::grouped(snapshot.closed)]),
-                    Tone::Error,
-                    theme,
-                ))
-                .child(ui::badge(
-                    tf("{0} timeout", &[&ui::grouped(snapshot.timeouts)]),
-                    Tone::Warning,
-                    theme,
-                ))
-                .when(snapshot.errors > 0, |summary| {
-                    summary.child(ui::badge(
-                        tf("{0} errors", &[&ui::grouped(snapshot.errors)]),
-                        Tone::Error,
-                        theme,
-                    ))
-                });
-        }
-        let results = ui::results_toolbar()
-            .child(summary)
-            .when(total > 0, |toolbar| {
-                toolbar.child(ui::actions().child(ui::search_box(
-                    &search,
-                    "Search open ports",
-                    theme,
-                    window,
-                    cx,
-                )))
-            });
+            let mut counters = vec![
+                ("Open", open, Tone::Success),
+                ("Closed", ui::grouped(snapshot.closed), Tone::Neutral),
+                ("Timeout", ui::grouped(snapshot.timeouts), Tone::Warning),
+            ];
+            if snapshot.errors > 0 {
+                counters.push(("Errors", ui::grouped(snapshot.errors), Tone::Error));
+            }
+            ui::stats(counters, theme)
+        });
+        let results = (total > 0).then(|| {
+            ui::results_toolbar().child(ui::actions().child(ui::search_box(
+                &search,
+                "Search open ports",
+                theme,
+                window,
+                cx,
+            )))
+        });
 
         let body = if count > 0 {
             uniform_list("port-scan-results", count, move |range, _, _| {
@@ -441,6 +426,7 @@ impl Render for PortScanPane {
                 .flex_1()
                 .min_h_0()
                 .child(ui::empty(
+                    "radio-tower",
                     t(title),
                     detail.map(|text| t(text).into()),
                     theme,
@@ -497,9 +483,9 @@ impl Render for PortScanPane {
                     theme,
                 ))
             })
-            .child(results)
-            .child(ui::table_head(&COLUMNS, theme))
-            .child(body)
+            .children(counters)
+            .children(results)
+            .child(ui::table(ui::table_head(&COLUMNS, theme), body, theme))
             .when(!measured.is_empty(), |page| {
                 page.child(ui::note(measured, theme))
             })

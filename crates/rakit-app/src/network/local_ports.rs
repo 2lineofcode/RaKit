@@ -2,12 +2,10 @@ use super::{
     port_scan::{ScanJob, field},
     ui::{self, Col, Tone},
 };
+use crate::dropdown::{Dropdown, Picked};
 use crate::prefs::{Prefs, ui_text};
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    input::InputState,
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_kit::component::input::InputState;
 use rakit_core::{
     DataDir,
     i18n::{t, tf},
@@ -26,6 +24,8 @@ const COLUMNS: [(&str, Col, bool); 5] = [
 pub(super) struct LocalPortsPane {
     search: Option<(Entity<InputState>, Subscription)>,
     protocol: &'static str,
+    protocols: Entity<Dropdown>,
+    _protocols: Subscription,
     active: bool,
     timer: Option<Task<()>>,
     job: Option<ScanJob<()>>,
@@ -49,9 +49,18 @@ impl LocalPortsPane {
             }
         });
 
+        const PROTOCOLS: [&str; 3] = ["TCP", "UDP", "All protocols"];
+        let protocols = cx.new(|cx| Dropdown::new(PROTOCOLS.to_vec(), "Protocol", 130., cx));
+        let picked = cx.subscribe(&protocols, |pane, _, picked: &Picked, cx| {
+            pane.protocol = PROTOCOLS[picked.0];
+            cx.notify();
+        });
+
         Self {
             search: None,
             protocol: "TCP",
+            protocols,
+            _protocols: picked,
             active: false,
             timer: None,
             job: None,
@@ -224,25 +233,7 @@ impl Render for LocalPortsPane {
         let stale = self.error.is_some();
         let loading = self.job.is_some();
 
-        let weak = cx.entity().downgrade();
-        let select = ui::select("port-protocol", t(protocol), theme)
-            .w(px(116.))
-            .dropdown_menu(move |mut menu, _, _| {
-                for option in ["TCP", "UDP", "All protocols"] {
-                    let weak = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(t(option))
-                            .checked(option == protocol)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |pane, cx| {
-                                    pane.protocol = option;
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
+        let select = self.protocols.clone();
         let badge = if stale {
             Some(ui::badge(t("Data unavailable"), Tone::Error, theme))
         } else {
@@ -254,8 +245,7 @@ impl Render for LocalPortsPane {
                 )
             })
         };
-        let toolbar = ui::toolbar()
-            .gap_x(px(8.))
+        let toolbar = ui::toolbar(theme)
             .child(
                 ui::search_box(&search, "Search local ports", theme, window, cx)
                     .w_auto()
@@ -387,11 +377,12 @@ impl Render for LocalPortsPane {
             let content = if self.snapshot.is_none() && !stale {
                 ui::loading(t("Loading…"), theme)
             } else if stale {
-                ui::empty(t("Port data unavailable"), None, theme)
+                ui::empty("warning", t("Port data unavailable"), None, theme)
             } else if !query.is_empty() {
-                ui::empty(t("No matching ports"), None, theme)
+                ui::empty("search", t("No matching ports"), None, theme)
             } else {
                 ui::empty(
+                    "plug",
                     t("No visible bindings"),
                     Some(t("Only sockets visible to this macOS account are shown.").into()),
                     theme,
@@ -417,15 +408,9 @@ impl Render for LocalPortsPane {
 
         ui::page(theme)
             .child(toolbar)
-            .child(ui::table_head(&COLUMNS, theme))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .when(stale, |table| table.opacity(0.55))
-                    .child(body),
+                ui::table(ui::table_head(&COLUMNS, theme), body, theme)
+                    .when(stale, |table| table.opacity(0.55)),
             )
             .when(truncated, |page| {
                 page.child(ui::note(

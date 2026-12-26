@@ -652,78 +652,101 @@ impl PingPane {
             .or_else(|| (state.status == "error").then(|| state.message.clone()));
         let current = latest.flatten().filter(|_| state.probe_error.is_none());
         let loss = loss_percent(state);
-        let stat = |label: &'static str, value: String, tone: Option<Tone>| {
-            div()
+        let tile = |label: &'static str, value: String, tone: Option<Tone>| {
+            card(theme)
                 .flex_1()
                 .min_w_0()
-                .px(px(10.))
-                .py(px(8.))
-                .bg(rgb(theme.card))
+                .px(px(12.))
+                .py(px(9.))
+                .child(caption(label, theme))
                 .child(
                     div()
-                        .mb(px(3.))
-                        .text_size(ui_text(10.))
-                        .text_color(rgb(theme.secondary))
-                        .child(t(label)),
-                )
-                .child(
-                    div()
+                        .truncate()
+                        .mt(px(2.))
                         .text_size(ui_text(14.))
-                        .line_height(ui_text(19.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .when_some(tone.filter(|_| !stale), |value, tone| {
-                            value.text_color(rgb(tone.color(theme)))
-                        })
-                        .child(if stale { "—".into() } else { value }),
+                        .line_height(ui_text(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tone.map_or(theme.heading, |tone| tone.color(theme))))
+                        .child(value),
                 )
         };
-        let pair = |left: Div, right: Div| div().flex().gap(px(1.)).child(left).child(right);
+        let figure = |label: &'static str, value: String, tone: Option<Tone>| {
+            div().flex().flex_col().child(caption(label, theme)).child(
+                div()
+                    .text_size(ui_text(28.))
+                    .line_height(ui_text(36.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(tone.map_or(theme.heading, |tone| tone.color(theme))))
+                    .child(value),
+            )
+        };
+        // What it answers now stands out; the rest sits under it.
         let stats = div()
             .flex()
             .flex_col()
-            .gap(px(1.))
-            .mb(px(16.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .overflow_hidden()
-            .bg(rgb(theme.line))
-            .child(pair(
-                stat("Latency", latency(current), latency_tone(current)),
-                stat(
-                    "Average",
-                    latency(state.average_ms),
-                    latency_tone(state.average_ms),
-                ),
-            ))
-            .child(pair(
-                stat("Minimum", latency(state.min_ms), latency_tone(state.min_ms)),
-                stat("Maximum", latency(state.max_ms), latency_tone(state.max_ms)),
-            ))
-            .child(pair(
-                stat("Loss", loss_text(loss), loss_tone(loss)),
-                stat("Probes", state.completed.to_string(), None),
-            ));
+            .gap(px(8.))
+            .child(
+                card(theme)
+                    .flex()
+                    .justify_between()
+                    .items_end()
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(figure("Latency", latency(current), latency_tone(current)))
+                    .child(figure("Loss", loss_text(loss), loss_tone(loss)).items_end()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(tile(
+                        "Average",
+                        latency(state.average_ms),
+                        latency_tone(state.average_ms),
+                    ))
+                    .child(tile(
+                        "Minimum",
+                        latency(state.min_ms),
+                        latency_tone(state.min_ms),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(tile(
+                        "Maximum",
+                        latency(state.max_ms),
+                        latency_tone(state.max_ms),
+                    ))
+                    .child(tile("Probes", state.completed.to_string(), None)),
+            );
         let host = state.host.clone();
         let heading = div()
             .flex_none()
             .flex()
-            .items_start()
-            .gap(px(8.))
-            .px(px(12.))
-            .pt(px(14.))
-            .bg(rgb(theme.panel))
+            .items_center()
+            .gap(px(10.))
+            .px(px(16.))
+            .pt(px(16.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .bg(ui::alpha(dot, 0x22))
+                    .child(icon("pulse", 18., dot)),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(px(8.))
-                    .gap_y(px(4.))
                     .child(
                         div()
+                            .truncate()
                             .text_size(ui_text(16.))
                             .line_height(ui_text(21.))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -734,39 +757,25 @@ impl PingPane {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(5.))
-                            .h(px(20.))
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .bg(rgb(theme.control))
-                            .text_size(ui_text(10.))
-                            .text_color(rgb(theme.secondary))
-                            .child(div().size(px(5.)).rounded_full().bg(rgb(dot)))
-                            .child(t(status)),
-                    )
-                    .when(!row.alias.is_empty(), |identity| {
-                        identity.child(
-                            div()
-                                .w_full()
-                                .text_size(ui_text(11.))
-                                .text_color(rgb(theme.secondary))
-                                .child(row.alias.clone()),
-                        )
-                    }),
+                            .gap(px(6.))
+                            .text_size(ui_text(11.))
+                            .text_color(rgb(theme.muted))
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(dot)))
+                            .child(t(status))
+                            .when(!row.alias.is_empty(), |line| {
+                                line.child("·")
+                                    .child(div().min_w_0().truncate().child(row.alias.clone()))
+                            }),
+                    ),
             )
-            .child(ui::icon_button(
-                "ping-close",
-                "x",
-                t("Close details"),
-                true,
-                theme,
-                cx.listener(|pane, _, _, cx| {
-                    pane.select(None);
-                    cx.notify();
-                }),
-            ));
+            .child(
+                crate::ui::dialog_close("ping-close", theme).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        pane.select(None);
+                        cx.notify();
+                    },
+                )),
+            );
         let copy = host.clone();
         let actions = div()
             .flex_none()
@@ -774,23 +783,20 @@ impl PingPane {
             .flex_wrap()
             .items_center()
             .gap(px(4.))
-            .px(px(12.))
-            .py(px(10.))
+            .px(px(16.))
+            .py(px(12.))
             .border_b_1()
             .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
             .child(
-                ui::text_button(
+                ui::run_button(
                     "ping-toggle",
-                    Some(if running { "debug-stop" } else { "play" }),
+                    running,
                     t(if running { "Stop ping" } else { "Start ping" }),
                     enabled,
                     theme,
                     cx.listener(move |pane, _, _, cx| pane.run(Some(id), !running, cx)),
                 )
-                .h(px(28.))
-                .mr(px(4.))
-                .text_size(ui_text(11.)),
+                .mr(px(6.)),
             )
             .child(ui::icon_button(
                 "ping-alias",
@@ -841,17 +847,25 @@ impl PingPane {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(12.))
+            .p(px(16.))
             .when_some(problem, |content, problem| {
                 content.child(
                     div()
-                        .mb(px(10.))
+                        .mb(px(12.))
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(crate::ui::CARD_RADIUS))
+                        .bg(ui::alpha(theme.error, 0x1a))
                         .text_color(rgb(theme.error))
                         .child(translate(&problem)),
                 )
             })
             .child(stats)
-            .child(section_title("Latency history", theme).mb(px(8.)))
+            .child(
+                section_title("Latency history", theme)
+                    .mt(px(20.))
+                    .mb(px(8.)),
+            )
             .child(chart(state, theme))
             .child(self.history_view(id, state.history_error.clone(), enabled, theme, cx));
         div()
@@ -871,21 +885,30 @@ impl PingPane {
                         cx.notify();
                     })),
             )
+            // A floating card, set in from the window's edge.
             .child(
                 div()
                     .flex_shrink(1.)
-                    .w(px(380.))
+                    .w(px(440.))
                     .h_full()
-                    .flex()
-                    .flex_col()
-                    .occlude()
-                    .border_l_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.surface))
-                    .shadow_lg()
-                    .child(heading)
-                    .child(actions)
-                    .child(content),
+                    .py(px(crate::ui::GAP))
+                    .pr(px(crate::ui::GAP))
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .occlude()
+                            .overflow_hidden()
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(ui::alpha(theme.heading, 0x18))
+                            .bg(rgb(theme.surface))
+                            .shadow_xl()
+                            .child(heading)
+                            .child(actions)
+                            .child(content),
+                    ),
             )
     }
 
@@ -898,21 +921,7 @@ impl PingPane {
         cx: &mut Context<Self>,
     ) -> Div {
         let clear = enabled && !self.incidents.is_empty();
-        let mut body = div()
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.card))
-            .child(
-                div()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .text_size(ui_text(10.))
-                    .text_color(rgb(theme.secondary))
-                    .child(t("3 consecutive misses; not proof of being offline.")),
-            );
+        let mut body = card(theme).overflow_hidden();
         for problem in [save_error, self.history_error.clone()]
             .into_iter()
             .flatten()
@@ -928,10 +937,14 @@ impl PingPane {
         if self.incidents.is_empty() {
             body = body.child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
                     .px(px(12.))
-                    .py(px(20.))
-                    .text_center()
-                    .text_color(rgb(theme.secondary))
+                    .py(px(22.))
+                    .text_color(rgb(theme.muted))
+                    .child(icon("check", 20., theme.success))
                     .child(t("No recorded no-reply events.")),
             );
         }
@@ -941,78 +954,92 @@ impl PingPane {
                 "interrupted" => ("Interrupted", theme.secondary),
                 _ => ("No reply", theme.error),
             };
-            let line = |label: &'static str, value: String| {
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap(px(10.))
-                    .mt(px(3.))
-                    .text_size(ui_text(11.))
-                    .child(div().text_color(rgb(theme.secondary)).child(t(label)))
-                    .child(value)
+            let started = timestamp(Some(incident.started_at));
+            let ended = timestamp(incident.ended_at);
+            // The date is said once when both ends fall on the same day.
+            let ended = match (started.split_once(' '), ended.split_once(' ')) {
+                (Some((from, _)), Some((to, time))) if from == to => time.to_owned(),
+                _ => ended,
             };
             body = body.child(
                 div()
-                    .px(px(10.))
-                    .py(px(8.))
+                    .flex()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(9.))
                     .when(index > 0, |item| {
                         item.border_t_1().border_color(rgb(theme.line))
                     })
                     .child(
                         div()
-                            .flex()
-                            .justify_between()
+                            .flex_none()
+                            .mt(px(5.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(color))
-                                    .child(t(outcome)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_text(11.))
-                                    .text_color(rgb(theme.secondary))
+                                    .flex()
+                                    .justify_between()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme.heading))
+                                            .child(t(outcome)),
+                                    )
                                     .child(incident.duration_ms.map_or_else(
                                         || "—".into(),
                                         |ms| ui::localized(format!("{:.1} s", ms as f64 / 1000.0)),
                                     )),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui_text(11.))
+                                    .text_color(rgb(theme.muted))
+                                    .child(format!("{started} → {ended}")),
                             ),
-                    )
-                    .child(line("Started", timestamp(Some(incident.started_at))))
-                    .child(line(
-                        if outcome == "Recovered" {
-                            "Recovered"
-                        } else {
-                            "Last observed"
-                        },
-                        timestamp(incident.ended_at),
-                    )),
+                    ),
             );
         }
         div()
-            .mt(px(16.))
+            .mt(px(20.))
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_end()
                     .justify_between()
+                    .gap(px(10.))
                     .mb(px(8.))
-                    .child(section_title("No-reply history", theme))
                     .child(
-                        ui::text_button(
-                            "ping-clear",
-                            None,
-                            t("Clear history"),
-                            clear,
-                            theme,
-                            cx.listener(move |pane, _, _, cx| {
-                                pane.dialog = Some(Dialog::ClearHistory(id));
-                                cx.notify();
-                            }),
-                        )
-                        .h(px(26.))
-                        .text_size(ui_text(11.)),
-                    ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(section_title("No-reply history", theme))
+                            .child(
+                                div()
+                                    .text_size(ui_text(11.))
+                                    .text_color(rgb(theme.muted))
+                                    .child(t("3 consecutive misses; not proof of being offline.")),
+                            ),
+                    )
+                    .child(ui::text_button(
+                        "ping-clear",
+                        None,
+                        t("Clear history"),
+                        clear,
+                        theme,
+                        cx.listener(move |pane, _, _, cx| {
+                            pane.dialog = Some(Dialog::ClearHistory(id));
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(body)
     }
@@ -1138,7 +1165,7 @@ impl Render for PingPane {
         let unavailable = self.loaded && (!enabled || count >= 20);
         host.update(cx, |host, _| host.disabled = unavailable);
         let can_add = enabled && count < 20 && !host.read(cx).value(cx).trim().is_empty();
-        let toolbar = ui::toolbar()
+        let toolbar = ui::toolbar(theme)
             .child(ui::form().child(host).child(ui::action(
                 if can_add {
                     crate::ui::primary_button("ping-add", t("Add host"), theme)
@@ -1151,26 +1178,17 @@ impl Render for PingPane {
             )))
             .child(
                 ui::actions()
-                    .when(self.loaded, |actions| {
-                        actions.child(
-                            div()
-                                .mr(px(4.))
-                                .text_size(ui_text(11.))
-                                .text_color(rgb(theme.muted))
-                                .child(format!("{count} {}", t("/ 20 hosts"))),
-                        )
-                    })
-                    .child(ui::icon_button(
+                    .child(ui::text_button(
                         "ping-start-all",
-                        "play",
+                        Some("play"),
                         t("Start all"),
                         enabled && running != count,
                         theme,
                         cx.listener(|pane, _, _, cx| pane.run(None, true, cx)),
                     ))
-                    .child(ui::icon_button(
+                    .child(ui::text_button(
                         "ping-stop-all",
-                        "debug-stop",
+                        Some("debug-stop"),
                         t("Stop all"),
                         enabled && running > 0,
                         theme,
@@ -1185,7 +1203,6 @@ impl Render for PingPane {
             .collect();
         let body = div()
             .id("ping-hosts")
-            .mx(px(8.))
             .flex_1()
             .min_h_0()
             .flex()
@@ -1195,15 +1212,12 @@ impl Render for PingPane {
             .children(rows)
             .when(count == 0, |body| {
                 body.child(if self.loaded {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.))
-                        .pt(px(24.))
-                        .text_color(rgb(theme.secondary))
-                        .child(icon("pulse", 24., theme.muted))
-                        .child(t("No saved hosts."))
+                    ui::empty(
+                        "pulse",
+                        t("No saved hosts."),
+                        Some(t("Add a host above to start watching it.").into()),
+                        theme,
+                    )
                 } else {
                     ui::loading(t("Loading saved hosts…"), theme)
                 })
@@ -1239,8 +1253,17 @@ impl Render for PingPane {
         ui::page(theme)
             .on_action(cx.listener(Self::escape))
             .child(toolbar)
-            .child(ui::table_head(&COLUMNS, theme).mx(px(8.)))
-            .child(body)
+            .children((count > 0).then(|| {
+                ui::stats(
+                    vec![
+                        ("Hosts", format!("{count} / 20"), Tone::Accent),
+                        ("Running", running.to_string(), Tone::Success),
+                        ("Stopped", (count - running).to_string(), Tone::Neutral),
+                    ],
+                    theme,
+                )
+            }))
+            .child(ui::table(ui::table_head(&COLUMNS, theme), body, theme))
             .children(ui::notice(messages, theme))
             .children(drawer.map(|drawer| ui::window_layer(drawer, 1, theme, window)))
             .children(self.dialog.map(|dialog| {
@@ -1248,6 +1271,21 @@ impl Render for PingPane {
                 ui::window_layer(dialog, 2, theme, window)
             }))
     }
+}
+
+fn card(theme: Theme) -> Div {
+    div()
+        .rounded(px(crate::ui::CARD_RADIUS))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.panel))
+}
+
+fn caption(label: &'static str, theme: Theme) -> Div {
+    div()
+        .text_size(ui_text(11.))
+        .text_color(rgb(theme.muted))
+        .child(t(label))
 }
 
 fn section_title(label: &'static str, theme: Theme) -> Div {
@@ -1298,11 +1336,7 @@ fn loss_tone(percent: Option<f64>) -> Option<Tone> {
 
 /// The last 60 probes, placed by time, with gaps and red marks for no reply.
 fn chart(state: &Snapshot, theme: Theme) -> Div {
-    let card = div()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(theme.card));
+    let card = card(theme);
     let samples: Vec<_> = state
         .samples
         .iter()
@@ -1359,6 +1393,22 @@ fn chart(state: &Snapshot, theme: Theme) -> Div {
                     (x, latency.map(|ms| 200. - (ms / max * 160.) as f32))
                 })
                 .collect();
+            // A faint area under each unbroken run of replies.
+            for run in points.split(|(_, y)| y.is_none()) {
+                if run.len() < 2 {
+                    continue;
+                }
+                let mut area = PathBuilder::fill();
+                area.move_to(at(run[0].0, 200.));
+                for &(x, y) in run {
+                    area.line_to(at(x, y.unwrap_or(200.)));
+                }
+                area.line_to(at(run[run.len() - 1].0, 200.));
+                area.close();
+                if let Ok(area) = area.build() {
+                    window.paint_path(area, ui::alpha(theme.accent, 0x22));
+                }
+            }
             let mut line = PathBuilder::stroke(px(1.6));
             let mut connected = false;
             let mut drawn = false;
@@ -1407,20 +1457,20 @@ fn chart(state: &Snapshot, theme: Theme) -> Div {
         },
     )
     .flex_1()
-    .h(px(116.));
+    .h(px(140.));
     let scale = div()
         .flex()
         .flex_col()
         .items_end()
         .justify_between()
-        .h(px(116.))
+        .h(px(140.))
         .py(px(10.))
         .whitespace_nowrap()
         .child(latency(Some(max)))
         .child(latency(Some(max / 2.)))
         .child(latency(Some(0.)));
-    card.px(px(8.))
-        .py(px(6.))
+    card.px(px(12.))
+        .py(px(10.))
         .text_size(ui_text(10.))
         .text_color(rgb(theme.secondary))
         .child(div().flex().gap(px(5.)).child(scale).child(plot))

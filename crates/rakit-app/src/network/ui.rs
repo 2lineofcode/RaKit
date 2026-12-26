@@ -16,6 +16,11 @@ use rakit_core::{
 };
 use std::{rc::Rc, time::Duration};
 
+/// Space between a tool's content and the edge of its page.
+pub(super) const PAGE: f32 = 20.;
+/// Height of the main input and button of a tool.
+const FIELD: f32 = 32.;
+
 /// Clears a result list.
 pub(super) type Clear = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -39,6 +44,7 @@ pub(super) fn page(theme: Theme) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
+        .gap(px(12.))
         .bg(rgb(theme.surface))
         .font_family(".SystemUIFont")
         .text_size(ui_text(12.))
@@ -46,15 +52,20 @@ pub(super) fn page(theme: Theme) -> Div {
         .text_color(rgb(theme.text))
 }
 
-pub(super) fn toolbar() -> Div {
+/// The card holding what a tool is asked to do.
+pub(super) fn toolbar(theme: Theme) -> Div {
     div()
         .flex_none()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_x(px(12.))
-        .gap_y(px(8.))
-        .p(px(12.))
+        .gap(px(8.))
+        .mx(px(PAGE))
+        .p(px(10.))
+        .rounded(px(controls::CARD_RADIUS))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.panel))
 }
 
 /// The input and its primary button, which take the toolbar's free width.
@@ -77,11 +88,10 @@ pub(super) fn results_toolbar() -> Div {
         .flex()
         .flex_wrap()
         .items_center()
-        .min_h(px(42.))
+        .min_h(px(32.))
         .gap_x(px(12.))
-        .gap_y(px(6.))
-        .px(px(12.))
-        .py(px(7.))
+        .gap_y(px(8.))
+        .px(px(PAGE))
 }
 
 pub(super) fn summary() -> Div {
@@ -173,6 +183,7 @@ pub(super) fn input_box(
         theme,
     )
     .min_w_0()
+    .h(px(FIELD))
     .when(disabled, |field| field.opacity(0.6))
 }
 
@@ -259,11 +270,14 @@ pub(super) fn table_head(columns: &[(&'static str, Col, bool)], theme: Theme) ->
         .flex_none()
         .flex()
         .items_center()
-        .h(px(controls::CONTROL_HEIGHT))
-        .pl(px(12.))
-        .text_size(ui_text(12.))
+        .h(px(32.))
+        .pl(px(16.))
+        .pr(px(4.))
+        .border_b_1()
+        .border_color(rgb(theme.line))
+        .text_size(ui_text(11.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(theme.secondary))
+        .text_color(rgb(theme.muted))
         .whitespace_nowrap()
         .children(columns.iter().map(|&(label, col, right)| {
             cell(col)
@@ -280,7 +294,7 @@ pub(super) fn table_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div>
         .flex()
         .items_center()
         .w_full()
-        .h(px(44.))
+        .h(px(48.))
         .pl(px(12.))
         .rounded(px(controls::CONTROL_RADIUS))
         .whitespace_nowrap()
@@ -301,25 +315,135 @@ pub(super) fn row_actions() -> Stateful<Div> {
         .group_hover("row", |actions| actions.opacity(1.))
 }
 
+/// The framed results: column titles above the rows.
+pub(super) fn table(head: Div, body: impl IntoElement, theme: Theme) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .mx(px(PAGE))
+        .mb(px(PAGE - 4.))
+        .overflow_hidden()
+        .rounded(px(controls::CARD_RADIUS))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.panel))
+        .child(head)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .p(px(4.))
+                .child(body),
+        )
+}
+
+/// A row of counters.
+pub(super) fn stats(items: Vec<(&'static str, String, Tone)>, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .px(px(PAGE))
+        .children(items.into_iter().map(|(label, value, tone)| {
+            div()
+                .flex_1()
+                .min_w(px(120.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(controls::CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.panel))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.muted))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(tone.color(theme))))
+                        .child(t(label)),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text(20.))
+                        .line_height(ui_text(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.heading))
+                        .child(value),
+                )
+        }))
+}
+
+/// The labeled button that starts a run, or stops the one in progress.
+pub(super) fn run_button(
+    id: impl Into<ElementId>,
+    running: bool,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    theme: Theme,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (kind, glyph, color) = if running {
+        (controls::Kind::Danger, "debug-stop", theme.error)
+    } else {
+        (controls::Kind::Primary, "play", theme.accent_contrast)
+    };
+    let button = controls::dialog_button(id, label, kind, enabled, theme)
+        .flex_row_reverse()
+        .gap(px(6.))
+        .h(px(FIELD))
+        .child(icon(glyph, 14., color));
+    action(button, enabled, theme, handler)
+}
+
 pub(super) fn empty(
+    glyph: &'static str,
     title: impl Into<SharedString>,
     detail: Option<SharedString>,
     theme: Theme,
 ) -> Div {
     div()
+        .size_full()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(10.))
+        .justify_center()
+        .gap(px(6.))
         .px(px(20.))
         .py(px(30.))
         .text_center()
-        .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
+        .child(
+            div()
+                .size(px(44.))
+                .mb(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(alpha(theme.accent, 0x1f))
+                .child(icon(glyph, 20., theme.accent)),
+        )
+        .child(
+            div()
+                .text_size(ui_text(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.heading))
+                .child(title.into()),
+        )
         .when_some(detail, |empty, detail| {
             empty.child(
                 div()
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(theme.secondary))
+                    .max_w(px(360.))
+                    .text_color(rgb(theme.muted))
                     .child(detail),
             )
         })
@@ -397,8 +521,7 @@ pub(super) fn progress(value: Option<f32>, label: String, theme: Theme) -> Div {
         .flex()
         .items_center()
         .gap(px(10.))
-        .px(px(12.))
-        .pb(px(16.))
+        .px(px(PAGE))
         .text_size(ui_text(11.))
         .text_color(rgb(theme.secondary))
         .child(
@@ -482,8 +605,7 @@ pub(super) fn use_host(
         .flex()
         .items_center()
         .gap(px(4.))
-        .px(px(12.))
-        .pt(px(8.))
+        .px(px(PAGE))
         .child(text_button(
             "use-host",
             None,
@@ -599,8 +721,8 @@ pub(super) fn select(
 pub(super) fn note(text: String, theme: Theme) -> Div {
     div()
         .flex_none()
-        .px(px(12.))
-        .py(px(10.))
+        .px(px(PAGE))
+        .pb(px(10.))
         .text_size(ui_text(10.))
         .text_color(rgb(theme.secondary))
         .child(text)

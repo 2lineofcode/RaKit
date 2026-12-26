@@ -3466,5 +3466,18 @@
   "Reload notes from disk": "Muat ulang catatan dari disk",
   "Reload notes from disk?": "Muat ulang catatan dari disk?",
   "SSH did not confirm receipt of the command.": "SSH tidak mengonfirmasi penerimaan perintah.",
-  "Reconnect to the destination to clean up interrupted transfers.": "Sambungkan ulang ke tujuan untuk membersihkan transfer yang terputus."
+  "Reconnect to the destination to clean up interrupted transfers.": "Sambungkan ulang ke tujuan untuk membersihkan transfer yang terputus.",
+  "Watch whether hosts stay reachable.": "Pantau apakah host tetap bisa dijangkau.",
+  "See the route packets take to a host.": "Lihat rute paket menuju sebuah host.",
+  "Find open TCP ports on one host.": "Cari port TCP terbuka pada satu host.",
+  "Discover devices on your network.": "Temukan perangkat di jaringanmu.",
+  "See what listens on this Mac.": "Lihat apa yang listen di Mac ini.",
+  "Add a host above to start watching it.": "Tambahkan host di atas untuk mulai memantaunya.",
+  "Errors": "Error",
+  "Responding": "Merespons",
+  "Checked": "Diperiksa",
+  "Addresses": "Alamat",
+  "Select": "Pilih",
+  "Insert into composer": "Masukkan ke composer",
+  "cd folder": "cd folder"
 }
