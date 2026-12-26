@@ -139,8 +139,6 @@ assets![
     "star",
     "star-fill",
     "sun",
-    "tab-corner-left",
-    "tab-corner-right",
     "terminal",
     "text-cursor-input",
     "trash",
@@ -213,7 +211,7 @@ pub(crate) fn icon_button_base(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(crate::ui::CONTROL_RADIUS))
         .cursor_pointer()
         .hover(move |item| item.bg(rgb(theme.raised)))
         .child(icon(name, 16., theme.secondary))

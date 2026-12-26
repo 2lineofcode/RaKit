@@ -8,6 +8,7 @@ mod tunnels;
 
 pub(crate) use ssh::endpoint as ssh_endpoint;
 
+use crate::ui;
 use crate::{
     explorer::Explorer,
     git::GitPanel,
@@ -2289,48 +2290,78 @@ impl Render for Workspace {
                 this.open_palette(">", window, cx)
             }))
             .child(self.title_bar(vertical, window, cx))
-            .children(self.network_visible.then(|| self.network.0.clone()))
-            .children(
-                self.monitor
-                    .as_ref()
-                    .filter(|_| self.monitor_visible)
-                    .map(|(monitor, _)| monitor.clone()),
-            )
-            .children(
-                self.notes
-                    .as_ref()
-                    .filter(|_| self.notes_visible)
-                    .map(|(notes, _)| notes.clone()),
-            )
-            .children(self.database.clone().filter(|_| self.database_visible))
-            .children(
-                (!self.network_visible
+            .child({
+                let frame = Prefs::get(cx).background(theme.frame);
+                let terminals = !self.network_visible
                     && !self.notes_visible
                     && !self.database_visible
                     && !self.monitor_visible
-                    && self.ssh_page.is_none())
-                .then(|| {
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .children(vertical.then(|| self.tab_rail(cx)))
-                        .children(self.explorer_visible.then(|| self.explorer.clone()))
+                    && self.ssh_page.is_none();
+                // Everything under the title bar sits in cards on the frame.
+                let content = div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(ui::GAP))
+                    .px(px(ui::GAP))
+                    .pb(px(ui::GAP));
+                if terminals {
+                    content
+                        .children(vertical.then(|| ui::card(self.tab_rail(cx), frame).flex_none()))
+                        .children(
+                            self.explorer_visible
+                                .then(|| ui::card(self.explorer.clone(), frame).flex_none()),
+                        )
                         // An expanded preview covers the terminals.
                         .children((!preview.read(cx).covers_terminal()).then(|| {
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_1()
-                                .min_w_0()
-                                .min_h_0()
-                                .child(panel)
-                                .children(shield)
+                            ui::card(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(panel)
+                                    .children(shield),
+                                frame,
+                            )
+                            .flex_1()
                         }))
-                        .child(preview)
-                }),
-            )
-            .children(self.ssh_page.and(self.ssh.clone()))
+                        .children(preview.read(cx).docked().then(|| {
+                            let covers = preview.read(cx).covers_terminal();
+                            ui::card(preview.clone(), frame).map(|card| {
+                                if covers {
+                                    card.flex_1()
+                                } else {
+                                    card.flex_none()
+                                }
+                            })
+                        }))
+                } else {
+                    let page = div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .children(self.network_visible.then(|| self.network.0.clone()))
+                        .children(
+                            self.monitor
+                                .as_ref()
+                                .filter(|_| self.monitor_visible)
+                                .map(|(monitor, _)| monitor.clone()),
+                        )
+                        .children(
+                            self.notes
+                                .as_ref()
+                                .filter(|_| self.notes_visible)
+                                .map(|(notes, _)| notes.clone()),
+                        )
+                        .children(self.database.clone().filter(|_| self.database_visible))
+                        .children(self.ssh_page.and(self.ssh.clone()));
+                    content.child(ui::card(page, frame).flex_1())
+                }
+            })
             .children(self.popup_menu(window, cx))
             .children(self.git.clone())
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))

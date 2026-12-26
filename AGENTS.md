@@ -29,7 +29,7 @@ The UI grew with each screen styling its own controls, so the same control looks
 - If a control is missing there, or lacks a variant, add it to `ui.rs` and use it from the screen.
 - When you touch an area that still has its own version, move it to the shared one if that stays within the task; otherwise say it is still unmigrated.
 - A change to a shared control applies to every place that uses it. Do not fork a local copy to get a different look.
-- Migrated so far: text buttons in Settings, and every resize handle. Still local: other buttons, icon buttons, tabs, inputs and search boxes, dialogs and menus, list rows, badges, and empty states. Update this list as areas move.
+- Follow the tokens and layout in [design](docs/design.md). Migrated so far: text buttons in Settings, every resize handle, and the window frame cards (`ui::card`). Still local: other buttons, icon buttons, tabs, inputs and search boxes, dialogs and menus, list rows, badges, and empty states. Update this list as areas move.
 
 ## Porting code
 

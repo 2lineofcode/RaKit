@@ -101,7 +101,7 @@ Komponen hanya memakai peran `Theme`, sehingga semua tema RaKit tetap berlaku ([
 | Select | Teks nilai + panah dua arah, tanpa kotak | hover `raised` |
 | Toggle | 32 × 18, nyala `accent` | pengganti checkbox di Settings |
 | Segmented | Track `control`; pilihan aktif pil `surface` berborder `line` | untuk tab di dalam panel |
-| Tab dokumen | Teks + ikon, aktif berisi `raised`, tombol tutup saat hover | tanpa garis bawah |
+| Tab dokumen | Teks + ikon; aktif berisi `surface`, tidak aktif berisi tipis agar batasnya terlihat; tombol tutup saat hover | tanpa garis bawah |
 | Baris daftar | Tinggi 24 (tree) atau 28 (sidebar), radius 6, menjorok 8 dari tepi | hover dan terpilih `raised` |
 | Baris setelan | Judul 13, deskripsi 12 redup di bawahnya, kontrol di kanan | pemisah 1 pt menjorok 16 |
 | Kelompok setelan | Label redup di atas, kartu `panel` radius 10 | |
@@ -141,7 +141,7 @@ Setiap tahap diperiksa di aplikasi sebelum lanjut.
 5. Explorer, Git, SSH/SFTP, Database, Notes, Network, System Monitor.
 6. Menu, dialog, keadaan kosong.
 
-Yang belum mengikuti dokumen ini: button masih setinggi 30 dan berborder, resize handle masih bergaris saat diam, sisanya masih gaya lama.
+Status: tahap 1 dan 2 sudah diterapkan, belum diperiksa di aplikasi. Traffic light masih di title bar, belum di kartu sidebar. Resize handle pane masih bergaris sampai tahap 3. Sisanya masih gaya lama.
 
 ## Ide dari Winc setelah paritas
 

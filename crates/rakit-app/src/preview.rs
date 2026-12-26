@@ -204,6 +204,11 @@ impl FilePreview {
     }
 
     /// Keep unsaved edits before another file takes the dock.
+    /// Whether the dock takes a place in the window.
+    pub fn docked(&self) -> bool {
+        !self.hidden && self.open.is_some()
+    }
+
     pub fn covers_terminal(&self) -> bool {
         self.expanded && !self.hidden && self.open.is_some()
     }
@@ -1156,7 +1161,6 @@ impl Render for FilePreview {
                 }
             })
             .bg(rgb(theme.terminal.background))
-            .border_l_1()
             .border_color(rgb(theme.line))
             .text_color(rgb(theme.text))
             .text_size(ui_text(12.))

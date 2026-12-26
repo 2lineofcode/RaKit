@@ -6,6 +6,7 @@ use super::{
 };
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui;
 use crate::{
     icons::{icon, icon_button, short_path},
     prefs::Prefs,
@@ -142,10 +143,6 @@ fn tint(tab: &Tab, theme: Theme) -> Option<u32> {
         .iter()
         .find(|(color, ..)| *color == name)
         .map(|&(_, _, dark, light)| if theme.dark { dark } else { light })
-}
-
-fn alpha(color: u32, alpha: u8) -> Rgba {
-    rgba((color << 8) | u32::from(alpha))
 }
 
 fn tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
@@ -582,20 +579,19 @@ impl Workspace {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(if vertical { 5. } else { 10. }))
+                    .rounded(px(ui::CONTROL_RADIUS))
                     .border_1()
                     .border_color(rgb(theme.accent))
             }),
         ];
         if vertical {
-            let selected = theme.accent;
             let name = if collapsed { None } else { Some(label) };
             return item
                 .w_full()
-                .h(px(29.))
+                .h(px(ui::CONTROL_HEIGHT))
                 .flex_none()
-                .rounded(px(5.))
-                .when(shown, |item| item.bg(alpha(theme.accent, 0x30)))
+                .rounded(px(ui::CONTROL_RADIUS))
+                .when(shown, |item| item.bg(rgb(theme.raised)))
                 .when(!shown, |item| {
                     item.hover(move |item| item.bg(rgb(theme.raised)))
                 })
@@ -607,15 +603,6 @@ impl Workspace {
                         item.pl(px(6.)).pr(px(4.))
                     }
                 })
-                .children(shown.then(|| {
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(3.))
-                        .bg(rgb(selected))
-                }))
                 .children(color.filter(|_| !shown).map(|color| {
                     div()
                         .absolute()
@@ -655,42 +642,25 @@ impl Workspace {
                 .into_any_element();
         }
         let width = if folder { 176. } else { 160. };
-        // The active tab is one surface with the terminal below, joined by curves.
-        let corner = |name: &'static str| {
-            svg()
-                .path(name)
-                .absolute()
-                .bottom_0()
-                .size(px(5.))
-                .text_color(rgb(theme.terminal.background))
-        };
-        let item = item.h(px(35.)).map(|item| {
-            if pinned {
-                item.w(px(32.)).flex_none().justify_center()
-            } else {
-                item.w(px(width)).min_w(px(96.)).flex_shrink(1.)
-            }
-        });
-        let item = if shown {
-            item.rounded_t(px(10.))
-                .bg(rgb(theme.terminal.background))
-                .child(corner("tab-corner-left").left(px(-5.)))
-                .child(corner("tab-corner-right").right(px(-5.)))
-        } else {
-            item.child(
-                div()
-                    .absolute()
-                    .top(px(3.))
-                    .bottom(px(5.))
-                    .left(px(2.))
-                    .right(px(2.))
-                    .rounded(px(12.))
-                    .bg(alpha(theme.heading, 0x0f))
-                    .group_hover(group.clone(), move |surface| {
-                        surface.bg(alpha(theme.heading, 0x1c))
-                    }),
-            )
-        };
+        let item = item
+            .h(px(ui::COMPACT_HEIGHT))
+            .rounded(px(ui::CONTROL_RADIUS))
+            .map(|item| {
+                if pinned {
+                    item.w(px(32.)).flex_none().justify_center()
+                } else {
+                    item.w(px(width)).min_w(px(96.)).flex_shrink(1.)
+                }
+            })
+            .map(|item| {
+                if shown {
+                    item.bg(rgb(theme.surface))
+                } else {
+                    // A faint fill shows where each idle tab begins and ends.
+                    item.bg(rgba((theme.heading << 8) | 0x0c))
+                        .hover(move |item| item.bg(rgba((theme.heading << 8) | 0x18)))
+                }
+            });
         let line = color.map(|color| {
             div()
                 .absolute()
@@ -713,7 +683,7 @@ impl Workspace {
                 )
                 .children(
                     mark.or(busy.then_some(theme.success))
-                        .map(|color| dot(5., color).absolute().top(px(6.)).right(px(5.))),
+                        .map(|color| dot(5., color).absolute().top(px(3.)).right(px(4.))),
                 ),
             None => item.child(
                 div()
@@ -957,7 +927,11 @@ impl Workspace {
                         .py(px(3.))
                         .overflow_y_scroll()
                 } else {
-                    list.gap(px(4.)).h(px(35.)).px(px(5.)).overflow_x_scroll()
+                    list.items_center()
+                        .gap(px(4.))
+                        .h_full()
+                        .px(px(5.))
+                        .overflow_x_scroll()
                 }
             })
             // Past the last tab, a dragged pane opens a tab at the end.
@@ -999,9 +973,7 @@ impl Workspace {
             .flex_col()
             .min_h_0()
             .w(px(if collapsed { 44. } else { 164. }))
-            .bg(rgb(theme.panel))
-            .border_r_1()
-            .border_color(rgb(theme.line))
+            .bg(rgb(theme.terminal.background))
             .child(
                 div()
                     .flex()
@@ -1038,13 +1010,13 @@ impl Workspace {
             || self.ssh_page.is_some();
         let terminal = !secondary;
         let tabs = (terminal && !vertical).then(|| self.tab_list(false, false, cx));
-        let plus = (terminal && !vertical).then(|| self.new_tab_button(cx).mt(px(8.)).ml(px(2.)));
+        let plus = (terminal && !vertical).then(|| self.new_tab_button(cx).ml(px(2.)));
         div()
             .relative()
             .h(px(TITLE_HEIGHT))
             .flex_none()
             .flex()
-            .items_start()
+            .items_center()
             // Full screen and Quake have no traffic lights to clear.
             .pl(px(
                 if window.is_fullscreen() || crate::quake::is_presented(window) {
@@ -1055,33 +1027,20 @@ impl Workspace {
             ))
             .pr(px(8.))
             .bg(rgb(theme.frame))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.line)),
-            )
             .children(terminal.then(|| {
                 div()
                     .id("toggle-explorer")
-                    .size(px(28.))
+                    .size(px(ui::CONTROL_HEIGHT))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .mt(px(6.))
-                    .ml(px(6.))
+                    .ml(px(ui::GAP))
                     .mr(px(8.))
-                    .rounded(px(7.))
+                    .rounded(px(ui::CONTROL_RADIUS))
                     .cursor_pointer()
-                    .bg(if explorer {
-                        rgb(theme.accent_soft)
-                    } else {
-                        alpha(theme.heading, 0x0f)
-                    })
+                    .when(explorer, |toggle| toggle.bg(rgb(theme.raised)))
+                    .hover(move |toggle| toggle.bg(rgb(theme.raised)))
                     .child(icon(
                         if explorer {
                             "panel-left-open"
@@ -1089,17 +1048,13 @@ impl Workspace {
                             "panel-left"
                         },
                         16.,
-                        if explorer {
-                            theme.accent
-                        } else {
-                            theme.secondary
-                        },
+                        theme.secondary,
                     ))
                     .tooltip(tooltip("Toggle Explorer (⌘B)".into()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx)))
             }))
-            .children(tabs.map(|tabs| tabs.mt(px(5.))))
+            .children(tabs)
             .children(plus)
             .child(
                 div()
@@ -1119,7 +1074,6 @@ impl Workspace {
                         self.monitor.as_ref().filter(|_| self.monitor_visible),
                         |button, (monitor, _)| button.track_focus(&monitor.read(cx).return_focus),
                     )
-                    .mt(px(6.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.monitor_visible {
@@ -1137,7 +1091,6 @@ impl Workspace {
             }))
             .children(terminal.then(|| {
                 icon_button("app-menu", "ellipsis", "Workspace menu (⌥`)", theme)
-                    .mt(px(6.))
                     .when(menu_open, |trigger| trigger.bg(rgb(theme.accent_soft)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx)))

@@ -640,9 +640,7 @@ impl Pane {
                 .px(px(5.))
                 .py(px(1.))
                 .min_w_0()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(rgb(theme.control_border))
+                .rounded(px(crate::ui::CONTROL_RADIUS))
                 .bg(rgb(theme.control))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
@@ -989,7 +987,6 @@ impl Render for Pane {
         let foreground = theme.terminal.foreground;
         self.line = line_height;
         let surface = prefs.background(background);
-        let prefs_panel = prefs.background(theme.panel);
         let composer_font = prefs.settings.font_family.clone();
         let ghost_font = SharedString::from(composer_font.clone());
         let composer_weight = FontWeight(f32::from(prefs.settings.font_weight));
@@ -1421,7 +1418,7 @@ impl Render for Pane {
                     .pb(px(8.))
                     .border_t_1()
                     .border_color(rgb(theme.line))
-                    .bg(prefs_panel)
+                    .bg(surface)
                     .child(self.context_row(&shell, message, theme, cx))
                     .child(
                         div()

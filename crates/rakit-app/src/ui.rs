@@ -5,18 +5,47 @@ use gpui::{prelude::*, *};
 use rakit_core::theme::Theme;
 
 /// Height of a button, input, or select.
-pub const CONTROL_HEIGHT: f32 = 30.;
+pub const CONTROL_HEIGHT: f32 = 28.;
+/// Height of compact controls: tabs, header icons, tree rows.
+pub const COMPACT_HEIGHT: f32 = 24.;
 /// Corner radius of a control (`docs/design.md`).
 pub const CONTROL_RADIUS: f32 = 6.;
+/// Corner radius of cards, popups, and dialogs.
+pub const CARD_RADIUS: f32 = 10.;
+/// Space between cards and around the window edge.
+pub const GAP: f32 = 6.;
 
-/// The default, bordered button.
+/// A card on the window frame. GPUI clips to rectangles only, so the corners
+/// are masked with the frame color over whatever the content paints.
+pub fn card(content: impl IntoElement, frame: Rgba) -> Div {
+    let width = CARD_RADIUS;
+    div()
+        .relative()
+        .flex()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .child(content)
+        .child(
+            div()
+                .absolute()
+                .top(px(-width))
+                .bottom(px(-width))
+                .left(px(-width))
+                .right(px(-width))
+                .border(px(width))
+                .border_color(frame)
+                .rounded(px(width * 2.)),
+        )
+}
+
+/// The default button: a soft fill without a border.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     theme: Theme,
 ) -> Stateful<Div> {
     base(id, label.into())
-        .border_color(rgb(theme.control_border))
         .bg(rgb(theme.control))
         .text_color(rgb(theme.secondary))
         .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.heading)))
@@ -29,7 +58,6 @@ pub fn primary_button(
     theme: Theme,
 ) -> Stateful<Div> {
     base(id, label.into())
-        .border_color(rgb(theme.accent))
         .bg(rgb(theme.accent))
         .text_color(rgb(theme.accent_contrast))
         .font_weight(FontWeight::MEDIUM)
@@ -46,7 +74,6 @@ fn base(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
         .justify_center()
         .px(px(12.))
         .rounded(px(CONTROL_RADIUS))
-        .border_1()
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(label.clone())

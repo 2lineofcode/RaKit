@@ -3,9 +3,10 @@
 use super::{DraggedPath, Event, Explorer, Mark, Naming};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::ui;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
-    icons::{icon, icon_button},
+    icons::{icon, icon_button, icon_button_base},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
@@ -95,6 +96,8 @@ fn row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
         .id(id)
         .flex_none()
         .h(px(ROW))
+        .mx(px(ui::GAP))
+        .rounded(px(ui::CONTROL_RADIUS))
         .flex()
         .items_center()
         .gap(px(5.))
@@ -215,13 +218,13 @@ impl Explorer {
         row(("entry", index), theme)
             .relative()
             .children(guides(depth, theme))
-            .pl(px(8. + depth as f32 * 14.))
+            .pl(px(4. + depth as f32 * 14.))
             .when(hidden_file, |row| row.italic())
             .when(
                 hidden_file || entry.symlink || mark == Some(Mark::Ignored),
                 |row| row.opacity(0.7),
             )
-            .when(selected, |row| row.bg(rgb(theme.accent_soft)))
+            .when(selected, |row| row.bg(rgb(theme.raised)))
             .text_color(rgb(color))
             .child(
                 div()
@@ -455,49 +458,17 @@ impl Explorer {
     }
 
     fn header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        // The selected segment joins the tree below it, like a tab.
         let segment = |id: &'static str, glyph: &'static str, on: bool| {
-            div()
-                .id(id)
-                .w(px(28.))
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .rounded_t(px(6.))
-                .when(on, |item| {
-                    item.bg(rgb(theme.panel))
-                        .border_1()
-                        .border_b_0()
-                        .border_color(rgb(theme.line))
-                })
-                .child(icon(
-                    glyph,
-                    16.,
-                    if on { theme.accent } else { theme.secondary },
-                ))
+            icon_button_base(id, glyph, theme).when(on, |item| item.bg(rgb(theme.raised)))
         };
         let eye = if self.hidden { "eye" } else { "eye-off" };
         div()
-            .relative()
-            .h(px(38.))
+            .h(px(40.))
             .flex_none()
             .flex()
-            .items_end()
-            .gap(px(3.))
-            .pl(px(10.))
-            .pr(px(6.))
-            .bg(rgb(theme.frame))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.line)),
-            )
+            .items_center()
+            .gap(px(2.))
+            .px(px(ui::GAP))
             .child(
                 segment("files-tab", "folder", !self.timeline && !self.searching).on_click(
                     cx.listener(|this, _, window, cx| this.show_search(false, window, cx)),
@@ -521,12 +492,10 @@ impl Explorer {
             .child(div().flex_1())
             .child(
                 icon_button("hidden", eye, t("Toggle hidden files"), theme)
-                    .mb(px(5.))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
             )
             .child(
                 icon_button("close-explorer", "x", t("Close Explorer"), theme)
-                    .mb(px(5.))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             )
     }
@@ -1021,8 +990,6 @@ impl Explorer {
                     .justify_between()
                     .gap(px(8.))
                     .px(px(8.))
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
                     .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
                     .when(self.ssh_context, |footer| footer.child("SSH"))
@@ -1051,9 +1018,7 @@ impl Render for Explorer {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme.panel))
-            .border_r_1()
-            .border_color(rgb(theme.line))
+            .bg(rgb(theme.terminal.background))
             .child(self.header(theme, cx))
             .child(if self.timeline {
                 self.timeline_pane.clone().map_or_else(
