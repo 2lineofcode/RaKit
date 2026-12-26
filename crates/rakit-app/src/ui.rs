@@ -485,6 +485,67 @@ pub fn dialog_field(
         .child(control)
 }
 
+/// One of a few actions to pick from: an icon, its name, and what it does.
+/// Lay them out in a wrapping row. Attach the click handler only when usable.
+pub fn choice_card(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    let tint = |color: u32, alpha: u32| rgba((color << 8) | alpha);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_selected(selected)
+        .flex()
+        .gap(px(10.))
+        .p(px(10.))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .cursor_pointer()
+        .tab_index(0)
+        .map(|card| {
+            if selected {
+                card.border_color(rgb(theme.accent))
+                    .bg(tint(theme.accent, 0x14))
+            } else {
+                card.border_color(rgb(theme.line))
+                    .hover(move |card| card.bg(tint(theme.heading, 0x0c)))
+            }
+        })
+        .focus_visible(move |card| card.border_color(rgb(theme.heading)))
+        .child(crate::icons::icon(
+            glyph,
+            16.,
+            if selected {
+                theme.accent
+            } else {
+                theme.secondary
+            },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.heading))
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(ui_text(11.))
+                        .line_height(ui_text(15.))
+                        .text_color(rgb(theme.muted))
+                        .child(detail.into()),
+                ),
+        )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Plain,

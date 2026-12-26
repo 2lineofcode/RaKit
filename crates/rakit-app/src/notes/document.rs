@@ -228,18 +228,24 @@ impl Document {
                 self.style(range.start..range.start + marker, |style| {
                     style.muted = true
                 });
-                if let Some(checked) = item.checked {
+                // GFM wants text after the box; a fresh, empty task still shows one.
+                let checked =
+                    item.checked
+                        .or_else(|| match bullet.then(|| source[marker..].trim())? {
+                            "[ ]" => Some(false),
+                            "[x]" | "[X]" => Some(true),
+                            _ => None,
+                        });
+                if let Some(checked) = checked {
                     if let Some(open) = source.find('[') {
                         let start = if bullet {
                             range.start
                         } else {
                             range.start + open
                         };
-                        self.marks.push((
-                            start..range.start + open + 3,
-                            line,
-                            Replace::Task(checked),
-                        ));
+                        let marker = start..range.start + open + 3;
+                        self.marks
+                            .push((marker.clone(), marker, Replace::Task(checked)));
                     }
                 } else if bullet {
                     self.marks
@@ -303,6 +309,11 @@ impl Document {
 
     /// The blocks drawn as widgets: tables always, the others while the
     /// selection is elsewhere.
+    /// Every heading with its first line's range and level.
+    pub fn headings(&self) -> &[(Range<usize>, u8)] {
+        &self.headings
+    }
+
     pub fn widgets<'a>(
         &'a self,
         selection: &'a Range<usize>,
@@ -831,6 +842,8 @@ mod tests {
         assert_eq!(away("> quoted"), "quoted");
         assert_eq!(away("- item"), "• item");
         assert_eq!(away("- [x] done"), "☑ done");
+        assert_eq!(away("- [ ]"), "☐");
+        assert_eq!(shown("- [x] done", 10..10), "☑ done");
         assert_eq!(shown("**b**", 0..0), "**b**");
     }
 

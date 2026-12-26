@@ -6,8 +6,8 @@ use super::{Dialog, Expanded, NotesView, SIDEBAR, SIDEBAR_MAX};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use crate::ui::{HandleLine, resize_handle};
+use crate::ui::{list_row, text_field};
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::Input;
 use rakit_core::{
     i18n::{t, tf},
     notes::{Folder, Item, Kind, Note},
@@ -534,27 +534,39 @@ impl NotesView {
         let heading = div()
             .id("notes-heading")
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(2.))
-            .h(px(36.))
-            .px(px(8.))
-            .child(div().flex_1().font_weight(FontWeight::BOLD).child(format!(
-                "{}  {}",
-                t("Notes"),
-                self.notes.len()
-            )))
+            .h(px(44.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(ui_text(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.heading))
+                            .child(t("Notes")),
+                    )
+                    .child(
+                        div()
+                            .px(px(7.))
+                            .rounded_full()
+                            .bg(rgb(theme.control))
+                            .text_size(ui_text(11.))
+                            .text_color(rgb(theme.muted))
+                            .child(self.notes.len().to_string()),
+                    ),
+            )
             .child(
                 icon_button("notes-import", "cloud-download", t("Import folder"), theme)
                     .on_click(cx.listener(|view, _, window, cx| view.import_folder(window, cx))),
-            )
-            .child(
-                icon_button("notes-add", "plus", new_note, theme)
-                    .when(!writable || self.notes.len() >= 200, |button| {
-                        button.opacity(0.4)
-                    })
-                    .on_click(
-                        cx.listener(move |view, _, window, cx| view.create(target, window, cx)),
-                    ),
             )
             .child(
                 icon_button("notes-add-folder", "folder", t("New folder"), theme)
@@ -566,6 +578,15 @@ impl NotesView {
                             view.name_dialog(None, target, window, cx)
                         }
                     })),
+            )
+            .child(
+                icon_button("notes-add", "plus", new_note, theme)
+                    .when(!writable || self.notes.len() >= 200, |button| {
+                        button.opacity(0.4)
+                    })
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| view.create(target, window, cx)),
+                    ),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -592,7 +613,8 @@ impl NotesView {
             .overflow_y_scroll()
             .track_scroll(&self.explorer.scroll)
             .on_drag_move(cx.listener(Self::scroll_drag))
-            .px(px(4.))
+            .px(px(8.))
+            .pb(px(8.))
             .on_key_down(cx.listener(Self::tree_key))
             .on_mouse_down(
                 MouseButton::Right,
@@ -622,18 +644,28 @@ impl NotesView {
                 let target = if folder { Some(item.id) } else { row.parent };
                 let parent = target;
                 let ghost = name.clone();
-                div()
-                    .id(("note-row", index))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(26.))
-                    .pl(px(6. + 14. * row.depth as f32))
-                    .rounded(px(4.))
-                    .cursor_pointer()
+                let current = !folder && open_note == Some(item.id);
+                let count = if folder {
+                    self.notes
+                        .iter()
+                        .filter(|note| note.folder_id == Some(item.id))
+                        .count()
+                } else {
+                    0
+                };
+                list_row(("note-row", index), selected || current, theme)
+                    .gap(px(6.))
+                    .h(px(28.))
+                    .mb(px(1.))
+                    .pl(px(6. + 16. * row.depth as f32))
+                    .pr(px(8.))
                     .relative()
                     .border_1()
                     .border_color(transparent_black())
+                    .when(current, |row| {
+                        row.font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.heading))
+                    })
                     .when(focused == Some(item), |row| {
                         let focused_at = focused_at.clone();
                         row.border_color(rgb(theme.accent)).child(
@@ -645,26 +677,13 @@ impl NotesView {
                             .inset_0(),
                         )
                     })
-                    .children((0..row.depth).map(|level| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(11. + 14. * level as f32))
-                            .w(px(1.))
-                            .bg(rgb(theme.line))
-                    }))
-                    .when(selected, |row| row.bg(rgb(theme.accent_soft)))
-                    .when(!selected, |row| {
-                        row.hover(move |row| row.bg(rgb(theme.raised)))
-                    })
                     .child(
                         div()
                             .id(("note-icon", index))
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(5.))
+                            .gap(px(6.))
                             .child(if folder {
                                 icon(
                                     if open {
@@ -681,8 +700,8 @@ impl NotesView {
                             })
                             .child(icon(
                                 if folder { "folder" } else { "file-text" },
-                                13.,
-                                theme.secondary,
+                                14.,
+                                if current { theme.accent } else { theme.muted },
                             ))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 cx.stop_propagation();
@@ -692,16 +711,14 @@ impl NotesView {
                                 }
                             })),
                     )
-                    .child(
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .children((count > 0).then(|| {
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(!folder && open_note == Some(item.id), |name| {
-                                name.text_color(rgb(theme.accent))
-                            })
-                            .child(name),
-                    )
+                            .flex_none()
+                            .text_size(ui_text(11.))
+                            .text_color(rgb(theme.muted))
+                            .child(count.to_string())
+                    }))
                     .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         let plain = !modifiers.platform && !modifiers.shift;
@@ -759,16 +776,17 @@ impl NotesView {
             .flex_none()
             .w(px(width))
             .min_h_0()
-            .border_r_1()
-            .border_color(rgb(theme.line))
             .bg(rgb(theme.panel))
             .child(heading)
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(px(6.))
-                    .child(Input::new(&self.search).prefix(icon("search", 13., theme.muted))),
-            )
+            .child(div().flex_none().px(px(8.)).pb(px(8.)).child(text_field(
+                &self.search,
+                t("Search notes"),
+                Some("search"),
+                Vec::new(),
+                window,
+                cx,
+                theme,
+            )))
             .child(list)
             .when(count > 1, |side| {
                 side.child(
@@ -780,42 +798,39 @@ impl NotesView {
                         .child(tf("{0} selected", &[&count.to_string()])),
                 )
             })
-            .child(
-                resize_handle(
-                    "notes-resize",
-                    Axis::Horizontal,
-                    HandleLine::End,
-                    false,
-                    theme,
-                )
-                .track_focus(&self.resize_focus)
-                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                    view.width = match event.keystroke.key.as_str() {
-                        "left" => view.width - 10.,
-                        "right" => view.width + 10.,
-                        "home" => 160.,
-                        "end" => SIDEBAR_MAX,
-                        _ => return,
-                    }
-                    .clamp(160., SIDEBAR_MAX);
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                        view.resizing = event.click_count < 2;
-                        if event.click_count == 2 {
-                            view.width = SIDEBAR;
-                            cx.notify();
-                        }
-                    }),
-                ),
-            )
+    }
+
+    pub(super) fn sidebar_handle(&self, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        resize_handle(
+            "notes-resize",
+            Axis::Horizontal,
+            HandleLine::Gap,
+            self.resizing,
+            theme,
+        )
+        .track_focus(&self.resize_focus)
+        .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            view.width = match event.keystroke.key.as_str() {
+                "left" => view.width - 10.,
+                "right" => view.width + 10.,
+                "home" => 160.,
+                "end" => SIDEBAR_MAX,
+                _ => return,
+            }
+            .clamp(160., SIDEBAR_MAX);
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                view.resizing = event.click_count < 2;
+                if event.click_count == 2 {
+                    view.width = SIDEBAR;
+                }
+                cx.notify();
+            }),
+        )
     }
 
     fn drop_items(

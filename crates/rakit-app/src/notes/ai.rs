@@ -3,15 +3,21 @@
 
 use super::document::{self, Edit};
 use super::{Dialog as Modal, NotesView};
+use crate::icons::icon;
 use crate::prefs::{Prefs, ui_text};
+use crate::ui::{
+    CARD_RADIUS, CONTROL_RADIUS, Enabled, Kind as Tone, choice_card, dialog_button, dialog_close,
+    dialog_footer, dialog_title, text_field,
+};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     text::TextView,
 };
-use rakit_core::{i18n::t, theme::Theme};
+use rakit_core::{
+    i18n::{t, tf},
+    theme::Theme,
+};
 use std::{ops::Range, time::Duration};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -255,133 +261,226 @@ impl NotesView {
     }
 }
 
-pub(super) fn render(dialog: &Dialog, theme: Theme, cx: &mut Context<NotesView>) -> AnyElement {
+pub(super) fn render(
+    dialog: &Dialog,
+    theme: Theme,
+    window: &Window,
+    cx: &mut Context<NotesView>,
+) -> AnyElement {
     let has_source = !dialog.source().trim().is_empty();
     let busy = dialog.abort.is_some();
     let custom = dialog.action == Action::Custom;
+    let characters = dialog.source().chars().count().to_string();
     let scope = if !has_source {
-        t("Prompt → AI")
+        t("Draft from your instruction").to_owned()
     } else if dialog.selection.is_empty() {
-        t("This note → AI")
+        tf("Whole note · {0} characters", &[&characters])
     } else {
-        t("Selection → AI")
+        tf("Selection · {0} characters", &[&characters])
     };
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(CARD_RADIUS))
+                .bg(rgba((theme.accent << 8) | 0x1f))
+                .child(icon("sparkles", 16., theme.accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(dialog_title(t("Notes AI"), theme))
+                .child(
+                    div()
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.muted))
+                        .child(scope),
+                ),
+        )
+        .child(
+            dialog_close("notes-ai-close", theme)
+                .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx))),
+        );
+    // Two to a row, so each can say what it does.
     let actions = has_source.then(|| {
         let choices = [
-            (Action::Summarize, t("Summarize")),
-            (Action::Improve, t("Polish")),
-            (Action::Checklist, t("Action items")),
-            (Action::Custom, t("Custom")),
+            (
+                Action::Summarize,
+                "list-flat",
+                "Summarize",
+                "A few short bullets",
+            ),
+            (
+                Action::Improve,
+                "square-pen",
+                "Polish",
+                "Clearer, same meaning",
+            ),
+            (
+                Action::Checklist,
+                "list-selection",
+                "Action items",
+                "Tasks as a checklist",
+            ),
+            (
+                Action::Custom,
+                "text-cursor-input",
+                "Custom",
+                "Your own instruction",
+            ),
         ];
+        let card = |(index, (action, glyph, title, detail)): (usize, _)| {
+            choice_card(
+                ("notes-ai-action", index),
+                glyph,
+                t(title),
+                t(detail),
+                dialog.action == action,
+                theme,
+            )
+            .flex_1()
+            .min_w_0()
+            .enabled(!busy)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if let Some(Modal::Ai(dialog)) = &mut view.dialog
+                    && dialog.abort.is_none()
+                    && dialog.action != action
+                {
+                    dialog.action = action;
+                    dialog.result = None;
+                    dialog.error = None;
+                    if action == Action::Custom {
+                        dialog
+                            .prompt
+                            .update(cx, |prompt, cx| prompt.focus(window, cx));
+                    }
+                    cx.notify();
+                }
+            }))
+        };
+        let mut cards = choices.into_iter().enumerate().map(card);
+        let first: Vec<_> = cards.by_ref().take(2).collect();
+        let second: Vec<_> = cards.collect();
         div()
             .flex()
-            .gap(px(4.))
-            .children(
-                choices
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (action, label))| {
-                        let button = Button::new(("notes-ai-action", index))
-                            .xsmall()
-                            .label(label)
-                            .disabled(busy);
-                        let button = if dialog.action == action {
-                            button.primary()
-                        } else {
-                            button.ghost()
-                        };
-                        button.on_click(cx.listener(move |view, _, window, cx| {
-                            if let Some(Modal::Ai(dialog)) = &mut view.dialog
-                                && dialog.action != action
-                            {
-                                dialog.action = action;
-                                dialog.result = None;
-                                dialog.error = None;
-                                if action == Action::Custom {
-                                    dialog
-                                        .prompt
-                                        .update(cx, |prompt, cx| prompt.focus(window, cx));
-                                }
-                                cx.notify();
-                            }
-                        }))
-                    }),
-            )
+            .flex_col()
+            .gap(px(8.))
+            .child(div().flex().gap(px(8.)).children(first))
+            .child(div().flex().gap(px(8.)).children(second))
+    });
+    let panel = || {
+        div()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.terminal.background))
+    };
+    let waiting = busy.then(|| {
+        panel().flex().flex_col().gap(px(10.)).p(px(14.)).children(
+            [1., 0.86, 0.6]
+                .into_iter()
+                .enumerate()
+                .map(|(index, width)| {
+                    div()
+                        .h(px(8.))
+                        .w(relative(width))
+                        .rounded_full()
+                        .bg(rgb(theme.control))
+                        .with_animation(
+                            ("notes-ai-waiting", index),
+                            Animation::new(Duration::from_millis(1100))
+                                .repeat()
+                                .with_easing(pulsating_between(0.35, 1.)),
+                            |line, delta| line.opacity(delta),
+                        )
+                }),
+        )
     });
     let result = dialog.result.clone();
-    let footer = div().flex().justify_end().gap(px(8.)).map(|footer| {
+    let improve = dialog.action == Action::Improve;
+    let button = |id: &'static str, label: &'static str, kind: Tone| {
+        dialog_button(id, t(label), kind, true, theme)
+    };
+    let footer = dialog_footer().mt_0().map(|footer| {
         let Some(result) = result.clone() else {
-            return footer.child(
-                Button::new("notes-ai-generate")
-                    .primary()
-                    .label(if busy {
-                        t("Generating…")
-                    } else {
-                        t("Generate")
-                    })
-                    .disabled(busy)
+            return footer
+                .child(
+                    button("notes-ai-cancel", "Cancel", Tone::Plain)
+                        .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx))),
+                )
+                .child(
+                    dialog_button(
+                        "notes-ai-generate",
+                        if busy {
+                            t("Generating…")
+                        } else {
+                            t("Generate")
+                        },
+                        Tone::Primary,
+                        !busy,
+                        theme,
+                    )
                     .on_click(cx.listener(|view, _, window, cx| view.generate(window, cx))),
-            );
+                );
         };
-        let improve = dialog.action == Action::Improve;
         footer
             .child(
-                Button::new("notes-ai-copy")
-                    .ghost()
-                    .label(t("Copy AI result"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(result.clone()))
-                    }),
+                button("notes-ai-copy", "Copy AI result", Tone::Plain).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(result.clone()))
+                }),
             )
             .child(
-                Button::new("notes-ai-retry")
-                    .ghost()
-                    .label(t("Retry"))
+                button("notes-ai-retry", "Retry", Tone::Plain)
                     .on_click(cx.listener(|view, _, window, cx| view.generate(window, cx))),
             )
+            // Push the actions that change the note to the right.
+            .child(div().flex_1())
             .when(custom && has_source, |footer| {
                 footer.child(
-                    Button::new("notes-ai-replace")
-                        .ghost()
-                        .label(t("Replace"))
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.use_result(true, window, cx)),
-                        ),
+                    button("notes-ai-replace", "Replace", Tone::Plain).on_click(
+                        cx.listener(|view, _, window, cx| view.use_result(true, window, cx)),
+                    ),
                 )
             })
             .child(
-                Button::new("notes-ai-apply")
-                    .primary()
-                    .label(if improve { t("Replace") } else { t("Insert") })
-                    .on_click(
-                        cx.listener(move |view, _, window, cx| {
-                            view.use_result(improve, window, cx)
-                        }),
-                    ),
+                button(
+                    "notes-ai-apply",
+                    if improve { "Replace" } else { "Insert" },
+                    Tone::Primary,
+                )
+                .on_click(
+                    cx.listener(move |view, _, window, cx| view.use_result(improve, window, cx)),
+                ),
             )
     });
     div()
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(ui_text(15.))
-                        .text_color(rgb(theme.heading))
-                        .child(t("Notes AI")),
-                )
-                .child(div().text_color(rgb(theme.muted)).child(scope)),
-        )
+        .gap(px(14.))
+        .child(header)
         .children(actions)
         .when(custom, |body| {
-            body.child(Input::new(&dialog.prompt).disabled(busy))
+            body.child(text_field(
+                &dialog.prompt,
+                t("Instruction"),
+                None,
+                Vec::new(),
+                window,
+                cx,
+                theme,
+            ))
         })
+        .children(waiting)
         .children(dialog.result.clone().map(|result| {
-            div().h(px(260.)).child(
+            panel().h(px(260.)).p(px(12.)).child(
                 TextView::markdown("notes-ai-result", result)
                     .selectable(true)
                     .scrollable(true),
@@ -389,6 +488,10 @@ pub(super) fn render(dialog: &Dialog, theme: Theme, cx: &mut Context<NotesView>)
         }))
         .children(dialog.error.as_ref().map(|error| {
             div()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(CONTROL_RADIUS))
+                .bg(rgba((theme.warning << 8) | 0x1f))
                 .text_color(rgb(theme.warning))
                 .child(super::t_owned(error))
         }))

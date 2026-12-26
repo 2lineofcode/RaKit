@@ -17,13 +17,12 @@ use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{
-    Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_header, scrim,
+    Enabled, GAP, Kind as Tone, between_cards, button, card, dialog as dialog_panel, dialog_button,
+    dialog_footer, dialog_header, primary_button, scrim, segment, segmented,
 };
 use editor::{NoteEditor, Session};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewStyle},
 };
@@ -43,7 +42,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub const CONTEXT: &str = "Notes";
 const SESSIONS: usize = 20;
-const SIDEBAR: f32 = 218.;
+const SIDEBAR: f32 = 240.;
 const SIDEBAR_MAX: f32 = 420.;
 
 actions!(notes, [NewNote, ToggleReading, SearchNotes, SaveNotes]);
@@ -68,7 +67,10 @@ pub(crate) fn palette_entries(data: &DataDir) -> Vec<(Vec<String>, String)> {
     entries
 }
 
+actions!(notes_view, [ToggleSidebar]);
+
 pub fn bind(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some(CONTEXT))]);
     editor::bind(cx);
 }
 
@@ -105,6 +107,7 @@ enum Dialog {
 }
 
 pub struct NotesView {
+    sidebar_slot: crate::motion::Reveal,
     vault: Arc<Mutex<Vault>>,
     data: DataDir,
     writable: bool,
@@ -209,6 +212,7 @@ impl NotesView {
             reading: false,
             live: true,
             sidebar: true,
+            sidebar_slot: Default::default(),
             width: SIDEBAR,
             resizing: false,
             visible: false,
@@ -955,79 +959,155 @@ impl NotesView {
         cx.notify();
     }
 
-    fn breadcrumb(&self) -> String {
+    /// The folders of the open note, quiet, then its title.
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar = !self.sidebar;
+        // Never leave the keyboard in a hidden tree.
+        if !self.sidebar {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn breadcrumb(&self, theme: Theme) -> Div {
+        let row = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .overflow_hidden()
+            .gap(px(4.));
         let Some(note) = self.note() else {
-            return t("Notes").to_owned();
+            return row.text_color(rgb(theme.muted)).child(t("Notes"));
         };
-        let mut names = explorer::folder_path(note.folder_id, &self.folders);
-        names.push(if note.title.trim().is_empty() {
+        let title = if note.title.trim().is_empty() {
             t("Untitled note").to_owned()
         } else {
             note.title.clone()
-        });
-        names.join(" / ")
+        };
+        row.children(
+            explorer::folder_path(note.folder_id, &self.folders)
+                .into_iter()
+                .flat_map(|name| {
+                    [
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(theme.muted))
+                            .child(name)
+                            .into_any_element(),
+                        icon("chevron-right", 11., theme.muted).into_any_element(),
+                    ]
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(320.))
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.heading))
+                .child(title),
+        )
+    }
+
+    /// Live preview, Markdown source, or the reading view.
+    fn set_mode(&mut self, reading: bool, live: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !reading && self.live != live {
+            self.live = live;
+            self.editor
+                .update(cx, |editor, cx| editor.set_live(live, cx));
+        }
+        if self.reading != reading {
+            self.toggle_reading(window, cx);
+        }
+        cx.notify();
     }
 
     fn header(&mut self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let busy = self.busy();
         let failed_load = !self.loaded && self.error.is_some();
         let new_note = self.tooltip("New note", "notes:new");
-        let mode = self.tooltip(
-            if self.reading {
-                "Edit Markdown"
-            } else {
-                "Reading view"
-            },
-            "notes:preview",
-        );
+        let reading_hint = self.tooltip("Reading view", "notes:preview");
         let note = self.note().is_some();
         let ai = Prefs::get(cx).settings.ai.enabled && note && !self.reading;
         let shut = |id: &'static str, name: &'static str, label: String| {
             icon_button(id, name, label, theme)
         };
+        let modes = [
+            ("notes-mode-preview", "Preview", false, true),
+            ("notes-mode-source", "Source", false, false),
+            ("notes-mode-read", "Read", true, self.live),
+        ];
+        let modes = segmented(theme)
+            .flex_none()
+            .flex_nowrap()
+            .children(modes.map(|(id, label, reading, live)| {
+                let selected = self.reading == reading && (reading || self.live == live);
+                segment(id, t(label), selected, theme)
+                    .when(reading, |tab| {
+                        let hint = reading_hint.clone();
+                        tab.tooltip(move |window, cx| {
+                            crate::ui::tooltip(hint.clone()).build(window, cx)
+                        })
+                    })
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.set_mode(reading, live, window, cx)
+                    }))
+            }));
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(px(36.))
+            .h(px(44.))
             .px(px(8.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
+            .child(
+                shut(
+                    "notes-sidebar",
+                    if self.sidebar {
+                        "panel-left"
+                    } else {
+                        "panel-left-open"
+                    },
+                    format!("{} (⌘B)", t("Toggle note explorer")),
+                )
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_sidebar(window, cx))),
+            )
+            .when(!self.sidebar, |bar| {
+                bar.child(shut("notes-new", "plus", new_note).on_click(cx.listener(
+                    |view, _, window, cx| {
+                        let folder = view.note().and_then(|note| note.folder_id);
+                        view.create(folder, window, cx);
+                    },
+                )))
+            })
+            .child(self.breadcrumb(theme).ml(px(4.)))
             .when(self.failed, |bar| {
                 bar.child(
                     div()
+                        .flex_none()
                         .text_color(rgb(theme.warning))
                         .child(t("Unsaved changes")),
                 )
                 .child(
-                    Button::new("notes-retry")
-                        .ghost()
-                        .xsmall()
-                        .label(t("Retry"))
+                    button("notes-retry", t("Retry"), theme)
                         .on_click(cx.listener(|view, _, window, cx| view.flush(window, cx))),
                 )
             })
             .when(failed_load, |bar| {
                 bar.child(
-                    Button::new("notes-load-retry")
-                        .ghost()
-                        .xsmall()
-                        .label(t("Retry"))
+                    button("notes-load-retry", t("Retry"), theme)
                         .on_click(cx.listener(|view, _, window, cx| view.load(false, window, cx))),
                 )
             })
-            .child(
-                shut(
-                    "notes-sidebar",
-                    "panel-left",
-                    t("Toggle note explorer").into(),
+            .when(note, |bar| bar.child(modes))
+            .when(ai, |bar| {
+                bar.child(
+                    shut("notes-ai", "sparkles", t("Notes AI").into())
+                        .on_click(cx.listener(|view, _, window, cx| view.open_ai(window, cx))),
                 )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.sidebar = !view.sidebar;
-                    cx.notify();
-                })),
-            )
+            })
             .child(
                 shut(
                     "notes-reload",
@@ -1047,58 +1127,8 @@ impl NotesView {
                     }
                 })),
             )
-            .child(icon("file-text", 14., theme.muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme.secondary))
-                    .child(self.breadcrumb()),
-            )
-            .when(!self.sidebar, |bar| {
-                bar.child(shut("notes-new", "plus", new_note).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        let folder = view.note().and_then(|note| note.folder_id);
-                        view.create(folder, window, cx);
-                    },
-                )))
-            })
-            .when(ai, |bar| {
-                bar.child(
-                    shut("notes-ai", "sparkles", t("Notes AI").into())
-                        .on_click(cx.listener(|view, _, window, cx| view.open_ai(window, cx))),
-                )
-            })
-            .when(note && !self.reading, |bar| {
-                bar.child(
-                    Button::new("notes-mode")
-                        .ghost()
-                        .xsmall()
-                        .label(if self.live {
-                            t("Live Preview")
-                        } else {
-                            t("Source")
-                        })
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.live = !view.live;
-                            let live = view.live;
-                            view.editor
-                                .update(cx, |editor, cx| editor.set_live(live, cx));
-                            cx.notify();
-                        })),
-                )
-            })
             .when(note, |bar| {
                 bar.child(
-                    shut(
-                        "notes-reading",
-                        if self.reading { "pencil" } else { "book" },
-                        mode,
-                    )
-                    .on_click(cx.listener(|view, _, window, cx| view.toggle_reading(window, cx))),
-                )
-                .child(
                     shut("notes-delete", "trash", t("Delete note").into()).on_click(cx.listener(
                         |view, _, _, cx| {
                             if let Some(id) = view.selected {
@@ -1194,30 +1224,11 @@ impl NotesView {
                     .flex_none()
                     .items_center()
                     .justify_end()
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .h(px(26.))
-                    .px(px(12.))
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
+                    .px(px(14.))
                     .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
-                    .child(
-                        div()
-                            .id("notes-mode-icon")
-                            .tooltip({
-                                let label = t(if self.reading {
-                                    "Reading view"
-                                } else {
-                                    "Edit Markdown"
-                                });
-                                move |window, cx| crate::ui::tooltip(label).build(window, cx)
-                            })
-                            .child(icon(
-                                if self.reading { "book" } else { "pencil" },
-                                13.,
-                                theme.muted,
-                            )),
-                    )
                     .child(tf("{0} words", &[&grouped(words)]))
                     .child(tf("{0} characters", &[&grouped(characters)])),
             )
@@ -1240,29 +1251,44 @@ impl NotesView {
                 t("Loading notes…")
             });
         }
-        page.child(icon("file-text", 32., theme.muted))
-            .child(
-                div()
-                    .text_size(ui_text(18.))
-                    .text_color(rgb(theme.heading))
-                    .child(t("Your space to think")),
-            )
-            .child(t("Keep ideas, snippets, and everyday notes in Markdown."))
-            .child(
-                Button::new("notes-first")
-                    .primary()
-                    .label(t("New note"))
-                    .disabled(!self.writable)
-                    .on_click(cx.listener(|view, _, window, cx| view.create(None, window, cx))),
-            )
-            .child(
-                div()
-                    .text_size(ui_text(11.))
-                    .child(format!("⌘N · {}", t("New note"))),
-            )
+        page.child(
+            div()
+                .size(px(56.))
+                .mb(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(14.))
+                .bg(rgb(theme.control))
+                .child(icon("file-text", 26., theme.secondary)),
+        )
+        .child(
+            div()
+                .text_size(ui_text(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.heading))
+                .child(t("Your space to think")),
+        )
+        .child(t("Keep ideas, snippets, and everyday notes in Markdown."))
+        .child(
+            primary_button("notes-first", t("New note"), theme)
+                .mt(px(8.))
+                .enabled(self.writable)
+                .on_click(cx.listener(|view, _, window, cx| {
+                    if view.writable {
+                        view.create(None, window, cx);
+                    }
+                })),
+        )
+        .child(div().text_size(ui_text(11.)).child("⌘N"))
     }
 
-    fn dialog_view(&mut self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn dialog_view(
+        &mut self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let action = |id: &'static str, label: &'static str, kind: Tone, enabled: bool| {
             dialog_button(id, t(label), kind, enabled, theme)
@@ -1425,7 +1451,7 @@ impl NotesView {
                     )
                     .into_any_element()
             }
-            Dialog::Ai(dialog) => ai::render(dialog, theme, cx),
+            Dialog::Ai(dialog) => ai::render(dialog, theme, window, cx),
         };
         Some(
             scrim()
@@ -1435,7 +1461,11 @@ impl NotesView {
                 )
                 .child(
                     dialog_panel(theme)
-                        .w(px(440.))
+                        .w(px(if matches!(dialog, Dialog::Ai(_)) {
+                            500.
+                        } else {
+                            440.
+                        }))
                         .max_h(relative(0.85))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(body)
@@ -1478,12 +1508,19 @@ fn now() -> i64 {
 impl Render for NotesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
+        let frame = Prefs::get(cx).frame_fill(theme.frame);
         let available = f32::from(window.viewport_size().width);
         let width = self.width.min((available - 325.).min(420.)).max(160.);
-        let sidebar = self.sidebar.then(|| self.sidebar(width, theme, window, cx));
+        self.sidebar_slot.set(self.sidebar);
+        let sidebar = self.sidebar_slot.present().then(|| {
+            let sidebar = self.sidebar(width, theme, window, cx);
+            let card = card(sidebar, frame);
+            self.sidebar_slot.wrap(card, px(width), GAP)
+        });
+        let handle = self.sidebar.then(|| self.sidebar_handle(theme, cx));
         let header = self.header(theme, cx);
         let document = self.document(theme, window, cx);
-        let dialog = self.dialog_view(theme, cx);
+        let dialog = self.dialog_view(theme, window, cx);
         self.show_context_menu(window, cx);
         let error = self.error.clone().filter(|_| self.dialog.is_none());
         let readonly = !self.writable;
@@ -1495,7 +1532,7 @@ impl Render for NotesView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(theme.terminal.background))
+            .gap(px(GAP))
             .text_size(ui_text(13.))
             .text_color(rgb(theme.text))
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, _| {
@@ -1510,6 +1547,11 @@ impl Render for NotesView {
             .on_action(cx.listener(|view, _: &ToggleReading, window, cx| {
                 if view.dialog.is_none() && !view.held {
                     view.toggle_reading(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|view, _: &ToggleSidebar, window, cx| {
+                if view.dialog.is_none() && !view.held {
+                    view.toggle_sidebar(window, cx);
                 }
             }))
             .on_action(cx.listener(|view, _: &SearchNotes, window, cx| {
@@ -1543,48 +1585,57 @@ impl Render for NotesView {
             }))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 if view.resizing && event.dragging() {
-                    view.width = f32::from(event.position.x).clamp(160., 420.);
+                    view.width = (f32::from(event.position.x) - GAP).clamp(160., SIDEBAR_MAX);
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|view, _, _, _| view.resizing = false),
+                cx.listener(|view, _, _, cx| {
+                    view.resizing = false;
+                    cx.notify();
+                }),
             )
             .children(sidebar)
+            .children(handle.map(between_cards))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(header)
-                    .children(readonly.then(|| {
-                        div()
-                            .px(px(12.))
-                            .py(px(4.))
-                            .text_color(rgb(theme.warning))
-                            .child("Read-only: this profile is not writable.")
-                    }))
-                    .children(error.map(|error| {
-                        div()
-                            .id("notes-error")
-                            .flex()
-                            .justify_between()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .py(px(4.))
-                            .text_color(rgb(theme.warning))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.error = None;
-                                cx.notify();
-                            }))
-                            .child(t_owned(&error))
-                            .child("×")
-                    }))
-                    .child(document),
+                card(
+                    div()
+                        .bg(rgb(theme.terminal.background))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(header)
+                        .children(readonly.then(|| {
+                            div()
+                                .px(px(12.))
+                                .py(px(4.))
+                                .text_color(rgb(theme.warning))
+                                .child("Read-only: this profile is not writable.")
+                        }))
+                        .children(error.map(|error| {
+                            div()
+                                .id("notes-error")
+                                .flex()
+                                .justify_between()
+                                .gap(px(8.))
+                                .px(px(12.))
+                                .py(px(4.))
+                                .text_color(rgb(theme.warning))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.error = None;
+                                    cx.notify();
+                                }))
+                                .child(t_owned(&error))
+                                .child("×")
+                        }))
+                        .child(document),
+                    frame,
+                )
+                .flex_1(),
             )
             .children(dialog)
     }
@@ -1594,9 +1645,9 @@ impl Render for NotesView {
 fn column(window: &Window) -> Div {
     let width = f32::from(window.viewport_size().width);
     let side = if width <= 760. {
-        20.
+        64.
     } else {
-        (width * 0.04).clamp(20., 64.)
+        (width * 0.04).clamp(64., 72.)
     };
     div()
         .flex()

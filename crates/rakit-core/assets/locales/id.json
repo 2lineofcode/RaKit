@@ -3479,5 +3479,15 @@
   "Addresses": "Alamat",
   "Select": "Pilih",
   "Insert into composer": "Masukkan ke composer",
-  "cd folder": "cd folder"
+  "cd folder": "cd folder",
+"Read": "Baca",
+"Pin outline": "Sematkan outline",
+"Draft from your instruction": "Tulis draf dari instruksimu",
+"Whole note · {0} characters": "Seluruh catatan · {0} karakter",
+"Selection · {0} characters": "Pilihan · {0} karakter",
+"A few short bullets": "Beberapa poin singkat",
+"Clearer, same meaning": "Lebih jelas, makna sama",
+"Tasks as a checklist": "Tugas jadi checklist",
+"Your own instruction": "Instruksimu sendiri",
+"Instruction": "Instruksi"
 }

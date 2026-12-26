@@ -453,6 +453,7 @@ pub fn render(
                     }),
             )
     });
+    let shares = shares(&table.rows);
     let rows: Vec<_> = table
         .rows
         .iter()
@@ -475,8 +476,10 @@ pub fn render(
                         .map(|(_, _, input)| input.clone());
                     div()
                         .id(("table-cell", start * 4096 + row * 64 + column))
-                        .flex_1()
+                        .flex_basis(relative(shares[column]))
+                        .flex_grow_1()
                         .min_w(px(0.))
+                        .overflow_hidden()
                         .min_h(px(size * 1.6 + 8.))
                         .px(px(8.))
                         .py(px(4.))
@@ -504,13 +507,17 @@ pub fn render(
                             Some(input) => {
                                 element.child(Input::new(&input).appearance(false).w_full())
                             }
+                            // A flex child keeps its content's width unless it
+                            // may shrink, and the text would not wrap.
                             None => element.child(
-                                TextView::markdown(
-                                    ("table-text", start * 4096 + row * 64 + column),
-                                    rich::prepare(cell),
-                                )
-                                .markdown_extensions(extensions.clone())
-                                .on_link_click(|url, _, _, cx| open_link(url, cx)),
+                                div().min_w_0().child(
+                                    TextView::markdown(
+                                        ("table-text", start * 4096 + row * 64 + column),
+                                        rich::prepare(cell),
+                                    )
+                                    .markdown_extensions(extensions.clone())
+                                    .on_link_click(|url, _, _, cx| open_link(url, cx)),
+                                ),
                             ),
                         })
                 }))
@@ -545,9 +552,36 @@ pub fn render(
         .into_any_element()
 }
 
+/// Each column's part of the table's width, from its longest cell, so a status
+/// column stays narrow and a description gets room.
+fn shares(rows: &[Vec<String>]) -> Vec<f32> {
+    let columns = rows.first().map_or(0, Vec::len);
+    let weights: Vec<f32> = (0..columns)
+        .map(|column| {
+            let longest = rows
+                .iter()
+                .filter_map(|row| row.get(column))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0);
+            longest.clamp(8, 48) as f32
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    weights.into_iter().map(|weight| weight / total).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Align, cell_text, markdown, read};
+    use super::{Align, cell_text, markdown, read, shares};
+
+    #[test]
+    fn long_columns_get_more_room_than_short_ones() {
+        let table = read("| name | s |\n| - | - |\n| a rather long description here | ok |");
+        let shares = shares(&table.rows);
+        assert!(shares[0] > shares[1] * 2.);
+        assert!((shares.iter().sum::<f32>() - 1.).abs() < 0.001);
+    }
 
     #[test]
     fn empty_cells_and_literal_pipes_survive_a_round_trip() {

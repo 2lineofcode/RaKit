@@ -111,6 +111,10 @@ pub struct NoteEditor {
     header: Option<(Entity<InputState>, bool)>,
     blink: bool,
     blinking: Option<Task<()>>,
+    /// The heading outline is open: hovered, or kept by the pin.
+    outline_hovered: bool,
+    outline_pinned: bool,
+    outline_reveal: crate::motion::Reveal,
 }
 
 impl EventEmitter<Event> for NoteEditor {}
@@ -148,6 +152,9 @@ impl NoteEditor {
             header: None,
             blink: false,
             blinking: None,
+            outline_hovered: false,
+            outline_pinned: false,
+            outline_reveal: Default::default(),
         }
     }
 
@@ -844,6 +851,7 @@ impl NoteEditor {
         range: Range<usize>,
         size: f32,
         theme: Theme,
+        number: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let preview = self.live;
@@ -862,6 +870,8 @@ impl NoteEditor {
             (true, false, 2) => (23. / 14., 1.5, FontWeight(650.), 10., 4.),
             (true, false, 3) => (19. / 14., 1.5, FontWeight::SEMIBOLD, 8., 3.),
             (true, false, 4..) => (15. / 14., 1.85, FontWeight(650.), 0., 0.),
+            // Room between neighbouring lines of text; a blank line needs none.
+            (true, false, 0) if !range.is_empty() => (1., 1.85, FontWeight::NORMAL, 4., 4.),
             _ => (1., 1.85, FontWeight::NORMAL, 0., 0.),
         };
         let size = px(size * scale);
@@ -938,8 +948,8 @@ impl NoteEditor {
             let shown = match with {
                 Replace::Hidden => "",
                 Replace::Bullet => "•",
-                Replace::Task(true) => "☑",
-                Replace::Task(false) => "☐",
+                // Room for the box that `paint` draws.
+                Replace::Task(_) => "\u{2003}",
             };
             let start = text.len();
             text.push_str(shown);
@@ -994,6 +1004,16 @@ impl NoteEditor {
             })
             .pt(px(top))
             .pb(px(bottom))
+            // A rule under the two largest headings.
+            .when(preview && matches!(info.heading, 1 | 2), |line| {
+                line.pb(px(bottom + 4.))
+                    .mb(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+            })
+            .when(!range.is_empty(), |line| {
+                line.child(line_number(number, px(top), line_height, theme))
+            })
             .when(
                 info.rule && preview && !text_selected(&self.selection, &range),
                 |line| {
@@ -1070,7 +1090,15 @@ impl NoteEditor {
         let mut blocks = blocks.into_iter().peekable();
         let mut at = 0;
         let mut index = 0;
+        let mut number = 1;
+        let mut counted = 0;
         loop {
+            let start = at.min(self.text.len());
+            number += self.text.as_bytes()[counted..start]
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count();
+            counted = start;
             if let Some(block) = blocks.peek()
                 && block.range.start <= at
             {
@@ -1085,13 +1113,187 @@ impl NoteEditor {
                 continue;
             }
             let end = document::line_end(&self.text, at);
-            body = body.child(self.line(at..end, size, theme, cx));
+            body = body.child(self.line(at..end, size, theme, number, cx));
             if end >= self.text.len() {
                 break;
             }
             at = end + 1;
         }
         body
+    }
+}
+
+/// The source line number in the left margin of the text column.
+fn line_number(number: usize, top: Pixels, height: Pixels, theme: Theme) -> Div {
+    div()
+        .absolute()
+        .top(top)
+        .left(px(-44.))
+        .w(px(32.))
+        .h(height)
+        .flex()
+        .items_center()
+        .justify_end()
+        .font_family("Menlo")
+        .text_size(crate::prefs::ui_text(11.))
+        .text_color(rgba((theme.muted << 8) | 0x99))
+        .child(number.to_string())
+}
+
+impl NoteEditor {
+    /// Scroll a heading to the top of the page, leaving the cursor alone.
+    fn scroll_to_heading(&mut self, at: usize, cx: &mut Context<Self>) {
+        let top = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|row| row.range.start == at)
+            .map(|row| row.bounds.top());
+        if let Some(top) = top {
+            let mut offset = self.scroll.offset();
+            offset.y = (offset.y + self.scroll.bounds().top() + px(24.) - top).min(px(0.));
+            self.scroll.set_offset(offset);
+            cx.notify();
+        }
+    }
+
+    /// Short marks at the left edge, one per heading, that open into the list of
+    /// headings. Reads the rows of the last frame to find the current one.
+    fn outline(&mut self, theme: Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.outline_reveal
+            .set(self.outline_hovered || self.outline_pinned);
+        let headings = self.document.headings();
+        if headings.len() < 2 {
+            return None;
+        }
+        let edge = self.scroll.bounds().top() + px(48.);
+        let seen = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|row| row.bounds.bottom() > edge)
+            .map_or(0, |row| row.range.start);
+        let current = headings
+            .iter()
+            .rposition(|(range, _)| range.start <= seen)
+            .unwrap_or(0);
+        let mark = move |index: usize, depth: u8| {
+            let active = index == current;
+            let width = match depth {
+                _ if active => 14.,
+                1 => 11.,
+                _ => 8.,
+            };
+            div()
+                .flex_none()
+                .w(px(width))
+                .h(px(1.5))
+                .rounded_full()
+                .bg(rgb(if active {
+                    theme.accent
+                } else {
+                    theme.control_border
+                }))
+        };
+        let content = if self.outline_reveal.present() {
+            let rows = headings.iter().enumerate().map(|(index, (range, depth))| {
+                let title = self.text[range.clone()]
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches('#')
+                    .trim()
+                    .replace(['*', '`'], "");
+                let at = range.start;
+                crate::ui::list_row(("note-outline-row", index), false, theme)
+                    .h(px(26.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .child(div().w(px(16.)).flex_none().child(mark(index, *depth)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .pl(px(12. * f32::from(depth.saturating_sub(1))))
+                            .when(index == current, |title| {
+                                title
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.heading))
+                            })
+                            .child(title),
+                    )
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.scroll_to_heading(at, cx);
+                    }))
+            });
+            let pinned = self.outline_pinned;
+            let panel = div()
+                .flex()
+                .flex_col()
+                .rounded(px(crate::ui::CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.surface))
+                .child(
+                    div().flex().justify_end().px(px(4.)).pt(px(4.)).child(
+                        crate::icons::icon_button(
+                            "note-outline-pin",
+                            "pin",
+                            t("Pin outline"),
+                            theme,
+                        )
+                        .size(px(crate::ui::COMPACT_HEIGHT))
+                        .when(pinned, |pin| pin.bg(rgb(theme.control)))
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.outline_pinned = !editor.outline_pinned;
+                            cx.notify();
+                        })),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("note-outline-list")
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .px(px(4.))
+                        .pb(px(4.))
+                        .children(rows),
+                );
+            self.outline_reveal.wrap(panel, px(280.), 0.)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .p(px(6.))
+                .children(
+                    headings
+                        .iter()
+                        .take(28)
+                        .enumerate()
+                        .map(|(index, (_, depth))| mark(index, *depth)),
+                )
+                .into_any_element()
+        };
+        Some(
+            div()
+                .id("note-outline")
+                .absolute()
+                .top(px(24.))
+                .left(px(6.))
+                // Keeps the pointer inside while the list is still narrow.
+                .min_w(px(28.))
+                .occlude()
+                .cursor_default()
+                .text_size(crate::prefs::ui_text(12.))
+                .text_color(rgb(theme.secondary))
+                .on_hover(cx.listener(|editor, hovered, _, cx| {
+                    editor.outline_hovered = *hovered;
+                    cx.notify();
+                }))
+                .child(content),
+        )
     }
 }
 
@@ -1129,6 +1331,9 @@ impl Render for NoteEditor {
         });
         self.table.sync_focus(window, cx);
         self.blink(window, cx);
+        self.prepare(theme, cx);
+        // Before the body clears the rows of the last frame.
+        let outline = self.outline(theme, cx);
         let body = self.render_body(size, theme, window, cx);
         let header = self
             .header
@@ -1140,7 +1345,7 @@ impl Render for NoteEditor {
         let scroll = self.scroll.clone();
         let reveal = std::mem::take(&mut self.reveal);
         let cursor = self.cursor();
-        div()
+        let page = div()
             .id("note-editor")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1247,7 +1452,8 @@ impl Render for NoteEditor {
                 )
                 .absolute()
                 .size_0(),
-            )
+            );
+        div().relative().size_full().child(page).children(outline)
     }
 }
 
@@ -1409,6 +1615,44 @@ impl EntityInputHandler for NoteEditor {
     }
 }
 
+/// The checkbox of a task, centered on its line.
+fn task_box(
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    size_px: Pixels,
+    done: bool,
+    theme: Theme,
+    window: &mut Window,
+) {
+    let side = (size_px * 1.05).round();
+    let at = origin + point(px(0.), ((line_height - side) / 2.).round());
+    window.paint_quad(quad(
+        Bounds::new(at, size(side, side)),
+        px(4.),
+        rgb(if done {
+            theme.accent
+        } else {
+            theme.terminal.background
+        }),
+        px(1.5),
+        rgb(if done {
+            theme.accent
+        } else {
+            theme.control_border
+        }),
+        BorderStyle::Solid,
+    ));
+    if done {
+        let mut check = PathBuilder::stroke(px(1.8));
+        check.move_to(at + point(side * 0.24, side * 0.52));
+        check.line_to(at + point(side * 0.43, side * 0.70));
+        check.line_to(at + point(side * 0.77, side * 0.32));
+        if let Ok(path) = check.build() {
+            window.paint_path(path, rgb(theme.accent_contrast));
+        }
+    }
+}
+
 struct LineElement {
     editor: Entity<NoteEditor>,
     range: Range<usize>,
@@ -1502,6 +1746,21 @@ impl Element for LineElement {
             return;
         };
         let height = self.line_height;
+        for segment in self.segments.iter() {
+            if let Some(Replace::Task(done)) = segment.with {
+                let at = line
+                    .position_for_index(segment.display.start, height)
+                    .unwrap_or_default();
+                task_box(
+                    bounds.origin + at,
+                    height,
+                    self.size,
+                    done,
+                    self.theme,
+                    window,
+                );
+            }
+        }
         let position = |at: usize| {
             line.position_for_index(to_display(&self.segments, at), height)
                 .unwrap_or_default()

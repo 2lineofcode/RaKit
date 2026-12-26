@@ -2373,15 +2373,13 @@ impl Render for Workspace {
                                 .filter(|_| self.monitor_visible)
                                 .map(|(monitor, _)| monitor.clone()),
                         )
-                        .children(
-                            self.notes
-                                .as_ref()
-                                .filter(|_| self.notes_visible)
-                                .map(|(notes, _)| notes.clone()),
-                        )
                         .children(self.database.clone().filter(|_| self.database_visible))
                         .children(self.ssh_page.and(self.ssh.clone()));
-                    content.child(ui::card(page, frame).flex_1())
+                    // Notes draws its own cards.
+                    match self.notes.as_ref().filter(|_| self.notes_visible) {
+                        Some((notes, _)) => content.child(notes.clone()),
+                        None => content.child(ui::card(page, frame).flex_1()),
+                    }
                 }
             })
             .children(self.popup_menu(window, cx))
