@@ -1229,6 +1229,17 @@ fn matches(query: &str) -> Vec<Matches> {
     groups
 }
 
+/// A control that has no effect until another setting changes.
+fn disabled(control: AnyElement, unused: bool) -> AnyElement {
+    if !unused {
+        return control;
+    }
+    div()
+        .opacity(0.55)
+        .child(div().occlude().child(control))
+        .into_any_element()
+}
+
 /// The dialog's text field.
 fn field(
     input: &Entity<InputState>,
@@ -1763,6 +1774,9 @@ impl SettingsPanel {
                     } else {
                         self.select(choices, path, 166., theme, cx)
                     };
+                    let unused = path == "/systray/latencyDisplay"
+                        && settings.menu_bar.latency_host.is_none();
+                    let control = disabled(control, unused);
                     self.row(theme, t(label), t(description), control, cx)
                 })
                 .collect::<Vec<_>>();
@@ -1884,6 +1898,7 @@ impl SettingsPanel {
                     window,
                     cx,
                 );
+                let notes_size = disabled(notes_size, settings.notes_match_terminal);
                 let strokes = self.select(choices, "/terminal/thinStrokes", 166., theme, cx);
                 let ligatures = self.check(choices, "/terminal/fontLigatures", theme, cx);
                 let typography = vec![

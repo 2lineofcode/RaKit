@@ -634,6 +634,84 @@ fn write(data: &DataDir, name: &str, root: &Value) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// Every preference the Settings dialog writes must be read back.
+    #[test]
+    fn every_written_preference_is_loaded_again() {
+        let _test = SETTINGS_WRITE_TEST.lock().unwrap();
+        let changes = [
+            ("/general/theme", json!("dark")),
+            ("/general/accentColor", json!("teal")),
+            ("/general/language", json!("id")),
+            (SHOW_TERMINAL_SHORTCUTS, json!(false)),
+            ("/general/closeToTray", json!(false)),
+            ("/general/hideFromDock", json!(true)),
+            ("/general/windowOpacity", json!(80)),
+            ("/general/windowBlurRadius", json!(22)),
+            ("/general/uiFontScale", json!(110)),
+            ("/systray/showIcon", json!(true)),
+            ("/systray/latencyHostId", json!(3)),
+            ("/systray/latencyDisplay", json!("text")),
+            ("/systray/networkSpeed", json!(false)),
+            ("/systray/networkSpeedUpdateSeconds", json!(4)),
+            ("/systray/fontSize", json!(14)),
+            ("/systray/popupSections/processes", json!(false)),
+            ("/systray/popupSections/ping", json!(true)),
+            ("/systray/popupSections/ssh", json!(true)),
+            ("/systray/popupSections/notes", json!(true)),
+            ("/systray/popupSections/database", json!(true)),
+            ("/terminal/inputType", json!("shell")),
+            ("/terminal/tabLayout", json!("vertical")),
+            ("/terminal/stickyHeaders", json!(false)),
+            ("/terminal/scrollback", json!(500)),
+            ("/terminal/fontFamily", json!("Monaco")),
+            ("/terminal/fontWeight", json!(700)),
+            ("/terminal/fontSize", json!(18)),
+            ("/terminal/lineHeight", json!(1.5)),
+            ("/terminal/notesMatchTerminal", json!(true)),
+            ("/terminal/notesFontSize", json!(20)),
+            ("/terminal/thinStrokes", json!("always")),
+            ("/terminal/fontLigatures", json!(false)),
+            ("/terminal/cursorStyle", json!("underline")),
+            ("/terminal/cursorBlink", json!(false)),
+            ("/terminal/pairBrackets", json!(false)),
+            ("/terminal/optionAsMeta", json!("both")),
+            ("/terminal/autosuggestions", json!(false)),
+            ("/terminal/tabBehavior", json!("autosuggestions")),
+            ("/terminal/completionsWhileTyping", json!(true)),
+            ("/terminal/smartSelect", json!(false)),
+            ("/terminal/wordCharAllowlist", json!("_")),
+            ("/terminal/agentBar", json!(false)),
+            ("/terminal/agentCommands", json!("aider")),
+            ("/terminal/quake/enabled", json!(false)),
+            ("/terminal/quake/shortcut", json!("Ctrl+Alt+F1")),
+            ("/terminal/quake/animation", json!("fade")),
+            ("/terminal/quake/widthPercent", json!(30)),
+            ("/terminal/quake/heightPercent", json!(40)),
+            ("/terminal/notifications/codex", json!(false)),
+            ("/terminal/notifications/longCommands", json!(false)),
+            ("/terminal/notifications/longCommandSeconds", json!(30)),
+            ("/ping/intervalSeconds", json!(5)),
+            ("/ping/notifications", json!(false)),
+            ("/ping/notificationMisses", json!(3)),
+            ("/ping/resumeOnStartup", json!(false)),
+            ("/portScan/timeoutMs", json!(900)),
+            ("/portScan/concurrency", json!(8)),
+            ("/traceroute/maxHops", json!(12)),
+            ("/traceroute/waitSeconds", json!(3)),
+            ("/traceroute/saveHistory", json!(false)),
+        ];
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        std::fs::write(profile.path().join("settings.json"), DEFAULTS).unwrap();
+        let mut before = format!("{:?}", Settings::load(&data));
+        for (pointer, value) in changes {
+            let after = format!("{:?}", update(&data, pointer, value).unwrap());
+            assert_ne!(before, after, "{pointer} is saved but not loaded");
+            before = after;
+        }
+    }
 
     #[test]
     fn menu_bar_reads_and_preserves_legacy_settings() {

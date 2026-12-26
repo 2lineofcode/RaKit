@@ -1115,9 +1115,9 @@ impl Render for Pane {
         let foreground = theme.terminal.foreground;
         self.line = line_height;
         let surface = prefs.surface_fill(background);
-        let composer_font = prefs.settings.font_family.clone();
-        let ghost_font = SharedString::from(composer_font.clone());
-        let composer_weight = FontWeight(f32::from(prefs.settings.font_weight));
+        // The composer types in the output's font, ligatures and weight included.
+        let composer_font = base_font.clone();
+        let ghost_font = composer_font.family.clone();
         // RaKit's editor rows are looser than the terminal grid.
         let composer_line =
             px((f32::from(prefs.settings.font_size) * 1.4 * prefs.settings.line_height).round());
@@ -1563,8 +1563,7 @@ impl Render for Pane {
                             .mx(px(-4.))
                             .py(px(3.))
                             .min_h(px(30.))
-                            .font_family(composer_font)
-                            .font_weight(composer_weight)
+                            .font(composer_font)
                             .text_size(font_size)
                             .line_height(composer_line)
                             .key_context(COMPOSER_KEYS)

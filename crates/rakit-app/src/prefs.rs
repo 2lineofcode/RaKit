@@ -100,6 +100,40 @@ pub fn ui_text(points: f32) -> gpui::Rems {
     rems(points / 16.)
 }
 
+/// Blur what is behind the window by `radius` points, as RaKit does. AppKit has
+/// no numeric backdrop radius, so the WindowServer call is found at runtime.
+fn set_background_blur(window: &Window, radius: i32) {
+    type Connection = unsafe extern "C" fn() -> i32;
+    type SetBlur = unsafe extern "C" fn(i32, i32, i32) -> i32;
+    static FUNCTIONS: std::sync::OnceLock<Option<(Connection, SetBlur)>> =
+        std::sync::OnceLock::new();
+    let Some(number) = crate::quake::native_window(window)
+        .and_then(|window| i32::try_from(window.windowNumber()).ok())
+        .filter(|number| *number > 0)
+    else {
+        return;
+    };
+    // SAFETY: the symbols are looked up by name and have these C signatures.
+    let functions = FUNCTIONS.get_or_init(|| unsafe {
+        let connection = libc::dlsym(libc::RTLD_DEFAULT, c"CGSMainConnectionID".as_ptr());
+        let blur = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"CGSSetWindowBackgroundBlurRadius".as_ptr(),
+        );
+        if connection.is_null() || blur.is_null() {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut libc::c_void, Connection>(connection),
+            std::mem::transmute::<*mut libc::c_void, SetBlur>(blur),
+        ))
+    });
+    if let Some((connection, blur)) = functions {
+        // SAFETY: the window is this app's own, on the main thread.
+        unsafe { blur(connection(), number, radius) };
+    }
+}
+
 /// Resolve the `system` theme against the window and keep GPUI Kit controls in step.
 pub fn apply_appearance(window: &Window, cx: &mut App) {
     let system_dark = matches!(
@@ -112,11 +146,16 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     let font_size = px(16. * settings.ui_font_scale as f32 / 100.);
     window.set_background_appearance(if settings.window_opacity >= 100 {
         WindowBackgroundAppearance::Opaque
-    } else if settings.window_blur {
-        WindowBackgroundAppearance::Blurred
     } else {
+        // GPUI's blurred backdrop has one fixed strength; the radius is set below.
         WindowBackgroundAppearance::Transparent
     });
+    let radius = if settings.window_opacity >= 100 {
+        0
+    } else {
+        settings.window_blur_radius
+    };
+    set_background_blur(window, radius as i32);
     let mode = if theme.dark {
         ThemeMode::Dark
     } else {
