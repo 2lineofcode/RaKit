@@ -7,11 +7,11 @@ use crate::icons::icon;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{
     CARD_RADIUS, CONTROL_RADIUS, Enabled, Kind as Tone, choice_card, dialog_button, dialog_close,
-    dialog_footer, text_field,
+    dialog_footer, text_area_control,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    input::{InputEvent, InputState},
+    input::{InputEvent, Textarea, TextareaState},
     text::TextView,
 };
 use rakit_core::{
@@ -71,7 +71,7 @@ pub(super) struct Dialog {
     body: String,
     selection: Range<usize>,
     action: Action,
-    prompt: Entity<InputState>,
+    prompt: Entity<TextareaState>,
     result: Option<String>,
     error: Option<String>,
     abort: Option<tokio::task::AbortHandle>,
@@ -104,12 +104,13 @@ impl NotesView {
         };
         let editor = self.editor.read(cx);
         let (body, selection) = (editor.text().to_owned(), editor.selection());
-        let prompt = cx
-            .new(|cx| InputState::new(window, cx).placeholder(t("What would you like to write?")));
-        let events = cx.subscribe_in(&prompt, window, |view, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                view.generate(window, cx);
-            } else if matches!(event, InputEvent::Change) {
+        let prompt = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 6)
+                .placeholder(t("What would you like to write?"))
+        });
+        let events = cx.subscribe(&prompt, |view, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
                 if let Some(Modal::Ai(dialog)) = &mut view.dialog {
                     dialog.result = None;
                     dialog.error = None;
@@ -119,7 +120,7 @@ impl NotesView {
         });
         let empty = body.trim().is_empty();
         if empty {
-            prompt.update(cx, |prompt, cx| prompt.focus(window, cx));
+            prompt.focus_handle(cx).focus(window, cx);
         }
         self.dialog = Some(Modal::Ai(Box::new(Dialog {
             note,
@@ -363,9 +364,7 @@ pub(super) fn render(
                     dialog.result = None;
                     dialog.error = None;
                     if action == Action::Custom {
-                        dialog
-                            .prompt
-                            .update(cx, |prompt, cx| prompt.focus(window, cx));
+                        dialog.prompt.focus_handle(cx).focus(window, cx);
                     }
                     cx.notify();
                 }
@@ -473,13 +472,12 @@ pub(super) fn render(
         .child(header)
         .children(actions)
         .when(custom, |body| {
-            body.child(text_field(
-                &dialog.prompt,
-                t("Instruction"),
-                None,
-                Vec::new(),
-                window,
-                cx,
+            body.child(text_area_control(
+                Textarea::new(&dialog.prompt)
+                    .aria_label(t("Instruction"))
+                    .text_size(ui_text(12.))
+                    .readonly(busy),
+                dialog.prompt.focus_handle(cx).is_focused(window),
                 theme,
             ))
         })
@@ -513,9 +511,17 @@ mod tests {
         assert!(request(Action::Summarize, &"é".repeat(4096), "").is_ok());
         assert!(request(Action::Summarize, &"é".repeat(4097), "").is_err());
         assert!(request(Action::Summarize, " \n", "").is_err());
-        let draft = request(Action::Custom, "", "  Buat checklist. ").unwrap();
+        let draft = request(
+            Action::Custom,
+            "",
+            "  Buat checklist.\nPakai bahasa Indonesia. ",
+        )
+        .unwrap();
         let payload: serde_json::Value = serde_json::from_str(&draft).unwrap();
-        assert_eq!(payload["instruction"], "Buat checklist.");
+        assert_eq!(
+            payload["instruction"],
+            "Buat checklist.\nPakai bahasa Indonesia."
+        );
         assert_eq!(payload["noteText"], "");
         assert!(request(Action::Custom, "note", " ").is_err());
     }
