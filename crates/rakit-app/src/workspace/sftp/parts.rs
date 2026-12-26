@@ -5,7 +5,7 @@ use super::{Action, LEFT, Modal, RIGHT, SftpView};
 use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
-use crate::ui::{HandleLine, list_row, resize_handle, text_field};
+use crate::ui::{CARD_RADIUS, GAP, HandleLine, between_cards, list_row, resize_handle, text_field};
 use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::workspace::ssh::{
     ConnectInTerminal, actions, backdrop, button, dialog, dialog_heading, endpoint, field,
@@ -65,7 +65,7 @@ impl SftpView {
         let divider = resize_handle(
             "sftp-divider",
             Axis::Horizontal,
-            HandleLine::Middle,
+            HandleLine::Gap,
             false,
             theme,
         )
@@ -90,6 +90,8 @@ impl SftpView {
             .min_h_0()
             .relative()
             .flex()
+            .gap(px(GAP))
+            .p(px(12.))
             .child(
                 canvas(
                     move |bounds, _, _| measure.set(bounds.size.width),
@@ -105,7 +107,7 @@ impl SftpView {
                     .min_w_0()
                     .child(self.render_panel(LEFT, width * left, theme, window, cx)),
             )
-            .child(divider)
+            .child(between_cards(divider))
             .child(div().flex_1().h_full().min_w_0().child(self.render_panel(
                 RIGHT,
                 width * (1. - left),
@@ -170,7 +172,8 @@ impl SftpView {
             .items_center()
             .justify_between()
             .px(px(10.))
-            .py(px(4.))
+            .py(px(8.))
+            .font_weight(FontWeight::MEDIUM)
             .child(
                 div()
                     .id("sftp-queue-toggle")
@@ -258,12 +261,18 @@ impl SftpView {
                         )
                         .when(running, |main| {
                             main.child(
-                                div().h(px(3.)).w_full().bg(rgb(theme.line)).child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(done.min(1.)))
-                                        .bg(rgb(theme.accent)),
-                                ),
+                                div()
+                                    .h(px(4.))
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(rgb(theme.line))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded_full()
+                                            .w(relative(done.min(1.)))
+                                            .bg(rgb(theme.accent)),
+                                    ),
                             )
                         })
                         .children(job.error.as_deref().map(|error| {
@@ -278,8 +287,12 @@ impl SftpView {
         Some(
             div()
                 .flex_none()
-                .border_t_1()
+                .mx(px(12.))
+                .mb(px(12.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
                 .border_color(rgb(theme.line))
+                .bg(rgb(theme.panel))
                 .text_size(ui_text(11.))
                 .child(header)
                 .when(self.queue_open, |queue| {

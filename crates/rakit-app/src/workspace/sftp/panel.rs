@@ -4,16 +4,17 @@ use super::model::{self, Sort};
 use super::{Action, LEFT, SftpView};
 use crate::icons::{icon, icon_button_base};
 use crate::prefs::ui_text;
+use crate::ui::{CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, primary_button, text_field};
 use crate::workspace::{FindTerminal, HiddenFiles};
 use gpui::{prelude::*, *};
-use gpui_kit::component::{input::Input, kbd::Kbd};
+use gpui_kit::component::kbd::Kbd;
 use rakit_core::{
     i18n::{t, tf},
     theme::Theme,
 };
 use std::rc::Rc;
 
-const ROW: f32 = 30.;
+const ROW: f32 = 32.;
 
 /// Files dragged from one panel onto the other.
 #[derive(Clone)]
@@ -149,10 +150,15 @@ impl SftpView {
                 .map_or_else(|| t("Remote").to_owned(), |d| d.label.clone())
         };
         let identity = if panel.filtering {
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(&panel.query).aria_label(t("Filter files")))
+            div().flex_1().min_w_0().child(text_field(
+                &panel.query,
+                t("Filter files"),
+                Some("search"),
+                Vec::new(),
+                window,
+                cx,
+                theme,
+            ))
         } else {
             div().flex_1().min_w_0().flex().child(
                 div()
@@ -166,26 +172,39 @@ impl SftpView {
                     }))
                     .aria_description(title.clone())
                     .min_w_0()
-                    .h(px(28.))
-                    .px(px(6.))
+                    .h(px(34.))
+                    .pl(px(4.))
+                    .pr(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(4.))
+                    .gap(px(8.))
+                    .rounded(px(CONTROL_RADIUS))
                     .border_1()
                     .border_color(transparent_black())
                     .focus_visible(move |item| item.border_color(rgb(theme.accent)))
                     .cursor_pointer()
                     .hover(move |item| item.bg(rgb(theme.raised)))
-                    .child(icon(
-                        if remote { "server" } else { "vm" },
-                        16.,
-                        theme.accent,
-                    ))
+                    .child(
+                        div()
+                            .size(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(rgba((theme.accent << 8) | 0x1f))
+                            .child(icon(
+                                if remote { "server" } else { "vm" },
+                                14.,
+                                theme.accent,
+                            )),
+                    )
                     .child(
                         div()
                             .truncate()
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(ui_text(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.heading))
                             .child(title.clone()),
                     )
                     .child(icon("chevron-down", 12., theme.muted))
@@ -201,7 +220,7 @@ impl SftpView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .min_h(px(38.))
+            .min_h(px(46.))
             .px(px(8.))
             .child(identity)
             .child(
@@ -364,8 +383,9 @@ impl SftpView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .min_h(px(34.))
+            .min_h(px(36.))
             .px(px(8.))
+            .pb(px(4.))
             .border_b_1()
             .border_color(rgb(theme.line))
             .text_size(ui_text(11.))
@@ -436,7 +456,7 @@ impl SftpView {
                 .border_color(transparent_black())
                 .focus_visible(move |item| item.border_color(rgb(theme.accent)))
                 .cursor_pointer()
-                .text_color(rgb(theme.secondary))
+                .text_color(rgb(theme.muted))
                 .child(format!("{}{mark}", t(label)))
                 .on_click(cx.listener(move |view, _, _, cx| view.sort_by(index, sort, cx)))
         };
@@ -447,8 +467,9 @@ impl SftpView {
             .flex_none()
             .flex()
             .items_center()
-            .h(px(ROW))
-            .bg(rgb(theme.card))
+            .h(px(28.))
+            .px(px(6.))
+            .mb(px(4.))
             .font_weight(FontWeight::MEDIUM)
             .border_b_1()
             .border_color(rgb(theme.line))
@@ -474,8 +495,9 @@ impl SftpView {
                 .flex()
                 .flex_col()
                 .items_center()
+                .justify_center()
                 .gap(px(12.))
-                .pt(px(32.))
+                .pb(px(32.))
                 .text_color(rgb(theme.muted));
             let text_button = |id: &'static str, label: &'static str| {
                 super::parts::small_button((id, index), label, theme)
@@ -489,26 +511,36 @@ impl SftpView {
                 empty.child(t("Loading…"))
             } else if !open {
                 empty
-                    .child(icon("folder", 40., theme.muted))
+                    .child(
+                        div()
+                            .size(px(56.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(14.))
+                            .bg(rgb(theme.control))
+                            .child(icon(
+                                if remote { "server" } else { "folder" },
+                                24.,
+                                theme.secondary,
+                            )),
+                    )
                     .child(t(if remote {
                         "Connect to host"
                     } else {
                         "Select a local folder"
                     }))
                     .child(
-                        text_button(
-                            "sftp-pick",
+                        primary_button(
+                            ("sftp-pick", index),
                             t(if remote {
                                 "Select host"
                             } else {
                                 "Select folder"
                             }),
+                            theme,
                         )
-                        .px(px(12.))
-                        .py(px(7.))
-                        .rounded(px(5.))
-                        .bg(rgb(theme.accent))
-                        .text_color(rgb(theme.terminal.background))
+                        .tab_index(0)
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 if view.is_remote(index) {
@@ -645,36 +677,56 @@ impl SftpView {
             .flex()
             .items_center()
             .justify_between()
-            .min_h(px(32.))
-            .px(px(10.))
+            .min_h(px(44.))
+            .pl(px(12.))
+            .pr(px(8.))
             .border_t_1()
             .border_color(rgb(theme.line))
-            .text_size(ui_text(10.))
+            .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
             .child(summary)
             .child(
-                super::parts::small_button(("sftp-send", index), "", theme)
+                div()
+                    .id(("sftp-send", index))
+                    .tab_index(0)
                     .flex()
                     .items_center()
-                    .gap(px(5.))
-                    .child(icon(
-                        if index == LEFT {
-                            "cloud-upload"
-                        } else {
-                            "cloud-download"
-                        },
-                        15.,
-                        theme.secondary,
-                    ))
-                    .child(self.transfer_label(index))
+                    .gap(px(6.))
+                    .h(px(CONTROL_HEIGHT))
+                    .px(px(12.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .text_size(ui_text(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .focus_visible(move |button| button.border_color(rgb(theme.heading)))
                     .map(|button| {
-                        if can_transfer {
-                            button.on_click(cx.listener(move |view, _, window, cx| {
-                                let items = view.panels[index].items();
-                                view.act(index, Action::Transfer, items, None, window, cx)
-                            }))
+                        let color = if can_transfer {
+                            theme.accent_contrast
                         } else {
-                            button.opacity(0.35).cursor_default()
+                            theme.muted
+                        };
+                        let button = button.text_color(rgb(color)).child(icon(
+                            if index == LEFT {
+                                "cloud-upload"
+                            } else {
+                                "cloud-download"
+                            },
+                            15.,
+                            color,
+                        ));
+                        let button = button.child(self.transfer_label(index));
+                        if can_transfer {
+                            button
+                                .bg(rgb(theme.accent))
+                                .cursor_pointer()
+                                .hover(|button| button.opacity(0.9))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    let items = view.panels[index].items();
+                                    view.act(index, Action::Transfer, items, None, window, cx)
+                                }))
+                        } else {
+                            button.bg(rgb(theme.control))
                         }
                     }),
             );
@@ -686,6 +738,15 @@ impl SftpView {
             .min_w_0()
             .flex()
             .flex_col()
+            .overflow_hidden()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(if active {
+                rgba((theme.accent << 8) | 0x80)
+            } else {
+                rgb(theme.line)
+            })
+            .bg(rgb(theme.panel))
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 let key = event.keystroke.key.as_str();
@@ -772,19 +833,20 @@ impl SftpView {
         let click = name.clone();
         let menu = name.clone();
         let target = name.clone();
-        div()
+        let line = div()
             .id(("sftp-row", row))
             .role(Role::Row)
             .aria_row_index(row + 1)
             .aria_selected(selected)
             .when(cursor, |item| item.aria_active_descendant())
             .w_full()
-            .h(px(ROW))
+            .h(px(ROW - 2.))
             .flex()
             .items_center()
+            .rounded(px(CONTROL_RADIUS))
             .border_1()
             .border_color(transparent_black())
-            .text_size(ui_text(11.))
+            .text_size(ui_text(12.))
             .text_color(rgb(theme.muted))
             .hover(move |item| item.bg(rgb(theme.raised)))
             .when(selected, |item| {
@@ -895,7 +957,14 @@ impl SftpView {
                 .on_drop(cx.listener(move |view, drag: &FileDrag, window, cx| {
                     view.drop_files(index, drag, Some(&target), window, cx)
                 }))
-            })
+            });
+        // The list measures whole rows, so the gap between them is inside.
+        div()
+            .h(px(ROW))
+            .w_full()
+            .px(px(6.))
+            .py(px(1.))
+            .child(line)
             .into_any_element()
     }
 }
