@@ -263,6 +263,67 @@ pub fn search(
     Ok(Directory { entries, limited })
 }
 
+/// `search` for the command palette, which also leaves out what Git ignores.
+pub fn palette_search(cwd: &str, query: &str, stopped: &AtomicBool) -> Result<Directory, String> {
+    let found = search(cwd, query, false, stopped)?;
+    Ok(skip_ignored(
+        found,
+        crate::git::Repository::Local(cwd),
+        stopped,
+    ))
+}
+
+/// `palette_search` for the folder of an SSH pane.
+pub fn palette_search_remote(
+    remote: &crate::RemoteTarget,
+    query: &str,
+    stopped: &AtomicBool,
+) -> Result<Directory, String> {
+    let found = remote.search_files(query, false, stopped)?;
+    Ok(skip_ignored(
+        found,
+        crate::git::Repository::Remote(remote),
+        stopped,
+    ))
+}
+
+fn skip_ignored(
+    mut found: Directory,
+    repository: crate::git::Repository<'_>,
+    stopped: &AtomicBool,
+) -> Directory {
+    // Outside a repository there is nothing to leave out.
+    let ignored = repository
+        .run(
+            None,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+            stopped,
+        )
+        .unwrap_or_default();
+    retain_unignored(&mut found.entries, &ignored);
+    found
+}
+
+/// `ignored` is NUL separated, relative to the searched folder; a folder ends in `/`.
+fn retain_unignored(entries: &mut Vec<Entry>, ignored: &str) {
+    entries.retain(|entry| {
+        !ignored.split_terminator('\0').any(|path| {
+            if path.ends_with('/') {
+                entry.name.starts_with(path)
+            } else {
+                entry.name == path
+            }
+        })
+    });
+}
+
 /// Lines matching a literal or a regular expression in text files under `cwd`.
 pub fn content_search(
     cwd: &str,
@@ -301,6 +362,7 @@ pub fn content_search(
         let Ok(text) = std::str::from_utf8(&data) else {
             return true;
         };
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         for (index, line) in text.lines().enumerate() {
             if let Some(hit) = matcher.find(line) {
                 let start = line[..hit.start()]
@@ -340,6 +402,15 @@ pub fn save(cwd: &str, path: &str, expected: &str, text: &str) -> Result<(), Str
     if metadata.permissions().readonly() || !unchanged() {
         return Err(CHANGED.into());
     }
+    // The preview shows CRLF files with LF, so put the file's own endings back.
+    let text = if local_preview_bytes(cwd, path, TEXT_LIMIT)?
+        .windows(2)
+        .any(|pair| pair == b"\r\n")
+    {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
     let temporary = target.with_file_name(format!(".rakit-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut file = fs::OpenOptions::new()
@@ -390,9 +461,35 @@ pub fn create(cwd: &str, folder: &str, name: &str) -> Result<(), String> {
     .map_err(|_| "Unable to create. The name may already exist.".into())
 }
 
+const STALE: &str = "File or folder changed. Refresh Explorer and try again.";
+
+fn stamp(path: &Path) -> Result<(String, bool), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| STALE)?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err("Symlink and special-file actions are unavailable.".into());
+    }
+    let stamp = format!(
+        "{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    );
+    Ok((stamp, metadata.is_dir()))
+}
+
+/// Identity of an entry, and whether it is a folder. Taken when the user picks
+/// rename or delete, so either one refuses an entry that changed afterwards.
+pub fn identity(cwd: &str, path: &str) -> Result<(String, bool), String> {
+    stamp(&local_path(cwd, path)?)
+}
+
 /// Rename in place without replacing an existing entry.
-pub fn rename(cwd: &str, path: &str, name: &str) -> Result<(), String> {
+pub fn rename(cwd: &str, path: &str, name: &str, expected: &str) -> Result<(), String> {
     let source = local_path(cwd, path)?;
+    if stamp(&source)?.0 != expected {
+        return Err(STALE.into());
+    }
     let parent = source.parent().ok_or("Invalid Explorer path.")?;
     let target = sibling(
         parent.to_str().ok_or("Invalid Explorer path.")?,
@@ -413,13 +510,17 @@ pub fn rename(cwd: &str, path: &str, name: &str) -> Result<(), String> {
 }
 
 /// Move an entry to the macOS Trash.
-pub fn trash(cwd: &str, path: &str, stopped: &AtomicBool) -> Result<(), String> {
+pub fn trash(cwd: &str, path: &str, expected: &str, stopped: &AtomicBool) -> Result<(), String> {
     let target = local_path(cwd, path)?;
     if fs::canonicalize(cwd).is_ok_and(|root| root == target) {
         return Err("The current Explorer root cannot be deleted.".into());
     }
+    if stamp(&target)?.0 != expected {
+        return Err(STALE.into());
+    }
     let mut command = std::process::Command::new("/usr/bin/trash");
-    command.arg("--").arg(target);
+    // The path is absolute. /usr/bin/trash has no `--`: it takes it for a file and fails.
+    command.arg(target);
     let output = crate::process_wait::run_prepared(command, stopped, Duration::from_secs(10))
         .map_err(|_| "Unable to move to Trash.")?;
     if output.success {
@@ -565,3 +666,7 @@ mod import_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "explorer/tests.rs"]
+mod ported_tests;

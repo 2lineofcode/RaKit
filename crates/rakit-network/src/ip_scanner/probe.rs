@@ -70,12 +70,11 @@ pub(super) fn probe(
             &args,
             cancel,
             Duration::from_secs(1),
-        ) {
-            if output.success {
-                host.hostname = hostname(&output.stdout);
-                if host.hostname.is_some() {
-                    host.name_source = Some("system");
-                }
+        ) && output.success
+        {
+            host.hostname = hostname(&output.stdout);
+            if host.hostname.is_some() {
+                host.name_source = Some("system");
             }
         }
     }

@@ -14,7 +14,7 @@ use gpui_kit::component::input::{
 };
 use rakit_core::i18n::{t, tf};
 use rakit_core::{
-    DataDir,
+    DataDir, database,
     keybindings::{self, Overrides},
     saved::{self, SavedCommand},
     ssh,
@@ -34,8 +34,10 @@ use std::{
 pub enum Choice {
     /// Run a workspace action, named by its palette key.
     Action(&'static str),
-    Insert(String),
+    /// A saved command, and whether it was filled from a template.
+    Insert(String, bool),
     Ssh(i64),
+    Database(i64),
     /// A note by its folder path and title.
     Note(Vec<String>, String),
     /// Preview a file in the Explorer.
@@ -57,6 +59,8 @@ impl EventEmitter<Event> for Palette {}
 struct Item {
     key: String,
     label: String,
+    /// The English label, searchable in any UI language.
+    alias: &'static str,
     /// Shown before the label among recents and results.
     category: Option<&'static str>,
     detail: String,
@@ -79,6 +83,7 @@ fn item(
     Item {
         key: key.into(),
         label: label.into(),
+        alias: "",
         category: None,
         detail: String::new(),
         glyph,
@@ -87,13 +92,16 @@ fn item(
     }
 }
 
-fn action(key: &'static str, label: &str, glyph: &'static str) -> Item {
-    item(
-        format!("action:{key}"),
-        label,
-        glyph,
-        Target::Choice(Choice::Action(key)),
-    )
+/// An entry whose `label` is translated here and also searched in English.
+fn named(key: impl Into<String>, label: &'static str, glyph: &'static str, choice: Choice) -> Item {
+    Item {
+        alias: label,
+        ..item(key, t(label), glyph, Target::Choice(choice))
+    }
+}
+
+fn action(key: &'static str, label: &'static str, glyph: &'static str) -> Item {
+    named(format!("action:{key}"), label, glyph, Choice::Action(key))
 }
 
 fn note_item(path: Vec<String>, title: String) -> Item {
@@ -132,6 +140,41 @@ fn ssh_item(host: ssh::Host) -> Item {
             Target::Choice(Choice::Ssh(host.id)),
         )
     }
+}
+
+fn database_item(profile: database::Profile) -> Option<Item> {
+    let detail = if let Some(path) = &profile.path {
+        format!("SQLite · {}", path.display())
+    } else {
+        let target = profile.postgres.as_ref()?;
+        if target.engine.search() {
+            format!(
+                "{} · {}:{}",
+                target.engine.label(),
+                target.host,
+                target.port
+            )
+        } else {
+            format!(
+                "{} · {}@{}:{}/{}",
+                target.engine.label(),
+                target.username,
+                target.host,
+                target.port,
+                target.database
+            )
+        }
+    };
+    Some(Item {
+        category: Some(t("Database")),
+        detail,
+        ..item(
+            format!("database:{}", profile.id),
+            profile.label,
+            "database",
+            Target::Choice(Choice::Database(profile.id)),
+        )
+    })
 }
 
 #[derive(Clone)]
@@ -185,6 +228,7 @@ pub struct Palette {
     saved: Vec<SavedCommand>,
     hosts: Vec<Item>,
     notes: Vec<Item>,
+    databases: Vec<Item>,
     recent: Vec<String>,
     /// The saved commands are still being read.
     loading: bool,
@@ -192,6 +236,8 @@ pub struct Palette {
     data: Option<DataDir>,
     error: Option<&'static str>,
     _task: Option<Task<()>>,
+    /// A save or delete in progress; repeats are ignored until it ends.
+    writing: Option<Task<()>>,
     cwd: Option<String>,
     remote: Option<rakit_terminal::RemoteTarget>,
     /// Files found for the current `@query`; `None` while searching.
@@ -233,18 +279,20 @@ impl Palette {
             saved: Vec::new(),
             hosts: Vec::new(),
             notes: Vec::new(),
+            databases: Vec::new(),
             recent: Vec::new(),
             loading: false,
             shortcuts: Overrides::new(),
             data: DataDir::from_env().ok(),
             error: None,
             _task: None,
+            writing: None,
             cwd,
             remote,
             files: None,
             searching: None,
         };
-        palette.reload(None, cx);
+        palette.reload(cx);
         palette.query_changed(window, cx);
         palette
     }
@@ -315,8 +363,10 @@ impl Palette {
                 return Err(String::new());
             }
             let found = match &remote {
-                Some(remote) => remote.search_files(&query, false, &flag),
-                None => rakit_terminal::explorer::search(&cwd, &query, false, &flag),
+                Some(remote) => {
+                    rakit_terminal::explorer::palette_search_remote(remote, &query, &flag)
+                }
+                None => rakit_terminal::explorer::palette_search(&cwd, &query, &flag),
             }?;
             let prefix = format!("{}/", cwd.trim_end_matches('/'));
             let items = found
@@ -353,20 +403,15 @@ impl Palette {
         self.searching = Some((stop, task));
     }
 
-    /// Run an optional write, then read saved commands and recents again.
-    fn reload(&mut self, write: Option<Write>, cx: &mut Context<Self>) {
+    /// Read saved commands, recents and the other catalogs again.
+    fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(data) = self.data.clone() else {
             return;
         };
         self.loading = true;
         let task = cx.background_spawn(async move {
-            let written = write.map_or(Ok(()), |write| match write {
-                Write::Save(entry) => saved::save(&data, &entry),
-                Write::Delete(id) => saved::delete(&data, id),
-            });
             let shortcuts = keybindings::parse_overrides(keybindings::read(&data).as_deref());
             (
-                written,
                 saved::load(&data),
                 saved::recents(&data),
                 shortcuts.unwrap_or_default(),
@@ -375,19 +420,24 @@ impl Palette {
                     .into_iter()
                     .map(|(path, title)| note_item(path, title))
                     .collect(),
+                database::profiles(&data)
+                    .map(|profiles| profiles.into_iter().filter_map(database_item).collect()),
             )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (written, loaded, recent, shortcuts, hosts, notes) = task.await;
+            let (loaded, recent, shortcuts, hosts, notes, databases) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
-                this.error = written
+                this.error = loaded
+                    .as_ref()
                     .err()
-                    .or(loaded.as_ref().err().copied())
-                    .or(hosts.as_ref().err().copied());
+                    .copied()
+                    .or(hosts.as_ref().err().copied())
+                    .or(databases.as_ref().err().copied());
                 this.saved = loaded.unwrap_or_default();
                 this.hosts = hosts.unwrap_or_default();
                 this.notes = notes;
+                this.databases = databases.unwrap_or_default();
                 this.recent = recent;
                 this.shortcuts = shortcuts;
                 cx.notify();
@@ -452,7 +502,7 @@ impl Palette {
         if !saved_only {
             let mut hosts = self.hosts.clone();
             if self.data.as_ref().is_some_and(DataDir::is_writable) {
-                hosts.push(action("new-ssh", t("New SSH host"), "plus"));
+                hosts.push(action("new-ssh", "New SSH host", "plus"));
             }
             groups.push(Group {
                 label: "SSH",
@@ -460,15 +510,18 @@ impl Palette {
             });
             let mut notes = self.notes.clone();
             if self.data.as_ref().is_some_and(DataDir::is_writable) {
-                notes.push(action("new-note", t("New note"), "plus"));
+                notes.push(action("new-note", "New note", "plus"));
             }
             groups.push(Group {
                 label: t("Notes"),
                 items: notes,
             });
-            let page = |key: &str, label: &str, glyph, choice| {
-                item(key, label, glyph, Target::Choice(choice))
-            };
+            groups.push(Group {
+                label: t("Database"),
+                items: self.databases.clone(),
+            });
+            let page =
+                |key: &str, label: &'static str, glyph, choice| named(key, label, glyph, choice);
             let settings_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:settings");
             let ssh_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:ssh");
             let notes_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:notes");
@@ -479,23 +532,24 @@ impl Palette {
                     shortcut: (!monitor_chord.is_empty()).then_some(monitor_chord),
                     ..page(
                         "page:system-monitor",
-                        t("System Monitor"),
+                        "System Monitor",
                         "pulse",
                         Choice::Action("system-monitor"),
                     )
                 },
                 Item {
                     shortcut: (!notes_chord.is_empty()).then_some(notes_chord),
-                    ..page(
-                        "page:notes",
-                        t("Notes"),
-                        "file-text",
-                        Choice::Action("notes"),
-                    )
+                    ..page("page:notes", "Notes", "file-text", Choice::Action("notes"))
                 },
                 page(
+                    "page:database",
+                    "Database workspace",
+                    "database",
+                    Choice::Action("database"),
+                ),
+                page(
                     "page:terminal",
-                    t("Terminal"),
+                    "Terminal",
                     "terminal",
                     Choice::Action("terminal"),
                 ),
@@ -507,14 +561,14 @@ impl Palette {
                     shortcut: (!settings_chord.is_empty()).then_some(settings_chord),
                     ..page(
                         "page:settings",
-                        t("Settings"),
+                        "Settings",
                         "settings",
                         Choice::Action("settings"),
                     )
                 },
             ];
             if self.cwd.is_some() {
-                go.push(action("git-changes", t("Open Git Changes"), "terminal"));
+                go.push(action("git-changes", "Open Git Changes", "terminal"));
             }
             groups.push(Group {
                 label: t("Go to"),
@@ -530,24 +584,19 @@ impl Palette {
                     ("ports", "Local Ports"),
                 ]
                 .map(|(key, label)| {
-                    page(
-                        &format!("page:{key}"),
-                        t(label),
-                        "server",
-                        Choice::Action(key),
-                    )
+                    page(&format!("page:{key}"), label, "server", Choice::Action(key))
                 })
                 .into(),
             });
             groups.push(Group {
                 label: t("Appearance"),
                 items: vec![
-                    page("themes", t("Change Theme"), "settings", Choice::Themes),
+                    page("themes", "Change Theme", "settings", Choice::Themes),
                     Item {
                         detail: t("Terminal").into(),
                         ..page(
                             "background-animation",
-                            t("Terminal Background"),
+                            "Terminal Background",
                             "terminal",
                             Choice::Background,
                         )
@@ -583,7 +632,7 @@ impl Palette {
             });
         }
         let text = |group: &str, item: &Item| {
-            format!("{} {} {group}", item.label, item.detail).to_lowercase()
+            format!("{} {} {} {group}", item.label, item.alias, item.detail).to_lowercase()
         };
         // The saved command itself is searched beyond the shortened detail.
         let matched = |group: &str, item: &Item| {
@@ -724,7 +773,7 @@ impl Palette {
                 });
                 cx.notify();
             }
-            Target::Saved(entry) => cx.emit(Event::Choose(Choice::Insert(entry.command))),
+            Target::Saved(entry) => cx.emit(Event::Choose(Choice::Insert(entry.command, false))),
         }
     }
 
@@ -866,8 +915,7 @@ impl Palette {
         };
         if editor.deleting {
             if let Some(id) = editor.id {
-                self.back(window, cx);
-                self.reload(Some(Write::Delete(id)), cx);
+                self.write(Write::Delete(id), window, cx);
             }
             return;
         }
@@ -882,13 +930,42 @@ impl Palette {
             entry.validate().map(|()| entry)
         });
         match entry {
-            Ok(entry) => {
-                self.back(window, cx);
-                self.reload(Some(Write::Save(entry)), cx);
-            }
+            Ok(entry) => self.write(Write::Save(entry), window, cx),
             Err(error) => self.error = Some(error),
         }
         cx.notify();
+    }
+
+    /// A failed write keeps the form and what was typed in it.
+    fn write(&mut self, write: Write, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        if self.writing.is_some() {
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            match write {
+                Write::Save(entry) => saved::save(&data, &entry),
+                Write::Delete(id) => saved::delete(&data, id),
+            }
+        });
+        self.writing = Some(cx.spawn_in(window, async move |this, cx| {
+            let written = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.writing = None;
+                match written {
+                    Ok(()) => {
+                        if matches!(this.mode, Mode::Edit(_)) {
+                            this.back(window, cx);
+                        }
+                        this.reload(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn insert_filled(&mut self, cx: &mut Context<Self>) {
@@ -897,7 +974,7 @@ impl Palette {
         };
         let values = fill_values(fill, cx);
         match saved::expand(&fill.entry.command, &fill.entry.arguments, &values) {
-            Ok(command) => cx.emit(Event::Choose(Choice::Insert(command))),
+            Ok(command) => cx.emit(Event::Choose(Choice::Insert(command, true))),
             Err(error) => {
                 self.error = Some(error);
                 cx.notify();
@@ -1060,9 +1137,9 @@ impl Palette {
                 (Some(cwd), _) if files.trim().is_empty() => Some(cwd.clone()),
                 (_, None) => Some(t("Searching…").to_owned()),
                 (_, Some(Err(error))) => Some(error.clone()),
-                (_, Some(Ok(_))) if count == 0 => Some("No matching files.".to_owned()),
+                (_, Some(Ok(_))) if count == 0 => Some(t("No matching files.").to_owned()),
                 (_, Some(Ok((_, limited)))) => {
-                    limited.then(|| "Search results are limited.".to_owned())
+                    limited.then(|| t("Search results are limited.").to_owned())
                 }
             };
             children.extend(note.map(|note| status(note).into_any_element()));
@@ -1079,13 +1156,19 @@ impl Palette {
         let actions_hint = label_of("workspace:palette-actions");
         let files_hint = label_of("workspace:palette-files");
         let saved_hint = label_of("workspace:palette-saved");
-        let primary = current.as_ref().map(|item| match &item.target {
-            Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
-                "↵ Fill arguments"
-            }
-            Target::Saved(_) => "↵ Insert",
-            Target::NewSaved => "↵ Create",
-            Target::Choice(_) => "↵ Open",
+        let primary = current.as_ref().map(|item| {
+            let verb = match &item.target {
+                Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
+                    "Fill arguments"
+                }
+                Target::Saved(_) => "Insert",
+                Target::Choice(Choice::Ssh(_) | Choice::Database(_)) => "Connect",
+                Target::NewSaved | Target::Choice(Choice::Action("new-note" | "new-ssh")) => {
+                    "Create"
+                }
+                Target::Choice(_) => "Open",
+            };
+            format!("↵ {}", t(verb))
         });
         let saved = current.and_then(|item| match item.target {
             Target::Saved(entry) => Some(entry),
@@ -1179,12 +1262,15 @@ impl Palette {
                     .children(primary)
                     .children(
                         (has_saved && !actions_hint.is_empty())
-                            .then(|| format!("{actions_hint} Actions")),
+                            .then(|| format!("{actions_hint} {}", t("Actions"))),
                     )
                     .child(div().flex_1())
-                    .children((!files_hint.is_empty()).then(|| format!("{files_hint} Files")))
                     .children(
-                        (!saved_hint.is_empty()).then(|| format!("{saved_hint} Saved Commands")),
+                        (!files_hint.is_empty()).then(|| format!("{files_hint} {}", t("Files"))),
+                    )
+                    .children(
+                        (!saved_hint.is_empty())
+                            .then(|| format!("{saved_hint} {}", t("Saved Commands"))),
                     ),
             )
     }
@@ -1252,7 +1338,7 @@ impl Palette {
     /// The save and fill forms, headed like RaKit's dialogs.
     fn form(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = Prefs::get(cx).theme;
-        let button = |id: &'static str, label: &'static str| {
+        let base = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .h(px(30.))
@@ -1265,11 +1351,14 @@ impl Palette {
                 .bg(rgb(theme.control))
                 .text_color(rgb(theme.secondary))
                 .cursor_pointer()
-                .hover(move |button| button.bg(rgb(theme.raised)))
                 .child(label)
         };
+        // GPUI takes one hover style per element, so each variant sets its own.
+        let button = |id: &'static str, label: &'static str| {
+            base(id, label).hover(move |button| button.bg(rgb(theme.raised)))
+        };
         let primary = |id: &'static str, label: &'static str| {
-            button(id, label)
+            base(id, label)
                 .border_color(rgb(theme.accent))
                 .bg(rgb(theme.accent))
                 .text_color(rgb(theme.accent_contrast))
@@ -1331,7 +1420,7 @@ impl Palette {
                 )
                 .child(label)
         };
-        let error = |text: &'static str| div().text_color(rgb(theme.error)).child(text);
+        let error = |text: &'static str| div().text_color(rgb(theme.error)).child(t(text));
         let actions = || div().flex().justify_end().gap(px(8.)).mt(px(6.));
         let body = div()
             .id("form")
@@ -1357,7 +1446,7 @@ impl Palette {
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                         )
                         .child(
-                            button("delete-command", "Delete")
+                            button("delete-command", t("Delete"))
                                 .text_color(rgb(theme.error))
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                         ),
@@ -1450,7 +1539,7 @@ impl Palette {
                 .child(
                     actions()
                         .children(id.map(|_| {
-                            button("ask-delete", "Delete").on_click(cx.listener(
+                            button("ask-delete", t("Delete")).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     if let Mode::Edit(editor) = &mut this.mode {
                                         editor.deleting = true;
@@ -1491,7 +1580,7 @@ impl Palette {
                             let label = if argument.required {
                                 argument.name.clone()
                             } else {
-                                format!("{} · Optional", argument.name)
+                                format!("{} · {}", argument.name, t("Optional"))
                             };
                             field(
                                 label,
@@ -1573,8 +1662,10 @@ fn fuzzy_items(groups: &[Group], query: &str) -> Vec<Item> {
         .iter()
         .flat_map(|group| &group.items)
         .filter_map(|item| {
-            matcher
-                .fuzzy_match(&item.label.to_lowercase(), query)
+            [item.label.as_str(), item.alias]
+                .into_iter()
+                .filter_map(|label| matcher.fuzzy_match(&label.to_lowercase(), query))
+                .max()
                 .map(|score| (item, score))
         })
         .collect();
@@ -1723,7 +1814,7 @@ impl Render for Palette {
                             .px(px(14.))
                             .py(px(6.))
                             .text_color(rgb(theme.warning))
-                            .child(error)
+                            .child(t(error))
                     }))
                     .dialog_in("palette-window"),
             )

@@ -150,3 +150,7 @@ pub(in crate::completion) fn rank_menu(candidates: &mut Vec<Candidate>, fragment
     });
     candidates.truncate(80);
 }
+
+#[cfg(test)]
+#[path = "tests/matching.rs"]
+mod ported_tests;

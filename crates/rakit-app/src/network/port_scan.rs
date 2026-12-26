@@ -319,7 +319,7 @@ impl Render for PortScanPane {
             "error" => Some(("Error", Tone::Error)),
             _ => None,
         };
-        let clear: Rc<dyn Fn(&mut Window, &mut App)> = {
+        let clear: ui::Clear = {
             let pane = cx.entity().downgrade();
             let search = search.clone();
             Rc::new(move |window, cx| {

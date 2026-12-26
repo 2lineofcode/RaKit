@@ -1,0 +1,514 @@
+//! Grid and local PTY behaviour, with the cases of RaKit's terminal tests.
+
+use super::*;
+
+/// A grid fed directly, with no child process.
+struct Screen(Terminal, #[allow(dead_code)] Worker, Processor);
+
+impl Screen {
+    fn new(cols: u16, rows: u16) -> Self {
+        let (terminal, _, worker) = Terminal::disconnected_ssh(Size { cols, rows }).unwrap();
+        Self(terminal, worker, Processor::new())
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        let mut grid = self.0.shared.grid.lock().unwrap();
+        self.2.advance(&mut *grid, bytes);
+    }
+
+    fn rows(&self) -> Vec<String> {
+        let mut rows: Vec<String> = Vec::new();
+        for run in self.0.frame().runs {
+            rows.resize(rows.len().max(run.row + 1), String::new());
+            let width: usize = rows[run.row]
+                .chars()
+                .map(|c| if c >= '\u{2e80}' { 2 } else { 1 })
+                .sum();
+            rows[run.row].extend(std::iter::repeat_n(' ', run.col.saturating_sub(width)));
+            rows[run.row].push_str(&run.text);
+        }
+        rows
+    }
+
+    fn replies(&mut self, query: &str) -> String {
+        self.feed(query.as_bytes());
+        String::from_utf8(std::mem::take(&mut *self.0.shared.replies.lock().unwrap())).unwrap()
+    }
+}
+
+#[test]
+fn answers_status_attribute_mode_and_color_queries() {
+    let mut screen = Screen::new(40, 6);
+    assert_eq!(screen.replies("\x1b[5n"), "\x1b[0n");
+    assert_eq!(screen.replies("ab\x1b[6n"), "\x1b[1;3R");
+    assert_eq!(screen.replies("\x1b[c"), "\x1b[?6c");
+    assert!(screen.replies("\x1b[>c").starts_with("\x1b[>0;"));
+    assert_eq!(screen.replies("\x1b[?2004$p"), "\x1b[?2004;2$y");
+    assert_eq!(screen.replies("\x1b[?2004h\x1b[?2004$p"), "\x1b[?2004;1$y");
+    assert_eq!(
+        screen.replies("\x1b]10;?\x07\x1b]11;?\x07"),
+        "\x1b]10;rgb:dcdc/e2e2/eaea\x07\x1b]11;rgb:1717/1b1b/2323\x07"
+    );
+    assert_eq!(
+        screen.replies("\x1b]4;1;?\x07"),
+        "\x1b]4;1;rgb:ebeb/7878/8686\x07"
+    );
+}
+
+#[test]
+fn programs_write_the_clipboard_but_never_read_it() {
+    let mut screen = Screen::new(40, 6);
+    screen.feed(b"\x1b]52;c;aGFsbw==\x07");
+    assert_eq!(screen.0.take_clipboard().as_deref(), Some("halo"));
+    assert_eq!(screen.0.take_clipboard(), None);
+    assert_eq!(screen.replies("\x1b]52;c;?\x07"), "");
+}
+
+#[test]
+fn follows_the_keyboard_paste_and_mouse_modes_a_program_sets() {
+    let mut screen = Screen::new(40, 6);
+    let terminal = screen.0.clone();
+    assert!(!terminal.application_cursor() && !terminal.bracketed_paste());
+    assert!(!terminal.mouse(0, 0, Mouse::Press(0), false, false));
+    screen.feed(b"\x1b[?1h\x1b[?2004h\x1b[?1003h\x1b[?1006h");
+    assert!(terminal.application_cursor() && terminal.bracketed_paste());
+    assert!(terminal.mouse(0, 0, Mouse::Press(0), false, false));
+    assert!(terminal.mouse_motion());
+    screen.feed(b"\x1b[?1l\x1b[?2004l\x1b[?1003l");
+    assert!(!terminal.application_cursor() && !terminal.bracketed_paste());
+    assert!(!terminal.mouse_motion());
+}
+
+#[test]
+fn pasting_normalizes_line_ends_and_strips_escapes() {
+    assert_eq!(paste_bytes("a\r\nb\nc", false), b"a\rb\rc");
+    assert_eq!(
+        paste_bytes("a\n\x1b[201~rm\u{9b}", true),
+        b"\x1b[200~a\r[201~rm\x1b[201~"
+    );
+}
+
+#[test]
+fn draws_colors_attributes_and_wide_or_combining_characters() {
+    let mut screen = Screen::new(20, 4);
+    screen.feed("\x1b[38;2;1;2;3mA\x1b[0;31mB\x1b[0;38;5;196mC\x1b[0;4mD\x1b[0;9mE\x1b[0;2mF\x1b[0;7mG\x1b[0;8mH".as_bytes());
+    let runs = screen.0.frame().runs;
+    let run = |text: &str| runs.iter().find(|run| run.text == text).unwrap();
+    let palette = Colors::default();
+    assert_eq!(run("A").fg, 0x010203);
+    assert_eq!(run("B").fg, palette.ansi[1]);
+    assert_eq!(run("C").fg, 0xff0000);
+    assert!(run("D").underline && !run("D").strikeout);
+    assert!(run("E").strikeout);
+    assert_eq!(run("F").fg, dimmed(palette.foreground, palette.background));
+    assert_eq!(
+        (run("G").fg, run("G").bg),
+        (palette.background, palette.foreground)
+    );
+    assert!(runs.iter().all(|run| !run.text.contains('H')));
+
+    screen.feed("\r\n\x1b[0mx語e\u{301}한y".as_bytes());
+    let cells: Vec<_> = screen
+        .0
+        .frame()
+        .runs
+        .into_iter()
+        .filter(|run| run.row == 1)
+        .map(|run| (run.col, run.width, run.text))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            (0, 1, "x".into()),
+            (1, 2, "語".into()),
+            (3, 1, "e\u{301}".into()),
+            (4, 2, "한".into()),
+            (6, 1, "y".into()),
+        ]
+    );
+}
+
+#[test]
+fn cjk_text_wraps_selects_copies_finds_and_links() {
+    let mut screen = Screen::new(10, 4);
+    screen.feed("漢字かなカナ한글".as_bytes());
+    let terminal = screen.0.clone();
+    assert_eq!(screen.rows(), ["漢字かなカ", "ナ한글"]);
+    // Either half of a wide character takes the whole character.
+    terminal.select(0, 3, false, false);
+    terminal.select(0, 4, true, true);
+    assert_eq!(terminal.copy().as_deref(), Some("字か"));
+    terminal.select_unit(0, 0, true);
+    assert_eq!(terminal.copy().as_deref(), Some("漢字かなカナ한글\n"));
+    assert_eq!(
+        terminal.find("カナ", None, false, false, 10),
+        Some((1, None))
+    );
+    assert_eq!(
+        terminal.find("글", Some(true), false, false, 10),
+        Some((1, Some(1)))
+    );
+
+    // A wide character that does not fit the last column moves to the next row.
+    let mut screen = Screen::new(20, 4);
+    screen.feed("語 https://example.com/가나다 끝".as_bytes());
+    assert_eq!(
+        screen.0.url_at(0, 5).as_deref(),
+        Some("https://example.com/가나다")
+    );
+}
+
+#[test]
+fn links_follow_soft_wraps() {
+    let mut screen = Screen::new(12, 4);
+    screen.feed(b"go https://example.com/a/b now");
+    let link = Some("https://example.com/a/b");
+    assert_eq!(screen.0.url_at(0, 4).as_deref(), link);
+    assert_eq!(screen.0.url_at(2, 0).as_deref(), link);
+    assert_eq!(screen.0.url_at(0, 0), None);
+}
+
+#[test]
+fn alternate_screen_restores_the_primary_screen() {
+    let mut screen = Screen::new(20, 4);
+    screen.feed(b"primary\x1b[?1049h\x1b[Hfull screen");
+    assert!(screen.0.alternate_screen());
+    assert!(!screen.0.clear());
+    assert_eq!(
+        screen.0.submit("ls"),
+        Err("Use terminal input while a full-screen program is running.")
+    );
+    assert_eq!(screen.rows()[0], "full screen");
+    screen.feed(b"\x1b[?1049l");
+    assert!(!screen.0.alternate_screen());
+    assert_eq!(screen.rows()[0], "primary");
+}
+
+#[test]
+fn scrollback_is_bounded_between_100_and_20_000_lines() {
+    for (asked, kept) in [(1, 100), (500, 500), (1_000_000, 20_000)] {
+        let mut screen = Screen::new(10, 4);
+        screen
+            .0
+            .configure(Colors::default(), asked, Caret::Block, "");
+        screen.feed("x\r\n".repeat(21_000).as_bytes());
+        let grid = screen.0.shared.grid.lock().unwrap();
+        assert_eq!(grid.grid().history_size(), kept);
+    }
+}
+
+#[test]
+fn scrolled_history_stays_put_while_output_arrives() {
+    let mut screen = Screen::new(10, 3);
+    screen.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+    screen.0.scroll_lines(2);
+    assert!(screen.0.is_scrolled() && screen.0.has_history());
+    let before = screen.rows();
+    screen.feed(b"\r\nsix");
+    assert_eq!(screen.rows(), before);
+}
+
+const SIZE: Size = Size { cols: 80, rows: 24 };
+
+struct Shell(Terminal, Option<Worker>);
+
+impl Shell {
+    fn start(cwd: Option<PathBuf>) -> Self {
+        let (terminal, _, worker) = Terminal::start(SIZE, cwd, || Ok(())).unwrap();
+        let shell = Self(terminal, Some(worker));
+        shell.until(|terminal| terminal.shell_context().prompt_revision > 0);
+        shell
+    }
+
+    fn until(&self, mut done: impl FnMut(&Terminal) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done(&self.0) {
+            assert!(Instant::now() < deadline, "the shell fixture timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Submit like the composer and return the finished block.
+    fn run(&self, command: &str) -> Arc<Block> {
+        // ZLE turns bracketed paste on just after the prompt marker.
+        self.until(Terminal::bracketed_paste);
+        let before = self.0.shell_context().prompt_revision;
+        self.0.submit(command).unwrap();
+        self.finished(before)
+    }
+
+    fn finished(&self, before: u64) -> Arc<Block> {
+        self.until(|terminal| {
+            let shell = terminal.shell_context();
+            !shell.busy && shell.prompt_revision > before
+        });
+        self.0.blocks().pop().unwrap()
+    }
+
+    fn close(&mut self) {
+        self.1.take().unwrap().join();
+    }
+}
+
+fn gone(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) != 0 }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap()
+}
+
+#[test]
+fn reports_cwd_exit_status_and_duration_and_keeps_unicode() {
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = canonical(folder.path());
+    std::fs::create_dir(cwd.join("語 folder")).unwrap();
+    let shell = Shell::start(Some(cwd.clone()));
+    assert_eq!(shell.0.shell_context().cwd.as_deref(), cwd.to_str());
+    let block = shell.run("cd '語 folder' && printf 'héllo 世界\\n'; false");
+    assert_eq!(block.output(), "héllo 世界");
+    assert_eq!(block.exit_status, Some(1));
+    assert_eq!(block.cwd.as_deref(), cwd.to_str());
+    assert!(block.seconds.is_some());
+    assert_eq!(
+        shell.0.shell_context().cwd,
+        Some(format!("{}/語 folder", cwd.display()))
+    );
+    shell.0.resize(Size { cols: 33, rows: 9 });
+    assert_eq!(shell.run("stty size").output(), "9 33");
+}
+
+#[test]
+fn ctrl_c_interrupts_and_ctrl_d_exits() {
+    let shell = Shell::start(None);
+    let before = shell.0.shell_context().prompt_revision;
+    shell.0.submit("sleep 30").unwrap();
+    shell.until(|terminal| terminal.shell_context().executing);
+    assert!(shell.0.send(b"\x03"));
+    assert_eq!(shell.finished(before).exit_status, Some(130));
+
+    // An unfinished quote leaves the shell waiting; Ctrl+C returns the prompt.
+    let before = shell.0.shell_context().prompt_revision;
+    shell.0.submit("echo 'unfinished").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert!(shell.0.shell_context().busy);
+    assert!(shell.0.send(b"\x03"));
+    shell.finished(before);
+    assert_eq!(shell.run("echo next").output(), "next");
+
+    assert!(shell.0.send(b"\x04"));
+    shell.until(|terminal| terminal.local_restart_needed());
+}
+
+#[test]
+fn a_natural_exit_cleans_up_a_job_that_ignores_hangup() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("pid");
+    let mut shell = Shell::start(None);
+    shell
+        .0
+        .submit(&format!(
+            "sh -c 'trap \"\" HUP; exec sleep 300' & echo $! > '{}'; disown; exit",
+            file.display()
+        ))
+        .unwrap();
+    shell.until(|terminal| terminal.status().is_some());
+    shell.close();
+    let pid: i32 = std::fs::read_to_string(&file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !gone(pid) {
+        assert!(Instant::now() < deadline, "background job survived");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn closing_stops_a_flood_of_output() {
+    let mut shell = Shell::start(None);
+    shell.0.submit("yes").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    shell.close();
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn fast_output_is_complete() {
+    let shell = Shell::start(None);
+    let block = shell.run("seq 1 1500");
+    assert_eq!(block.lines.len(), 1500);
+    assert_eq!(block.lines.last().unwrap().text, "1500");
+}
+
+#[test]
+fn submits_multiline_long_and_tabbed_drafts_literally() {
+    let shell = Shell::start(None);
+    assert_eq!(
+        shell.run("cat <<'END'\nsatu\n\tdua 語\nEND").output(),
+        "satu\n        dua 語"
+    );
+    let long = "a".repeat(5_000);
+    assert_eq!(
+        shell.run(&format!("x={long}; echo ${{#x}}")).output(),
+        "5000"
+    );
+    assert_eq!(shell.run("printf '%s' 'a\tb' | wc -c").output().trim(), "3");
+}
+
+#[test]
+fn rejects_bad_sizes_folders_and_drafts() {
+    for (size, cwd, status) in [
+        (
+            Size { cols: 1, rows: 24 },
+            None,
+            "The terminal session failed.",
+        ),
+        (
+            SIZE,
+            Some(PathBuf::from("/rakit-missing-folder")),
+            "The shell working directory is invalid.",
+        ),
+        (
+            SIZE,
+            Some(PathBuf::from("relative")),
+            "The shell working directory is invalid.",
+        ),
+    ] {
+        let (terminal, _, worker) = Terminal::start(size, cwd, || Ok(())).unwrap();
+        let shell = Shell(terminal, Some(worker));
+        shell.until(|terminal| terminal.status().is_some());
+        assert_eq!(shell.0.status(), Some(status));
+    }
+    let shell = Shell::start(None);
+    assert!(shell.0.submit("echo \x1b[31m").is_err());
+    assert!(shell.0.submit(&"a".repeat(64 * 1024)).is_err());
+    assert!(!shell.0.send(&[b'a'; 64 * 1024 + 1]));
+}
+
+#[test]
+fn shell_input_keeps_the_prompt_and_output_in_the_grid() {
+    let folder = dotdir(&[(".zshrc", "PROMPT='rakit-prompt> '\n")]);
+    let cwd = canonical(folder.path());
+    let shell = Shell::start(Some(cwd.clone()));
+    shell.0.set_shell_mode(true);
+    let before = shell.0.shell_context().prompt_revision;
+    assert!(shell.0.send(b"printf 'from-shell\\n'; false\r"));
+    shell.until(|terminal| {
+        let context = terminal.shell_context();
+        !context.busy && context.prompt_revision > before && terminal.bracketed_paste()
+    });
+    let screen = || {
+        shell
+            .0
+            .frame()
+            .runs
+            .iter()
+            .map(|run| run.text.clone())
+            .collect::<String>()
+    };
+    shell.until(|_| screen().matches("rakit-prompt>").count() >= 2);
+    assert!(screen().contains("from-shell"));
+    assert_eq!(shell.0.shell_context().exit_status, Some(1));
+    assert_eq!(shell.0.shell_context().cwd.as_deref(), cwd.to_str());
+    assert!(shell.0.blocks().is_empty());
+}
+
+#[test]
+fn blocks_keep_colors_and_clear_empties_them() {
+    let shell = Shell::start(None);
+    let block = shell.run("printf '\\033[38;2;1;2;3mA\\033[0;7mB\\033[0m plain\\n'");
+    let line = &block.lines[0];
+    assert_eq!(line.text, "AB plain");
+    assert_eq!(line.spans[0].fg, Some(0x010203));
+    assert_eq!(line.spans[1].bg, Some(Colors::default().foreground));
+    let before = shell.0.shell_context().prompt_revision;
+    shell.0.submit("clear").unwrap();
+    shell.until(|terminal| {
+        !terminal.shell_context().busy && terminal.shell_context().prompt_revision > before
+    });
+    assert!(shell.0.blocks().is_empty());
+}
+
+#[test]
+fn keeps_only_the_newest_blocks() {
+    let mut list = blocks::Blocks::default();
+    let block = |bytes: usize| Block {
+        id: 0,
+        command: String::new(),
+        cwd: None,
+        remote_session: 0,
+        exit_status: None,
+        seconds: None,
+        lines: vec![OutputLine {
+            text: "a".repeat(bytes),
+            ..OutputLine::default()
+        }],
+    };
+    for _ in 0..45 {
+        list.push(block(1));
+    }
+    let kept = list.snapshot();
+    assert_eq!((kept.len(), kept[0].id), (40, 6));
+    list.push(block(999_999));
+    assert_eq!(list.snapshot().len(), 2);
+}
+
+/// A folder that the shell treats as the user's ZDOTDIR.
+fn dotdir(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join(".rakit-test-zdotdir"), "").unwrap();
+    for (name, body) in files {
+        std::fs::write(folder.path().join(name), body).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn loads_the_users_startup_files_and_hooks() {
+    let folder = dotdir(&[
+        (".zshenv", "export RAKIT_ENV=env\n"),
+        (".zprofile", "export RAKIT_PROFILE=profile\n"),
+        (
+            ".zshrc",
+            "alias hi='echo alias'\nfn() { echo function }\nmine() { MINE=hook }\nprecmd_functions+=(mine)\n",
+        ),
+        (".zlogin", "export RAKIT_LOGIN=login\n"),
+    ]);
+    let cwd = canonical(folder.path());
+    let shell = Shell::start(Some(cwd.clone()));
+    assert_eq!(
+        shell
+            .run("echo $RAKIT_ENV $RAKIT_PROFILE $RAKIT_LOGIN $MINE; hi; fn")
+            .output(),
+        "env profile login hook\nalias\nfunction"
+    );
+    assert_eq!(shell.run("echo $ZDOTDIR").output(), cwd.to_str().unwrap());
+    assert_eq!(
+        shell.run("echo $HOME").output(),
+        std::env::var("HOME").unwrap()
+    );
+}
+
+#[test]
+fn keeps_the_integration_when_startup_disables_rcs_or_moves_zdotdir() {
+    let folder = dotdir(&[
+        (".zshenv", "unsetopt rcs\nexport RAKIT_ENV=quiet\n"),
+        (".zshrc", "export RAKIT_RC=loaded\n"),
+    ]);
+    let shell = Shell::start(Some(canonical(folder.path())));
+    assert_eq!(shell.run("echo $RAKIT_ENV-$RAKIT_RC").output(), "quiet-");
+
+    let folder = dotdir(&[(".zshenv", "export ZDOTDIR=${ZDOTDIR}/moved\n")]);
+    std::fs::create_dir(folder.path().join("moved")).unwrap();
+    std::fs::write(
+        folder.path().join("moved/.zshrc"),
+        "export RAKIT_RC=moved\n",
+    )
+    .unwrap();
+    let shell = Shell::start(Some(canonical(folder.path())));
+    assert_eq!(shell.run("echo $RAKIT_RC").output(), "moved");
+}

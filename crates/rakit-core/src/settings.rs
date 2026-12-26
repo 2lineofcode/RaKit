@@ -690,4 +690,59 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn invalid_values_fall_back_to_the_defaults() {
+        let defaults = Settings::parse(DEFAULTS);
+        for (pointer, value) in [
+            ("/general/theme", Value::from("other")),
+            ("/general/windowOpacity", 69.into()),
+            ("/general/windowBlurRadius", 101.into()),
+            ("/general/uiFontScale", 121.into()),
+            ("/terminal/fontSize", 25.into()),
+            ("/terminal/scrollback", 99.into()),
+            ("/terminal/thinStrokes", "auto".into()),
+            ("/terminal/fontLigatures", 1.into()),
+            ("/terminal/smartSelect", "true".into()),
+            ("/terminal/wordCharAllowlist", "😀".repeat(65).into()),
+            ("/terminal/wordCharAllowlist", "\u{1b}".into()),
+            ("/terminal/quake/widthPercent", 0.into()),
+        ] {
+            let mut root: Value = serde_json::from_str(DEFAULTS).unwrap();
+            put(&mut root, pointer, value);
+            let parsed = Settings::parse(&root.to_string());
+            assert_eq!(format!("{parsed:?}"), format!("{defaults:?}"), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn choices_round_trip_through_settings_json() {
+        let _test = SETTINGS_WRITE_TEST.lock().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        let saved = update_many(
+            &data,
+            vec![
+                ("/general/language", "id".into()),
+                ("/general/windowOpacity", 90.into()),
+                ("/terminal/fontSize", 18.into()),
+                ("/terminal/thinStrokes", "always".into()),
+                ("/terminal/wordCharAllowlist", ".-/日本 \t".into()),
+                ("/terminal/quake/widthPercent", 90.into()),
+                ("/terminal/quake/animation", "genie".into()),
+                ("/terminal/notifications/longCommandSeconds", 30.into()),
+            ],
+        )
+        .unwrap();
+        for settings in [saved, Settings::load(&data)] {
+            assert_eq!(settings.language, "id");
+            assert_eq!(settings.window_opacity, 90);
+            assert_eq!(settings.font_size, 18);
+            assert_eq!(settings.thin_strokes, "always");
+            assert_eq!(settings.word_chars, ".-/日本 \t");
+            assert_eq!(settings.quake_width, 90);
+            assert_eq!(settings.quake_animation, "genie");
+            assert_eq!(settings.long_command_seconds, 30);
+        }
+    }
 }

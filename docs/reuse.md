@@ -77,3 +77,9 @@ Kolektor dari `src-tauri/src/desktop/tray/` dan format layout dari `src-tauri/sr
 ## Menu bar
 
 Status item AppKit di `rakit-platform` membawa format angka, warna titik, dan padding tetap dari `src-tauri/src/desktop/tray/mod.rs` RaKit. Popup GPUI mengikuti susunan `src/app/tray/MonitorPopup.tsx` dan `monitor.css`. Daftar Ping memakai probe yang sama dengan Network Tools. Ringkasan proses dan delta counter jaringan memakai kolektor System Monitor. Tes Notes membawa kasus RaKit yang menghitung catatan dari metadata walaupun isi Markdown tidak valid.
+
+## Database (SQLite)
+
+`rakit-core/src/database` diadaptasi dari RaKit `3cab6227`: format profil dari `core/storage/database.rs`, lalu katalog, preview, Properties, dan aturan authorizer SQL dari `database/{mod,preview,properties,query_engine,query_write}.rs`. UI GPUI ditulis ulang mengikuti `DatabaseExplorer.tsx`, `DatabasePane.tsx`, dan `database-workspace.css`. Ikon Codicons dan logo SQLite disalin dari RaKit. Kasus tes lama untuk edit baris belum semuanya dipindahkan.
+
+File kueri, snippet, perubahan skema, diagram ER, dan SQL AI mengikuti handler Database dan komponen di `src/features/database/`. File kueri dan snippet mempertahankan format profil lama. SQL AI memakai transport AI yang juga dipakai Terminal dan Notes.

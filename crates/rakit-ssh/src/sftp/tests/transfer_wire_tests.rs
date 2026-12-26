@@ -303,7 +303,11 @@ fn remote_relay_cancellation_preserves_the_existing_destination() {
             true,
             |_, _| {
                 assert!(std::fs::read_dir(&right_path).unwrap().any(|entry| {
-                    entry.unwrap().path().extension().is_some_and(|ext| ext == "part")
+                    entry
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext == "part")
                 }));
                 cancel.store(true, Ordering::Release);
             },
@@ -316,7 +320,11 @@ fn remote_relay_cancellation_preserves_the_existing_destination() {
         .is_err()
     );
     assert!(std::fs::read_dir(&right_path).unwrap().all(|entry| {
-        entry.unwrap().path().extension().is_none_or(|ext| ext != "part")
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_none_or(|ext| ext != "part")
     }));
     assert_eq!(
         std::fs::read(right_path.join("file")).unwrap(),

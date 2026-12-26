@@ -80,6 +80,16 @@ impl History {
         }
     }
 
+    /// Commands run by this pane, which Warp ranks above other sessions'.
+    pub fn session_commands(cx: &App, pane: EntityId) -> HashSet<String> {
+        cx.try_global::<Self>()
+            .into_iter()
+            .flat_map(|history| &history.0)
+            .filter(|execution| execution.session.is_some_and(|(owner, _)| owner == pane))
+            .map(|execution| execution.entry.command.clone())
+            .collect()
+    }
+
     pub fn newest(cx: &App, pane: EntityId, opened: Instant) -> impl Iterator<Item = &Entry> {
         cx.try_global::<Self>()
             .into_iter()
@@ -98,6 +108,7 @@ pub fn search<'a>(
     entries: impl Iterator<Item = &'a Entry>,
     query: &str,
     limit: usize,
+    session: &HashSet<String>,
 ) -> Vec<String> {
     if query.chars().take(257).count() > 256 {
         return Vec::new();
@@ -125,7 +136,8 @@ pub fn search<'a>(
             (-std::f64::consts::LN_2 * age_days / 3.).exp()
         });
         let failed = f64::from(entry.exit_code.is_some_and(|code| code != 0));
-        let prior = ((0.10 * recency - 0.03 * failed + 0.03) / 0.18).clamp(0., 1.);
+        let current = f64::from(session.contains(&entry.command));
+        let prior = ((0.10 * recency + 0.05 * current - 0.03 * failed + 0.03) / 0.18).clamp(0., 1.);
         ranked.push((quality as f64 * (0.8 + 0.4 * prior), entry.command.as_str()));
         if terms.is_empty() && ranked.len() >= limit {
             break;
@@ -171,13 +183,100 @@ pub fn fuzzy(command: &str, terms: &[&str]) -> Option<(i64, Vec<usize>)> {
 mod tests {
     use super::*;
 
+    // Cases from RaKit `src-tauri/src/terminal/history/search_tests.rs`.
+    fn entry(command: &str, days: Option<i64>, code: i64) -> Entry {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        Entry {
+            command: command.into(),
+            started_at: days.map(|days| now - days * 86_400_000),
+            exit_code: Some(code),
+            ..Entry::default()
+        }
+    }
+
+    fn values(entries: &[Entry], query: &str, current: &[&str]) -> Vec<String> {
+        let current = current.iter().map(|command| command.to_string()).collect();
+        search(entries.iter(), query, 100, &current)
+    }
+
+    #[test]
+    fn match_quality_dominates_recency_and_rewards_contiguous_text() {
+        let entries = [
+            entry("id", Some(30), 0),
+            entry("list docker containers", Some(0), 0),
+        ];
+        assert_eq!(values(&entries, "id", &["list docker containers"])[0], "id");
+        let entries = [
+            entry("adb tcpip 5000", None, 0),
+            entry("txjs-cli push", None, 0),
+        ];
+        assert_eq!(values(&entries, "tcp", &[])[0], "adb tcpip 5000");
+    }
+
+    #[test]
+    fn terms_match_anywhere_in_any_order() {
+        let entries = [
+            entry("cd ~/projects/history_orm", None, 0),
+            entry("cd ~/projects/other", None, 0),
+        ];
+        assert_eq!(
+            values(&entries, " orm  cd\thi ", &[]),
+            ["cd ~/projects/history_orm"]
+        );
+    }
+
+    #[test]
+    fn recency_session_and_failure_priors_break_equal_quality_matches() {
+        let entries = [
+            entry("npm test --one", Some(0), 0),
+            entry("npm test --two", Some(30), 0),
+        ];
+        assert_eq!(values(&entries, "npm test", &[])[0], "npm test --one");
+        let entries = [
+            entry("npm test --two", Some(1), 0),
+            entry("npm test --one", Some(1), 0),
+        ];
+        assert_eq!(
+            values(&entries, "npm test", &["npm test --one"])[0],
+            "npm test --one"
+        );
+        let entries = [
+            entry("deploy prod --two", Some(1), 7),
+            entry("deploy prod --one", Some(1), 0),
+        ];
+        assert_eq!(values(&entries, "deploy prod", &[])[0], "deploy prod --one");
+        let entries = [
+            entry("ls --aaa", Some(3650), 0),
+            entry("ls --bbb", None, 0),
+            entry("ls --ccc", Some(0), 0),
+        ];
+        assert_eq!(
+            values(&entries, "ls", &[]),
+            ["ls --ccc", "ls --bbb", "ls --aaa"]
+        );
+    }
+
+    #[test]
+    fn blank_query_keeps_latest_order_and_long_queries_are_refused() {
+        let entries = [
+            entry("old", Some(0), 0),
+            entry("new", None, 7),
+            entry("old", Some(3650), 7),
+        ];
+        assert_eq!(values(&entries, "  ", &["new"]), ["old", "new"]);
+        assert!(values(&entries, &"x".repeat(257), &[]).is_empty());
+    }
+
     #[test]
     fn history_terms_can_match_out_of_order_and_deduplicate() {
         let entries = ["git log", "git commit", "git commit"].map(|command| Entry {
             command: command.into(),
             ..Entry::default()
         });
-        assert_eq!(search(entries.iter(), "cmt gt", 10), ["git commit"]);
-        assert_eq!(search(entries.iter(), "", 10), ["git log", "git commit"]);
+        assert_eq!(values(&entries, "cmt gt", &[]), ["git commit"]);
+        assert_eq!(values(&entries, "", &[]), ["git log", "git commit"]);
     }
 }

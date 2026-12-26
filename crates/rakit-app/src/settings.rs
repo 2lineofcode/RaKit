@@ -457,7 +457,7 @@ fn choices(cx: &App) -> Vec<Choice> {
             "/terminal/tabBehavior",
             s.tab_behavior.clone(),
             [
-                (json!("completions"), "Open completions menu"),
+                (json!("completions"), t("Open completions menu")),
                 (json!("autosuggestions"), t("Accept autosuggestion")),
             ],
         ),
@@ -753,9 +753,6 @@ impl SettingsPanel {
                         return;
                     }
                     match field.parse(&text) {
-                        Some(value) if field.pointer == UI_FONT_SCALE => {
-                            this.set_ui_scale(value, window, cx)
-                        }
                         Some(value) => this.set(field.pointer, value, cx),
                         None => {
                             input.update(cx, |input, cx| input.set_value(current, window, cx));
@@ -844,89 +841,87 @@ impl SettingsPanel {
         if pointer.starts_with("/ai/") {
             self.write_ai(vec![(pointer.to_owned(), value)], cx);
         } else {
-            self.write(vec![(pointer, value)], cx);
+            self.write(vec![(pointer, value)], cx, |_, _| {});
         }
     }
 
-    fn set_ui_scale(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
-        if Prefs::get(cx).saving_settings {
-            return;
-        }
+    /// Save changes off the main thread, then apply them. `saved` runs on success.
+    fn write(
+        &mut self,
+        changes: Vec<(&str, Value)>,
+        cx: &mut Context<Self>,
+        saved: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let changes: Vec<_> = changes
+            .into_iter()
+            .map(|(pointer, value)| (pointer.to_owned(), value))
+            .collect();
+        self.commit(
+            move |data| {
+                settings::update_many(
+                    data,
+                    changes
+                        .iter()
+                        .map(|(pointer, value)| (pointer.as_str(), value.clone()))
+                        .collect(),
+                )
+            },
+            cx,
+            saved,
+        );
+    }
+
+    fn commit(
+        &mut self,
+        write: impl FnOnce(&DataDir) -> Result<Settings, &'static str> + Send + 'static,
+        cx: &mut Context<Self>,
+        saved: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let Some(data) = self.data.clone().filter(DataDir::is_writable) else {
             self.error = Some(READ_ONLY.into());
-            self.sync(window, cx);
+            // Put controls back on the value that stays in effect.
+            cx.update_global::<Prefs, _>(|_, _| {});
+            cx.notify();
             return;
         };
-        cx.global_mut::<Prefs>().saving_settings = true;
-        let write =
-            cx.background_spawn(async move { settings::update(&data, UI_FONT_SCALE, value) });
         let panel = cx.entity();
-        cx.spawn_in(window, async move |_, cx| {
-            let result = write.await;
-            let _ = cx.update(|window, cx| {
-                cx.global_mut::<Prefs>().saving_settings = false;
-                panel.update(cx, |this, cx| {
-                    match result {
-                        Ok(updated) => {
-                            cx.global_mut::<Prefs>().settings.ui_font_scale = updated.ui_font_scale;
-                            crate::prefs::apply_appearance(window, cx);
-                            this.error = None;
-                            cx.refresh_windows();
-                        }
-                        Err(error) => this.error = Some(error.into()),
-                    }
-                    this.sync(window, cx);
-                });
-            });
-        })
-        .detach();
-    }
-
-    /// Save changes and apply them; false leaves the preferences as they were.
-    fn write(&mut self, changes: Vec<(&str, Value)>, cx: &mut Context<Self>) -> bool {
-        if Prefs::get(cx).saving_settings {
-            return false;
-        }
-        // shortcut: one small file written on the main thread on each change; move it
-        // to the store thread if settings grow continuous controls.
-        let written = match &self.data {
-            Some(data) if data.is_writable() => settings::update_many(data, changes),
-            _ => Err(READ_ONLY),
-        };
-        self.applied(written, cx)
-    }
-
-    fn applied(&mut self, written: Result<Settings, &'static str>, cx: &mut Context<Self>) -> bool {
-        cx.notify();
-        match written {
-            Ok(updated) => {
-                self.error = None;
-                let language_changed = Prefs::get(cx).settings.language != updated.language;
-                i18n::set_language(i18n::Language::from_code(&updated.language));
-                cx.global_mut::<Prefs>().settings = updated;
-                if language_changed {
-                    cx.refresh_windows();
+        crate::prefs::write_settings(data, write, cx, move |result, settings, cx| {
+            panel.update(cx, |this, cx| {
+                this.applied(result, settings, cx);
+                if result.is_ok() {
+                    saved(this, cx);
                 }
-                cx.emit(Event::Changed);
-                true
+            });
+        });
+    }
+
+    fn applied(
+        &mut self,
+        result: Result<(), &'static str>,
+        settings: Option<Settings>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        self.error = result.err().map(Into::into);
+        if let Some(updated) = settings {
+            let language_changed = Prefs::get(cx).settings.language != updated.language;
+            i18n::set_language(i18n::Language::from_code(&updated.language));
+            cx.global_mut::<Prefs>().settings = updated;
+            if language_changed {
+                cx.refresh_windows();
             }
-            Err(error) => {
-                self.error = Some(error.into());
-                false
-            }
+            cx.emit(Event::Changed);
         }
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
-        if Prefs::get(cx).saving_settings {
-            return;
-        }
         self.confirm_restore = false;
-        let written = match &self.data {
-            Some(data) if data.is_writable() => settings::restore(data),
-            _ => Err(READ_ONLY),
-        };
-        self.applied(written, cx);
+        let photo = Prefs::get(cx).settings.background_image.clone();
+        self.commit(settings::restore, cx, move |_, _| {
+            if let Some(photo) = photo {
+                crate::background::discard(&photo);
+            }
+        });
     }
 
     fn clear_trace_history(&mut self, cx: &mut Context<Self>) {
@@ -1203,15 +1198,18 @@ fn matches(query: &str) -> Vec<Matches> {
                 .iter()
                 .filter_map(|&label| {
                     let name = label.to_lowercase();
+                    // The label as shown is searchable in any language, next to the English one.
+                    let shown = t(label).to_lowercase();
+                    let named = |term: &&str| name.contains(*term) || shown.contains(*term);
                     let hit = terms
                         .iter()
-                        .all(|term| category.contains(term) || name.contains(term));
+                        .all(|term| category.contains(term) || named(term));
                     hit.then(|| {
-                        let rank = if name == query {
+                        let rank = if name == query || shown == query {
                             0
-                        } else if name.starts_with(&query) {
+                        } else if name.starts_with(&query) || shown.starts_with(&query) {
                             1
-                        } else if terms.iter().any(|term| name.contains(term)) {
+                        } else if terms.iter().any(named) {
                             2
                         } else {
                             3
@@ -2101,7 +2099,7 @@ impl SettingsPanel {
                 let note = if completions.is_empty() {
                     String::new()
                 } else {
-                    format!("Open completions with {completions}.")
+                    tf("Open completions with {0}.", &[&completions])
                 };
                 let suggestions = vec![
                     self.row(theme, t("Autosuggestions"), "", suggestions, cx),
@@ -2296,7 +2294,7 @@ impl SettingsPanel {
                             .font_weight(FontWeight::MEDIUM)
                             .when(index == self.result, |row| row.bg(rgb(theme.accent_soft)))
                             .hover(move |row| row.bg(rgb(theme.raised)))
-                            .child(label)
+                            .child(t(label))
                             .child(icon("chevron-right", 13., theme.muted))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.open_result(index, cx)),
@@ -2717,7 +2715,7 @@ impl Render for SettingsPanel {
                             .border_1()
                             .border_color(rgb(theme.warning))
                             .text_color(rgb(theme.warning))
-                            .child(error)
+                            .child(i18n::translate(&error))
                     }))
                     .children(body)
                     .when(empty, |list| {

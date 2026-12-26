@@ -1017,6 +1017,42 @@ impl Render for GitPanel {
                 }))
                 .child(status)
         });
+        // Offered only for the refusal that stashing solves.
+        let stash_offer = (self.stash_retry.is_some()
+            && self.error.as_deref() == Some("Commit or stash changes before changing revisions."))
+        .then(|| {
+            let choice = |id: &'static str, label: &'static str, stash: &'static str| {
+                div()
+                    .id(id)
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(rgb(theme.control_border))
+                    .cursor_pointer()
+                    .hover(move |item| item.bg(rgb(theme.raised)))
+                    .on_click(
+                        cx.listener(move |panel, _, _, cx| panel.stash_and_continue(stash, cx)),
+                    )
+                    .child(t(label))
+            };
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(6.))
+                .px(px(12.))
+                .pb(px(7.))
+                .child(choice(
+                    "stash-apply-back",
+                    "Stash, continue and reapply",
+                    "apply",
+                ))
+                .child(choice(
+                    "stash-keep",
+                    "Stash, continue and keep in Stashes",
+                    "keep",
+                ))
+        });
         let sidebar = div()
             .flex_none()
             .w(sidebar_width)
@@ -1232,6 +1268,7 @@ impl Render for GitPanel {
             .child(tab_bar)
             .children(toolbar)
             .children(status)
+            .children(stash_offer)
             .child(content)
             .children(prompt);
         div()

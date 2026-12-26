@@ -8,6 +8,7 @@ pub mod codex;
 pub mod completion;
 pub mod explorer;
 pub mod git;
+mod mouse;
 mod process_wait;
 mod remote_history;
 mod remote_tools;
@@ -16,6 +17,7 @@ pub mod ssh;
 pub use agent::{AgentStatus, CANCEL_WINDOW};
 pub use blocks::{Block, OutputLine, Span};
 pub use child::{ChildGuard, kill_session};
+pub use mouse::Mouse;
 pub use remote_tools::RemoteTarget;
 pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
 
@@ -201,15 +203,6 @@ impl Drop for Worker {
     }
 }
 
-/// A pointer event; buttons are 0 left, 1 middle, 2 right.
-#[derive(Clone, Copy)]
-pub enum Mouse {
-    Press(u8),
-    Release(u8),
-    Drag(u8),
-    Wheel { up: bool },
-}
-
 #[derive(Clone, Copy)]
 pub enum Caret {
     Block,
@@ -226,11 +219,15 @@ pub struct GlyphRun {
     pub bg: u32,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
 }
 
 pub struct Frame {
     pub runs: Vec<GlyphRun>,
     pub cursor: Option<(usize, usize, Caret)>,
+    /// The cursor's cell, shown or not; input methods compose there.
+    pub caret_cell: (usize, usize),
 }
 
 enum SshLaunch {
@@ -577,7 +574,9 @@ impl Terminal {
             return Ok(None);
         }
         if draft.len() >= 64 * 1024
-            || draft.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            || draft
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
         {
             return Err("The command contains unsupported characters or exceeds the size limit.");
         }
@@ -607,7 +606,10 @@ impl Terminal {
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             // Keep literal line breaks out of OpenSSH's escape-character handling.
-            let escaped = draft.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+            let escaped = draft
+                .replace('\\', "\\\\")
+                .replace('\n', "\\n")
+                .replace('\t', "\\t");
             *self.shared.ssh_submission.lock().unwrap() = Some(SshSubmission {
                 id,
                 session: context.remote_session,
@@ -667,32 +669,28 @@ impl Terminal {
         if !mode.intersects(TermMode::MOUSE_MODE) {
             return false;
         }
-        let (code, released) = match event {
-            Mouse::Press(button) => (button, false),
-            Mouse::Release(button) => (button, true),
-            Mouse::Drag(button)
-                if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) =>
-            {
-                (button + 32, false)
-            }
-            Mouse::Drag(_) => return true,
-            Mouse::Wheel { up } => (if up { 64 } else { 65 }, false),
-        };
-        let code = code + if alt { 8 } else { 0 } + if control { 16 } else { 0 };
-        let report = if mode.contains(TermMode::SGR_MOUSE) {
-            let end = if released { 'm' } else { 'M' };
-            format!("\x1b[<{code};{};{}{end}", col + 1, row + 1).into_bytes()
-        } else if col < 223 && row < 223 {
-            let code = if released { 3 } else { code };
-            vec![0x1b, b'[', b'M', 32 + code, 33 + col as u8, 33 + row as u8]
-        } else {
-            return true;
-        };
         // A full queue drops the report rather than delaying later input.
-        if self.input.try_send(report).is_ok() {
+        if let Some(report) = mouse::report(mode, row, col, event, alt, control)
+            && self.input.try_send(report).is_ok()
+        {
             let _ = self.shared.poller.notify();
         }
         true
+    }
+
+    /// Whether the program wants pointer movement without a held button.
+    pub fn mouse_motion(&self) -> bool {
+        self.shared
+            .grid
+            .lock()
+            .unwrap()
+            .mode()
+            .contains(TermMode::MOUSE_MOTION)
+    }
+
+    /// Whether scrolling up would reveal scrollback.
+    pub fn has_history(&self) -> bool {
+        self.shared.grid.lock().unwrap().grid().history_size() > 0
     }
 
     /// Scroll by wheel: to the program when it tracks the mouse or owns the
@@ -751,12 +749,7 @@ impl Terminal {
             .unwrap()
             .mode()
             .contains(TermMode::BRACKETED_PASTE);
-        if bracketed {
-            let clean = text.replace(['\x1b', '\u{009b}'], "");
-            self.send(format!("\x1b[200~{clean}\x1b[201~").as_bytes())
-        } else {
-            self.send(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes())
-        }
+        self.send(&paste_bytes(text, bracketed))
     }
 
     pub fn select(&self, row: usize, col: usize, right: bool, extend: bool) {
@@ -808,7 +801,10 @@ impl Terminal {
         while line <= end.line && chars.len() < columns * 32 {
             for column in 0..columns {
                 let cell = &term.grid()[line][Column(column)];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
                     continue;
                 }
                 if line == point.line && column == point.column.0 {
@@ -982,6 +978,9 @@ impl Terminal {
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
+            if flags.contains(Flags::DIM) {
+                fg = dimmed(fg, bg);
+            }
             if visible
                 .selection
                 .is_some_and(|range| range.contains(cell.point))
@@ -1000,7 +999,9 @@ impl Terminal {
             } else {
                 cell.c
             };
-            if c == ' ' && bg == palette.background {
+            let underline = flags.intersects(Flags::ALL_UNDERLINES);
+            let strikeout = flags.contains(Flags::STRIKEOUT);
+            if c == ' ' && bg == palette.background && !underline && !strikeout {
                 continue;
             }
             let bold = flags.contains(Flags::BOLD);
@@ -1018,6 +1019,8 @@ impl Terminal {
                 && last.bg == bg
                 && last.bold == bold
                 && last.italic == italic
+                && last.underline == underline
+                && last.strikeout == strikeout
             {
                 last.text.push(c);
                 last.width += 1;
@@ -1035,12 +1038,22 @@ impl Terminal {
                     bg,
                     bold,
                     italic,
+                    underline,
+                    strikeout,
                 });
             }
         }
         let until = term.screen_lines() as i32 - offset;
         term.grid_mut().release_cached_rows(-offset, until);
-        Frame { runs, cursor }
+        let caret_cell = (
+            row.clamp(0, term.screen_lines() as i32 - 1) as usize,
+            point.column.0,
+        );
+        Frame {
+            runs,
+            cursor,
+            caret_cell,
+        }
     }
 }
 
@@ -1050,6 +1063,25 @@ fn visible_point<T>(term: &Term<T>, row: usize, col: usize) -> Point {
         Line(row - term.grid().display_offset() as i32),
         Column(col.min(term.columns() - 1)),
     )
+}
+
+/// Text to the PTY as a paste. Line ends become the return key, and a bracketed paste
+/// cannot smuggle its own end marker or other escape sequences.
+fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if !bracketed {
+        return text.into_bytes();
+    }
+    let clean = text.replace(['\x1b', '\u{009b}'], "");
+    format!("\x1b[200~{clean}\x1b[201~").into_bytes()
+}
+
+/// SGR 2: two thirds of the way from the background to the text color.
+fn dimmed(fg: u32, bg: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let channel = (((fg >> shift) & 0xff) * 2 + ((bg >> shift) & 0xff)) / 3;
+        color | channel << shift
+    })
 }
 
 fn indexed_color(index: u8, palette: &Colors) -> u32 {
@@ -1143,8 +1175,17 @@ fn run_shell(
             }
             #[cfg(test)]
             let test_dotdir = tempfile::tempdir().map_err(|_| failed)?;
+            // A test that needs its own startup files marks its folder.
             #[cfg(test)]
-            let user_dotdir = Some(test_dotdir.path().as_os_str().to_owned());
+            let user_dotdir = Some(
+                if cwd.join(".rakit-test-zdotdir").is_file() {
+                    cwd
+                } else {
+                    test_dotdir.path()
+                }
+                .as_os_str()
+                .to_owned(),
+            );
             #[cfg(not(test))]
             let user_dotdir = std::env::var_os("ZDOTDIR");
             let integration = shell::Integration::install(&mut shell, user_dotdir.as_deref())
@@ -1220,7 +1261,10 @@ fn run_shell(
             {
                 let mut context = shared.shell_context.lock().unwrap();
                 let mut submission = shared.ssh_submission.lock().unwrap();
-                if submission.as_ref().is_some_and(|pending| Instant::now() >= pending.deadline) {
+                if submission
+                    .as_ref()
+                    .is_some_and(|pending| Instant::now() >= pending.deadline)
+                {
                     let pending = submission.take().unwrap();
                     context.ssh_submission = Some((pending.id, false));
                     if pending.payload.is_some()
@@ -1494,6 +1538,9 @@ fn write_pending(write: &mut impl Write, bytes: &[u8], offset: &mut usize) -> io
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod behavior_tests;
 
 #[cfg(test)]
 mod tests {

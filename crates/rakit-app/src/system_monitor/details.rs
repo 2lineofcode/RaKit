@@ -537,6 +537,7 @@ impl Monitor {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn popup(
         &self,
         point: Point<Pixels>,

@@ -16,6 +16,9 @@ use rakit_core::{
 };
 use std::{rc::Rc, time::Duration};
 
+/// Clears a result list.
+pub(super) type Clear = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub(super) fn alpha(color: u32, value: u32) -> Rgba {
     rgba(color << 8 | value)
 }
@@ -572,7 +575,7 @@ pub(super) fn host_actions(
     id: impl Into<ElementId>,
     host: String,
     current: Option<HostTool>,
-    clear: Option<(bool, Rc<dyn Fn(&mut Window, &mut App)>)>,
+    clear: Option<(bool, Clear)>,
 ) -> impl IntoElement {
     let destinations: Vec<(HostTool, &'static str)> =
         if rakit_network::host_history::validate_host(&host).is_ok() {
@@ -626,7 +629,7 @@ pub(crate) fn grouped(value: usize) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(separator);
         }
         out.push(digit);

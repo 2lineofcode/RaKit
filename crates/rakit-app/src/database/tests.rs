@@ -1,0 +1,290 @@
+use super::super::{
+    AddConnection, CONTEXT, Catalog, Command, Content, DatabaseView, dialog::Dialog,
+};
+use crate::prefs::Prefs;
+use gpui::{
+    AppContext, KeyBinding, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+};
+use gpui_kit::component::select::SelectEvent;
+use rakit_core::{DataDir, database, settings::Settings};
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("demo.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+             note TEXT, tag TEXT, a TEXT, b TEXT, c TEXT, d TEXT);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<25)
+             INSERT INTO items(id, name) SELECT i, 'item ' || i FROM n;",
+        )
+        .unwrap();
+    let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+        cx.bind_keys([KeyBinding::new("cmd-n", AddConnection, Some(CONTEXT))]);
+    });
+    let mut view = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let database = cx.new(|cx| DatabaseView::new(&data, cx));
+        view = Some(database.clone());
+        gpui_kit::base::Root::new(database, window, cx)
+    });
+    let view = view.unwrap();
+    cx.executor().allow_parking();
+    settle(cx);
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.focus_handle().focus(window, cx)));
+    cx.simulate_keystrokes("cmd-n");
+    settle(cx);
+    assert!(view.read_with(cx, |view, _| matches!(view.dialog, Some(Dialog::Wizard(_)))));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.wizard_next(window, cx);
+            view.wizard_choose(window, cx);
+        })
+    });
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    settle(cx);
+    cx.update(|_, cx| view.update(cx, |view, cx| view.wizard_test(cx)));
+    settle(cx);
+    assert!(view.read_with(
+        cx,
+        |view, _| matches!(&view.dialog, Some(Dialog::Wizard(wizard)) if wizard.tested)
+    ));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.wizard_next(window, cx);
+            view.wizard_next(window, cx);
+        })
+    });
+    settle(cx);
+    let profile = database::profiles(&data).unwrap()[0].id;
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.open_profile(profile, window, cx)));
+    settle(cx);
+    assert!(view.read_with(cx, |view, _| matches!(
+        view.catalogs.get(&profile), Some(Catalog::Ready(catalog))
+            if catalog.relations[0].name == "items"
+    )));
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.command(Command::Data(profile, "items".into()), window, cx);
+        })
+    });
+    settle(cx);
+    let tab = view.read_with(cx, |view, _| view.active.unwrap());
+    assert_eq!(
+        view.read_with(cx, |view, _| match &view.tabs[0].content {
+            Content::Table(table) => table.page.as_ref().unwrap().total,
+            _ => unreachable!(),
+        }),
+        Some(25)
+    );
+
+    let selector = view.read_with(cx, |view, cx| {
+        view.grid_view(tab, cx).unwrap().grid.page_sizes.clone()
+    });
+    cx.update(|_, cx| {
+        selector.update(cx, |_, cx| {
+            cx.emit(SelectEvent::<super::super::result::PageSizes>::Confirm(
+                Some("10".into()),
+            ));
+        });
+    });
+    settle(cx);
+    assert_eq!(
+        selector.read_with(cx, |select, _| select.selected_value().cloned()),
+        Some("10".into())
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| match &view.tabs[0].content {
+            Content::Table(table) => table.page.as_ref().unwrap().rows.rows.len(),
+            _ => unreachable!(),
+        }),
+        10
+    );
+
+    let header = cx.debug_bounds("database-grid-pinned-header").unwrap();
+    let page_size = cx.debug_bounds("database-page-size-group").unwrap();
+    let navigation = cx.debug_bounds("database-page-navigation").unwrap();
+    assert!((page_size.center().y - navigation.center().y).abs() <= px(1.));
+    let first = cx.debug_bounds("database-grid-column-0").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: first.center(),
+        delta: ScrollDelta::Pixels(point(px(-80.), px(0.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("database-grid-column-0").unwrap().left() < first.left());
+    assert_eq!(
+        cx.debug_bounds("database-grid-pinned-header")
+            .unwrap()
+            .left(),
+        header.left()
+    );
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let grid = view.grid_mut(tab).unwrap();
+            grid.active = Some((0, 0));
+            grid.focus.focus(window, cx);
+        })
+    });
+    cx.simulate_keystrokes("end");
+    settle(cx);
+    view.read_with(cx, |view, cx| {
+        let grid = view.grid_view(tab, cx).unwrap().grid;
+        assert_eq!(grid.active, Some((0, 7)));
+        assert_eq!(grid.across.offset().x, -grid.across.max_offset().x);
+    });
+    assert_eq!(
+        cx.debug_bounds("database-grid-pinned-header")
+            .unwrap()
+            .left(),
+        header.left()
+    );
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.command(Command::EditCell(tab, 0, 1), window, cx);
+            let Some(Dialog::Cell { input, .. }) = &view.dialog else {
+                panic!("the grid did not open the cell editor");
+            };
+            input.update(cx, |input, cx| input.set_value("edited", window, cx));
+        })
+    });
+    settle(cx);
+    cx.simulate_keystrokes("cmd-enter");
+    settle(cx);
+    let edited: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT name FROM items WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(edited, "edited");
+
+    let csv = root.path().join("items.csv");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.export_results(tab, database::export::Format::Csv, window, cx);
+        })
+    });
+    cx.simulate_new_path_selection(|_| Some(csv.clone()));
+    settle(cx);
+    let exported = std::fs::read_to_string(csv).unwrap();
+    assert_eq!(exported.lines().nth(1), Some("\"1\",\"edited\",,,,,,"));
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_query(
+                profile,
+                "SELECT name FROM items WHERE id = 25;".into(),
+                window,
+                cx,
+            );
+        })
+    });
+    settle(cx);
+    cx.simulate_keystrokes("cmd-enter");
+    settle(cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| {
+            let result = view.grid_view(view.active.unwrap(), cx).unwrap();
+            result.data.rows[0][0].clone()
+        }),
+        Some("item 25".to_owned())
+    );
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_query(profile, String::new(), window, cx)
+        })
+    });
+    settle(cx);
+    let editor = view.read_with(cx, |view, _| {
+        view.query(view.active.unwrap()).unwrap().editor.clone()
+    });
+    cx.simulate_input("selg");
+    settle(cx);
+    assert!(editor.read_with(cx, |editor, _| {
+        editor
+            .completion_menu_state()
+            .items
+            .iter()
+            .any(|item| item.label == "selg")
+    }));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selections().len()),
+        2,
+        "{}",
+        editor.read_with(cx, |editor, _| editor.value())
+    );
+    cx.simulate_input("id");
+    settle(cx);
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selected_value().to_string()),
+        "table"
+    );
+    cx.simulate_input("items");
+    settle(cx);
+    cx.simulate_keystrokes("shift-tab");
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.selections().len()),
+        2
+    );
+    cx.simulate_keystrokes("tab tab");
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.value().to_string()),
+        "SELECT id, COUNT(*)\nFROM items\nGROUP BY id;"
+    );
+
+    let query = view.read_with(cx, |view, _| view.active.unwrap());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_value(
+                "select id from items where id in(1,2) limit 5 offset 3;",
+                window,
+                cx,
+            );
+        });
+        view.update(cx, |view, cx| view.format_sql(query, window, cx));
+    });
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.value().to_string()),
+        "SELECT\n  id\nFROM\n  items\nWHERE\n  id IN (1, 2)\nLIMIT\n  5\nOFFSET\n  3;"
+    );
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_value("select 'oops", window, cx)
+        });
+        view.update(cx, |view, cx| view.format_sql(query, window, cx));
+    });
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.value().to_string()),
+        "select 'oops"
+    );
+    assert!(view.read_with(cx, |view, _| {
+        view.tabs
+            .iter()
+            .any(|tab| tab.id == query && tab.error.is_some())
+    }));
+}

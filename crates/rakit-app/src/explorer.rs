@@ -6,7 +6,6 @@ use crate::{prefs::Prefs, preview::FilePreview};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
 use rakit_core::i18n::t;
-use rakit_core::{DataDir, settings};
 use rakit_terminal::{
     RemoteTarget,
     explorer::{self, Directory, Entry, Matches},
@@ -85,6 +84,8 @@ pub struct Explorer {
     pub preview: Entity<FilePreview>,
     name: Entity<InputState>,
     naming: Option<Naming>,
+    /// The entry being renamed, with its identity from when Rename was picked.
+    renaming: Option<(Entry, String)>,
     query: Entity<InputState>,
     searching: bool,
     pub timeline: bool,
@@ -120,6 +121,26 @@ impl Drop for Explorer {
             stop.store(true, Ordering::Release);
         }
     }
+}
+
+/// Git names files under the resolved work tree, while the tree shows the folder
+/// as the shell spelled it (`/tmp` rather than `/private/tmp`).
+fn under_shown_root<T>(changes: Vec<(String, T)>, root: &str) -> Vec<(String, T)> {
+    let Ok(real) = std::fs::canonicalize(root) else {
+        return changes;
+    };
+    changes
+        .into_iter()
+        .map(
+            |(path, change)| match Path::new(&path).strip_prefix(&real) {
+                Ok(rest) => (
+                    Path::new(root).join(rest).to_string_lossy().into_owned(),
+                    change,
+                ),
+                Err(_) => (path, change),
+            },
+        )
+        .collect()
 }
 
 fn quote(path: &str) -> String {
@@ -184,6 +205,7 @@ impl Explorer {
             preview,
             name,
             naming: None,
+            renaming: None,
             query,
             searching: false,
             timeline: false,
@@ -444,6 +466,7 @@ impl Explorer {
         self.size = None;
         self.menu = None;
         self.naming = None;
+        self.renaming = None;
         self.finding = false;
         self.found = None;
         if self.ssh_context {
@@ -462,13 +485,9 @@ impl Explorer {
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
         // Remembered where the profile may be written.
-        if !self.ssh_context
-            && let Ok(data) = DataDir::from_env()
-            && data.is_writable()
-            && let Ok(updated) =
-                settings::update(&data, "/terminal/explorerShowHidden", self.hidden.into())
-        {
-            cx.global_mut::<Prefs>().settings = updated;
+        if !self.ssh_context {
+            cx.global_mut::<Prefs>().settings.explorer_show_hidden = self.hidden;
+            crate::prefs::remember("/terminal/explorerShowHidden", self.hidden.into(), cx);
         }
         cx.notify();
     }
@@ -631,7 +650,8 @@ impl Explorer {
                     rakit_terminal::git::Repository::Remote(&target),
                     &stop,
                 ),
-                None => rakit_terminal::git::changed_paths(&cwd, &stop),
+                None => rakit_terminal::git::changed_paths(&cwd, &stop)
+                    .map(|changes| under_shown_root(changes, &cwd)),
             }
             .unwrap_or_default()
         });
@@ -699,25 +719,42 @@ impl Explorer {
         if self.root.is_none() || self.selected.as_ref().is_some_and(|entry| entry.symlink) {
             return;
         }
-        let initial = match naming {
-            Naming::New => String::new(),
-            Naming::Rename => match &self.selected {
-                Some(entry) => entry.name.clone(),
-                None => return,
-            },
-        };
-        self.naming = Some(naming);
-        if naming == Naming::New
-            && let Some(entry) = &self.selected
-        {
-            self.folder = if entry.is_dir {
-                Some(entry.path.clone())
-            } else {
-                Path::new(&entry.path)
-                    .parent()
-                    .map(|parent| parent.to_string_lossy().into_owned())
-            };
+        self.renaming = None;
+        match naming {
+            Naming::New => {
+                if let Some(entry) = &self.selected {
+                    self.folder = if entry.is_dir {
+                        Some(entry.path.clone())
+                    } else {
+                        Path::new(&entry.path)
+                            .parent()
+                            .map(|parent| parent.to_string_lossy().into_owned())
+                    };
+                }
+                self.show_name_input(naming, String::new(), window, cx);
+            }
+            Naming::Rename => {
+                let Some(entry) = self.selected.clone() else {
+                    return;
+                };
+                self.naming = None;
+                self.identify(entry, window, cx, |this, entry, stamp, window, cx| {
+                    let name = entry.name.clone();
+                    this.renaming = Some((entry, stamp));
+                    this.show_name_input(Naming::Rename, name, window, cx);
+                });
+            }
         }
+    }
+
+    fn show_name_input(
+        &mut self,
+        naming: Naming,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.naming = Some(naming);
         self.name.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.insert(initial, window, cx);
@@ -726,16 +763,41 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Record what the entry is now, so the action that follows can refuse a changed one.
+    fn identify(
+        &mut self,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Entry, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let path = entry.path.clone();
+        self.run(
+            window,
+            cx,
+            move |root, remote, stop| match remote {
+                Some(remote) => remote.prepare_file_action(&path, stop),
+                None => explorer::identity(root, &path),
+            },
+            move |this, (stamp, is_dir), window, cx| {
+                if is_dir != entry.is_dir {
+                    this.error =
+                        Some("File or folder changed. Refresh Explorer and try again.".into());
+                    return;
+                }
+                then(this, entry, stamp, window, cx);
+            },
+        );
+    }
+
     fn apply_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
         let Some(naming) = self.naming.take() else {
             return;
         };
-        let (folder, selected) = (self.folder.clone(), self.selected.clone());
-        let renamed = selected
-            .as_ref()
-            .filter(|_| naming == Naming::Rename)
-            .map(|entry| entry.path.clone());
+        let folder = self.folder.clone();
+        let target = self.renaming.take().filter(|_| naming == Naming::Rename);
+        let renamed = target.as_ref().map(|(entry, _)| entry.path.clone());
         if let Some(path) = &renamed
             && self
                 .preview
@@ -749,26 +811,27 @@ impl Explorer {
         self.run(
             window,
             cx,
-            move |root, remote, stop| {
-                let (action, path, name) = match (naming, folder, selected) {
-                    (Naming::New, Some(folder), _) => {
-                        let (action, name) = name
-                            .strip_suffix('/')
-                            .map_or(("create", name.as_str()), |name| ("mkdir", name));
-                        (action, folder, name)
+            move |root, remote, stop| match (naming, folder, target) {
+                (Naming::New, Some(folder), _) => {
+                    let (action, name) = name
+                        .strip_suffix('/')
+                        .map_or(("create", name.as_str()), |name| ("mkdir", name));
+                    match remote {
+                        Some(remote) => {
+                            let (stamp, _) = remote.prepare_file_action(&folder, stop)?;
+                            remote.mutate_file(action, &folder, &stamp, name, stop)
+                        }
+                        None if action == "mkdir" => {
+                            explorer::create(root, &folder, &format!("{name}/"))
+                        }
+                        None => explorer::create(root, &folder, name),
                     }
-                    (Naming::Rename, _, Some(entry)) => ("rename", entry.path, name.as_str()),
-                    _ => return Err("Nothing is selected.".into()),
-                };
-                match remote {
-                    Some(remote) => {
-                        let stamp = remote.prepare_file_action(&path, stop)?;
-                        remote.mutate_file(action, &path, &stamp, name, stop)
-                    }
-                    None if action == "rename" => explorer::rename(root, &path, name),
-                    None if action == "mkdir" => explorer::create(root, &path, &format!("{name}/")),
-                    None => explorer::create(root, &path, name),
                 }
+                (Naming::Rename, _, Some((entry, stamp))) => match remote {
+                    Some(remote) => remote.mutate_file("rename", &entry.path, &stamp, &name, stop),
+                    None => explorer::rename(root, &entry.path, &name, &stamp),
+                },
+                _ => Err("Nothing is selected.".into()),
             },
             move |this, (), window, cx| {
                 if let Some(path) = renamed {
@@ -798,33 +861,17 @@ impl Explorer {
             cx.notify();
             return;
         }
-        if self.remote.is_some() {
-            let path = entry.path.clone();
-            self.run(
-                window,
-                cx,
-                move |_, remote, stop| {
-                    remote
-                        .ok_or("The SSH session changed.")?
-                        .prepare_file_action(&path, stop)
-                },
-                move |this, stamp, window, cx| {
-                    this.confirm_delete(entry, Some(stamp), window, cx);
-                },
-            );
-        } else {
-            self.confirm_delete(entry, None, window, cx);
-        }
+        self.identify(entry, window, cx, Self::confirm_delete);
     }
 
     fn confirm_delete(
         &mut self,
         entry: Entry,
-        stamp: Option<String>,
+        stamp: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (title, button) = if stamp.is_some() {
+        let (title, button) = if self.remote.is_some() {
             ("Permanently delete this remote entry?", "Delete")
         } else {
             (
@@ -861,12 +908,9 @@ impl Explorer {
                 this.run(
                     window,
                     cx,
-                    move |root, remote, stop| match (remote, stamp) {
-                        (Some(remote), Some(stamp)) => {
-                            remote.mutate_file("delete", &path, &stamp, "", stop)
-                        }
-                        (None, None) => explorer::trash(root, &path, stop),
-                        _ => Err("The SSH session changed.".into()),
+                    move |root, remote, stop| match remote {
+                        Some(remote) => remote.mutate_file("delete", &path, &stamp, "", stop),
+                        None => explorer::trash(root, &path, &stamp, stop),
                     },
                     move |this, (), window, cx| {
                         this.preview.update(cx, |preview, cx| {

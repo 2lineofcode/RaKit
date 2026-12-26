@@ -67,6 +67,30 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 - Notifikasi: command panjang dan event Codex memakai notifikasi sistem GPUI. Event Codex dari tab lain memberi badge serta toast saat jendela aktif. Settings → Terminal → Notifications menyediakan salin konfigurasi relay untuk SSH.
 - Tab: tab bisa difokus dan diurutkan melalui keyboard. Saat drag, pratinjau seukuran tab mengikuti pointer, target diberi garis, dan strip menggulir di tepinya. Escape membatalkan drag. Preview dan draft melekat pada pane. Menutup pane, tab, jendela, atau aplikasi meminta konfirmasi jika ada draft file.
 
+### Validasi fase 1 dan 2 (26 Desember 2026)
+
+`cargo test --workspace --locked`: 460 lulus. Alur utama tiap baris Fase 1 dan 2 (kecuali Quake, notifikasi, dan agent) sudah dijalankan di jendela native dengan profil terisolasi. Semua baris tetap 🟨 karena masing-masing masih punya bagian yang belum diverifikasi.
+
+Belum diverifikasi di jendela:
+
+- IME (termasuk CJK) dan Option as Meta.
+- Quake, notifikasi, dan alur agent.
+- Restart shell setelah `exit`, batas scrollback dan reflow, batas 16 pane, buka tautan, Smart Select, override `keybindings.json`.
+- Font, ukuran, kursor, opacity, blur, foto latar, impor/ekspor tema, ligatur, thin strokes.
+- Completion path/variabel/alias, prefix ↑, bookmark, New file, preview gambar, Stashes dan sebagian aksi Git, edit/hapus Saved Command, Recent di Palette.
+
+Selisih yang diketahui dari RaKit lama:
+
+- Keypad application mode tidak didukung. Paste membuang karakter ESC di dalam isi bracketed paste.
+- Batas draft 64 KiB diperiksa saat tempel dan submit, bukan saat mengetik.
+- cwd pane tidak dipulihkan saat restart, sama dengan format layout lama. Layout yang gagal dimuat hanya memberi pemberitahuan.
+- Command berawalan spasi tidak pernah disimpan ke history. Find dan filter memakai regex Rust.
+- Delete lokal memeriksa identitas file tepat sebelum memanggil `/usr/bin/trash`, tanpa folder staging.
+- Palette tidak punya Retry. Recent untuk catatan memakai path atau judul.
+- Quake memakai jendela utama. Notifikasi tidak memakai suara khusus. Blur hanya aktif/nonaktif.
+- Command agent tambahan hanya dikenali di sesi lokal.
+- "lines", "Version", dan placeholder pencarian Settings belum ikut bahasa yang dipilih.
+
 ## Fase 3: SSH
 
 | Fitur | Acuan | Status |
@@ -127,13 +151,36 @@ Selisih dari RaKit lama:
 
 | Fitur | Acuan | Status |
 | --- | --- | --- |
-| Vault koneksi, impor URL, katalog, struktur, diagram | database | ⬜ |
-| Editor SQL: highlight, completion, format, snippet, file query | database | ⬜ |
-| Grid data: virtual, edit, tambah, hapus, ekspor | database | ⬜ |
-| SQLite, PostgreSQL, MySQL/MariaDB | database | ⬜ |
-| Turunan SQL: CockroachDB, TiDB, YugabyteDB, TimescaleDB, Redshift | database | ⬜ |
-| MSSQL, Oracle, Db2, Firebird, ClickHouse, BigQuery | database | ⬜ |
-| MongoDB, Redis/Valkey, Cassandra/ScyllaDB, Elasticsearch/OpenSearch, Neo4j, InfluxDB, Qdrant, Chroma | database | ⬜ |
+| Vault koneksi, impor URL, katalog, struktur, diagram | database | 🟨 |
+| Editor SQL: highlight, completion, format, snippet, file query | database | 🟨 |
+| Grid data: virtual, edit, tambah, hapus, ekspor | database | 🟨 |
+| SQLite, PostgreSQL, MySQL/MariaDB | database | 🟨 |
+| Turunan SQL: CockroachDB, TiDB, YugabyteDB, TimescaleDB, Redshift | database | 🟨 |
+| MSSQL, Oracle, Db2, Firebird, ClickHouse, BigQuery | database | 🟨 |
+| MongoDB, Redis/Valkey, Cassandra/ScyllaDB, Elasticsearch/OpenSearch, Neo4j, InfluxDB, Qdrant, Chroma | database | 🟨 |
+
+Database dibuka lewat `⌥4`, menu workspace, atau Command Palette. Target Fase 6 mencakup 26 konektor dalam registri driver RaKit lama beserta fitur dan alur UI/UX masing-masing. SQLite dikerjakan dan divalidasi terlebih dahulu sesuai roadmap.
+
+- Vault SQLite menyediakan wizard tiga langkah, tes koneksi, pindah path, ganti nama, dan hapus profil. Katalog bisa dibuka dari Command Palette. Explorer menyediakan filter, grup objek, menu konteks, dan navigasi keyboard. Tab mendukung seret untuk mengubah urutan.
+- Grid memuat halaman dengan sort dan filter kolom, pilihan baris, detail dan edit sel, tambah, ubah, duplikat dan hapus baris, serta salin atau ekspor CSV/TSV/JSON/Markdown. Pilihan jumlah baris memakai dropdown dengan nilai aktif dan dapat dioperasikan lewat keyboard. Navigasi keyboard menggulir hingga sel aktif terlihat. Nomor baris tetap di kiri saat menggulir horizontal dan nilai sel tersedia di tooltip. `SELECT` langsung dengan kolom yang bisa dilacak ke satu tabel memakai paginasi SQLite. Kueri yang lebih kompleks menghasilkan grid hanya-baca dengan sort dan filter di memori.
+- Editor SQL menyediakan Run/Stop, eksekusi seleksi atau statement di kursor (ruang dan komentar antarstatement memilih statement sebelumnya), completion kata kunci dan nama objek SQLite serta template bawaan dengan placeholder tertaut (Tab dan Shift+Tab), Format SQL (⌘⌥F), konfirmasi perubahan data, dan pembatas tinggi. Tab kueri menyimpan draf dan hasil per koneksi selama tab terbuka. Tab file SQL tetap memakai isi dokumen yang sama saat target berganti. Tab Data menyediakan editor di atas grid. Tab Properties menampilkan DDL, kolom, foreign key, indeks, dan trigger.
+- SQLite mendukung create table/view serta perubahan skema melalui preview dan konfirmasi. Diagram ER tersedia untuk koneksi dan tabel. File kueri dan snippet menggunakan penyimpanan RaKit lama. SQL AI dapat menyusun atau menjelaskan kueri dengan metadata skema yang dipilih pengguna.
+- Uji jendela macOS dengan profil terisolasi mencakup membuka wizard, memilih profil lewat Command Palette, membuka katalog dan grid, pindah ke baris 101–125, mengubah ukuran halaman ke 25 baris, membuka Properties dan diagram ER, serta mengisi template selg dengan Tab dan menjalankan hasilnya. Footer dengan dropdown ringkas diverifikasi pada jendela uji standar. Dialog pemilih file diperiksa lewat simulasi GPUI untuk alur simpan, karena otomasi macOS tidak dapat mengonfirmasi pilihan file pada uji jendela.
+- Format SQL sudah dicocokkan dengan keluaran RaKit lama pada contoh SELECT dengan IN dan LIMIT/OFFSET, CTE rekursif dan bertingkat, serta PRAGMA. Editor mempertahankan draf bila formatter mengubah token SQL. Paritas formatter masih terbatas pada contoh yang diuji. Dropdown jumlah baris dan popup completion memakai komponen GPUI. Perbandingan visual berdampingan dengan RaKit lama masih diperlukan. Profil konektor yang belum dipindahkan tampil sebagai Unavailable.
+
+PostgreSQL mulai dipindahkan. Profil tersimpan dengan target valid dapat tampil di Command Palette dan membuka katalog tabel serta view per skema melalui TLS. Prompt koneksi menerima kata sandi sementara atau nilai kosong. Kredensial berada di memori selama koneksi terbuka dan tidak memakai Keychain RaKit lama. Wizard dapat menyiapkan profil PostgreSQL baru dari isian manual atau URL, menjalankan pemeriksaan koneksi, lalu menyimpan profil dengan opsi membuka koneksi. Skema dapat diciutkan dari pohon. Cabang tabel dan view menampilkan kolom, indeks, dan trigger, serta menyediakan akses ke Data, Properties, dan editor SQL. Nama koneksi dapat diubah dari menu profil. Profil yang tidak merujuk ke kredensial lama juga dapat diubah alamat, database, pengguna, dan pengaturan TLS-nya, atau dihapus. Perubahan pengaturan memutus koneksi aktif sebelum memakai target baru. Properties menampilkan komentar tabel dan kolom, foreign key, indeks, trigger, serta definisi view. Diagram ER dapat dibuka per koneksi atau per tabel dan memuat foreign key lintas skema, termasuk key komposit. Grid mendukung filter, sort, salin, dan ekspor. Sel dan baris dengan nilai skalar yang didukung dapat diedit pada tabel reguler dengan primary key yang didukung. Grid juga menyediakan tambah, duplikat, dan hapus baris sesuai izin koneksi. Edit, duplikat, dan hapus memeriksa versi tuple dan nilai primary key untuk menolak baris yang berubah. Hapus beberapa baris berlaku dalam satu transaksi. Paginasi tersedia untuk tabel dengan primary key yang seluruh kolomnya dapat dibaca dalam batas pratinjau. Editor SQL PostgreSQL menjalankan pernyataan baca dari posisi kursor atau seleksi, menampilkan hasil di grid, dan mendukung batal serta jalankan ulang. Editor juga menjalankan satu INSERT, UPDATE, atau DELETE tanpa RETURNING setelah konfirmasi, lalu menampilkan jumlah baris terdampak. Jika server belum mengonfirmasi hasil commit, editor meminta pengguna memuat ulang data sebelum mencoba lagi. Penyimpanan kredensial, edit hasil SELECT dari grid, penyuntingan skema, dan validasi server PostgreSQL masih terbuka.
+
+CockroachDB, YugabyteDB, dan TimescaleDB mulai memakai wizard server, katalog, pratinjau, dan editor SQL bersama. Jenis profil dan port bawaan mengikuti konektor masing-masing. Koneksi memeriksa versi CockroachDB dan YugabyteDB atau keberadaan ekstensi TimescaleDB. Edit grid, detail objek khusus tiap produk, dan validasi server belum selesai. Amazon Redshift memakai TLS wajib, katalog SVV, pratinjau berpaginasi, Properties kolom, dan editor SQL. Eksekusi perubahan SQL memerlukan konfirmasi. Validasi terhadap klaster Redshift masih terbuka.
+
+MySQL, MariaDB, dan TiDB mulai dipindahkan. Wizard menerima URL satu host dan mewajibkan TLS dengan verifikasi sertifikat serta hostname. Profil memakai struktur data RaKit lama. Adapter membuka katalog, pratinjau dengan filter dan sort, paginasi, serta metadata kolom. Editor SQL menjalankan SELECT dan satu INSERT, UPDATE, atau DELETE setelah konfirmasi. Hasil tampil di grid. Properties menampilkan definisi tabel atau view, foreign key, indeks, dan trigger sesuai metadata yang diberikan server. Perubahan grid dan validasi terhadap server masih terbuka.
+
+Redis dan Valkey mulai dipindahkan. Wizard menerima URL langsung atau TLS, nomor database, pengguna ACL opsional, dan kata sandi sementara. Tab Keys mendukung pola glob serta navigasi SCAN maju dan mundur. Pemilihan key menampilkan tipe, TTL, dan cuplikan nilai untuk string, list, hash, set, sorted set, dan stream. Browser dapat membuat key string dengan TTL opsional, menyunting string UTF-8 dalam batas editor sambil mempertahankan TTL, serta menghapus key setelah konfirmasi. Edit dan hapus memakai revision dari snapshot atomik. Browser juga dapat memasang atau menghapus TTL dan menambah atau menghapus entri stream dari snapshot. List, hash, set, sorted set, dan stream dapat dibuat dari input JSON. List, hash, set, dan sorted set UTF-8 yang masuk batas snapshot dapat diganti sambil mempertahankan TTL key serta TTL field hash yang dipertahankan. Penyuntingan data biner, form per baris, penyimpanan kredensial, dan validasi server masih terbuka.
+
+ClickHouse mulai dipindahkan lewat HTTP(S). Wizard menerima URL serta CA PEM, katalog menampilkan tabel dan view, dan Properties menampilkan metadata kolom serta definisi objek. Grid baca mendukung filter, sort, dan paginasi. Editor menjalankan kueri baca dengan mode server readonly. Editor mendukung INSERT, UPDATE, dan DELETE setelah konfirmasi. Hasil perubahan yang belum dikonfirmasi server ditampilkan sebagai belum pasti. Edit grid dan validasi terhadap server masih terbuka.
+
+Elasticsearch dan OpenSearch mulai dipindahkan. Wizard memakai HTTPS terverifikasi, API key untuk Elasticsearch, serta username dan password untuk OpenSearch. OpenSearch mendukung pola indeks opsional. Katalog menampilkan indeks konkret yang terbuka, grid menampilkan cuplikan dokumen, dan Properties menampilkan mapping. Editor Query DSL menerima satu klausa JSON untuk indeks aktif. Paginasi dan muat ulang memakai klausa terakhir yang dijalankan. Dokumen bisa dibuat dengan ID dan routing opsional, diganti dari JSON, atau dihapus setelah konfirmasi. Penggantian dan penghapusan memeriksa UUID indeks, sequence number, primary term, dan routing dari hasil pencarian. Aksi tulis membutuhkan akses metadata UUID dan izin tulis server. Validasi terhadap server masih terbuka.
+
+MongoDB mulai dipindahkan. Wizard mendukung satu host atau URL SRV, database autentikasi, dan TLS sesuai profil. Katalog menampilkan koleksi serta view dan dapat dibuka untuk membaca Extended JSON kanonik dengan 20 dokumen per halaman. Filter, sort khusus, detail dokumen, perubahan dokumen, dan validasi server masih terbuka.
 
 ## Fase 7: AI dan cutover
 
@@ -143,6 +190,8 @@ Selisih dari RaKit lama:
 | Tanya AI, Jelaskan error, saran command | terminal/README | 🟨 |
 | AI Catatan dan AI SQL | notes, database | 🟨 |
 | Impor data, bundle, penandatanganan, pengganti RaKit | [data](data.md) | ⬜ |
+
+Bundle macOS untuk dev dan rilis memakai aset `src-tauri/icons/icon.icns` dari RaKit lama untuk ikon Dock dan Finder.
 
 Terminal AI mendukung OpenAI-compatible API dan Codex CLI di Settings → AI. API key ditangani oleh Keychain native. Untuk konfigurasi pengembangan lewat lingkungan, isi `RAKIT_TERMINAL_AI_URL` dengan URL dasar API HTTPS (misalnya URL sampai `/v1`) atau HTTP untuk IP loopback. Isi `RAKIT_TERMINAL_AI_MODEL` dengan nama model. Bila diperlukan, `RAKIT_TERMINAL_AI_KEY_FILE` menunjuk file kredensial biasa dengan path absolut dan izin baca khusus pemilik. Aktifkan `RAKIT_TERMINAL_AI_HINTS=1` dan **Autosuggestions** untuk menerima saran command setelah prompt siap.
 

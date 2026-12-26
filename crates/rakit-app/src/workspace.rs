@@ -57,6 +57,7 @@ actions!(
         ToggleGit,
         OpenSsh,
         OpenNotes,
+        OpenDatabase,
         FindTerminal,
         Maximize,
         FontIncrease,
@@ -100,18 +101,28 @@ pub struct PreviewPath(pub String);
 /// Tell the user about a long command that finished while RaKit was in the background.
 fn notify_finished(duration: Duration, exit: u8, cx: &App) {
     let settings = &Prefs::get(cx).settings;
-    if !settings.notify_long_commands
-        || duration < Duration::from_secs(settings.long_command_seconds)
-    {
-        return;
+    if let Some(title) = finished_title(
+        settings.notify_long_commands,
+        settings.long_command_seconds,
+        duration,
+        exit,
+    ) {
+        notify("long-command", t(title), cx);
     }
-    // The command text is left out: it may hold secrets.
-    let title = if exit == 0 {
-        t("Command completed")
+}
+
+/// The command text is left out: it may hold secrets.
+fn finished_title(
+    enabled: bool,
+    threshold: u64,
+    duration: Duration,
+    exit: u8,
+) -> Option<&'static str> {
+    (enabled && duration >= Duration::from_secs(threshold)).then_some(if exit == 0 {
+        "Command completed"
     } else {
-        t("Command failed")
-    };
-    notify("long-command", title, cx);
+        "Command failed"
+    })
 }
 
 fn notify(tag: &'static str, title: &'static str, cx: &App) {
@@ -172,6 +183,7 @@ fn agent_title(agent: Option<&str>, kind: usize) -> &'static str {
 #[derive(Default)]
 struct AgentSeen {
     counts: [u64; 3],
+    at_prompt: [u64; 3],
     at: [Option<Instant>; 3],
     /// What the tab showed last, to redraw it only on a change.
     tab: Option<(&'static str, Option<rakit_terminal::AgentStatus>)>,
@@ -223,6 +235,16 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "workspace:menu" => bind!(OpenWorkspaceMenu),
                 "workspace:ssh" => bind!(OpenSsh),
                 "workspace:notes" => bind!(OpenNotes),
+                "workspace:database" => bind!(OpenDatabase),
+                "database:add-connection" => {
+                    bind!(crate::database::AddConnection, crate::database::CONTEXT)
+                }
+                "database:format-sql" => {
+                    bind!(crate::database::FormatSql, crate::database::CONTEXT)
+                }
+                "database:refresh-all" => {
+                    bind!(crate::database::RefreshAll, crate::database::CONTEXT)
+                }
                 "notes:new" => bind!(crate::notes::NewNote, crate::notes::CONTEXT),
                 "notes:preview" => bind!(crate::notes::ToggleReading, crate::notes::CONTEXT),
                 "notes:search" => bind!(crate::notes::SearchNotes, crate::notes::CONTEXT),
@@ -264,7 +286,11 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "terminal:hidden-files" => bind!(HiddenFiles),
                 "terminal:preview" => bind!(TogglePreview),
                 "terminal:git" => bind!(ToggleGit),
-                "terminal:find" => bind!(FindTerminal),
+                "terminal:find" => {
+                    bind!(FindTerminal);
+                    // The deeper context wins on the Database page.
+                    bind!(crate::database::FilterObjects, crate::database::CONTEXT)
+                }
                 "terminal:history" | "terminal:completions" => {
                     if let Some(action) = composer_shortcut(action) {
                         bindings.extend(KeyBinding::load(
@@ -466,6 +492,8 @@ pub struct Workspace {
     /// Created on first use and then kept, so drafts and undo survive closing it.
     notes: Option<(Entity<crate::notes::NotesView>, Subscription)>,
     notes_visible: bool,
+    database: Option<Entity<crate::database::DatabaseView>>,
+    database_visible: bool,
     data_dir: DataDir,
     ssh_focus: FocusHandle,
     next_id: u32,
@@ -607,6 +635,8 @@ impl Workspace {
             ssh_page: None,
             notes: None,
             notes_visible: false,
+            database: None,
+            database_visible: false,
             data_dir,
             ssh_focus: cx.focus_handle(),
             next_id: 1,
@@ -881,7 +911,13 @@ impl Workspace {
                 .is_some_and(|tab| !tab.layout.panes().contains(&id));
             let shell = pane.read(cx).shell_context();
             let previous = std::mem::replace(&mut prompt_revision, shell.prompt_revision);
+            // An agent that reported during the command already announced its own end.
+            let reported = previous != shell.prompt_revision && {
+                let counts = [shell.agent.blocked, shell.agent.done, shell.agent.failed];
+                std::mem::replace(&mut seen.at_prompt, counts) != counts
+            };
             if previous != shell.prompt_revision
+                && !reported
                 && !window.is_window_active()
                 && let (Some(duration), Some(exit)) = (shell.command_duration, shell.exit_status)
             {
@@ -1240,6 +1276,11 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|(monitor, _)| monitor.read(cx).dialog_open()))
             || (self.network_visible && self.network.0.read(cx).dialog_open(cx))
+            || (self.database_visible
+                && self
+                    .database
+                    .as_ref()
+                    .is_some_and(|database| database.read(cx).dialog_open()))
             || (self.notes_visible
                 && self
                     .notes
@@ -1260,6 +1301,7 @@ impl Workspace {
         // One page at a time, as in RaKit.
         self.hide_ssh(window, cx);
         self.close_notes(window, cx);
+        self.close_database(window, cx);
         self.network_visible = true;
         self.network.0.update(cx, |tools, cx| {
             tools.set_visible(true, window, cx);
@@ -1278,8 +1320,53 @@ impl Workspace {
         }
     }
 
+    fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_monitor(window, cx);
+        self.close_notes(window, cx);
+        self.close_network(window, cx);
+        self.hide_ssh(window, cx);
+        let data = &self.data_dir;
+        let database = self
+            .database
+            .get_or_insert_with(|| cx.new(|cx| crate::database::DatabaseView::new(data, cx)));
+        database.read(cx).focus_handle().clone().focus(window, cx);
+        self.database_visible = true;
+        cx.notify();
+    }
+
+    /// ⌘W closes the active database tab, then leaves the empty page.
+    fn close_database_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .database
+            .as_ref()
+            .is_some_and(|database| database.read(cx).dialog_open())
+        {
+            return;
+        }
+        let closed = self
+            .database
+            .as_ref()
+            .is_some_and(|database| database.update(cx, |database, cx| database.close_active(cx)));
+        match (closed, &self.database) {
+            (true, Some(database)) => database.read(cx).focus_handle().clone().focus(window, cx),
+            _ => self.close_database(window, cx),
+        }
+    }
+
+    pub(super) fn close_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.database_visible {
+            self.database_visible = false;
+            if let Some(database) = &self.database {
+                database.update(cx, |database, cx| database.dismiss_sql_ai(cx));
+            }
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
     fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_monitor(window, cx);
+        self.close_database(window, cx);
         let notes = match &self.notes {
             Some((notes, _)) => notes.clone(),
             None => {
@@ -1396,7 +1483,7 @@ impl Workspace {
         crate::menu_bar::refresh(cx);
         prefs::apply_appearance(window, cx);
         if let Some(error) = crate::quake::apply(cx) {
-            eprintln!("{error}");
+            self.error = Some(error);
         }
         for view in self.views.values() {
             view.pane.read(cx).configure(cx);
@@ -1456,6 +1543,7 @@ impl Workspace {
     fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_network(window, cx);
         self.close_notes(window, cx);
+        self.close_database(window, cx);
         self.hide_ssh(window, cx);
         if self.monitor.is_none() {
             let data = self.data_dir.clone();
@@ -1505,6 +1593,7 @@ impl Workspace {
     ) {
         self.close_network(window, cx);
         self.close_notes(window, cx);
+        self.close_database(window, cx);
         self.close_monitor(window, cx);
         let tab = self.id();
         self.tabs.push(Tab {
@@ -1524,6 +1613,7 @@ impl Workspace {
         self.close_monitor(window, cx);
         self.close_network(window, cx);
         self.close_notes(window, cx);
+        self.close_database(window, cx);
         if let Some(tab) = self.tabs.get(index) {
             self.active_tab = index;
             for id in tab.layout.panes() {
@@ -1651,10 +1741,29 @@ impl Workspace {
         {
             return;
         }
-        if !self
-            .views
-            .values()
-            .any(|view| view.preview.read(cx).has_drafts(cx))
+        if let Some(wait) = self.database.as_ref().and_then(|database| {
+            database.update(cx, |database, cx| database.prepare_query_quit(cx))
+        }) {
+            self.closing = true;
+            cx.spawn_in(window, async move |workspace, cx| {
+                let _ = wait.recv().await;
+                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.closing = false;
+                    workspace.request_quit(window, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        let has_query_drafts = self
+            .database
+            .as_ref()
+            .is_some_and(|database| database.read(cx).has_query_drafts());
+        if !has_query_drafts
+            && !self
+                .views
+                .values()
+                .any(|view| view.preview.read(cx).has_drafts(cx))
         {
             self.finish_quit(cx);
             return;
@@ -1688,7 +1797,9 @@ impl Workspace {
             .as_ref()
             .map(|vault| vault.update(cx, ssh::Vault::shutdown));
         // Start cleanup before GPUI applies its short application-quit deadline.
+        let settings = crate::settings_writer::flush();
         cx.spawn(async move |_, cx| {
+            settings.await;
             sessions.await;
             if let Some(ssh) = ssh {
                 ssh.await;
@@ -1988,6 +2099,15 @@ impl Render for Workspace {
                     this.open_ssh(window, cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenDatabase, window, cx| {
+                // ⌥4 toggles, as in RaKit.
+                if this.ignores_shortcut(cx) {
+                } else if this.database_visible {
+                    this.close_database(window, cx)
+                } else {
+                    this.open_database(window, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenNotes, window, cx| {
                 // ⌥2 toggles, as in RaKit.
                 if this.ignores_shortcut(cx) {
@@ -2012,11 +2132,7 @@ impl Render for Workspace {
                     palette.update(cx, |palette, cx| palette.save_command(command, window, cx));
                 }
             }))
-            .on_action(cx.listener(|_, _: &StickyAll, _, cx| {
-                let settings = &mut cx.global_mut::<Prefs>().settings;
-                settings.sticky_headers = !settings.sticky_headers;
-                cx.refresh_windows();
-            }))
+            .on_action(cx.listener(|_, _: &StickyAll, _, cx| prefs::toggle_sticky_headers(cx)))
             .on_action(
                 cx.listener(|this, _: &ShowFiles, window, cx| {
                     this.show_explorer(false, window, cx)
@@ -2039,13 +2155,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if this.monitor_visible {
                     this.close_monitor(window, cx);
+                } else if this.database_visible {
+                    this.close_database_tab(window, cx);
                 } else {
                     this.request_close(false, window, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &CloseTab, window, cx| this.request_close(true, window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if this.database_visible {
+                    this.close_database_tab(window, cx);
+                } else {
+                    this.request_close(true, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(-1, window, cx)),
@@ -2181,9 +2303,11 @@ impl Render for Workspace {
                     .filter(|_| self.notes_visible)
                     .map(|(notes, _)| notes.clone()),
             )
+            .children(self.database.clone().filter(|_| self.database_visible))
             .children(
                 (!self.network_visible
                     && !self.notes_visible
+                    && !self.database_visible
                     && !self.monitor_visible
                     && self.ssh_page.is_none())
                 .then(|| {
@@ -2220,5 +2344,21 @@ impl Render for Workspace {
                     .text_color(rgb(theme.warning))
                     .child(t(error))
             }))
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::finished_title;
+    use std::time::Duration;
+
+    #[test]
+    fn long_command_notices_require_the_setting_and_duration() {
+        let long = Duration::from_secs(30);
+        let short = Duration::from_millis(29_999);
+        assert_eq!(finished_title(false, 30, long, 0), None);
+        assert_eq!(finished_title(true, 30, short, 1), None);
+        assert_eq!(finished_title(true, 30, long, 0), Some("Command completed"));
+        assert_eq!(finished_title(true, 30, long, 1), Some("Command failed"));
     }
 }

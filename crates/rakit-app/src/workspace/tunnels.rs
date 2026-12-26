@@ -234,9 +234,13 @@ impl TunnelsView {
         self.polling = Some(cx.spawn(async move |view, cx| {
             loop {
                 let Ok((busy, epoch, backend, data)) = view.read_with(cx, |view, _| {
-                    (view.busy, view.epoch, view.backend.clone(), view.data.clone())
-                })
-                else {
+                    (
+                        view.busy,
+                        view.epoch,
+                        view.backend.clone(),
+                        view.data.clone(),
+                    )
+                }) else {
                     return;
                 };
                 if busy {

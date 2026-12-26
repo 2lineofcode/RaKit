@@ -123,36 +123,12 @@ pub(super) fn append_choices(choices: &mut Vec<Choice>, settings: &AiSettings) {
 
 impl SettingsPanel {
     pub(super) fn write_ai(&mut self, changes: Vec<(String, Value)>, cx: &mut Context<Self>) {
-        if Prefs::get(cx).saving_settings {
-            return;
-        }
-        let Some(data) = self.data.clone().filter(DataDir::is_writable) else {
-            self.error = Some(t(READ_ONLY).into());
-            cx.notify();
-            return;
-        };
         self.ai.status = None;
-        cx.global_mut::<Prefs>().saving_settings = true;
-        let task = cx.background_spawn(async move {
-            settings::update_many(
-                &data,
-                changes
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.clone()))
-                    .collect(),
-            )
-        });
-        let panel = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let updated = task.await;
-            cx.update(|cx| {
-                cx.global_mut::<Prefs>().saving_settings = false;
-                panel.update(cx, |panel, cx| {
-                    panel.applied(updated, cx);
-                });
-            });
-        })
-        .detach();
+        let changes = changes
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        self.write(changes, cx, |_, _| {});
     }
 
     fn http_draft(&self, cx: &App) -> Result<AiSettings, &'static str> {
@@ -215,7 +191,7 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.ai.writing_key || Prefs::get(cx).saving_settings {
+        if self.ai.writing_key {
             return;
         }
         let url = self.ai.inputs[1].read(cx).value();

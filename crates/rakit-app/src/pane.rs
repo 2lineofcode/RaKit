@@ -10,9 +10,11 @@ mod drop;
 mod find;
 mod highlight;
 mod history;
+mod keys;
 mod picker;
 mod select;
 mod ssh_startup;
+mod words;
 
 use crate::motion;
 use crate::prefs::ui_text;
@@ -54,6 +56,8 @@ pub struct Pane {
     line: Pixels,
     origin: Point<Pixels>,
     cursor: Option<(usize, usize, Caret)>,
+    /// Where typed text goes, also when the program hides its cursor.
+    caret_cell: (usize, usize),
     /// Branch and change counts of the shell's folder, shown above the composer.
     git_summary: Option<rakit_terminal::git::Summary>,
     _git: Task<()>,
@@ -61,6 +65,8 @@ pub struct Pane {
     blinked: bool,
     _blink: Task<()>,
     scroll_remainder: f32,
+    /// The cell of the last pointer report, so movement inside it is not repeated.
+    pointer_cell: (usize, usize),
     marked: String,
     marked_selection: Range<usize>,
     input_busy: bool,
@@ -81,6 +87,7 @@ pub struct Pane {
     dismissed: bool,
     /// What Ctrl+U and Ctrl+W cut, for Ctrl+Y.
     killed: String,
+    pair_run: Option<select::PairRun>,
     history_width: Pixels,
     _composed: Subscription,
     history: BlockList,
@@ -209,6 +216,8 @@ impl Pane {
     ) {
         self.cancel_preview(window, cx);
         Prefs::get(cx).configure(&terminal);
+        self.shell_mode = Prefs::get(cx).settings.shell_input;
+        terminal.set_shell_mode(self.shell_mode);
         self.terminal = terminal;
         self.running = None;
         self.ai = Default::default();
@@ -281,8 +290,10 @@ impl Pane {
     /// Text typed or pasted on the output while the composer is ready.
     fn compose(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.focus_handle(cx).focus(window, cx);
-        self.composer
-            .update(cx, |editor, cx| editor.insert(text.to_owned(), window, cx));
+        if self.fits_draft(text, cx) {
+            self.composer
+                .update(cx, |editor, cx| editor.insert(text.to_owned(), window, cx));
+        }
         cx.notify();
     }
 
@@ -339,13 +350,41 @@ impl Pane {
     }
 
     /// Send a pointer event to a tracking program unless Shift keeps it local.
-    fn report(&self, position: Point<Pixels>, event: Mouse, modifiers: Modifiers) -> bool {
+    fn report(&mut self, position: Point<Pixels>, event: Mouse, modifiers: Modifiers) -> bool {
         if modifiers.shift || modifiers.platform {
             return false;
         }
         let (row, x) = self.cell_at(position);
+        let cell = (row, x as usize);
+        if matches!(event, Mouse::Move | Mouse::Drag(_)) && cell == self.pointer_cell {
+            return true;
+        }
+        self.pointer_cell = cell;
         self.terminal
-            .mouse(row, x as usize, event, modifiers.alt, modifiers.control)
+            .mouse(cell.0, cell.1, event, modifiers.alt, modifiers.control)
+    }
+
+    /// Wheel and trackpad. Agents over SSH scroll RaKit's history first, as in RaKit.
+    fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let mut moved = event.delta.pixel_delta(self.line).y / self.line;
+        let agent = self.detected_agent().is_some();
+        if agent && event.delta.precise() {
+            moved *= 0.5;
+        }
+        self.scroll_remainder += moved;
+        let lines = self.scroll_remainder.trunc() as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_remainder -= lines as f32;
+        let (row, x) = self.cell_at(event.position);
+        let local = event.modifiers.shift
+            || agent
+                && self.in_ssh()
+                && !self.terminal.alternate_screen()
+                && (self.terminal.is_scrolled() || lines > 0 && self.terminal.has_history());
+        self.terminal.wheel(row, x as usize, lines, local);
+        cx.notify();
     }
 
     pub fn new(
@@ -354,7 +393,9 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // As in RaKit, the input type applies to a shell when it opens.
         let shell_mode = Prefs::get(cx).settings.shell_input;
+        terminal.set_shell_mode(shell_mode);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 // RaKit caps the editor at 140px.
@@ -384,9 +425,11 @@ impl Pane {
                     cx.notify();
                 }
                 InputEvent::Change => {
-                    if this.composer_receipt.as_ref().is_some_and(|(_, submitted)| {
-                        composer.read(cx).value() != *submitted
-                    }) {
+                    if this
+                        .composer_receipt
+                        .as_ref()
+                        .is_some_and(|(_, submitted)| composer.read(cx).value() != *submitted)
+                    {
                         this.composer_receipt = None;
                     }
                     this.cancel_ai_hint();
@@ -410,6 +453,7 @@ impl Pane {
             this.caret_moved(cx);
             this.keep_preview(cx);
             this.check_last_argument(cx);
+            this.check_pair_run(cx);
         });
         let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find terminal output")));
         let find_events = cx.subscribe(&find, |this, _, event: &InputEvent, cx| match event {
@@ -467,11 +511,13 @@ impl Pane {
             line: Prefs::get(cx).line_height(),
             origin: point(px(0.), px(0.)),
             cursor: None,
+            caret_cell: (0, 0),
             git_summary: None,
             _git: Task::ready(()),
             blinked: false,
             _blink: Self::blink(window, cx),
             scroll_remainder: 0.,
+            pointer_cell: (0, 0),
             marked: String::new(),
             marked_selection: 0..0,
             input_busy: false,
@@ -482,6 +528,7 @@ impl Pane {
             quiet: None,
             dismissed: false,
             killed: String::new(),
+            pair_run: None,
             history_width: px(700.),
             _composed: composed,
             _submit: submit,
@@ -860,29 +907,16 @@ impl Pane {
         }
         let key = &event.keystroke;
         // Enter on the output goes back to the composer without running anything.
-        if key.key == "enter" && !key.modifiers.modified() && self.composer_ready() {
+        if key.key == "enter"
+            && !key.modifiers.modified()
+            && self.marked.is_empty()
+            && self.composer_ready()
+        {
             self.composer.focus_handle(cx).focus(window, cx);
             cx.stop_propagation();
             return;
         }
         if self.marked.is_empty() && self.agent_edit_key(key, cx) {
-            cx.stop_propagation();
-            return;
-        }
-        if key.modifiers.alt
-            && !key.modifiers.platform
-            && !key.modifiers.control
-            && key.key.chars().count() == 1
-            && self.marked.is_empty()
-            && option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode)
-        {
-            let mut bytes = vec![0x1b];
-            if key.modifiers.shift {
-                bytes.extend(key.key.to_uppercase().as_bytes());
-            } else {
-                bytes.extend(key.key.as_bytes());
-            }
-            self.input(&bytes, cx);
             cx.stop_propagation();
             return;
         }
@@ -904,38 +938,23 @@ impl Pane {
             }
         } else if !self.marked.is_empty() {
             return;
+        } else if key.modifiers.shift
+            && !key.modifiers.alt
+            && !key.modifiers.control
+            && matches!(key.key.as_str(), "pageup" | "pagedown")
+        {
+            let page = i32::from(self.size.rows);
+            self.terminal
+                .scroll_lines(if key.key == "pageup" { page } else { -page });
+            cx.notify();
         } else {
+            let meta =
+                key.modifiers.alt && option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode);
             let application = self.terminal.application_cursor();
-            let sequence = match key.key.as_str() {
-                "enter" => "\r",
-                "backspace" => "\x7f",
-                "tab" if key.modifiers.shift => "\x1b[Z",
-                "tab" => "\t",
-                "escape" => "\x1b",
-                "up" if application => "\x1bOA",
-                "down" if application => "\x1bOB",
-                "right" if application => "\x1bOC",
-                "left" if application => "\x1bOD",
-                "up" => "\x1b[A",
-                "down" => "\x1b[B",
-                "right" => "\x1b[C",
-                "left" => "\x1b[D",
-                "home" => "\x1b[H",
-                "end" => "\x1b[F",
-                "pageup" => "\x1b[5~",
-                "pagedown" => "\x1b[6~",
-                "delete" => "\x1b[3~",
-                key_name if key.modifiers.control && key_name.len() == 1 => {
-                    let byte = key_name.as_bytes()[0];
-                    if byte.is_ascii_lowercase() || (b'@'..=b'_').contains(&byte) {
-                        self.input(&[byte & 0x1f], cx);
-                        cx.stop_propagation();
-                    }
-                    return;
-                }
-                _ => return,
+            let Some(bytes) = keys::encode(key, application, meta, self.shell_mode) else {
+                return;
             };
-            self.input(sequence.as_bytes(), cx);
+            self.input(&bytes, cx);
         }
         cx.stop_propagation();
     }
@@ -984,12 +1003,16 @@ impl Render for Pane {
         };
         let shell = self.terminal.shell_context();
         if let Some((id, received)) = shell.ssh_submission
-            && self.composer_receipt.as_ref().is_some_and(|(pending, _)| *pending == id)
+            && self
+                .composer_receipt
+                .as_ref()
+                .is_some_and(|(pending, _)| *pending == id)
             && let Some((_, draft)) = self.composer_receipt.take()
         {
             if received {
                 if self.composer.read(cx).value() == draft {
-                    self.composer.update(cx, |editor, cx| editor.set_value("", window, cx));
+                    self.composer
+                        .update(cx, |editor, cx| editor.set_value("", window, cx));
                 }
             } else {
                 self.composer_error = Some("SSH did not confirm receipt of the command.");
@@ -1079,17 +1102,20 @@ impl Render for Pane {
                             .then(|| crate::background::layer(!self.history.blocks.is_empty(), cx))
                             .flatten(),
                     )
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                        this.scroll_remainder += event.delta.pixel_delta(this.line).y / this.line;
-                        let lines = this.scroll_remainder.trunc() as i32;
-                        if lines != 0 {
-                            this.scroll_remainder -= lines as f32;
-                            let (row, x) = this.cell_at(event.position);
-                            this.terminal
-                                .wheel(row, x as usize, lines, event.modifiers.shift);
-                            cx.notify();
-                        }
-                    }))
+                    .on_scroll(cx.listener(|this, event, _, cx| this.scroll_wheel(event, cx)))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.report(event.position, Mouse::Press(1), event.modifiers);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(|this, event: &MouseUpEvent, _, _| {
+                            this.report(event.position, Mouse::Release(1), event.modifiers);
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1154,13 +1180,26 @@ impl Render for Pane {
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        if event.pressed_button == Some(MouseButton::Left)
-                            && (this.link_press.is_some()
-                                || this.detected_agent().is_some()
-                                || !this.report(event.position, Mouse::Drag(0), event.modifiers))
-                        {
-                            this.select(event.position, true);
-                            cx.notify();
+                        match event.pressed_button {
+                            Some(MouseButton::Left) => {
+                                if this.link_press.is_some()
+                                    || this.detected_agent().is_some()
+                                    || !this.report(event.position, Mouse::Drag(0), event.modifiers)
+                                {
+                                    this.select(event.position, true);
+                                    cx.notify();
+                                }
+                            }
+                            Some(MouseButton::Middle) => {
+                                this.report(event.position, Mouse::Drag(1), event.modifiers);
+                            }
+                            Some(MouseButton::Right) if !this.right_menu => {
+                                this.report(event.position, Mouse::Drag(2), event.modifiers);
+                            }
+                            None if this.terminal.mouse_motion() => {
+                                this.report(event.position, Mouse::Move, event.modifiers);
+                            }
+                            _ => {}
                         }
                     }))
                     .child(
@@ -1211,6 +1250,7 @@ impl Render for Pane {
                                     }
                                     let frame = pane.terminal.frame();
                                     pane.cursor = frame.cursor;
+                                    pane.caret_cell = frame.caret_cell;
                                     (frame, pane.marked.clone(), pane.focus.clone())
                                 });
                                 window.handle_input(
@@ -1240,15 +1280,66 @@ impl Render for Pane {
                                     if run.italic {
                                         font.style = FontStyle::Italic;
                                     }
+                                    let metrics_cell = cell;
                                     let cell = run.text.is_ascii().then_some(cell);
                                     let metrics = (font_size, line_height);
                                     paint_text(
                                         run.text, font, run.fg, cell, metrics, start, window, cx,
                                     );
+                                    for (shown, y) in [
+                                        (run.underline, line_height - px(2.)),
+                                        (run.strikeout, line_height / 2.),
+                                    ] {
+                                        if shown {
+                                            window.paint_quad(fill(
+                                                Bounds::new(
+                                                    start + point(px(0.), y),
+                                                    gpui::size(
+                                                        metrics_cell * run.width as f32,
+                                                        px(1.),
+                                                    ),
+                                                ),
+                                                rgb(run.fg),
+                                            ));
+                                        }
+                                    }
                                 }
                                 let blinked = pane.read(cx).blinked;
                                 let cursor = frame.cursor.filter(|_| !blinked);
-                                if let Some((row, col, caret)) = cursor {
+                                if !marked.is_empty() {
+                                    let (row, col) = frame.caret_cell;
+                                    let start =
+                                        origin + point(cell * col as f32, line_height * row as f32);
+                                    let run = TextRun {
+                                        len: marked.len(),
+                                        font,
+                                        color: rgb(foreground).into(),
+                                        background_color: Some(rgb(theme.accent_soft).into()),
+                                        underline: Some(UnderlineStyle {
+                                            thickness: px(1.),
+                                            ..Default::default()
+                                        }),
+                                        strikethrough: None,
+                                    };
+                                    let line = window.text_system().shape_line(
+                                        marked.into(),
+                                        font_size,
+                                        &[run],
+                                        None,
+                                    );
+                                    window.paint_quad(fill(
+                                        Bounds::new(start, gpui::size(line.width(), line_height)),
+                                        rgb(background),
+                                    ));
+                                    let _ = line.paint(
+                                        start,
+                                        line_height,
+                                        TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                } else if let Some((row, col, caret)) = cursor {
                                     let start =
                                         origin + point(cell * col as f32, line_height * row as f32);
                                     let (offset, dimensions) = match caret {
@@ -1267,33 +1358,6 @@ impl Render for Pane {
                                         Bounds::new(start + offset, dimensions),
                                         rgba((theme.cursor << 8) | 0x70),
                                     ));
-                                    if !marked.is_empty() {
-                                        let run = TextRun {
-                                            len: marked.len(),
-                                            font,
-                                            color: rgb(foreground).into(),
-                                            background_color: Some(rgb(theme.accent_soft).into()),
-                                            underline: Some(UnderlineStyle {
-                                                thickness: px(1.),
-                                                ..Default::default()
-                                            }),
-                                            strikethrough: None,
-                                        };
-                                        let line = window.text_system().shape_line(
-                                            marked.into(),
-                                            font_size,
-                                            &[run],
-                                            None,
-                                        );
-                                        let _ = line.paint(
-                                            start,
-                                            line_height,
-                                            TextAlign::Left,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    }
                                 }
                             },
                         )
@@ -1387,7 +1451,10 @@ impl Render for Pane {
                             .capture_action(cx.listener(Self::accept_at_end))
                             .capture_action(cx.listener(Self::accept_word))
                             .capture_action(cx.listener(Self::composer_line))
+                            .capture_action(cx.listener(Self::composer_paste))
                             .capture_action(cx.listener(Self::composer_top))
+                            // After ⌥→ has had the chance to take a suggested word.
+                            .map(|field| self.with_word_actions(field, cx))
                             .capture_key_down(cx.listener(Self::composer_key))
                             .child(
                                 Textarea::new(&self.composer)
@@ -1528,7 +1595,7 @@ impl EntityInputHandler for Pane {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (row, col, _) = self.cursor?;
+        let (row, col) = self.caret_cell;
         Some(Bounds::new(
             self.origin + point(self.cell * col as f32, self.line * row as f32),
             size(self.cell, self.line),

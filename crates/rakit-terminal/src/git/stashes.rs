@@ -132,3 +132,7 @@ pub fn diff(
         stopped,
     )
 }
+
+#[cfg(test)]
+#[path = "tests/stashes.rs"]
+mod ported_tests;

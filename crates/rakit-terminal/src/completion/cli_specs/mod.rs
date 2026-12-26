@@ -442,3 +442,7 @@ pub(in crate::completion) fn query(
     rank_menu(&mut plan.candidates, prefix);
     Ok(Some(plan))
 }
+
+#[cfg(test)]
+#[path = "../tests/cli_specs.rs"]
+mod ported_tests;

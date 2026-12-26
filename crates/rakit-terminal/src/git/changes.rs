@@ -73,3 +73,7 @@ pub(crate) fn result(text: &str, action: &str) -> Result<(), String> {
     };
     Err(error.into())
 }
+
+#[cfg(test)]
+#[path = "tests/changes.rs"]
+mod ported_tests;

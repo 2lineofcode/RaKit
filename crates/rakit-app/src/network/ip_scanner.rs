@@ -342,7 +342,7 @@ impl Render for IpScannerPane {
             _ => None,
         };
         let has_result = !snapshot.status.is_empty();
-        let clear: Rc<dyn Fn(&mut Window, &mut App)> = {
+        let clear: ui::Clear = {
             let pane = cx.entity().downgrade();
             let search = search.clone();
             Rc::new(move |window, cx| {

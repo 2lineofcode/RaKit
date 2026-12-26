@@ -485,3 +485,7 @@ mod tests {
         assert_eq!(fixture.git(&["status", "--porcelain"]), "");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/commit_actions.rs"]
+mod ported_tests;

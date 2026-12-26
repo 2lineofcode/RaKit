@@ -12,49 +12,21 @@ pub fn load(data: &DataDir) -> BTreeMap<String, Vec<String>> {
     parse(data.read_small("keybindings.json", LIMIT).as_deref())
 }
 
-pub fn parse(overrides: Option<&str>) -> BTreeMap<String, Vec<String>> {
-    let catalog: BTreeMap<String, Vec<String>> =
-        serde_json::from_str(include_str!("../assets/keybindings-actions.json"))
-            .unwrap_or_default();
-    let mut map: BTreeMap<_, _> = catalog
+/// An invalid file keeps every default, as in RaKit.
+pub fn parse(text: Option<&str>) -> BTreeMap<String, Vec<String>> {
+    let overrides = parse_overrides(text).unwrap_or_default();
+    actions()
         .into_iter()
-        .map(|(action, mut entry)| {
-            // The first item is the label.
-            if !entry.is_empty() {
-                entry.remove(0);
-            }
-            (action, entry)
+        .map(|(action, _, defaults)| {
+            let mut keys: Vec<String> = chords(&overrides, &action, &defaults)
+                .iter()
+                .map(|chord| gpui_chord(chord))
+                .filter(|chord| !chord.is_empty())
+                .collect();
+            keys.dedup();
+            (action, keys)
         })
-        .collect();
-    let user: BTreeMap<String, Value> = overrides
-        .and_then(|text| serde_json::from_str(text).ok())
-        .unwrap_or_default();
-    for (action, value) in user {
-        let Some(chords) = map.get_mut(&action) else {
-            continue;
-        };
-        match value {
-            Value::Null => chords.clear(),
-            Value::String(chord) => *chords = vec![chord],
-            Value::Array(list) => {
-                *chords = list
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .take(4)
-                    .collect()
-            }
-            _ => {}
-        }
-    }
-    for chords in map.values_mut() {
-        chords.retain(|c| c.len() <= 40 && c.bytes().all(|b| b.is_ascii_graphic()));
-        for chord in chords.iter_mut() {
-            *chord = gpui_chord(chord);
-        }
-        chords.retain(|c| !c.is_empty());
-        chords.dedup();
-    }
-    map
+        .collect()
 }
 
 /// Convert RaKit chords to GPUI syntax. Unknown modifiers drop the chord.
@@ -425,5 +397,97 @@ mod shortcut_tests {
         }
         let good = r#"{"terminal:clear": null, "terminal:rich-input": "cmd+y"}"#;
         assert_eq!(parse_overrides(Some(good)).map(|o| o.len()), Ok(1));
+    }
+
+    fn invalid(json: &str) -> Option<String> {
+        parse_overrides(Some(json)).err()
+    }
+
+    #[test]
+    fn file_overrides_remap_add_disable_and_keep_omitted_defaults() {
+        let file = r#"{"terminal:new-tab":["cmd+alt+n","ctrl+9"],"workspace:notes":null,
+            "workspace:palette":"cmd+shift+p","terminal:rich-input":"ctrl+g"}"#;
+        let bindings = parse(Some(file));
+        assert_eq!(bindings["terminal:new-tab"], ["cmd-alt-n", "ctrl-9"]);
+        assert!(bindings["workspace:notes"].is_empty());
+        assert_eq!(bindings["workspace:palette"], ["cmd-shift-p"]);
+        // A later default yields to the remap that already claims it.
+        assert!(bindings["workspace:palette-saved"].is_empty());
+        assert_eq!(bindings["terminal:split-right"], ["cmd-d"]);
+    }
+
+    #[test]
+    fn defaults_take_part_in_conflicts_and_idle_workspaces_may_share() {
+        assert!(invalid("{}").is_none());
+        assert!(
+            invalid(r#"{"terminal:new-tab":"cmd+p"}"#)
+                .unwrap()
+                .contains("Command Palette")
+        );
+        assert!(invalid(r#"{"notes:new":"cmd+shift+f"}"#).is_some());
+        assert!(invalid(r#"{"notes:new":"cmd+d"}"#).is_none());
+        assert!(
+            invalid(r#"{"notes:new":"cmd+z"}"#)
+                .unwrap()
+                .starts_with("Shortcut reserved")
+        );
+        for bad in [
+            r#"{"workspace:unknown":"cmd+p"}"#,
+            r#"{"terminal:new-tab":"t"}"#,
+            r#"{"terminal:new-tab":"cmd+cmd+t"}"#,
+            r#"{"terminal:new-tab":"cmd+k cmd+t"}"#,
+            r#"{"terminal:new-tab":[]}"#,
+            r#"{"terminal:new-tab":["cmd+t","cmd+t"]}"#,
+            r#"{"terminal:new-tab":[123]}"#,
+            r#"{"terminal:new-tab":"ctrl+space"}"#,
+            "[]",
+            "null",
+            "{",
+        ] {
+            assert!(invalid(bad).is_some(), "{bad}");
+        }
+        assert!(invalid(r#"{"workspace:palette-actions":"cmd+p"}"#).is_none());
+        assert!(invalid(r#"{"terminal:save":"cmd+s","notes:save":"cmd+s"}"#).is_none());
+        assert!(invalid(r#"{"workspace:palette-files":"cmd+p"}"#).is_some());
+    }
+
+    #[test]
+    fn page_shortcuts_yield_to_existing_remaps() {
+        let defaults = parse(None);
+        assert_eq!(defaults["workspace:menu"], ["alt-`"]);
+        let pages = ["network", "notes", "ssh", "database", "system-monitor"];
+        for (index, page) in pages.iter().enumerate() {
+            let chord = format!("alt-{}", index + 1);
+            let action = format!("workspace:{page}");
+            assert_eq!(defaults[&action], [chord.as_str()]);
+            let file = format!(r#"{{"terminal:new-tab":"alt+{}"}}"#, index + 1);
+            let remapped = parse(Some(&file));
+            assert!(remapped[&action].is_empty(), "{action}");
+            assert_eq!(remapped["terminal:new-tab"], [chord]);
+        }
+        let menu = parse(Some(r#"{"terminal:new-tab":"alt+`"}"#));
+        assert!(menu["workspace:menu"].is_empty());
+        let database = parse(Some(r#"{"workspace:palette":"cmd+r"}"#));
+        assert!(database["database:refresh-all"].is_empty());
+        assert_eq!(database["database:add-connection"], ["cmd-n"]);
+    }
+
+    #[test]
+    fn saving_preserves_external_edits_and_oversized_files() {
+        use super::{read, save};
+        let profile = tempfile::tempdir().unwrap();
+        let data = crate::DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        let path = profile.path().join("keybindings.json");
+        assert_eq!(read(&data), None);
+        let overrides = parse_overrides(Some(r#"{"workspace:palette":"cmd+alt+p"}"#)).unwrap();
+        let text = save(&data, None, &overrides).unwrap();
+        assert_eq!(read(&data), Some(text.clone()));
+        assert!(save(&data, None, &Overrides::new()).is_err());
+        let unknown = Overrides::from([("unknown".to_owned(), None)]);
+        assert!(save(&data, Some(&text), &unknown).is_err());
+        assert_eq!(read(&data), Some(text));
+        std::fs::write(&path, " ".repeat(16 * 1024 + 1)).unwrap();
+        assert!(save(&data, None, &Overrides::new()).is_err());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 16 * 1024 + 1);
     }
 }

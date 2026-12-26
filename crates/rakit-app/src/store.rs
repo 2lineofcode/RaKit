@@ -29,10 +29,13 @@ impl LayoutStore {
             .name("rakit-layout".into())
             .spawn(move || {
                 let write = || {
-                    if let Some(snapshot) = queued.lock().unwrap().take()
+                    let snapshot = queued.lock().unwrap().take();
+                    if let Some(snapshot) = snapshot
                         && let Err(error) = layout::save(&data, &snapshot)
                     {
                         eprintln!("{error}");
+                        // Retried with the next write unless a newer layout arrives.
+                        queued.lock().unwrap().get_or_insert(snapshot);
                     }
                     let records = std::mem::take(&mut *unsaved.lock().unwrap());
                     for record in records {

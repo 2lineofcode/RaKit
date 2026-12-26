@@ -371,3 +371,7 @@ pub fn apply(cwd: &str, request: &Request, stopped: &AtomicBool) -> Result<(), S
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/branch_actions.rs"]
+mod ported_tests;

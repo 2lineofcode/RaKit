@@ -1,6 +1,7 @@
 mod agent_send;
 mod ai_key;
 mod background;
+mod database;
 mod explorer;
 mod git;
 mod history;
@@ -15,6 +16,7 @@ mod prefs;
 mod preview;
 mod quake;
 mod settings;
+mod settings_writer;
 mod ssh_keychain;
 mod store;
 mod system_monitor;
@@ -87,6 +89,7 @@ fn main() {
                 cx.spawn(async move |_| codex.close().await)
             })
             .detach();
+            cx.on_app_quit(|_| settings_writer::flush()).detach();
             cx.set_global(History::default());
             let stored =
                 cx.background_spawn(async move { rakit_core::history::load(&history_data) });

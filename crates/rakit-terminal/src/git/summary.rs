@@ -115,3 +115,7 @@ pub fn remote(text: &str) -> Result<Summary, String> {
         lines: None,
     })
 }
+
+#[cfg(test)]
+#[path = "tests/summary.rs"]
+mod ported_tests;

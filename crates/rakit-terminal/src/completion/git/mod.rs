@@ -17,3 +17,6 @@ pub(super) enum RefScope {
     LocalBranches,
     Revisions,
 }
+
+#[cfg(test)]
+mod tests;

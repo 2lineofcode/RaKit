@@ -73,3 +73,7 @@ pub fn list(repo: Repository, stopped: &AtomicBool) -> Result<Vec<Branch>, Strin
         stopped,
     )?)
 }
+
+#[cfg(test)]
+#[path = "tests/branches.rs"]
+mod ported_tests;

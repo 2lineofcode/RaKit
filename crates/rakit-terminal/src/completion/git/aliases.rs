@@ -90,7 +90,7 @@ pub(in crate::completion) fn candidates(aliases: &[CommandAlias], prefix: &str) 
 }
 
 // Git aliases split quoted argv, rather than interpret shell operators or expansions.
-fn split(definition: &str) -> Option<Vec<String>> {
+pub(super) fn split(definition: &str) -> Option<Vec<String>> {
     let (mut quote, mut escaped, mut started) = ('\0', false, true);
     let mut words = vec![];
     let mut word = String::new();

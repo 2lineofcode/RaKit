@@ -16,7 +16,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use rakit_core::i18n::t;
-use rakit_core::{DataDir, theme::Theme};
+use rakit_core::theme::Theme;
 use rakit_terminal::AgentStatus;
 use std::{rc::Rc, time::Duration};
 
@@ -152,6 +152,16 @@ fn tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
+/// Pinned tabs always lead; the sort keeps the order within each group.
+fn lead_with_pinned<T>(tabs: &mut [T], pinned: impl Fn(&T) -> bool) {
+    tabs.sort_by_key(|tab| !pinned(tab));
+}
+
+fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
+    let item = items.remove(from);
+    items.insert(to.min(items.len()), item);
+}
+
 impl Workspace {
     fn cwd_label(&self, tab: &Tab, cx: &App) -> Option<String> {
         self.views[&tab.active]
@@ -212,8 +222,7 @@ impl Workspace {
     fn reorder(&mut self, change: impl FnOnce(&mut Vec<Tab>)) {
         let active = self.tabs.get(self.active_tab).map(|tab| tab.id);
         change(&mut self.tabs);
-        // Pinned tabs always lead; the sort keeps the order within each group.
-        self.tabs.sort_by_key(|tab| !tab.pinned);
+        lead_with_pinned(&mut self.tabs, |tab| tab.pinned);
         if let Some(index) = active.and_then(|id| self.index_of(id)) {
             self.active_tab = index;
         }
@@ -226,10 +235,7 @@ impl Workspace {
         if self.tabs[from].pinned != self.tabs[to].pinned {
             return;
         }
-        self.reorder(|tabs| {
-            let tab = tabs.remove(from);
-            tabs.insert(to.min(tabs.len()), tab);
-        });
+        self.reorder(|tabs| move_item(tabs, from, to));
         cx.notify();
     }
 
@@ -530,6 +536,8 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.open_menu(Some((id, event.position)), window, cx);
+                    // The tab strip is focusable and would take the keyboard from the menu.
+                    window.prevent_default();
                 }),
             )
             // Pressing a tab must not start a window drag from the title bar.
@@ -1012,21 +1020,7 @@ impl Workspace {
         let settings = &mut cx.global_mut::<Prefs>().settings;
         settings.vertical_tabs_collapsed = !settings.vertical_tabs_collapsed;
         let collapsed = settings.vertical_tabs_collapsed;
-        // RaKit's own profile stays read-only, as in the Settings panel.
-        if let Ok(data) = DataDir::from_env()
-            && data.is_writable()
-        {
-            cx.background_spawn(async move {
-                if let Err(error) = rakit_core::settings::update(
-                    &data,
-                    "/terminal/verticalTabsCollapsed",
-                    collapsed.into(),
-                ) {
-                    eprintln!("{error}");
-                }
-            })
-            .detach();
-        }
+        crate::prefs::remember("/terminal/verticalTabsCollapsed", collapsed.into(), cx);
         cx.refresh_windows();
     }
 
@@ -1039,6 +1033,7 @@ impl Workspace {
         // the title bar and the menu button leads back.
         let secondary = self.network_visible
             || self.notes_visible
+            || self.database_visible
             || self.monitor_visible
             || self.ssh_page.is_some();
         let terminal = !secondary;
@@ -1129,6 +1124,8 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.monitor_visible {
                             this.close_monitor(window, cx)
+                        } else if this.database_visible {
+                            this.close_database(window, cx)
                         } else if this.notes_visible {
                             this.close_notes(window, cx)
                         } else if this.network_visible {
@@ -1198,6 +1195,13 @@ impl Workspace {
                     shortcut: "⌥2".into(),
                     icon: Some("file-text"),
                     ..entry(t("Notes"), |this, window, cx| this.open_notes(window, cx))
+                },
+                Entry {
+                    shortcut: "⌥4".into(),
+                    icon: Some("database"),
+                    ..entry(t("Database workspace"), |this, window, cx| {
+                        this.open_database(window, cx)
+                    })
                 },
                 Entry {
                     shortcut: "⌥3".into(),
@@ -1543,5 +1547,22 @@ impl Workspace {
                 .child(surface)
                 .into_any_element(),
         })
+    }
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    // Not `*`: GPUI's prelude has its own `test`.
+    use super::{lead_with_pinned, move_item};
+
+    #[test]
+    fn moving_a_tab_keeps_the_others_in_order_and_pinned_tabs_first() {
+        let mut tabs = vec!["a", "b", "c", "d"];
+        move_item(&mut tabs, 0, 2);
+        assert_eq!(tabs, ["b", "c", "a", "d"]);
+        move_item(&mut tabs, 3, 0);
+        assert_eq!(tabs, ["d", "b", "c", "a"]);
+        lead_with_pinned(&mut tabs, |tab| matches!(*tab, "c" | "a"));
+        assert_eq!(tabs, ["c", "a", "d", "b"]);
     }
 }

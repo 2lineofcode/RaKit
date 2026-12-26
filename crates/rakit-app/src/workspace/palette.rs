@@ -48,10 +48,20 @@ impl Workspace {
             .map(|tab| self.views[&tab.active].pane.clone());
         match choice {
             Choice::Ssh(id) => self.choose_ssh_host(Some(id), window, cx),
+            Choice::Database(id) => {
+                self.open_database(window, cx);
+                if let Some(database) = &self.database {
+                    database.update(cx, |database, cx| database.open_profile(id, window, cx));
+                }
+            }
             Choice::Note(path, title) => self.open_note(path, title, window, cx),
-            Choice::Insert(command) => {
+            Choice::Insert(command, standalone) => {
                 if let Some(pane) = pane {
-                    pane.update(cx, |pane, cx| pane.insert_command(&command, window, cx));
+                    self.error = pane
+                        .update(cx, |pane, cx| {
+                            pane.insert_saved(&command, standalone, window, cx)
+                        })
+                        .err();
                 }
             }
             // As in RaKit, only the preview opens; the Explorer stays as it was.
@@ -101,9 +111,11 @@ impl Workspace {
                 "terminal" => {
                     self.close_network(window, cx);
                     self.close_notes(window, cx);
+                    self.close_database(window, cx);
                     self.close_monitor(window, cx);
                 }
                 "notes" => self.open_notes(window, cx),
+                "database" => self.open_database(window, cx),
                 "new-note" => self.new_note(window, cx),
                 "system-monitor" => self.open_monitor(window, cx),
                 "ping" | "trace" | "scan" | "ipscan" | "ports" => {

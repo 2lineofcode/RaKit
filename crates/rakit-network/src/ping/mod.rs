@@ -144,11 +144,11 @@ impl Ping {
         if self.interval.swap(seconds.clamp(1, 60), Ordering::Relaxed) == seconds.clamp(1, 60) {
             return;
         }
-        if let Ok(hosts) = self.hosts.lock() {
-            if let Some(hosts) = hosts.as_ref() {
-                for session in hosts.sessions.values() {
-                    session.wake();
-                }
+        if let Ok(hosts) = self.hosts.lock()
+            && let Some(hosts) = hosts.as_ref()
+        {
+            for session in hosts.sessions.values() {
+                session.wake();
             }
         }
     }
@@ -344,10 +344,10 @@ impl Hosts {
         for id in ids {
             let session = self.sessions.get(id).ok_or("Ping host not found.")?;
             let snapshot = session.snapshot()?;
-            if snapshot.status != "running" {
-                if let Err(error) = session.start(&snapshot.host) {
-                    errors.push(format!("{}: {error}", snapshot.host));
-                }
+            if snapshot.status != "running"
+                && let Err(error) = session.start(&snapshot.host)
+            {
+                errors.push(format!("{}: {error}", snapshot.host));
             }
         }
         if errors.is_empty() {

@@ -326,17 +326,34 @@ pub fn delete(data: &DataDir, id: i64) -> Result<(), &'static str> {
 
 /// Targets RaKit also accepts; anything else is not recorded.
 pub fn recordable(target: &str) -> bool {
-    matches!(
+    let page = matches!(
         target,
-        "action:git-changes"
+        "action:new-note"
+            | "action:new-ssh"
+            | "action:git-changes"
             | "themes"
             | "background-animation"
             | "page:terminal"
+            | "page:notes"
+            | "page:ssh"
+            | "page:database"
+            | "page:system-monitor"
             | "page:settings"
-    ) || target
-        .strip_prefix("command:")
-        .and_then(|id| id.parse::<i64>().ok())
-        .is_some_and(|id| id > 0)
+            | "page:ping"
+            | "page:trace"
+            | "page:scan"
+            | "page:ipscan"
+            | "page:ports"
+    );
+    let item = target.split_once(':').is_some_and(|(kind, id)| match kind {
+        "ssh" | "command" | "database" => id
+            .parse::<i64>()
+            .is_ok_and(|number| number > 0 && number.to_string() == id),
+        // Notes are files here and have no number; RaKit ignores keys it cannot match.
+        "note" => !id.is_empty(),
+        _ => false,
+    });
+    target.len() <= 64 && (page || item)
 }
 
 pub fn recents(data: &DataDir) -> Vec<String> {
@@ -373,4 +390,229 @@ pub fn record_recent(data: &DataDir, target: &str) -> Result<(), &'static str> {
         })
         .map_err(|_| FAILED)?;
     transaction.commit().map_err(|_| FAILED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults(command: &str) -> Vec<Argument> {
+        template_arguments(&parse_template(command).unwrap(), &[])
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).into()))
+            .collect()
+    }
+
+    #[test]
+    fn template_variables_keep_first_use_order_and_definitions() {
+        let parsed = parse_template("git {{action}} -- {{branch}} {{branch}}").unwrap();
+        assert_eq!(parsed.names, ["action", "branch"]);
+        assert_eq!(parsed.occurrences.len(), 3);
+        assert_eq!(
+            parse_template("echo {{ branch }}").unwrap().names,
+            ["branch"]
+        );
+        let previous = |name: &str, default: &str, required| Argument {
+            name: name.into(),
+            default_value: default.into(),
+            required,
+        };
+        let kept = template_arguments(
+            &parsed,
+            &[
+                previous("branch", "main", false),
+                previous("gone", "unused", true),
+            ],
+        );
+        assert_eq!(kept.len(), 2);
+        assert!(kept[0].required && kept[0].default_value.is_empty());
+        assert!(!kept[1].required && kept[1].default_value == "main");
+        for bad in [
+            "echo {{bad-name}}",
+            "echo {{1bad}}",
+            "echo {{unfinished",
+            "echo {{}}",
+            "echo '{{name}}",
+            "echo # {{comment}}",
+            "echo \\{{name}}",
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+        let many: Vec<_> = (0..33).map(|at| format!("{{{{a{at}}}}}")).collect();
+        assert!(parse_template(&many.join(" ")).is_err());
+        assert!(parse_template(&"{{a}}".repeat(257)).is_err());
+    }
+
+    #[test]
+    fn expansion_validates_values_and_bounds() {
+        let command = "echo {{name}} {{optional}}";
+        let mut arguments = defaults(command);
+        arguments[1].required = false;
+        let expand_with = |pairs: &[(&str, &str)]| expand(command, &arguments, &values(pairs));
+        assert!(expand_with(&[("name", ""), ("optional", "")]).is_err());
+        assert!(expand_with(&[("name", "yes")]).is_err());
+        assert_eq!(
+            expand_with(&[("name", "yes"), ("optional", "")]).unwrap(),
+            "echo 'yes' ''"
+        );
+        assert!(expand(command, &[], &HashMap::new()).is_err());
+        let long = "\u{65e5}".repeat(1366);
+        for value in ["a\n", "a\t", "a\0", "a\x1b", &long] {
+            assert!(expand_with(&[("name", value), ("optional", "")]).is_err());
+        }
+        let repeated = format!("echo {}", ["{{name}}"; 100].join(" "));
+        let filled = values(&[("name", &"x".repeat(4096))]);
+        assert!(expand(&repeated, &defaults(&repeated), &filled).is_err());
+    }
+
+    #[test]
+    fn argument_values_stay_literal_in_real_shells() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = "printf '%s\\0' {{value}} 'single:{{value}}' \"double:{{value}}\" \
+            $RKT_FIXTURE{{value}} \"$RKT_FIXTURE{{value}}\" --key={{value}} | /bin/cat";
+        for value in [
+            "plain",
+            "space name",
+            "a'b",
+            "a\"b",
+            "$(printf injected)",
+            "`printf injected`",
+            "; printf injected #",
+            "*?[x]",
+            "\u{65e5}\u{672c}\u{1f600}",
+            "{{other}}",
+            "$HOME!\\end",
+        ] {
+            let expanded =
+                expand(command, &defaults(command), &values(&[("value", value)])).unwrap();
+            let expected = [
+                value.to_owned(),
+                format!("single:{value}"),
+                format!("double:{value}"),
+                format!("prefix{value}"),
+                format!("prefix{value}"),
+                format!("--key={value}"),
+            ];
+            for (shell, flags) in [
+                ("/bin/bash", &["--noprofile", "--norc", "-c"][..]),
+                ("/bin/zsh", &["-f", "-c"][..]),
+            ] {
+                let output = std::process::Command::new(shell)
+                    .args(flags)
+                    .arg(&expanded)
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("ZDOTDIR", directory.path())
+                    .env("RKT_FIXTURE", "prefix")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{shell}: {expanded}");
+                let text = String::from_utf8(output.stdout).unwrap();
+                let printed: Vec<_> = text.split_terminator('\0').collect();
+                assert_eq!(printed, expected, "{shell}");
+            }
+        }
+    }
+
+    #[test]
+    fn complex_syntax_is_rejected_only_for_templates() {
+        for syntax in [
+            "$(date)",
+            "${HOME}",
+            "$[1+1]",
+            "$'ansi'",
+            "`date`",
+            "<(echo a)",
+            "(( 1 ))",
+            "<<EOF\nx\nEOF",
+        ] {
+            assert!(
+                parse_template(&format!("echo {{{{name}}}} {syntax}")).is_err(),
+                "{syntax}"
+            );
+        }
+        assert!(parse_template("echo $(date)").unwrap().names.is_empty());
+    }
+
+    #[test]
+    fn saved_commands_and_recents_round_trip_in_a_profile() {
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        assert!(load(&data).unwrap().is_empty());
+        let entry = SavedCommand {
+            name: " Switch ".into(),
+            command: "git switch {{branch}}".into(),
+            template: true,
+            arguments: defaults("git switch {{branch}}"),
+            ..SavedCommand::default()
+        };
+        save(&data, &entry).unwrap();
+        let stored = load(&data).unwrap().remove(0);
+        assert_eq!(stored.name, "Switch");
+        assert_eq!(stored.arguments[0].name, "branch");
+        let id = stored.id.unwrap();
+        assert!(
+            save(
+                &data,
+                &SavedCommand {
+                    id: Some(id + 1),
+                    ..stored.clone()
+                }
+            )
+            .is_err()
+        );
+
+        let targets = [
+            format!("command:{id}"),
+            "ssh:2".into(),
+            "page:notes".into(),
+            "action:new-note".into(),
+            "note:Work/Plan".into(),
+            "database:3".into(),
+        ];
+        for target in &targets {
+            record_recent(&data, target).unwrap();
+        }
+        record_recent(&data, "ssh:2").unwrap();
+        for ignored in ["file:/tmp/x", "setting:a/b/c", "command:0", "ssh:02"] {
+            record_recent(&data, ignored).unwrap();
+        }
+        assert_eq!(
+            recents(&data),
+            [
+                "ssh:2",
+                "database:3",
+                "note:Work/Plan",
+                "action:new-note",
+                "page:notes"
+            ]
+        );
+        record_recent(&data, &targets[0]).unwrap();
+        delete(&data, id).unwrap();
+        assert!(load(&data).unwrap().is_empty());
+        assert!(!recents(&data).contains(&targets[0]));
+        for index in 0..LIMIT {
+            let entry = SavedCommand {
+                name: index.to_string(),
+                command: "true".into(),
+                ..SavedCommand::default()
+            };
+            save(&data, &entry).unwrap();
+        }
+        assert!(
+            save(
+                &data,
+                &SavedCommand {
+                    name: "over".into(),
+                    command: "true".into(),
+                    ..SavedCommand::default()
+                }
+            )
+            .is_err()
+        );
+    }
 }

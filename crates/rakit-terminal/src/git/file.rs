@@ -103,3 +103,7 @@ pub(crate) fn validate_preview(text: String) -> Result<String, String> {
     }
     Ok(text)
 }
+
+#[cfg(test)]
+#[path = "tests/file.rs"]
+mod ported_tests;

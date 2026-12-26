@@ -221,8 +221,10 @@ impl Sftp {
             return;
         };
         let same_endpoint = |saved: &Host| {
-            saved.id == host.id && saved.address == host.address
-                && saved.username == host.username && saved.port == host.port
+            saved.id == host.id
+                && saved.address == host.address
+                && saved.username == host.username
+                && saved.port == host.port
         };
         if !partials.iter().any(|(saved, _)| same_endpoint(saved)) {
             return;
@@ -236,9 +238,8 @@ impl Sftp {
         ) else {
             return;
         };
-        partials.retain(|(saved, path)| {
-            !same_endpoint(saved) || !remove_partial(&mut client, path)
-        });
+        partials
+            .retain(|(saved, path)| !same_endpoint(saved) || !remove_partial(&mut client, path));
     }
 
     fn run(
@@ -263,12 +264,20 @@ impl Sftp {
         } else {
             None
         };
-        run_clients_with_cleanup(plan, remote, peer, cancel, replace, progress, |host, path| {
-            if let Ok(mut partials) = self.partials.lock() {
-                partials.push((host.clone(), path.to_owned()));
-            }
-            self.clean_partials(host, Arc::default());
-        })
+        run_clients_with_cleanup(
+            plan,
+            remote,
+            peer,
+            cancel,
+            replace,
+            progress,
+            |host, path| {
+                if let Ok(mut partials) = self.partials.lock() {
+                    partials.push((host.clone(), path.to_owned()));
+                }
+                self.clean_partials(host, Arc::default());
+            },
+        )
     }
 }
 #[cfg(test)]

@@ -28,6 +28,8 @@ pub struct Vault {
     next_id: i64,
     extension: &'static str,
     untitled: &'static str,
+    root_identity: Option<(u64, u64)>,
+    sql_base: Option<PathBuf>,
 }
 impl Vault {
     pub fn new(path: PathBuf) -> Self {
@@ -40,13 +42,73 @@ impl Vault {
             next_id: 1,
             extension,
             untitled,
+            root_identity: None,
+            sql_base: None,
         }
     }
+    pub(crate) fn sql(base: &Path, owner: i64) -> Self {
+        Self {
+            sql_base: Some(base.to_owned()),
+            ..Self::documents(
+                base.join("queries").join(owner.to_string()),
+                "sql",
+                "Untitled query",
+            )
+        }
+    }
+    pub(crate) fn linked_sql(path: PathBuf, identity: (u64, u64)) -> Self {
+        Self {
+            root_identity: Some(identity),
+            ..Self::documents(path, "sql", "Untitled query")
+        }
+    }
+    pub(crate) fn sql_exists(&self) -> Result<bool, String> {
+        let Some(base) = &self.sql_base else {
+            return Ok(true);
+        };
+        let base = root(base)?;
+        let queries = Path::new("queries");
+        if !exists(&base, queries)? {
+            return Ok(false);
+        }
+        let queries = directory(&base, queries)?;
+        exists(&queries, Path::new(self.path.file_name().ok_or(IO_ERROR)?))
+    }
     fn open_root(&self) -> Result<File, String> {
-        root(&self.path)
+        let dir = if let Some(base) = &self.sql_base {
+            directory(
+                &root(base)?,
+                self.path.strip_prefix(base).map_err(|_| IO_ERROR)?,
+            )?
+        } else {
+            root(&self.path)?
+        };
+        if let Some(identity) = self.root_identity {
+            let meta = dir.metadata().map_err(|_| IO_ERROR)?;
+            if (meta.dev(), meta.ino()) != identity {
+                return Err("The linked query folder changed on disk. Link it again.".into());
+            }
+        }
+        Ok(dir)
     }
     /// Creates the Notes folder on first use.
     pub fn initialize(&self) -> Result<(), String> {
+        if self.root_identity.is_some() {
+            return self.open_root().map(|_| ());
+        }
+        if let Some(base) = &self.sql_base {
+            let base = root(base)?;
+            let queries = Path::new("queries");
+            if !exists(&base, queries)? {
+                mkdir(&base, queries)?;
+            }
+            let queries = directory(&base, queries)?;
+            let owner = Path::new(self.path.file_name().ok_or(IO_ERROR)?);
+            if !exists(&queries, owner)? {
+                mkdir(&queries, owner)?;
+            }
+            return directory(&queries, owner).map(|_| ());
+        }
         let app = self.path.parent().ok_or(IO_ERROR)?;
         std::fs::create_dir_all(app).map_err(|_| IO_ERROR)?;
         let app = root(app)?;
@@ -62,6 +124,17 @@ impl Vault {
             .get(&id)
             .filter(|e| e.kind == kind)
             .ok_or_else(|| "Note or folder not found. Reload notes.".into())
+    }
+    pub(crate) fn document_paths(&self) -> impl Iterator<Item = (i64, &[u8])> {
+        self.entries.iter().filter_map(|(&id, entry)| {
+            (entry.kind == Kind::Note).then_some((id, entry.path.as_os_str().as_encoded_bytes()))
+        })
+    }
+
+    pub(crate) fn verified_document_path(&self, id: i64) -> Result<&[u8], String> {
+        let entry = self.entry(id, Kind::Note)?;
+        self.verified_parent(&self.open_root()?, entry)?;
+        Ok(entry.path.as_os_str().as_encoded_bytes())
     }
     fn folder(&self, id: Option<i64>) -> Result<PathBuf, String> {
         id.map(|id| self.entry(id, Kind::Folder).map(|e| e.path.clone()))
@@ -381,11 +454,66 @@ impl Vault {
                 .map(|(id, _)| *id),
         })
     }
+    pub(crate) fn rename_document(
+        &mut self,
+        id: i64,
+        title: &str,
+        revision: &str,
+        commit: impl FnOnce(&[(PathBuf, PathBuf)]) -> Result<(), String>,
+    ) -> Result<Note, String> {
+        if title.is_empty() || revision.len() != 16 {
+            return Err("Invalid file name or revision.".into());
+        }
+        let source = self.entry(id, Kind::Note)?.clone();
+        let root = self.open_root()?;
+        let (dir, name) = self.verified_parent(&root, &source)?;
+        let (body, current_revision, meta) = read(&dir, &name)?;
+        if current_revision != revision {
+            return Err(CONFLICT.into());
+        }
+        let target = source.path.with_file_name(filename(title, self.extension)?);
+        if source.path != target {
+            self.move_paths(&root, &[(source.path.clone(), target)], commit)?;
+        }
+        Ok(Note {
+            id,
+            title: title.into(),
+            body,
+            revision: current_revision,
+            updated_at: meta.mtime() * 1000 + meta.mtime_nsec() / 1000000,
+            folder_id: self.entries.iter().find_map(|(&id, entry)| {
+                (entry.kind == Kind::Folder && Some(entry.path.as_path()) == source.path.parent())
+                    .then_some(id)
+            }),
+        })
+    }
+
+    pub(crate) fn save_document_body(&mut self, note: &Note) -> Result<Note, String> {
+        let mut note = note.clone();
+        note.title = self
+            .entry(note.id, Kind::Note)?
+            .path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or(IO_ERROR)?
+            .into();
+        self.save(&note)
+    }
+
     pub fn folder_save(
         &mut self,
         id: Option<i64>,
         name: &str,
         parent_id: Option<i64>,
+    ) -> Result<Folder, String> {
+        self.folder_save_with(id, name, parent_id, |_| Ok(()))
+    }
+    pub(crate) fn folder_save_with(
+        &mut self,
+        id: Option<i64>,
+        name: &str,
+        parent_id: Option<i64>,
+        commit: impl FnOnce(&[(PathBuf, PathBuf)]) -> Result<(), String>,
     ) -> Result<Folder, String> {
         super::validate_folder(name)?;
         if name.starts_with('.') || name.trim() != name || name.contains(':') || name.len() > 255 {
@@ -406,7 +534,7 @@ impl Vault {
         if let Some(id) = id {
             let source = self.entry(id, Kind::Folder)?.path.clone();
             if source != destination {
-                self.move_paths(&root, &[(source, destination)])?;
+                self.move_paths(&root, &[(source, destination)], commit)?;
             }
         } else {
             if count >= 100 {
@@ -442,7 +570,12 @@ impl Vault {
             .cloned()
             .collect())
     }
-    fn move_paths(&mut self, root: &File, moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    fn move_paths(
+        &mut self,
+        root: &File,
+        moves: &[(PathBuf, PathBuf)],
+        commit: impl FnOnce(&[(PathBuf, PathBuf)]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut targets = HashSet::new();
         for (source, target) in moves {
             if target.starts_with(source) || target.components().count() > 33 {
@@ -479,7 +612,7 @@ impl Vault {
                 rename_path(source, target)?;
                 done += 1;
             }
-            Ok::<(), String>(())
+            commit(moves)
         })();
         if let Err(error) = result {
             let mut rollback_failed = false;
@@ -512,6 +645,14 @@ impl Vault {
         items: &[Item],
         folder_id: Option<i64>,
     ) -> Result<Workspace, String> {
+        self.move_items_with(items, folder_id, |_| Ok(()))
+    }
+    pub(crate) fn move_items_with(
+        &mut self,
+        items: &[Item],
+        folder_id: Option<i64>,
+        commit: impl FnOnce(&[(PathBuf, PathBuf)]) -> Result<(), String>,
+    ) -> Result<Workspace, String> {
         // Do not rescan before validating IDs: external replacements must not inherit stale ownership.
         let destination = self.folder(folder_id)?;
         let moves = self
@@ -523,10 +664,17 @@ impl Vault {
                 (source, target)
             })
             .collect::<Vec<_>>();
-        self.move_paths(&self.open_root()?, &moves)?;
+        self.move_paths(&self.open_root()?, &moves, commit)?;
         self.workspace()
     }
     pub fn delete(&mut self, items: &[Item]) -> Result<Workspace, String> {
+        self.delete_with(items, |_| Ok(()))
+    }
+    pub(crate) fn delete_with(
+        &mut self,
+        items: &[Item],
+        commit: impl FnOnce(&[(PathBuf, PathBuf)]) -> Result<(), String>,
+    ) -> Result<Workspace, String> {
         let selected = self.selected(items)?;
         let root = self.open_root()?;
         if !exists(&root, Path::new(".trash"))? {
@@ -545,7 +693,7 @@ impl Vault {
                 .join(source.file_name().ok_or(IO_ERROR)?);
             moves.push((source, target));
         }
-        self.move_paths(&root, &moves)?;
+        self.move_paths(&root, &moves, commit)?;
         self.workspace()
     }
     pub fn check_import(&mut self, data: &super::Data) -> Result<(), String> {

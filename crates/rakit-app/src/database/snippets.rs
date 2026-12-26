@@ -1,0 +1,532 @@
+//! Saved snippets dialog, following RaKit's DatabaseSnippets.tsx.
+use super::{DatabaseView, dialog::Dialog};
+use crate::icons::icon;
+use gpui::{prelude::*, *};
+use gpui_kit::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+};
+use rakit_core::{
+    database::snippets::{self, Snippet},
+    i18n::{t, tf},
+    theme::Theme,
+};
+
+pub struct Library {
+    tab: u64,
+    search: Entity<InputState>,
+    items: Vec<(Snippet, FocusHandle)>,
+    form: Option<Form>,
+    loading: bool,
+    _search: Subscription,
+    scroll: ScrollHandle,
+}
+
+enum Form {
+    Save {
+        id: Option<i64>,
+        name: Entity<InputState>,
+        sql: Entity<TextareaState>,
+        _submit: Subscription,
+    },
+    Remove(Snippet),
+}
+
+enum Update {
+    Load,
+    Save {
+        id: Option<i64>,
+        name: SharedString,
+        sql: SharedString,
+    },
+    Remove(i64),
+}
+
+enum Updated {
+    Loaded(Vec<Snippet>),
+    Saved(Snippet),
+    Removed(i64),
+}
+
+impl DatabaseView {
+    pub(super) fn open_snippets(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some()
+            || !self
+                .tabs
+                .iter()
+                .any(|entry| entry.id == tab && self.path(entry.profile).is_some())
+        {
+            return;
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search snippets")));
+        let subscription = cx.observe(&search, |_, _, cx| cx.notify());
+        self.show(
+            Dialog::Snippets(Library {
+                tab,
+                search: search.clone(),
+                items: Vec::new(),
+                form: None,
+                loading: true,
+                _search: subscription,
+                scroll: ScrollHandle::new(),
+            }),
+            cx,
+        );
+        search.focus_handle(cx).focus(window, cx);
+        self.update_snippets(Update::Load, window, cx);
+    }
+
+    fn update_snippets(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(Dialog::Snippets(library)) = &mut self.dialog else {
+            return;
+        };
+        let search = library.search.clone();
+        let write = !matches!(update, Update::Load);
+        self.busy = write;
+        self.dialog_error = None;
+        library.loading = true;
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    match update {
+                        Update::Load => snippets::list(&data).map(Updated::Loaded),
+                        Update::Save { id, name, sql } => {
+                            snippets::save(&data, id, &name, &sql).map(Updated::Saved)
+                        }
+                        Update::Remove(id) => {
+                            snippets::remove(&data, id).map(|()| Updated::Removed(id))
+                        }
+                    }
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if write {
+                    view.busy = false;
+                }
+                let Some(Dialog::Snippets(library)) = &mut view.dialog else {
+                    return;
+                };
+                if library.search != search {
+                    return;
+                }
+                library.loading = false;
+                match result {
+                    Ok(updated) => {
+                        let focus = match updated {
+                            Updated::Loaded(items) => {
+                                library.items = items
+                                    .into_iter()
+                                    .map(|item| (item, cx.focus_handle()))
+                                    .collect();
+                                None
+                            }
+                            Updated::Saved(saved) => {
+                                library.items.retain(|(item, _)| item.id != saved.id);
+                                let focus = cx.focus_handle();
+                                library.items.push((saved, focus.clone()));
+                                library.items.sort_by(|(left, _), (right, _)| {
+                                    left.name
+                                        .to_lowercase()
+                                        .cmp(&right.name.to_lowercase())
+                                        .then(left.id.cmp(&right.id))
+                                });
+                                Some(focus)
+                            }
+                            Updated::Removed(id) => {
+                                library.items.retain(|(item, _)| item.id != id);
+                                None
+                            }
+                        };
+                        library.form = None;
+                        if write {
+                            focus
+                                .unwrap_or_else(|| search.focus_handle(cx))
+                                .focus(window, cx);
+                        }
+                    }
+                    Err(error) => view.dialog_error = Some(error),
+                }
+                view.settle_query_quit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn snippet_edit(&mut self, item: Option<Snippet>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Snippets(library)) = &self.dialog else {
+            return;
+        };
+        let id = item.as_ref().map(|item| item.id);
+        let text = item
+            .as_ref()
+            .map(|item| item.sql.clone())
+            .unwrap_or_else(|| {
+                self.query(library.tab).map_or_else(String::new, |query| {
+                    let editor = query.editor.read(cx);
+                    let selection = editor.selected_value();
+                    if selection.is_empty() {
+                        editor.value().to_string()
+                    } else {
+                        selection.to_string()
+                    }
+                })
+            });
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let sql = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 12));
+        name.update(cx, |input, cx| {
+            input.set_value(item.map_or_else(String::new, |item| item.name), window, cx)
+        });
+        sql.update(cx, |input, cx| input.set_value(text, window, cx));
+        let submit = cx.subscribe_in(&name, window, |view, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.save_snippet_form(window, cx);
+            }
+        });
+        if let Some(Dialog::Snippets(library)) = &mut self.dialog {
+            library.form = Some(Form::Save {
+                id,
+                name: name.clone(),
+                sql,
+                _submit: submit,
+            });
+        }
+        self.dialog_error = None;
+        name.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn save_snippet_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Snippets(Library {
+            form: Some(Form::Save { id, name, sql, .. }),
+            ..
+        })) = &self.dialog
+        else {
+            return;
+        };
+        let (id, name, sql) = (*id, name.read(cx).value(), sql.read(cx).value());
+        if name.trim().is_empty() || sql.trim().is_empty() {
+            return;
+        }
+        self.update_snippets(Update::Save { id, name, sql }, window, cx);
+    }
+
+    fn snippet_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Snippets(library)) = &self.dialog else {
+            return;
+        };
+        let key = &event.keystroke;
+        if key.modifiers.modified()
+            || library.form.is_some()
+            || !matches!(
+                key.key.as_str(),
+                "down" | "up" | "home" | "end" | "enter" | "space"
+            )
+        {
+            return;
+        }
+        let search = library.search.read(cx).value().trim().to_lowercase();
+        let matches: Vec<_> = library
+            .items
+            .iter()
+            .filter(|(item, _)| item.name.to_lowercase().contains(&search))
+            .collect();
+        let current = matches
+            .iter()
+            .position(|(_, focus)| focus.is_focused(window));
+        if matches!(key.key.as_str(), "enter" | "space") {
+            if let Some((item, _)) = current.and_then(|index| matches.get(index)) {
+                let (tab, sql) = (library.tab, item.sql.clone());
+                cx.stop_propagation();
+                self.insert_snippet(tab, &sql, window, cx);
+            }
+            return;
+        }
+        let next = match key.key.as_str() {
+            "down" => matches.get(current.map_or(0, |index| index + 1)).copied(),
+            "up" => current
+                .and_then(|index| index.checked_sub(1))
+                .and_then(|index| matches.get(index))
+                .copied(),
+            "home" if current.is_some() => matches.first().copied(),
+            "end" if current.is_some() => matches.last().copied(),
+            _ => None,
+        };
+        if let Some((item, focus)) = next {
+            cx.stop_propagation();
+            if let Some(index) = matches
+                .iter()
+                .position(|(candidate, _)| candidate.id == item.id)
+            {
+                library.scroll.scroll_to_item(index);
+            }
+            focus.focus(window, cx);
+        } else if current == Some(0) && key.key == "up" {
+            cx.stop_propagation();
+            library.search.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    pub(super) fn snippet_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            return false;
+        }
+        let Some(Dialog::Snippets(library)) = &mut self.dialog else {
+            return false;
+        };
+        let Some(form) = library.form.take() else {
+            return false;
+        };
+        let previous = match form {
+            Form::Save { id, .. } => id,
+            Form::Remove(item) => Some(item.id),
+        };
+        self.dialog_error = None;
+        library
+            .items
+            .iter()
+            .find(|(item, _)| Some(item.id) == previous)
+            .map_or_else(
+                || library.search.focus_handle(cx),
+                |(_, focus)| focus.clone(),
+            )
+            .focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn insert_snippet(&mut self, tab: u64, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        let Some(query) = self.query(tab) else { return };
+        query.editor.focus_handle(cx).focus(window, cx);
+        query.editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, sql, window, cx)
+        });
+    }
+
+    pub(super) fn snippets_body(
+        &self,
+        library: &Library,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tab = library.tab;
+        let search = library.search.read(cx).value().trim().to_lowercase();
+        let button = |id, label| Button::new(id).small().label(t(label)).disabled(self.busy);
+        let mut body = div().capture_key_down(cx.listener(|view, event, window, cx| {
+            view.snippet_key(event, window, cx);
+        })).flex().flex_col().gap(px(8.)).child(
+            div().flex().items_center().gap(px(3.))
+                .child(div().flex_1().child(Input::new(&library.search).small()
+                    .disabled(library.form.is_some()).prefix(icon("search", 13., theme.secondary))))
+                .when(self.writable, |row| {
+                    row.child(Button::new("database-new-snippet").small().ghost().size(px(23.))
+                        .tooltip(t("New snippet")).accessibility_label(t("New snippet"))
+                        .disabled(library.loading || library.form.is_some())
+                        .child(icon("plus", 16., theme.secondary))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            if matches!(&view.dialog, Some(Dialog::Snippets(library)) if !library.loading && library.form.is_none()) {
+                                view.snippet_edit(None, window, cx);
+                            }
+                        })))
+                }),
+        );
+        let cancel = button("database-snippets-cancel", "Cancel").on_click(cx.listener(
+            |view, _, window, cx| {
+                view.snippet_cancel(window, cx);
+            },
+        ));
+        match &library.form {
+            Some(Form::Save { name, sql, .. }) => {
+                return body
+                    .child(
+                        div()
+                            .text_color(rgb(theme.secondary))
+                            .child(t("Snippet name")),
+                    )
+                    .child(Input::new(name).small().disabled(self.busy))
+                    .child(div().text_color(rgb(theme.secondary)).child(t("SQL")))
+                    .child(
+                        div()
+                            .font_family("Menlo")
+                            .child(Textarea::new(sql).disabled(self.busy)),
+                    )
+                    .child(div().flex().justify_end().gap(px(4.)).child(cancel).child(
+                        button("database-save-snippet", "Save").on_click(
+                            cx.listener(|view, _, window, cx| view.save_snippet_form(window, cx)),
+                        ),
+                    ));
+            }
+            Some(Form::Remove(item)) => {
+                let id = item.id;
+                return body
+                    .child(tf("Remove snippet “{0}”?", &[&item.name]))
+                    .child(div().flex().justify_end().gap(px(4.)).child(cancel).child(
+                        button("database-remove-snippet", "Remove").on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.update_snippets(Update::Remove(id), window, cx);
+                            },
+                        )),
+                    ));
+            }
+            None => {}
+        }
+        if library.loading {
+            return body.child(div().text_color(rgb(theme.secondary)).child(t("Loading…")));
+        }
+        let mut list = div()
+            .id("database-snippet-list")
+            .flex()
+            .flex_col()
+            .max_h(px(300.))
+            .overflow_y_scroll()
+            .track_scroll(&library.scroll);
+        let mut matches = library
+            .items
+            .iter()
+            .filter(|(item, _)| item.name.to_lowercase().contains(&search))
+            .peekable();
+        if matches.peek().is_none() {
+            if self.dialog_error.is_some() && library.items.is_empty() {
+                return body.child(button("database-snippets-retry", "Retry").on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.update_snippets(Update::Load, window, cx);
+                    }),
+                ));
+            }
+            return body.child(div().text_color(rgb(theme.secondary)).child(t(
+                if search.is_empty() {
+                    "No saved snippets"
+                } else {
+                    "No matching snippets"
+                },
+            )));
+        }
+        for (item, focus) in matches {
+            let (sql, edit, remove) = (item.sql.clone(), item.clone(), item.clone());
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Button::new(("database-snippet", item.id as u64))
+                                .small()
+                                .w_full()
+                                .justify_start()
+                                .track_focus(focus)
+                                .label(item.name.clone())
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.insert_snippet(tab, &sql, window, cx)
+                                })),
+                        ),
+                    )
+                    .when(self.writable, |row| {
+                        row.child(
+                            Button::new(("database-edit-snippet", edit.id as u64))
+                                .small()
+                                .ghost()
+                                .size(px(23.))
+                                .tooltip(t("Edit snippet"))
+                                .accessibility_label(t("Edit snippet"))
+                                .child(icon("pencil", 14., theme.secondary))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.snippet_edit(Some(edit.clone()), window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(("database-delete-snippet", remove.id as u64))
+                                .small()
+                                .ghost()
+                                .size(px(23.))
+                                .tooltip(t("Remove snippet"))
+                                .accessibility_label(t("Remove snippet"))
+                                .child(icon("trash", 14., theme.secondary))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    if let Some(Dialog::Snippets(library)) = &mut view.dialog {
+                                        library.form = Some(Form::Remove(remove.clone()));
+                                    }
+                                    view.dialog_focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+        }
+        body = body.child(list);
+        body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DatabaseView;
+    use crate::prefs::Prefs;
+    use gpui::{AppContext, TestAppContext};
+    use rakit_core::{DataDir, database, settings::Settings};
+
+    #[gpui::test]
+    fn keyboard_inserts_saved_sql_into_the_editor_selection(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("demo.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE reports(id INTEGER);")
+            .unwrap();
+        let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+        let profile = database::save_sqlite(&data, None, &path, Some("Demo")).unwrap();
+        database::snippets::save(&data, None, "Reports", "SELECT * FROM reports;").unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let database = cx.new(|cx| DatabaseView::new(&data, cx));
+            view = Some(database.clone());
+            gpui_kit::base::Root::new(database, window, cx)
+        });
+        let view = view.unwrap();
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_query(profile, "SELECT 1".into(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_snippets(view.active.unwrap(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, cx| {
+                assert!(view.dialog.is_none());
+                view.query(view.active.unwrap())
+                    .unwrap()
+                    .editor
+                    .read(cx)
+                    .value()
+                    .to_string()
+            }),
+            "SELECT * FROM reports;"
+        );
+    }
+}

@@ -12,16 +12,34 @@ if [ -n "$RAKIT_ISOLATED" ]; then
   done
 fi
 app=
-trap '[ -n "$app" ] && kill "$app" 2>/dev/null' EXIT
+mkdir -p target || exit 1
+# One watcher per checkout; shlock takes over a lock left by a dead process.
+lock=target/dev-watch.lock
+if ! shlock -f "$lock" -p $$; then
+  echo "dev-watch is already running (pid $(cat "$lock")); stop it first" >&2
+  exit 1
+fi
+trap 'rm -f "$lock"' EXIT
+bundle_dir=$(mktemp -d "$PWD/target/dev-bundle.XXXXXXXX") || exit 1
+bundle="$bundle_dir/RaKit Native.app"
+next_bundle="$bundle_dir/next/RaKit Native.app"
+trap 'if [ -n "$app" ]; then kill "$app" 2>/dev/null; wait "$app" 2>/dev/null; fi; rm -rf -- "$bundle_dir"; rm -f "$lock"' EXIT
 trap 'exit 0' INT TERM
 stamp=
 while true; do
-  now=$(find crates Cargo.toml Cargo.lock -type f -exec stat -f '%m %N' {} + | cksum)
+  now=$(find crates Cargo.toml Cargo.lock scripts/bundle-native -type f -exec stat -f '%m %N' {} + | cksum)
   if [ "$now" != "$stamp" ]; then
     stamp=$now
-    if cargo build -q -p rakit-app; then
-      [ -n "$app" ] && kill "$app" 2>/dev/null && wait "$app" 2>/dev/null
-      target/debug/rakit-app &
+    rm -rf -- "$next_bundle"
+    if cargo build -q -p rakit-app && scripts/bundle-native target/debug/rakit-app "$next_bundle"; then
+      if [ -n "$app" ]; then
+        kill "$app" 2>/dev/null
+        wait "$app" 2>/dev/null
+        app=
+      fi
+      rm -rf -- "$bundle"
+      mv "$next_bundle" "$bundle" || exit 1
+      "$bundle/Contents/MacOS/rakit-app" &
       app=$!
       echo "$(date +%T) running pid $app"
     else

@@ -2200,4 +2200,40 @@ mod tests {
         };
         assert_eq!(match_row(&rows, &blocks, &found), Some(1));
     }
+
+    #[test]
+    fn bookmarks_jump_from_the_selection_and_leave_with_their_blocks() {
+        let blocks = |ids: &[u64]| -> Vec<Arc<Block>> {
+            ids.iter()
+                .map(|&id| {
+                    Arc::new(Block {
+                        id,
+                        command: format!("echo {id}"),
+                        cwd: None,
+                        remote_session: 0,
+                        exit_status: Some(0),
+                        seconds: None,
+                        lines: Vec::new(),
+                    })
+                })
+                .collect()
+        };
+        let mut list = super::BlockList::default();
+        list.update(1, || blocks(&[1, 2, 3, 4]));
+        list.toggle_bookmark(1);
+        list.toggle_bookmark(3);
+        // With nothing selected, up starts from the newest bookmark.
+        list.jump_bookmark(false);
+        assert_eq!(list.selected, Some(3));
+        list.jump_bookmark(false);
+        assert_eq!(list.selected, Some(1));
+        list.jump_bookmark(false);
+        assert_eq!(list.selected, Some(1));
+        list.jump_bookmark(true);
+        assert_eq!(list.selected, Some(3));
+        list.update(2, || blocks(&[2, 3, 4]));
+        assert!(!list.bookmarked(1) && list.bookmarked(3));
+        list.toggle_bookmark(3);
+        assert!(!list.bookmarked(3));
+    }
 }

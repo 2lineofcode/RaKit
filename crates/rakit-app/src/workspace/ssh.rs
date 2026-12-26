@@ -325,6 +325,7 @@ impl Workspace {
             self.close_monitor(window, cx);
             self.close_network(window, cx);
             self.close_notes(window, cx);
+            self.close_database(window, cx);
             self.ssh_page = Some(self.ssh_anchor());
             self.ssh_focus.focus(window, cx);
             vault.update(cx, |vault, cx| vault.set_visible(true, window, cx));

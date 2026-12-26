@@ -446,3 +446,7 @@ pub fn diff(
         stopped,
     )
 }
+
+#[cfg(test)]
+#[path = "tests/history.rs"]
+mod ported_tests;

@@ -37,10 +37,10 @@ impl Session {
     ) -> Result<(), String> {
         let host = validate_host(host)?;
         let mut slot = self.worker.lock().map_err(|_| "Ping worker lock failed.")?;
-        if let Some(worker) = slot.as_ref() {
-            if !worker.join.is_finished() {
-                return Err("Stop the current ping before starting another.".into());
-            }
+        if let Some(worker) = slot.as_ref()
+            && !worker.join.is_finished()
+        {
+            return Err("Stop the current ping before starting another.".into());
         }
         if let Some(worker) = slot.take() {
             worker.join.join().map_err(|_| "Ping worker failed.")?;
@@ -78,13 +78,12 @@ impl Session {
                             state.record(latency);
                             let recorded_at = state.samples.back().map_or(0, |probe| probe.at);
                             drop(state);
-                            if let Some(history) = history.as_mut() {
-                                if history.probe(latency.is_some(), recorded_at).is_err() {
-                                    if let Ok(mut state) = data.lock() {
-                                        state.history_error =
-                                            Some("Some Ping events could not be saved.".into());
-                                    }
-                                }
+                            if let Some(history) = history.as_mut()
+                                && history.probe(latency.is_some(), recorded_at).is_err()
+                                && let Ok(mut state) = data.lock()
+                            {
+                                state.history_error =
+                                    Some("Some Ping events could not be saved.".into());
                             }
                             match notifications.probe(&mut alerts, latency.is_some(), &host) {
                                 Ok(false) => {}
@@ -100,13 +99,12 @@ impl Session {
                             state.probe_error = Some(error);
                             alerts = notifications::AlertState::default();
                             drop(state);
-                            if let Some(history) = history.as_mut() {
-                                if history.interrupt().is_err() {
-                                    if let Ok(mut state) = data.lock() {
-                                        state.history_error =
-                                            Some("Some Ping events could not be saved.".into());
-                                    }
-                                }
+                            if let Some(history) = history.as_mut()
+                                && history.interrupt().is_err()
+                                && let Ok(mut state) = data.lock()
+                            {
+                                state.history_error =
+                                    Some("Some Ping events could not be saved.".into());
                             }
                         }
                     }
@@ -125,13 +123,11 @@ impl Session {
                             .0;
                     }
                 }
-                if let Some(history) = history.as_mut() {
-                    if history.finish().is_err() {
-                        if let Ok(mut state) = data.lock() {
-                            state.history_error =
-                                Some("Some Ping events could not be saved.".into());
-                        }
-                    }
+                if let Some(history) = history.as_mut()
+                    && history.finish().is_err()
+                    && let Ok(mut state) = data.lock()
+                {
+                    state.history_error = Some("Some Ping events could not be saved.".into());
                 }
             })
             .map_err(|error| {

@@ -395,7 +395,31 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     // Not `*`: GPUI's prelude has its own `test`.
-    use super::pattern;
+    use super::{Arc, Block, LIMIT, matches, pattern};
+    use crate::pane::block_tools::Filter;
+    use rakit_terminal::OutputLine;
+
+    fn block(id: u64, command: &str, output: &str) -> Arc<Block> {
+        Arc::new(Block {
+            id,
+            command: command.into(),
+            cwd: None,
+            remote_session: 0,
+            exit_status: None,
+            seconds: None,
+            lines: output
+                .lines()
+                .map(|text| OutputLine {
+                    text: text.into(),
+                    ..OutputLine::default()
+                })
+                .collect(),
+        })
+    }
+
+    fn all(block: &Block) -> Vec<usize> {
+        (0..block.lines.len()).collect()
+    }
 
     #[test]
     fn literal_and_case_options() {
@@ -404,5 +428,74 @@ mod tests {
         assert!(!pattern("a.b", false, false).unwrap().is_match("axb"));
         assert!(pattern("a.b", false, true).unwrap().is_match("axb"));
         assert!(pattern("(", false, true).is_err());
+    }
+
+    // Cases from RaKit `tests/terminal/output/terminal-search.test.mjs`.
+    #[test]
+    fn find_runs_bottom_up_with_a_scope_and_a_cap() {
+        let blocks = [
+            block(1, "echo ERROR", "日本 error"),
+            block(2, "error last", "last error"),
+        ];
+        let error = pattern("error", false, false).unwrap();
+        let (found, truncated) = matches(&blocks, &error, all, None);
+        let order: Vec<_> = found.iter().map(|m| (m.block, m.command)).collect();
+        assert_eq!(order, [(2, false), (2, true), (1, false), (1, true)]);
+        assert_eq!(found[2].range.start, "日本 ".len());
+        assert!(!truncated);
+        let exact = pattern("error", true, false).unwrap();
+        let scope = [1].into();
+        assert_eq!(matches(&blocks, &exact, all, Some(&scope)).0.len(), 1);
+
+        let a = pattern("a", false, false).unwrap();
+        let many = [block(1, "printf", &"a".repeat(LIMIT + 1))];
+        let (found, truncated) = matches(&many, &a, all, None);
+        assert_eq!((found.len(), truncated), (LIMIT, true));
+        assert_eq!(
+            (found[0].range.start, found[LIMIT - 1].range.start),
+            (LIMIT, 1)
+        );
+        let exact = [block(1, "printf", &"a".repeat(LIMIT))];
+        assert!(!matches(&exact, &a, all, None).1);
+    }
+
+    #[test]
+    fn filters_keep_context_and_find_only_searches_shown_lines() {
+        let output = block(1, "printf", "start\n日本 ERROR\nmiddle\nerror tail\nend");
+        let filter = |query: &str| Filter {
+            query: query.into(),
+            enabled: true,
+            ..Filter::default()
+        };
+        let base = filter("error");
+        assert_eq!(base.lines(&output), [1, 3]);
+        let case = Filter {
+            sensitive: true,
+            ..base.clone()
+        };
+        assert_eq!(case.lines(&output), [3]);
+        let invert = Filter {
+            invert: true,
+            ..base.clone()
+        };
+        assert_eq!(invert.lines(&output), [0, 2, 4]);
+        let context = Filter {
+            context: 1,
+            ..base.clone()
+        };
+        assert_eq!(context.lines(&output), [0, 1, 2, 3, 4]);
+        assert_eq!(filter("").lines(&output), [0, 1, 2, 3, 4]);
+        // An invalid or oversized filter hides nothing.
+        let invalid = Filter {
+            regex: true,
+            ..filter("[")
+        };
+        assert_eq!(invalid.lines(&output).len(), 5);
+        assert_eq!(filter(&"x".repeat(257)).lines(&output).len(), 5);
+
+        let shown = filter("start");
+        let start = pattern("t", false, false).unwrap();
+        let (found, _) = matches(&[output], &start, |block| shown.lines(block), None);
+        assert_eq!(found.iter().filter(|m| !m.command).count(), 2);
     }
 }

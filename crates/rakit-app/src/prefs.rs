@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
 use rakit_core::{
-    i18n,
+    DataDir, i18n,
     settings::{Cursor, Settings},
     theme::{self, Theme},
 };
@@ -15,7 +15,6 @@ use rakit_terminal::{Caret, Colors, Terminal};
 pub struct Prefs {
     pub settings: Settings,
     pub theme: Theme,
-    pub saving_settings: bool,
     pub codex: std::sync::Arc<rakit_terminal::ai::CodexSession>,
 }
 
@@ -28,7 +27,6 @@ impl Prefs {
         Self {
             settings,
             theme,
-            saving_settings: false,
             codex: Default::default(),
         }
     }
@@ -51,7 +49,6 @@ impl Prefs {
     }
 
     pub fn configure(&self, terminal: &Terminal) {
-        terminal.set_shell_mode(self.settings.shell_input);
         let colors = &self.theme.terminal;
         terminal.configure(
             Colors {
@@ -155,12 +152,80 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     KitTheme::sync_base(cx);
 }
 
-/// Change the terminal font size for this run; `settings.json` is left untouched.
+/// ⌘= and ⌘-: change the terminal font size and keep it, as RaKit does.
 pub fn step_font_size(delta: i16, cx: &mut App) {
     let settings = &mut cx.global_mut::<Prefs>().settings;
-    settings.font_size = settings
+    let size = settings
         .font_size
         .saturating_add_signed(delta)
         .clamp(10, 24);
+    if size == settings.font_size {
+        return;
+    }
+    settings.font_size = size;
     cx.refresh_windows();
+    remember("/terminal/fontSize", size.into(), cx);
+}
+
+pub fn toggle_sticky_headers(cx: &mut App) {
+    let settings = &mut cx.global_mut::<Prefs>().settings;
+    settings.sticky_headers = !settings.sticky_headers;
+    let sticky = settings.sticky_headers;
+    cx.refresh_windows();
+    remember("/terminal/stickyHeaders", sticky.into(), cx);
+}
+
+/// Write one preference changed outside Settings. The caller has already applied
+/// it, and a read-only profile keeps it for this run only.
+pub fn remember(pointer: &'static str, value: serde_json::Value, _: &mut App) {
+    let Ok(data) = DataDir::from_env() else {
+        return;
+    };
+    if !data.is_writable() {
+        return;
+    }
+    let written = crate::settings_writer::submit(Some(pointer), move || {
+        if let Err(error) = rakit_core::settings::update(&data, pointer, value) {
+            eprintln!("{error}");
+        }
+    });
+    if written.is_none() {
+        eprintln!("Settings are already being saved.");
+    }
+}
+
+/// Settings panel writes asked for so far; only the newest one reloads `Prefs`.
+#[derive(Default)]
+struct Writes(u64);
+
+impl Global for Writes {}
+
+/// Run one settings write on the writer thread. `done` gets its result, and
+/// what is on disk when no newer write is waiting to replace it.
+pub fn write_settings(
+    data: DataDir,
+    write: impl FnOnce(&DataDir) -> Result<Settings, &'static str> + Send + 'static,
+    cx: &mut App,
+    done: impl FnOnce(Result<(), &'static str>, Option<Settings>, &mut App) + 'static,
+) {
+    let writes = cx.default_global::<Writes>();
+    writes.0 += 1;
+    let ticket = writes.0;
+    let written = crate::settings_writer::submit(None, move || match write(&data) {
+        Ok(settings) => (Ok(()), settings),
+        Err(error) => (Err(error), Settings::load(&data)),
+    });
+    let Some(written) = written else {
+        done(Err("Settings are already being saved."), None, cx);
+        return;
+    };
+    cx.spawn(async move |cx| {
+        if let Ok((result, settings)) = written.recv().await {
+            cx.update(|cx| {
+                let latest = cx.global::<Writes>().0 == ticket;
+                done(result, latest.then_some(settings), cx);
+            });
+        }
+    })
+    .detach();
 }

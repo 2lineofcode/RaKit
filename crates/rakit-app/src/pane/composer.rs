@@ -1,9 +1,10 @@
 //! The composer's own keys, and what is painted over its text field.
 
 use super::Pane;
+use super::words::Motion;
 use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{MoveDown, MoveToEnd, MoveToStart, MoveUp};
+use gpui_kit::component::input::{MoveDown, MoveToEnd, MoveToStart, MoveUp, Paste};
 use rakit_core::settings::Cursor;
 use std::ops::Range;
 
@@ -19,6 +20,11 @@ pub(super) enum ComposerLine {
     DeleteEnd,
     CutEnd,
     CutLine,
+    RowStart,
+    SubwordLeft,
+    SubwordRight,
+    SelectSubwordLeft,
+    SelectSubwordRight,
 }
 
 pub(crate) fn bind(cx: &mut App) {
@@ -33,6 +39,20 @@ pub(crate) fn bind(cx: &mut App) {
         KeyBinding::new("cmd-delete", ComposerLine::DeleteEnd, context),
         KeyBinding::new("ctrl-k", ComposerLine::CutEnd, context),
         KeyBinding::new("ctrl-u", ComposerLine::CutLine, context),
+        KeyBinding::new("cmd-shift-k", ComposerLine::CutLine, context),
+        KeyBinding::new("cmd-left", ComposerLine::RowStart, context),
+        KeyBinding::new("ctrl-alt-left", ComposerLine::SubwordLeft, context),
+        KeyBinding::new("ctrl-alt-right", ComposerLine::SubwordRight, context),
+        KeyBinding::new(
+            "ctrl-alt-shift-left",
+            ComposerLine::SelectSubwordLeft,
+            context,
+        ),
+        KeyBinding::new(
+            "ctrl-alt-shift-right",
+            ComposerLine::SelectSubwordRight,
+            context,
+        ),
     ]);
 }
 
@@ -63,7 +83,7 @@ fn line_deletion(text: &str, selection: Range<usize>, action: ComposerLine) -> R
 }
 
 /// RaKit's word separators; whitespace separates too.
-const SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?«»";
+pub(super) const SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?«»";
 
 fn separator(c: char) -> bool {
     c.is_whitespace() || SEPARATORS.contains(c)
@@ -83,7 +103,7 @@ pub(super) fn word_end(text: &str, at: usize) -> usize {
 }
 
 /// Where the word before byte `at` starts.
-fn word_start(text: &str, at: usize) -> usize {
+pub(super) fn word_start(text: &str, at: usize) -> usize {
     let mut inside = false;
     for (offset, c) in text[..at].char_indices().rev() {
         if !separator(c) {
@@ -101,6 +121,26 @@ pub(super) fn last_argument_key(key: &Keystroke) -> bool {
 }
 
 impl Pane {
+    /// Whether `text` may replace the selection; the shell takes less than 64 KiB.
+    pub(super) fn fits_draft(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let editor = self.composer.read(cx);
+        let fits = draft_fits(editor.value().len(), editor.selected_range().len(), text);
+        if !fits {
+            self.composer_error = Some("Command is too large (maximum 64 KiB).");
+            cx.notify();
+        }
+        fits
+    }
+
+    /// Refuse an oversized paste before the editor takes it.
+    pub(super) fn composer_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            && !self.fits_draft(&text, cx)
+        {
+            cx.stop_propagation();
+        }
+    }
+
     pub(super) fn composer_line(
         &mut self,
         action: &ComposerLine,
@@ -114,6 +154,22 @@ impl Pane {
         }
         self.end_last_argument(cx);
         cx.stop_propagation();
+        match action {
+            ComposerLine::RowStart => return self.composer_row_home(window, cx),
+            ComposerLine::SubwordLeft => {
+                return self.composer_move(Motion::Subword, false, false, cx);
+            }
+            ComposerLine::SubwordRight => {
+                return self.composer_move(Motion::Subword, true, false, cx);
+            }
+            ComposerLine::SelectSubwordLeft => {
+                return self.composer_move(Motion::Subword, false, true, cx);
+            }
+            ComposerLine::SelectSubwordRight => {
+                return self.composer_move(Motion::Subword, true, true, cx);
+            }
+            _ => {}
+        }
         if *action == ComposerLine::MoveEnd
             && let Some(command) = self.ghost(cx)
         {
@@ -162,6 +218,15 @@ impl Pane {
             return;
         }
         self.end_last_argument(cx);
+        if modifiers.alt
+            && !modifiers.control
+            && !modifiers.platform
+            && super::option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode)
+            && self.composer_meta_key(&key.key, modifiers.shift, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let control = modifiers.control && !modifiers.platform && !modifiers.alt;
         let editor = self.composer.read(cx);
         let draft = editor.value().to_string();
@@ -177,6 +242,7 @@ impl Pane {
                     self.set_draft("", window, cx);
                 }
             }
+            "d" if control && !modifiers.shift && self.delete_pair(window, cx) => {}
             "d" if control && !modifiers.shift && draft.is_empty() => {
                 self.terminal.send(b"\x04");
             }
@@ -219,6 +285,23 @@ impl Pane {
         cx.stop_propagation();
     }
 
+    /// Emacs movement while Option sends Meta.
+    fn composer_meta_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        let (motion, forward, select) = match (key, shift) {
+            ("b", _) => (Motion::Word, false, shift),
+            ("f", _) => (Motion::Word, true, shift),
+            ("a", false) => (Motion::Paragraph, false, false),
+            ("e", false) => (Motion::Paragraph, true, false),
+            ("[" | "{", _) => (Motion::Paragraph, false, false),
+            ("]" | "}", _) => (Motion::Paragraph, true, false),
+            ("<", _) | (",", true) => (Motion::Draft, false, false),
+            (">", _) | (".", true) => (Motion::Draft, true, false),
+            _ => return false,
+        };
+        self.composer_move(motion, forward, select, cx);
+        true
+    }
+
     pub(super) fn composer_double_click(
         &mut self,
         event: &MouseUpEvent,
@@ -244,7 +327,7 @@ impl Pane {
     }
 
     /// Optionally cut into the composer's own clipboard, which Ctrl+Y puts back.
-    fn delete_range(
+    pub(super) fn delete_range(
         &mut self,
         range: Range<usize>,
         cut: bool,
@@ -407,6 +490,10 @@ impl Pane {
     }
 }
 
+fn draft_fits(draft: usize, selected: usize, text: &str) -> bool {
+    draft.saturating_sub(selected) + text.len() < 64 * 1024
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ComposerLine, line_deletion, logical_line, word_end, word_start};
@@ -432,5 +519,17 @@ mod tests {
         assert_eq!(word_end(text, 10), text.len());
         assert_eq!(word_start(text, text.len()), 13);
         assert_eq!(word_start(text, 10), 4);
+    }
+}
+
+#[cfg(test)]
+mod paste_limit_tests {
+    #[test]
+    fn a_paste_keeps_the_draft_under_64_kib() {
+        let most = "x".repeat(64 * 1024 - 1);
+        assert!(super::draft_fits(0, 0, &most));
+        assert!(!super::draft_fits(1, 0, &most));
+        // Replacing a selection frees its room.
+        assert!(super::draft_fits(1, 1, &most));
     }
 }

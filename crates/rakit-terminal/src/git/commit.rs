@@ -40,3 +40,7 @@ pub fn commit(cwd: &str, message: &str, stopped: &AtomicBool) -> Result<(), Stri
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/commit.rs"]
+mod ported_tests;

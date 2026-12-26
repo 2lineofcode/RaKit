@@ -246,6 +246,27 @@ impl Pane {
         cx.notify();
     }
 
+    /// Insert a saved command at the selection. A filled template is a whole
+    /// command line, so it needs an empty draft or one that is fully selected.
+    pub fn insert_saved(
+        &mut self,
+        command: &str,
+        standalone: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if !self.composer_ready() || command.len() > 64 * 1024 {
+            return Err("Select an idle terminal pane and reopen the palette.");
+        }
+        let editor = self.composer.read(cx);
+        let draft = editor.value().len();
+        if standalone && draft > 0 && editor.selected_range() != (0..draft) {
+            return Err("Select the whole terminal draft or clear it before inserting a template.");
+        }
+        self.insert_command(command, window, cx);
+        Ok(())
+    }
+
     /// Replace the whole draft, keeping it undoable and the caret at its end.
     pub(super) fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.quiet = Some(text.to_owned());
@@ -750,13 +771,14 @@ impl Pane {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let current = stop.clone();
+        let session = History::session_commands(cx, self.history_owner);
         let searched = cx.background_spawn({
             let query = query.clone();
             async move {
                 let entries = entries
                     .iter()
                     .take_while(|_| !cancelled.load(Ordering::Acquire));
-                crate::history::search(entries, &query, RESULTS)
+                crate::history::search(entries, &query, RESULTS, &session)
             }
         });
         let task = cx.spawn(async move |this, cx| {
@@ -851,7 +873,9 @@ impl Pane {
         let Some(run) = self.running.take() else {
             return;
         };
-        if run.receipt.is_some_and(|id| shell.ssh_submission != Some((id, true)))
+        if run
+            .receipt
+            .is_some_and(|id| shell.ssh_submission != Some((id, true)))
             || scope.is_none()
             || run.scope != scope
             || !storable(&run.command)

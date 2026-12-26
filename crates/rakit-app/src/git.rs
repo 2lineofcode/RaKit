@@ -233,6 +233,8 @@ pub struct GitPanel {
     pull: Option<pulls::Pull>,
     /// The file of a commit whose diff is open.
     file: Option<usize>,
+    /// The last commit action, to offer stashing when local changes refused it.
+    stash_retry: Option<(&'static str, String, &'static str, String)>,
     /// Where the CLI agent that would take context runs, when there is one.
     pub agent: Option<Host>,
     pub review: SharedReview,
@@ -385,6 +387,7 @@ impl GitPanel {
             message_text: String::new(),
             tip: None,
             tip_history: None,
+            stash_retry: None,
             pull_state: "open",
             pull: None,
             file: None,
@@ -1318,23 +1321,70 @@ impl GitPanel {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        if action == "patch" {
+            self.save_patch(selection, cx);
+            return;
+        }
+        self.stash_retry = Some((action, selection.clone(), mode, text.clone()));
+        self.run_commit_action(action, selection, mode.to_owned(), text, cx);
+    }
+
+    /// Run the refused action again with the local changes stashed. `stash` is
+    /// `apply` to put them back afterwards, or `keep`.
+    fn stash_and_continue(&mut self, stash: &'static str, cx: &mut Context<Self>) {
+        if let Some((action, selection, mode, text)) = self.stash_retry.take() {
+            let mode = format!("{mode}\u{1f}{stash}");
+            self.run_commit_action(action, selection, mode, text, cx);
+        }
+    }
+
+    fn run_commit_action(
+        &mut self,
+        action: &'static str,
+        selection: String,
+        mode: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         let (name, message) = if matches!(action, "reword" | "squash") {
             (String::new(), text)
         } else {
             (text, String::new())
         };
-        if action == "patch" {
-            self.read(
-                cx,
-                move |repo, stop| repo.commit_action(action, &selection, "", "", "", stop),
-                |_, patch, cx| cx.write_to_clipboard(ClipboardItem::new_string(patch)),
-            );
-            return;
-        }
         self.write(cx, move |repo, stop| {
-            repo.commit_action(action, &selection, &name, mode, &message, stop)
-                .map(drop)
+            // A notice, such as "your changes remain in Stashes", is shown too.
+            match repo.commit_action(action, &selection, &name, &mode, &message, stop)? {
+                notice if notice.starts_with("Operation completed") => Err(notice),
+                _ => Ok(()),
+            }
         });
+    }
+
+    fn save_patch(&mut self, selection: String, cx: &mut Context<Self>) {
+        self.read(
+            cx,
+            move |repo, stop| repo.commit_action("patch", &selection, "", "", "", stop),
+            |_, patch, cx| {
+                let home = std::env::var_os("HOME").unwrap_or_default();
+                let folder = std::path::PathBuf::from(home).join("Downloads");
+                let picked = cx.prompt_for_new_path(&folder, Some("changes.patch"));
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(path))) = picked.await else {
+                        return;
+                    };
+                    let written = cx
+                        .background_spawn(async move { std::fs::write(path, patch) })
+                        .await;
+                    if written.is_err() {
+                        let _ = this.update(cx, |panel, cx| {
+                            panel.error = Some("Unable to save the patch.".into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            },
+        );
     }
 
     fn branch_action(

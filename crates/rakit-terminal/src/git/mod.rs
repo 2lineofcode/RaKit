@@ -149,6 +149,8 @@ pub(crate) fn commit_action_with(
     message: &str,
     run: impl Fn(&str, &str) -> Result<String, String>,
 ) -> Result<String, String> {
+    // `mode` may carry a stash choice after a unit separator: `mixed\u{1f}apply`.
+    let (mode, stash) = mode.split_once('\u{1f}').unwrap_or((mode, ""));
     let send = |request: serde_json::Value, message: &str| {
         let request: commit_actions::Request =
             serde_json::from_value(request).map_err(|_| "Invalid Git action.")?;
@@ -170,7 +172,7 @@ pub(crate) fn commit_action_with(
         "action": action, "hashes": hashes.split(',').collect::<Vec<_>>(),
         "name": if action == "rebase" { "" } else { name },
         "destination": if action == "rebase" { name } else { "" },
-        "mode": mode, "message": message,
+        "mode": mode, "message": message, "stash": stash,
     });
     if !matches!(action, "compare" | "patch" | "message" | "info") {
         let (head, reference) = match captured {
@@ -280,3 +282,15 @@ pub fn changed_paths_in(
         })
         .collect())
 }
+
+#[cfg(test)]
+#[path = "tests/basic.rs"]
+mod ported_basic;
+
+#[cfg(test)]
+#[path = "tests/discard.rs"]
+mod ported_discard;
+
+#[cfg(test)]
+#[path = "tests/filter.rs"]
+mod ported_filter;

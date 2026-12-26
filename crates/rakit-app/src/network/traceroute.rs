@@ -77,7 +77,7 @@ impl TraceroutePane {
             }
         })
         .detach();
-        let pane = Self {
+        Self {
             data,
             input: None,
             deleting: None,
@@ -96,8 +96,7 @@ impl TraceroutePane {
             history_dirty: true,
             error: None,
             busy: false,
-        };
-        pane
+        }
     }
 
     fn io<R: Send + 'static>(
@@ -653,7 +652,7 @@ impl Render for TraceroutePane {
         };
         let live = self.page == Page::Current;
         let mut trace_button = Some(trace_button);
-        let clear: Rc<dyn Fn(&mut Window, &mut App)> = {
+        let clear: ui::Clear = {
             let pane = cx.entity().downgrade();
             Rc::new(move |_, cx| {
                 let _ = pane.update(cx, |pane, cx| {

@@ -1,0 +1,746 @@
+//! The result toolbar, status bar, and paging around the grid, ported from
+//! RaKit's `DataGrid.tsx` (3cab6227), and what a grid shows of its data.
+
+use super::{Command, Content, DatabaseView, menu::Item};
+use crate::icons::{icon, icon_button};
+use crate::prefs::ui_text;
+use gpui::{prelude::*, *};
+use gpui_kit::component::{
+    Icon, IndexPath, Sizable, WindowExt,
+    input::{Input, InputEvent, InputState},
+    notification::Notification,
+    select::{SearchableVec, Select, SelectEvent, SelectState},
+};
+use rakit_core::{
+    database::sqlite::{self, Filter, Operator},
+    i18n::{t, tf},
+    theme::Theme,
+};
+use std::{cmp::Ordering, collections::BTreeSet};
+
+pub const PAGE_SIZES: [u32; 4] = [10, 25, 50, 100];
+pub(super) type PageSizes = SearchableVec<SharedString>;
+
+/// What a grid keeps besides its data.
+pub struct Grid {
+    pub search: Entity<InputState>,
+    _search: Subscription,
+    pub(super) page_sizes: Entity<SelectState<PageSizes>>,
+    _page_sizes: Subscription,
+    /// Indices into the loaded rows.
+    pub selected: BTreeSet<usize>,
+    /// (row, column) of the focused cell.
+    pub active: Option<(usize, usize)>,
+    pub filters: Vec<Filter>,
+    pub sort: Option<sqlite::Sort>,
+    pub offset: u32,
+    pub size: u32,
+    /// Widths of the columns named here.
+    widths: (Vec<String>, Vec<f32>),
+    pub focus: FocusHandle,
+    pub scroll: UniformListScrollHandle,
+    pub across: ScrollHandle,
+}
+
+pub const COLUMN: f32 = 180.;
+
+impl Grid {
+    pub fn new(window: &mut Window, cx: &mut Context<DatabaseView>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search this page")));
+        let events = cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let page_sizes = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(PAGE_SIZES.map(|size| size.to_string().into()).to_vec()),
+                Some(IndexPath::new(PAGE_SIZES.len() - 1)),
+                window,
+                cx,
+            )
+        });
+        let page_events = cx.subscribe_in(
+            &page_sizes,
+            window,
+            |view, source, event: &SelectEvent<PageSizes>, window, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Ok(size) = value.parse::<u32>()
+                    && let Some(id) = view.active
+                    && view.grid_view(id, cx).is_some_and(|grid| {
+                        grid.grid.page_sizes == *source && grid.grid.size != size
+                    })
+                {
+                    view.command(Command::PageSize(id, size), window, cx);
+                }
+            },
+        );
+        Self {
+            search,
+            _search: events,
+            page_sizes,
+            _page_sizes: page_events,
+            selected: BTreeSet::new(),
+            active: None,
+            filters: Vec::new(),
+            sort: None,
+            offset: 0,
+            size: 100,
+            widths: Default::default(),
+            focus: cx.focus_handle(),
+            scroll: Default::default(),
+            across: Default::default(),
+        }
+    }
+
+    pub fn width(&self, columns: &[String], index: usize) -> f32 {
+        if self.widths.0 == columns {
+            self.widths.1.get(index).copied().unwrap_or(COLUMN)
+        } else {
+            COLUMN
+        }
+    }
+
+    pub fn set_width(&mut self, columns: &[String], index: usize, width: f32) {
+        if self.widths.0 != columns {
+            self.widths = (columns.to_vec(), vec![COLUMN; columns.len()]);
+        }
+        if let Some(entry) = self.widths.1.get_mut(index) {
+            *entry = width.clamp(100., 1200.).round();
+        }
+    }
+
+    /// The loaded rows changed, so indices into them mean nothing now.
+    pub fn reset_rows(&mut self) {
+        self.selected.clear();
+        self.active = None;
+    }
+
+    pub fn filtered(&self) -> bool {
+        self.sort.is_some() || !self.filters.is_empty()
+    }
+}
+
+/// What the grid of one tab currently shows.
+pub struct View<'a> {
+    pub grid: &'a Grid,
+    pub data: &'a sqlite::Rows,
+    /// Absent for a query result.
+    pub page: Option<&'a sqlite::Page>,
+    /// Shown rows as (index into `data.rows`, row number).
+    pub rows: Vec<(usize, usize)>,
+    pub offset: u32,
+    pub total: Option<u64>,
+    pub has_next: bool,
+    pub needle: String,
+}
+
+impl View<'_> {
+    pub fn column_info(&self, column: usize) -> Option<&sqlite::Column> {
+        self.page?.info.get(column)
+    }
+
+    pub fn page_number(&self) -> u32 {
+        self.offset / self.grid.size + 1
+    }
+
+    /// Zero when the total is unknown.
+    pub fn page_count(&self) -> u32 {
+        self.total
+            .map_or(0, |total| total.div_ceil(u64::from(self.grid.size)) as u32)
+    }
+
+    /// Selected and shown, in shown order.
+    pub fn chosen(&self) -> Vec<(usize, usize)> {
+        self.rows
+            .iter()
+            .copied()
+            .filter(|(index, _)| self.grid.selected.contains(index))
+            .collect()
+    }
+}
+
+/// NULL sorts last either way; numbers compare as numbers.
+fn compare(a: &Option<String>, b: &Option<String>, descending: bool) -> Ordering {
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (None, None) => return Ordering::Equal,
+        (None, _) => return Ordering::Greater,
+        (_, None) => return Ordering::Less,
+    };
+    let order = match (a.parse::<f64>(), b.parse::<f64>()) {
+        (Ok(a), Ok(b)) => a.total_cmp(&b),
+        _ => a.cmp(b),
+    };
+    if descending { order.reverse() } else { order }
+}
+
+fn matches(value: &Option<String>, filter: &Filter) -> bool {
+    match (filter.operator, value) {
+        (Operator::IsNull, value) => value.is_none(),
+        (Operator::IsNotNull, value) => value.is_some(),
+        (_, None) => false,
+        (Operator::Equals, Some(value)) => *value == filter.value,
+        (Operator::Contains, Some(value)) => {
+            value.to_lowercase().contains(&filter.value.to_lowercase())
+        }
+    }
+}
+
+/// A query result is already in memory, so it is filtered and sorted here.
+/// Its filters and sort name columns by position, as names may repeat.
+fn local_order(data: &sqlite::Rows, grid: &Grid) -> Vec<usize> {
+    let cell = |row: usize, column: &str| {
+        let column: usize = column.parse().ok()?;
+        data.rows[row].get(column)
+    };
+    let mut order: Vec<_> = (0..data.rows.len())
+        .filter(|&row| {
+            grid.filters
+                .iter()
+                .all(|filter| cell(row, &filter.column).is_some_and(|value| matches(value, filter)))
+        })
+        .collect();
+    if let Some(sort) = &grid.sort {
+        order.sort_by(
+            |&a, &b| match (cell(a, &sort.column), cell(b, &sort.column)) {
+                (Some(a), Some(b)) => compare(a, b, sort.descending),
+                _ => Ordering::Equal,
+            },
+        );
+    }
+    order
+}
+
+impl DatabaseView {
+    pub(super) fn sync_page_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.active.and_then(|id| self.grid_mut(id)) else {
+            return;
+        };
+        let size = grid.size;
+        let selector = &grid.page_sizes;
+        let index = PAGE_SIZES
+            .iter()
+            .position(|&option| option == size)
+            .map(IndexPath::new);
+        let selected = selector
+            .read(cx)
+            .selected_value()
+            .and_then(|value| value.parse::<u32>().ok());
+        if selected != index.map(|_| size) {
+            selector.update(cx, |select, cx| {
+                select.set_selected_index(index, window, cx)
+            });
+        }
+    }
+
+    pub(super) fn grid_view(&self, id: u64, cx: &App) -> Option<View<'_>> {
+        let tab = self.tabs.iter().find(|tab| tab.id == id)?;
+        let (grid, data, page, order, offset, total, has_next) = match &tab.content {
+            Content::Table(table) if !table.query.has_result() => {
+                let page = table.page.as_ref()?;
+                let order: Vec<_> = (0..page.rows.rows.len()).collect();
+                let offset = table.grid.offset;
+                (
+                    &table.grid,
+                    &page.rows,
+                    Some(page),
+                    order,
+                    offset,
+                    page.total,
+                    page.more,
+                )
+            }
+            _ if let Some(query) = self.query(id)
+                && let Some(result) = &query.projected =>
+            {
+                let page = &result.page;
+                (
+                    &query.grid,
+                    &page.rows,
+                    Some(page),
+                    (0..page.rows.rows.len()).collect(),
+                    result.offset,
+                    page.total,
+                    page.more,
+                )
+            }
+            _ => {
+                let query = self.query(id)?;
+                let data = query.rows.as_ref()?;
+                let order = local_order(data, &query.grid);
+                let total = order.len() as u64;
+                let offset = query.grid.offset.min(total.saturating_sub(1) as u32);
+                let offset = offset - offset % query.grid.size;
+                let has_next = u64::from(offset + query.grid.size) < total;
+                let order = order
+                    .into_iter()
+                    .skip(offset as usize)
+                    .take(query.grid.size as usize)
+                    .collect();
+                (
+                    &query.grid,
+                    data,
+                    None,
+                    order,
+                    offset,
+                    Some(total),
+                    has_next,
+                )
+            }
+        };
+        let needle = grid.search.read(cx).value().trim().to_lowercase();
+        let rows = order
+            .into_iter()
+            .enumerate()
+            .filter(|(_, index)| {
+                needle.is_empty()
+                    || data.rows[*index].iter().any(|value| {
+                        value
+                            .as_ref()
+                            .is_some_and(|value| value.to_lowercase().contains(&needle))
+                    })
+            })
+            .map(|(position, index)| (index, offset as usize + position + 1))
+            .collect();
+        Some(View {
+            grid,
+            data,
+            page,
+            rows,
+            offset,
+            total,
+            has_next,
+            needle,
+        })
+    }
+
+    pub(super) fn grid_mut(&mut self, id: u64) -> Option<&mut Grid> {
+        Some(match &mut self.tab(id)?.content {
+            Content::Table(table) => {
+                if !table.query.has_result() {
+                    &mut table.grid
+                } else {
+                    &mut table.query.grid
+                }
+            }
+            Content::Query(query) => &mut query.grid,
+            Content::Diagram(_) => return None,
+        })
+    }
+
+    /// Change the filters, sort, or page of a grid, reading a table again.
+    pub(super) fn browse(
+        &mut self,
+        id: u64,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Grid),
+    ) {
+        if self
+            .query(id)
+            .is_some_and(|query| query.projected.is_some() && query.running.is_some())
+        {
+            return;
+        }
+        let Some(grid) = self.grid_mut(id) else {
+            return;
+        };
+        change(grid);
+        grid.reset_rows();
+        grid.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        // A query result is already in memory.
+        if self.query(id).is_some_and(|query| query.rows.is_none()) {
+            self.reload(id, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn result_source(&self, id: u64) -> Option<&str> {
+        let tab = self.tabs.iter().find(|tab| tab.id == id)?;
+        if let Some(result) = self.query(id)?.projected.as_ref() {
+            return Some(&result.table);
+        }
+        match &tab.content {
+            Content::Table(table) => Some(&table.name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn editable(&self, view: &View<'_>) -> bool {
+        self.writable && view.page.is_some_and(|page| !page.fields.is_empty())
+    }
+
+    pub(super) fn can_add_row(&self, view: &View<'_>) -> bool {
+        self.writable
+            && view.page.is_some_and(|page| {
+                page.postgres_writes
+                    .as_ref()
+                    .map_or(!page.fields.is_empty(), |writes| writes.insert.is_some())
+            })
+    }
+
+    pub(super) fn can_delete_row(&self, view: &View<'_>, index: usize) -> bool {
+        self.writable
+            && view.page.is_some_and(|page| {
+                page.postgres_writes
+                    .as_ref()
+                    .map_or(!page.fields.is_empty(), |writes| writes.delete)
+                    && page.snapshots.get(index).is_some_and(Option::is_some)
+            })
+    }
+
+    pub(super) fn can_duplicate_row(&self, view: &View<'_>, index: usize) -> bool {
+        self.writable
+            && view.page.is_some_and(|page| {
+                page.postgres_writes
+                    .as_ref()
+                    .map_or(!page.fields.is_empty(), |writes| writes.duplicate)
+                    && page.snapshots.get(index).is_some_and(Option::is_some)
+            })
+    }
+
+    /// RaKit's own store, which is never written from here.
+    fn internal(&self, id: u64) -> bool {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| self.path(tab.profile))
+            .is_some_and(|path| path == self.data.root().join("rakit.sqlite3"))
+    }
+
+    /// Whether the row at `index` can be changed.
+    pub(super) fn row_editable(&self, view: &View<'_>, index: usize) -> bool {
+        self.editable(view)
+            && view
+                .page
+                .is_some_and(|page| page.snapshots.get(index).is_some_and(Option::is_some))
+    }
+
+    pub(super) fn toast(&self, message: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::success(t(message)), cx);
+    }
+
+    pub(super) fn result_toolbar(
+        &self,
+        id: u64,
+        view: &View<'_>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let button = |name: &'static str, glyph: &'static str, label: &'static str| {
+            icon_button(name, glyph, t(label), theme)
+                .size(px(30.))
+                .border_1()
+                .border_color(rgb(theme.control_border))
+                .bg(rgb(theme.control))
+        };
+        let chosen = view.chosen();
+        let edit_row = match chosen.as_slice() {
+            [(index, _)] => Some(*index),
+            [] => view.grid.active.map(|(row, _)| row),
+            _ => None,
+        }
+        .filter(|&index| self.row_editable(view, index));
+        let deletable = !chosen.is_empty()
+            && chosen
+                .iter()
+                .all(|&(index, _)| self.can_delete_row(view, index));
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .text_size(ui_text(11.))
+            .text_color(rgb(theme.muted))
+            .child(
+                div().w(px(180.)).child(
+                    Input::new(&view.grid.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(icon("search", 14., theme.secondary)),
+                ),
+            )
+            .child(
+                button("database-reload", "refresh", "Reload").on_click(cx.listener(
+                    move |this, _, window, cx| this.command(Command::Reload(id), window, cx),
+                )),
+            );
+        if let Some(actions) = self.document_actions(id, view, cx) {
+            bar = bar.child(actions);
+        }
+        if self.can_add_row(view) {
+            bar = bar.child(
+                button("database-add-row", "plus", "Add row").on_click(cx.listener(
+                    move |this, _, window, cx| this.command(Command::AddRow(id), window, cx),
+                )),
+            );
+        }
+        if let Some(index) = edit_row {
+            bar = bar.child(button("database-edit-row", "pencil", "Edit row").on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.command(Command::EditRow(id, index), window, cx)
+                }),
+            ));
+        }
+        if deletable {
+            let rows: Vec<_> = chosen.clone();
+            bar = bar.child(
+                button("database-delete-rows", "trash", "Delete rows").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.command(Command::DeleteRows(id, rows.clone()), window, cx)
+                    },
+                )),
+            );
+        }
+        let empty = view.rows.is_empty();
+        bar = bar.child(
+            button("database-result-actions", "ellipsis", "Result actions")
+                .when(empty, |button| button.opacity(0.35))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    let items = vec![
+                        Item::new("Copy results", Command::CopyResults(id)).disabled(empty),
+                        Item::new("Export results", Command::ExportResults(id)).disabled(empty),
+                    ];
+                    this.open_menu(event.position(), items, window, cx);
+                })),
+        );
+        if view.grid.filtered() {
+            bar = bar.child(
+                button("database-reset", "discard", "Reset filters and sort").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.browse(id, cx, |grid| {
+                            grid.filters.clear();
+                            grid.sort = None;
+                            grid.offset = 0;
+                        })
+                    }),
+                ),
+            );
+        }
+        if !chosen.is_empty() {
+            let text = if chosen.len() == 1 {
+                "{0} row selected"
+            } else {
+                "{0} rows selected"
+            };
+            bar = bar.child(badge(tf(text, &[&chosen.len().to_string()]), None, theme).ml(px(6.)));
+        }
+        if self.internal(id) {
+            bar = bar.child(badge(t("Read-only").to_owned(), Some(theme.warning), theme));
+        }
+        bar
+    }
+
+    pub(super) fn result_status(
+        &self,
+        id: u64,
+        view: &View<'_>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let count = view.data.rows.len();
+        let offset = view.offset as usize;
+        let range = if !view.needle.is_empty() {
+            tf(
+                "{0} matching rows on this page",
+                &[&view.rows.len().to_string()],
+            )
+        } else if view.page.is_some() && (offset > 0 || view.has_next) && count > 0 {
+            tf(
+                "Rows {0}–{1}",
+                &[&(offset + 1).to_string(), &(offset + count).to_string()],
+            )
+        } else {
+            tf("Rows shown: {0}", &[&view.rows.len().to_string()])
+        };
+        let elapsed = view.data.elapsed_ms;
+        let tone = match elapsed {
+            0..100 => theme.success,
+            100..=1000 => theme.warning,
+            _ => theme.error,
+        };
+        let mut status = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .min_h(px(32.))
+            .px(px(12.))
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .text_size(ui_text(11.))
+            .text_color(rgb(theme.muted))
+            .child(badge(range, None, theme))
+            .children(
+                view.total
+                    .map(|total| badge(tf("Total {0}", &[&total.to_string()]), None, theme)),
+            )
+            .child(badge(format!("{elapsed} ms"), Some(tone), theme));
+        if view.data.truncated {
+            status = status.child(t("Result truncated"));
+        }
+        let size = view.grid.size;
+        let embedded = self
+            .tabs
+            .iter()
+            .any(|tab| tab.id == id && matches!(tab.content, Content::Table(_)));
+        let busy = self.busy || self.query(id).is_some_and(|query| query.running.is_some());
+        let mut actions = div()
+            .ml_auto()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap(px(6.));
+        let fixed_size =
+            self.query_engine(id) == Some(rakit_core::database::postgres::Engine::MongoDB);
+        if !fixed_size && (!embedded || view.page.is_some()) {
+            actions = actions.child(
+                div()
+                    .debug_selector(|| "database-page-size-group".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(t("Rows per page"))
+                    .child(
+                        div().flex_none().w(px(60.)).child(
+                            Select::new(&view.grid.page_sizes)
+                                .small()
+                                .accessibility_label(t("Rows per page"))
+                                .icon(Icon::empty().path("chevron-down"))
+                                .placeholder(size.to_string())
+                                .menu_width(px(64.))
+                                .h(px(24.))
+                                .disabled(busy),
+                        ),
+                    ),
+            );
+        }
+        let pages = view.page_count();
+        if pages > 1 || offset > 0 || view.has_next || (view.page.is_some() && pages == 1) {
+            let current = view.page_number();
+            let go =
+                |name: &'static str, glyph: &'static str, label: &'static str, to: Option<u32>| {
+                    icon_button(name, glyph, t(label), theme)
+                        .size(px(23.))
+                        .map(|button| match to {
+                            Some(to) => button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.browse(id, cx, |grid| grid.offset = to)
+                            })),
+                            None => button.opacity(0.35),
+                        })
+                };
+            let previous = go(
+                "database-previous",
+                "chevron-left",
+                "Previous page",
+                (!busy && view.offset > 0).then(|| view.offset.saturating_sub(size)),
+            );
+            let next = go(
+                "database-next",
+                "chevron-right",
+                "Next page",
+                (!busy && view.has_next).then(|| view.offset.saturating_add(size)),
+            );
+            let mut paging = div()
+                .debug_selector(|| "database-page-navigation".into())
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(previous);
+            if pages > 0 {
+                let numbers = page_numbers(current, pages);
+                for (index, &target) in numbers.iter().enumerate() {
+                    if index > 0 && target > numbers[index - 1] + 1 {
+                        paging = paging.child("…");
+                    }
+                    paging = paging.child(
+                        div()
+                            .id(("database-page", target as usize))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .min_w(px(24.))
+                            .h(px(23.))
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .text_size(ui_text(12.))
+                            .map(|link| {
+                                if target == current {
+                                    link.bg(rgb(theme.accent_soft))
+                                        .text_color(rgb(theme.accent))
+                                } else {
+                                    link.text_color(rgb(theme.secondary))
+                                        .hover(|link| link.bg(rgb(theme.raised)))
+                                }
+                            })
+                            .child(target.to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !busy && target != current {
+                                    this.browse(id, cx, |grid| grid.offset = (target - 1) * size)
+                                }
+                            })),
+                    );
+                }
+            } else {
+                paging = paging.child(tf("Page {0}", &[&current.to_string()]));
+            }
+            actions = actions.child(paging.child(next));
+        }
+        status.child(actions)
+    }
+}
+
+/// All pages up to seven; otherwise the ends and three around the current one.
+fn page_numbers(current: u32, count: u32) -> Vec<u32> {
+    if count <= 7 {
+        return (1..=count).collect();
+    }
+    let middle = current.min(count - 1).max(2);
+    let mut numbers = vec![1, middle - 1, middle, middle + 1, count];
+    numbers.dedup();
+    numbers
+}
+
+pub fn badge(text: String, tone: Option<u32>, theme: Theme) -> Div {
+    let base = div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_full()
+        .border_1();
+    match tone {
+        Some(tone) => base
+            .border_color(rgba((tone << 8) | 0x59))
+            .bg(rgba((tone << 8) | 0x1f))
+            .text_color(rgb(tone)),
+        None => base
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.control))
+            .text_color(rgb(theme.secondary)),
+    }
+    .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_numbers;
+
+    #[test]
+    fn page_numbers_keep_the_ends() {
+        assert_eq!(page_numbers(1, 3), [1, 2, 3]);
+        assert_eq!(page_numbers(1, 20), [1, 2, 3, 20]);
+        assert_eq!(page_numbers(10, 20), [1, 9, 10, 11, 20]);
+        assert_eq!(page_numbers(20, 20), [1, 18, 19, 20]);
+    }
+}

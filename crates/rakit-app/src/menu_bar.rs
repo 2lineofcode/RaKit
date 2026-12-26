@@ -268,24 +268,23 @@ pub fn start(
                 if let Some(status) = &status {
                     set_title(status, menu, dev, id, latency.value, rate, &mut last_title);
                 }
-                if let Some(handle) = pane {
-                    if sample.is_some() || changed {
-                        let _ = cx.update(|cx| {
-                            handle.update(cx, |pane, _, cx| {
-                                if let Some(sample) = sample {
-                                    pane.update_sample(sample);
-                                    pane.latency = ping.as_ref().and_then(|(latency, _)| *latency);
-                                }
-                                if expanded[1] {
-                                    pane.ping = Some(
-                                        ping.map(|(_, hosts)| popup::ping_rows(hosts, id))
-                                            .ok_or(()),
-                                    );
-                                }
-                                cx.notify();
-                            })
-                        });
-                    }
+                if let Some(handle) = pane
+                    && (sample.is_some() || changed)
+                {
+                    let _ = cx.update(|cx| {
+                        handle.update(cx, |pane, _, cx| {
+                            if let Some(sample) = sample {
+                                pane.update_sample(sample);
+                                pane.latency = ping.as_ref().and_then(|(latency, _)| *latency);
+                            }
+                            if expanded[1] {
+                                pane.ping = Some(
+                                    ping.map(|(_, hosts)| popup::ping_rows(hosts, id)).ok_or(()),
+                                );
+                            }
+                            cx.notify();
+                        })
+                    });
                 }
             } else {
                 sampler = Sampler::default();

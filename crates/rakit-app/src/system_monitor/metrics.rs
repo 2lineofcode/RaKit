@@ -512,7 +512,7 @@ impl Monitor {
                                         .h(px(((*v as f32 / 100.) * 15.).clamp(1., 15.)))
                                         .rounded_t(px(2.))
                                         .bg(if i + 1 == r.bars.len() {
-                                            rgb(r.tone).into()
+                                            rgb(r.tone)
                                         } else {
                                             rgba((r.tone << 8) | 153)
                                         })

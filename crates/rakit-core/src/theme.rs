@@ -487,4 +487,69 @@ mod tests {
             assert_eq!(format!("{original:?}"), format!("{custom:?}"));
         }
     }
+
+    fn ratio(a: u32, b: u32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn catalog_keeps_at_least_50_distinct_readable_themes_per_mode() {
+        let mut ids = std::collections::HashSet::new();
+        for dark in [true, false] {
+            let presets = presets(dark);
+            assert!(presets.len() >= 50, "dark={dark}");
+            let mut palettes = std::collections::HashSet::new();
+            for (id, name) in presets {
+                assert!(ids.insert(id.clone()), "duplicate id {id}");
+                let settings = Settings {
+                    theme: if dark { "dark" } else { "light" }.into(),
+                    appearance_dark: id.clone(),
+                    appearance_light: id,
+                    ..Settings::default()
+                };
+                let theme = resolve(&settings, dark);
+                assert!(palettes.insert((theme.surface, theme.text, theme.terminal.ansi)));
+                for color in [theme.text, theme.muted, theme.secondary] {
+                    for background in [theme.surface, theme.accent_soft] {
+                        assert!(ratio(color, background) >= 4.5, "{name}");
+                    }
+                }
+                assert!(ratio(theme.accent_contrast, theme.accent) >= 4.5, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn custom_theme_files_are_bounded_and_strict() {
+        let valid = export(&Settings::default(), true);
+        assert!(parse_file(&valid.to_string()).is_ok());
+        let mutations: [fn(&mut Value); 9] = [
+            |v| v["colors"]["canvas"] = "url(secret)".into(),
+            |v| {
+                v["colors"].as_object_mut().unwrap().remove("text");
+            },
+            |v| v["colors"]["unknown"] = "#ffffff".into(),
+            |v| {
+                v["ansi"].as_array_mut().unwrap().pop();
+            },
+            |v| v["ansi"][0] = "#fff".into(),
+            |v| v["extra"] = true.into(),
+            |v| v["name"] = "x".repeat(61).into(),
+            |v| v["name"] = "bad\u{85}".into(),
+            |v| v["mode"] = "system".into(),
+        ];
+        for mutate in mutations {
+            let mut value = valid.clone();
+            mutate(&mut value);
+            assert_eq!(parse_file(&value.to_string()), Err("Invalid theme file."));
+        }
+        for text in ["null", "[]", "true", "\"foo\"", "{"] {
+            assert_eq!(parse_file(text), Err("Invalid theme file."));
+        }
+        assert_eq!(
+            parse_file(&" ".repeat(8193)),
+            Err("Theme file exceeds 8 KiB.")
+        );
+    }
 }

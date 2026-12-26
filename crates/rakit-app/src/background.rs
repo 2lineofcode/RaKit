@@ -106,29 +106,51 @@ pub fn import(source: PathBuf) -> Result<String, &'static str> {
     let id = uuid::Uuid::new_v4().to_string();
     let target = data.root().join(format!("terminal-background-{id}.jpg"));
     std::fs::create_dir_all(data.root()).map_err(|_| FAILED)?;
-    let status = std::process::Command::new("/usr/bin/sips")
-        .args([
-            "-s",
-            "format",
-            "jpeg",
-            "-s",
-            "formatOptions",
-            "80",
-            "-Z",
-            "2048",
-        ])
-        .arg(&source)
-        .arg("--out")
-        .arg(&target)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|_| FAILED)?;
-    if !status.success() || std::fs::metadata(&target).map_or(true, |m| m.len() > JPEG_BYTES) {
+    if let Err(error) = convert(&source, &target) {
         let _ = std::fs::remove_file(target);
-        return Err("Choose a valid image within the supported size.");
+        return Err(error);
     }
     Ok(id)
+}
+
+/// Write a JPEG no larger than RaKit accepts, shrinking a detailed photo until it fits.
+fn convert(source: &std::path::Path, target: &std::path::Path) -> Result<(), &'static str> {
+    for side in ["2048", "1024", "512"] {
+        let status = std::process::Command::new("/usr/bin/sips")
+            .args([
+                "-s",
+                "format",
+                "jpeg",
+                "-s",
+                "formatOptions",
+                "80",
+                "-Z",
+                side,
+            ])
+            .arg(source)
+            .arg("--out")
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|_| "Unable to save the terminal background image.")?;
+        if !status.success() {
+            break;
+        }
+        if std::fs::metadata(target).is_ok_and(|file| file.len() <= JPEG_BYTES) {
+            return Ok(());
+        }
+    }
+    Err("Choose a valid image within the supported size.")
+}
+
+/// Delete a stored photo that no setting refers to anymore.
+pub fn discard(id: &str) {
+    if DataDir::from_env().is_ok_and(|data| data.is_writable())
+        && let Some(path) = photo(id)
+    {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn path(svg: &mut String, d: &str, attributes: &str) {
@@ -481,4 +503,56 @@ fn motif(name: &str, accent: u32) -> Option<String> {
     }
     svg.push_str("</svg>");
     Some(svg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JPEG_BYTES, choices, convert, motif, photo};
+
+    #[test]
+    fn every_motif_in_the_picker_draws() {
+        let motifs: Vec<_> = choices()
+            .into_iter()
+            .filter(|(key, _)| key != "custom" && key != "off")
+            .collect();
+        assert_eq!(motifs.len(), 81);
+        for (key, _) in motifs {
+            assert!(motif(&key, 0x79a9ff).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn photo_ids_cannot_name_other_files() {
+        for id in ["", "../settings", "/etc/passwd"] {
+            assert!(photo(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn detailed_photos_are_reduced_to_the_stored_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        // An uncompressed BMP of noise, which JPEG cannot shrink much.
+        let side = 2048u32;
+        let pixels = side * side * 3;
+        let mut bytes = b"BM".to_vec();
+        for value in [54 + pixels, 0, 54, 40, side, side] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend([1, 0, 24, 0]);
+        bytes.resize(54, 0);
+        let mut random = 123456789u32;
+        bytes.extend((0..pixels).map(|_| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        }));
+        let source = dir.path().join("noise.bmp");
+        let target = dir.path().join("noise.jpg");
+        std::fs::write(&source, bytes).unwrap();
+        convert(&source, &target).unwrap();
+        assert!(std::fs::metadata(&target).unwrap().len() <= JPEG_BYTES);
+        std::fs::write(&source, b"not an image").unwrap();
+        assert!(convert(&source, &dir.path().join("bad.jpg")).is_err());
+    }
 }

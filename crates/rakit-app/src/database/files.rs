@@ -1,0 +1,1332 @@
+//! Query files, their explorer actions, and file-backed query tabs.
+use super::{Command, DatabaseView, dialog::Dialog, menu::Item};
+use gpui::{prelude::*, *};
+use gpui_kit::component::{
+    Disableable, IndexPath, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    select::{SearchableVec, Select, SelectState},
+};
+use rakit_core::{
+    database::query_files::{Action, Files, Link, Snapshot, Source},
+    i18n::{t, tf},
+    notes::{Item as Entry, Kind, Note, Workspace},
+    theme::Theme,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+const ACCESS: &str = "Unable to access query files.";
+
+#[derive(Clone)]
+pub enum FileCommand {
+    Toggle(Source, Option<i64>),
+    Open(Source, i64),
+    Create(Source, Option<i64>, Option<u64>),
+    NewFolder(Source, Option<i64>),
+    Rename(Source, Entry),
+    Move(Source, Entry),
+    Trash(Source, Entry),
+    Refresh(Source),
+    Link(i64),
+    Unlink(Source),
+}
+
+#[derive(Default)]
+pub(super) struct Documents {
+    files: Arc<Mutex<Files>>,
+    pub snapshots: HashMap<Source, Workspace>,
+    pub links: HashMap<i64, Link>,
+    targets: HashMap<Source, HashMap<i64, i64>>,
+    pub open: HashSet<(Source, Option<i64>)>,
+    pub error: Option<String>,
+    pub busy: bool,
+    quit: Option<async_channel::Sender<()>>,
+}
+
+pub(super) struct File {
+    pub source: Source,
+    pub note: Note,
+    pub dirty: bool,
+    pub error: Option<String>,
+    saving: bool,
+    pub target_pending: bool,
+    close: bool,
+    timer: Option<Task<()>>,
+    _edit: Subscription,
+}
+
+#[derive(Clone)]
+enum Change {
+    Create {
+        folder: Option<i64>,
+        tab: Option<u64>,
+    },
+    Folder(Option<i64>),
+    Rename(Entry),
+    Trash(Entry),
+    Move(Entry),
+    Unlink,
+    Discard(u64),
+}
+
+struct Destination {
+    select: Entity<SelectState<SearchableVec<SharedString>>>,
+    ids: Vec<Option<i64>>,
+}
+
+pub struct Form {
+    source: Source,
+    change: Change,
+    title: &'static str,
+    name: Option<Entity<InputState>>,
+    destination: Option<Destination>,
+    description: Option<String>,
+    _event: Option<Subscription>,
+}
+
+fn normalized(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+impl DatabaseView {
+    fn install_file(&mut self, id: u64, source: Source, note: Note, cx: &mut Context<Self>) {
+        let Some(query) = self.query(id) else { return };
+        let event = cx.subscribe(&query.editor, move |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.file_edited(id, cx);
+            }
+        });
+        if let Some(query) = self.query_mut(id) {
+            query.file = Some(File {
+                source,
+                note,
+                dirty: false,
+                error: None,
+                saving: false,
+                target_pending: false,
+                close: false,
+                timer: None,
+                _edit: event,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn query_files_block_removal(&self, profile: i64) -> bool {
+        self.documents.busy
+            || self.busy && matches!(self.dialog, Some(Dialog::Snippets(_)))
+            || self.tabs.iter().any(|tab| {
+                self.query(tab.id).is_some_and(|query| {
+                    let file = query.file.as_ref();
+                    (tab.profile == profile
+                        || file.is_some_and(|file| file.source.owner == profile))
+                        && (query.running.is_some()
+                            || file.is_some_and(|file| {
+                                file.dirty || file.saving || file.target_pending
+                            }))
+                })
+            })
+    }
+
+    pub(super) fn remove_profile_and_query_cache(&mut self, profile: i64, cx: &mut Context<Self>) {
+        let files = self.documents.files.clone();
+        self.documents
+            .snapshots
+            .retain(|source, _| source.owner != profile);
+        self.documents
+            .targets
+            .retain(|source, _| source.owner != profile);
+        self.documents
+            .open
+            .retain(|(source, _)| source.owner != profile);
+        self.documents.links.remove(&profile);
+        self.change_profile(
+            move |data| {
+                rakit_core::database::remove(data, profile)?;
+                if let Ok(mut files) = files.lock() {
+                    files.forget(profile);
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    pub fn has_query_drafts(&self) -> bool {
+        self.tabs.iter().any(|tab| {
+            self.query(tab.id)
+                .and_then(|query| query.file.as_ref())
+                .is_some_and(|file| file.dirty)
+        })
+    }
+
+    pub fn prepare_query_quit(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<()>> {
+        if !self.flush_query_drafts(cx) {
+            return None;
+        }
+        let (done, wait) = async_channel::bounded(1);
+        self.documents.quit = Some(done);
+        Some(wait)
+    }
+
+    fn flush_query_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        let dirty: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let file = self.query(tab.id)?.file.as_ref()?;
+                (file.dirty && !file.saving && file.error.is_none() && self.writable)
+                    .then_some(tab.id)
+            })
+            .collect();
+        for id in dirty {
+            self.save_query_file(id, false, cx);
+        }
+        self.documents.busy
+            || self.busy && matches!(self.dialog, Some(Dialog::Snippets(_)))
+            || self.tabs.iter().any(|tab| {
+                self.query(tab.id)
+                    .and_then(|query| query.file.as_ref())
+                    .is_some_and(|file| file.saving || file.target_pending)
+            })
+    }
+
+    pub(super) fn settle_query_quit(&mut self, cx: &mut Context<Self>) {
+        if self.documents.quit.is_some() && !self.flush_query_drafts(cx) {
+            if let Some(done) = self.documents.quit.take() {
+                let _ = done.try_send(());
+            }
+        }
+    }
+
+    fn file_edited(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(query) = self.query(id) else { return };
+        let Some(file) = &query.file else { return };
+        let dirty =
+            file.saving || query.editor.read(cx).value().as_ref() != normalized(&file.note.body);
+        let task = (dirty && self.writable).then(|| {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.save_query_file(id, false, cx);
+                });
+            })
+        });
+        if let Some(file) = self.query_mut(id).and_then(|query| query.file.as_mut()) {
+            file.dirty = dirty;
+            file.timer = task;
+        }
+        cx.notify();
+    }
+
+    /// True when a close must wait for a write or an explicit discard.
+    pub(super) fn save_query_file(&mut self, id: u64, close: bool, cx: &mut Context<Self>) -> bool {
+        let Some(query) = self.query(id) else {
+            return false;
+        };
+        let Some(file) = &query.file else {
+            return false;
+        };
+        let body = query.editor.read(cx).value().to_string();
+        if close && file.target_pending {
+            self.query_mut(id).unwrap().file.as_mut().unwrap().close = true;
+            return true;
+        }
+        if !file.saving && body == normalized(&file.note.body) {
+            return false;
+        }
+        if !self.writable || close && file.error.is_some() {
+            if close && self.dialog.is_none() {
+                let source = file.source.clone();
+                self.show(
+                    Dialog::QueryFile(Form {
+                        source,
+                        change: Change::Discard(id),
+                        title: "Close query file",
+                        name: None,
+                        destination: None,
+                        description: Some(tf(
+                            "Close {0} and discard its unsaved changes?",
+                            &[&file.note.title],
+                        )),
+                        _event: None,
+                    }),
+                    cx,
+                );
+            }
+            return true;
+        }
+        let file = self.query_mut(id).unwrap().file.as_mut().unwrap();
+        file.close |= close;
+        file.timer = None;
+        if file.saving {
+            return true;
+        }
+        file.saving = true;
+        file.error = None;
+        let mut note = file.note.clone();
+        note.body = body;
+        let source = file.source.clone();
+        let data = self.data.clone();
+        let files = self.documents.files.clone();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn({
+                    let source = source.clone();
+                    async move {
+                        files
+                            .lock()
+                            .map_err(|_| ACCESS)?
+                            .action(&data, &source, Action::Save(note))
+                    }
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let Some(file) = view.query_mut(id).and_then(|query| query.file.as_mut()) else {
+                    return;
+                };
+                file.saving = false;
+                let close = std::mem::take(&mut file.close);
+                match result {
+                    Ok(snapshot) => {
+                        if let Some(note) = snapshot.file {
+                            file.note = note.clone();
+                            if let Some(stored) = view
+                                .documents
+                                .snapshots
+                                .get_mut(&source)
+                                .and_then(|workspace| {
+                                    workspace
+                                        .notes
+                                        .iter_mut()
+                                        .find(|stored| stored.id == note.id)
+                                })
+                            {
+                                *stored = note;
+                            }
+                        }
+                        view.file_edited(id, cx);
+                        if close {
+                            view.close_tab(id, cx);
+                        }
+                    }
+                    Err(error) => {
+                        file.error = Some(error);
+                        file.timer = None;
+                        if close {
+                            view.close_tab(id, cx);
+                        }
+                    }
+                }
+                view.settle_query_quit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    pub(super) fn query_save_shortcut(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.query(id).is_some_and(|query| query.file.is_some()) {
+            self.save_query_file(id, false, cx);
+        } else if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
+            let source = Source::local(tab.profile);
+            self.file_command(FileCommand::Create(source, None, Some(id)), window, cx);
+        }
+    }
+
+    pub(super) fn save_file_target(&mut self, id: u64, target: i64, cx: &mut Context<Self>) {
+        if !self.writable {
+            return;
+        }
+        let Some(file) = self.query_mut(id).and_then(|query| query.file.as_mut()) else {
+            return;
+        };
+        file.target_pending = true;
+        let (source, note) = (file.source.clone(), file.note.id);
+        let data = self.data.clone();
+        let files = self.documents.files.clone();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn({
+                    let source = source.clone();
+                    async move {
+                        files.lock().map_err(|_| ACCESS)?.action(
+                            &data,
+                            &source,
+                            Action::SetTarget { file: note, target },
+                        )
+                    }
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let close = view
+                    .query_mut(id)
+                    .and_then(|query| query.file.as_mut())
+                    .is_some_and(|file| {
+                        file.target_pending = false;
+                        !file.saving && std::mem::take(&mut file.close)
+                    });
+                match result {
+                    Ok(_) => {
+                        view.documents
+                            .targets
+                            .entry(source)
+                            .or_default()
+                            .insert(note, target);
+                    }
+                    Err(error) => view.documents.error = Some(error),
+                }
+                if close {
+                    view.close_tab(id, cx);
+                }
+                view.settle_query_quit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_document(
+        &mut self,
+        source: Source,
+        file: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((id, editor)) = self.tabs.iter().find_map(|tab| {
+            let query = self.query(tab.id)?;
+            query
+                .file
+                .as_ref()
+                .filter(|open| open.source == source && open.note.id == file)?;
+            Some((tab.id, query.editor.clone()))
+        }) {
+            self.active = Some(id);
+            editor.focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let Some(note) = self
+            .documents
+            .snapshots
+            .get(&source)
+            .and_then(|workspace| workspace.notes.iter().find(|note| note.id == file))
+            .cloned()
+        else {
+            return;
+        };
+        let profile = self
+            .documents
+            .targets
+            .get(&source)
+            .and_then(|targets| targets.get(&file))
+            .copied()
+            .filter(|id| self.path(*id).is_some())
+            .unwrap_or(source.owner);
+        let next_id = self.next_id;
+        self.open_query(profile, normalized(&note.body), window, cx);
+        if self.next_id != next_id {
+            if let Some(id) = self.active {
+                self.install_file(id, source, note, cx);
+            }
+        }
+    }
+
+    fn file_snapshot(&mut self, source: &Source, snapshot: Snapshot) -> Option<Note> {
+        let Snapshot {
+            workspace,
+            file,
+            link,
+            targets,
+        } = snapshot;
+        if let Some(mut workspace) = workspace {
+            workspace
+                .folders
+                .sort_by_cached_key(|folder| folder.name.to_lowercase());
+            workspace
+                .notes
+                .sort_by_cached_key(|note| note.title.to_lowercase());
+            self.documents.snapshots.insert(source.clone(), workspace);
+            self.documents.targets.insert(source.clone(), targets);
+        }
+        if let Some(link) = link {
+            self.documents.links.insert(source.owner, link);
+        } else if source.link.is_none() {
+            self.documents.links.remove(&source.owner);
+        }
+        file
+    }
+
+    fn access_files(
+        &mut self,
+        source: Source,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let create = matches!(action, Action::Create { .. });
+        let closes = matches!(self.dialog, Some(Dialog::QueryFile(_)));
+        let trash = matches!(action, Action::Trash(_));
+        let data = self.data.clone();
+        let files = self.documents.files.clone();
+        self.documents.busy = true;
+        self.documents.error = None;
+        self.dialog_error = None;
+        cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_spawn({
+                    let source = source.clone();
+                    async move {
+                        files
+                            .lock()
+                            .map_err(|_| ACCESS)?
+                            .action(&data, &source, action)
+                    }
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.documents.busy = false;
+                match result {
+                    Ok(snapshot) => {
+                        let file = view.file_snapshot(&source, snapshot);
+                        if closes {
+                            view.close_dialog(window, cx);
+                        }
+                        if let Some(note) = file {
+                            if create {
+                                view.open_document(source.clone(), note.id, window, cx);
+                            } else {
+                                let opened = view.tabs.iter().find_map(|tab| {
+                                    let file = view.query(tab.id)?.file.as_ref()?;
+                                    (file.source == source && file.note.id == note.id)
+                                        .then_some(tab.id)
+                                });
+                                if let Some(file) = opened
+                                    .and_then(|id| view.query_mut(id))
+                                    .and_then(|query| query.file.as_mut())
+                                {
+                                    file.note.title = note.title;
+                                }
+                            }
+                        }
+                        if trash {
+                            let removed: Vec<_> = view
+                                .source_tabs(&source)
+                                .into_iter()
+                                .filter(|id| {
+                                    let Some(file) =
+                                        view.query(*id).and_then(|query| query.file.as_ref())
+                                    else {
+                                        return false;
+                                    };
+                                    !view.documents.snapshots[&source]
+                                        .notes
+                                        .iter()
+                                        .any(|note| note.id == file.note.id)
+                                })
+                                .collect();
+                            for id in removed {
+                                view.close_tab(id, cx);
+                            }
+                        }
+                    }
+                    Err(error) => view.documents.error = Some(error),
+                }
+                view.settle_query_quit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn source_tabs(&self, source: &Source) -> Vec<u64> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| {
+                self.query(tab.id)?
+                    .file
+                    .as_ref()
+                    .filter(|file| &file.source == source)
+                    .map(|_| tab.id)
+            })
+            .collect()
+    }
+
+    fn source_dirty(&self, source: &Source) -> bool {
+        self.source_tabs(source).iter().any(|id| {
+            self.query(*id)
+                .and_then(|query| query.file.as_ref())
+                .is_some_and(|file| file.dirty || file.saving || file.target_pending)
+        })
+    }
+
+    fn file_form(
+        &mut self,
+        source: Source,
+        change: Change,
+        title: &'static str,
+        name: Option<String>,
+        description: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some() {
+            return;
+        }
+        self.documents.error = None;
+        let focus = self.dialog_focus.clone();
+        let name = name.map(|value| {
+            let state = cx.new(|cx| InputState::new(window, cx));
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+            state
+        });
+        let event = name.as_ref().map(|input| {
+            cx.subscribe_in(input, window, |view, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    view.submit_file_form(window, cx);
+                }
+            })
+        });
+        let destination = match change {
+            Change::Move(item) => Some(self.destinations(&source, item, window, cx)),
+            _ => None,
+        };
+        self.show(
+            Dialog::QueryFile(Form {
+                source,
+                change,
+                title,
+                name: name.clone(),
+                destination,
+                description,
+                _event: event,
+            }),
+            cx,
+        );
+        name.map_or(focus, |name| name.focus_handle(cx))
+            .focus(window, cx);
+    }
+
+    pub(super) fn file_command(
+        &mut self,
+        command: FileCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.documents.busy {
+            return;
+        }
+        if !self.writable
+            && !matches!(
+                command,
+                FileCommand::Toggle(..) | FileCommand::Open(..) | FileCommand::Refresh(..)
+            )
+        {
+            return;
+        }
+        match command {
+            FileCommand::Toggle(source, folder) => {
+                if !self.documents.open.remove(&(source.clone(), folder)) {
+                    self.documents.open.insert((source.clone(), folder));
+                    if !self.documents.snapshots.contains_key(&source) {
+                        self.access_files(source, Action::List, window, cx);
+                    }
+                }
+                cx.notify();
+            }
+            FileCommand::Open(source, file) => self.open_document(source, file, window, cx),
+            FileCommand::Create(source, folder, tab) => {
+                self.file_form(
+                    source,
+                    Change::Create { folder, tab },
+                    "New query",
+                    Some(String::new()),
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            FileCommand::NewFolder(source, parent) => {
+                self.file_form(
+                    source,
+                    Change::Folder(parent),
+                    "New folder",
+                    Some(String::new()),
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            FileCommand::Rename(source, entry) => {
+                let Some(name) = self.entry_name(&source, entry).map(str::to_owned) else {
+                    return;
+                };
+                self.file_form(
+                    source,
+                    Change::Rename(entry),
+                    "Rename",
+                    Some(name),
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            FileCommand::Move(source, item) => {
+                self.file_form(
+                    source,
+                    Change::Move(item),
+                    "Move to…",
+                    None,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            FileCommand::Trash(source, entry) => {
+                let Some(name) = self.entry_name(&source, entry) else {
+                    return;
+                };
+                let description = tf("Move {0} to Trash?", &[name]);
+                self.file_form(
+                    source,
+                    Change::Trash(entry),
+                    "Move to Trash",
+                    None,
+                    Some(description),
+                    window,
+                    cx,
+                );
+            }
+            FileCommand::Refresh(source) => {
+                if self.source_tabs(&source).is_empty() {
+                    self.documents.open.insert((source.clone(), None));
+                    self.access_files(source, Action::List, window, cx);
+                } else {
+                    self.documents.error = Some(
+                        t("Close open query files for this connection before refreshing.").into(),
+                    );
+                    cx.notify();
+                }
+            }
+            FileCommand::Link(owner) => self.link_queries(owner, window, cx),
+            FileCommand::Unlink(source) => {
+                self.file_form(
+                    source,
+                    Change::Unlink,
+                    "Unlink folder",
+                    None,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn entry_name(&self, source: &Source, entry: Entry) -> Option<&str> {
+        let workspace = self.documents.snapshots.get(source)?;
+        match entry.kind {
+            Kind::Note => workspace
+                .notes
+                .iter()
+                .find(|note| note.id == entry.id)
+                .map(|note| note.title.as_str()),
+            Kind::Folder => workspace
+                .folders
+                .iter()
+                .find(|folder| folder.id == entry.id)
+                .map(|folder| folder.name.as_str()),
+        }
+    }
+
+    fn link_queries(&mut self, owner: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("Link folder…").into()),
+        });
+        let data = self.data.clone();
+        let files = self.documents.files.clone();
+        self.documents.busy = true;
+        self.documents.error = None;
+        cx.spawn_in(window, async move |view, cx| {
+            let result = match picked.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        cx.background_spawn(async move {
+                            files
+                                .lock()
+                                .map_err(|_| ACCESS)?
+                                .link_folder(&data, owner, &path)
+                                .map(Some)
+                        })
+                        .await
+                    } else {
+                        Ok(None)
+                    }
+                }
+                _ => Ok(None),
+            };
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.documents.busy = false;
+                match result {
+                    Ok(Some(link)) => {
+                        let source = Source {
+                            owner,
+                            link: Some(link.id.clone()),
+                        };
+                        view.documents.links.insert(owner, link);
+                        view.documents.open.insert((Source::local(owner), None));
+                        view.documents.open.insert((source.clone(), None));
+                        view.access_files(source, Action::List, window, cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => view.documents.error = Some(error),
+                }
+                view.settle_query_quit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn submit_file_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.documents.busy {
+            return;
+        }
+        let Some(Dialog::QueryFile(form)) = &self.dialog else {
+            return;
+        };
+        let source = form.source.clone();
+        let name = form.name.as_ref().map_or_else(String::new, |input| {
+            input.read(cx).value().trim().to_owned()
+        });
+        if form.name.is_some() && name.is_empty() {
+            return;
+        }
+        if !matches!(form.change, Change::Unlink | Change::Discard(_)) && self.source_dirty(&source)
+        {
+            self.documents.error =
+                Some(t("Save pending query changes before managing files.").into());
+            cx.notify();
+            return;
+        }
+        let action = match form.change.clone() {
+            Change::Create { folder, tab } => {
+                self.documents.open.insert((source.clone(), None));
+                self.documents.open.insert((source.clone(), folder));
+                let sql = tab
+                    .and_then(|id| self.query(id))
+                    .map_or_else(String::new, |query| {
+                        query.editor.read(cx).value().to_string()
+                    });
+                Action::Create { folder, name, sql }
+            }
+            Change::Folder(parent) => {
+                self.documents.open.insert((source.clone(), None));
+                self.documents.open.insert((source.clone(), parent));
+                Action::Folder {
+                    id: None,
+                    name,
+                    parent,
+                }
+            }
+            Change::Move(item) => {
+                let folder = form.destination.as_ref().and_then(|destination| {
+                    let index = destination.select.read(cx).selected_index(cx)?.row;
+                    destination.ids.get(index).copied().flatten()
+                });
+                self.documents.open.insert((source.clone(), None));
+                self.documents.open.insert((source.clone(), folder));
+                Action::Move { item, folder }
+            }
+            Change::Rename(entry) => {
+                let Some(workspace) = self.documents.snapshots.get(&source) else {
+                    return;
+                };
+                match entry.kind {
+                    Kind::Note => {
+                        let Some(note) = workspace
+                            .notes
+                            .iter()
+                            .find(|note| note.id == entry.id)
+                            .cloned()
+                        else {
+                            return;
+                        };
+                        let note = self
+                            .source_tabs(&source)
+                            .iter()
+                            .find_map(|id| {
+                                let file = self.query(*id)?.file.as_ref()?;
+                                (file.note.id == entry.id).then(|| file.note.clone())
+                            })
+                            .unwrap_or(note);
+                        Action::Rename { note, name }
+                    }
+                    Kind::Folder => {
+                        let parent = workspace
+                            .folders
+                            .iter()
+                            .find(|folder| folder.id == entry.id)
+                            .and_then(|folder| folder.parent_id);
+                        Action::Folder {
+                            id: Some(entry.id),
+                            name,
+                            parent,
+                        }
+                    }
+                }
+            }
+            Change::Trash(item) => {
+                if self.tabs.iter().any(|tab| {
+                    self.query(tab.id)
+                        .is_some_and(|query| query.running.is_some())
+                }) {
+                    self.documents.error =
+                        Some(t("Finish the running query before moving a file to Trash.").into());
+                    cx.notify();
+                    return;
+                }
+                Action::Trash(item)
+            }
+            Change::Unlink => {
+                if !self.source_tabs(&source).is_empty() {
+                    self.documents.error =
+                        Some(t("Close files from this folder before unlinking it.").into());
+                    cx.notify();
+                    return;
+                }
+                let data = self.data.clone();
+                let files = self.documents.files.clone();
+                self.documents.busy = true;
+                cx.spawn_in(window, async move |view, cx| {
+                    let work = source.clone();
+                    let result = cx
+                        .background_spawn(async move {
+                            files
+                                .lock()
+                                .map_err(|_| ACCESS)?
+                                .unlink_folder(&data, &work)
+                        })
+                        .await;
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        view.documents.busy = false;
+                        match result {
+                            Ok(()) => {
+                                view.documents.links.remove(&source.owner);
+                                view.documents.snapshots.remove(&source);
+                                view.documents.targets.remove(&source);
+                                view.documents.open.retain(|(key, _)| key != &source);
+                                view.close_dialog(window, cx);
+                            }
+                            Err(error) => view.documents.error = Some(error),
+                        }
+                        view.settle_query_quit(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+                return;
+            }
+            Change::Discard(id) => {
+                if let Some(query) = self.query_mut(id) {
+                    query.file = None;
+                }
+                self.close_dialog(window, cx);
+                self.close_tab(id, cx);
+                return;
+            }
+        };
+        self.access_files(source, action, window, cx);
+    }
+
+    pub(super) fn file_form_body(&self, form: &Form, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let pending = self.documents.busy;
+        let label = match form.change {
+            Change::Trash(_) => "Move to Trash",
+            Change::Unlink => "Unlink folder",
+            Change::Discard(_) => "Close without saving",
+            Change::Move(_) => "Move",
+            Change::Rename(_) => "Rename",
+            Change::Create { .. } | Change::Folder(_) => "Create",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .children(form.description.as_ref().map(|description| {
+                div()
+                    .text_color(rgb(theme.secondary))
+                    .child(description.clone())
+            }))
+            .children(form.name.as_ref().map(|input| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(t(if matches!(form.change, Change::Create { .. }) {
+                        "Query name"
+                    } else {
+                        "Name"
+                    }))
+                    .child(Input::new(input).disabled(pending))
+            }))
+            .children(form.destination.as_ref().map(|destination| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(t("Folder"))
+                    .child(
+                        Select::new(&destination.select)
+                            .accessibility_label(t("Folder"))
+                            .disabled(pending),
+                    )
+            }))
+            .children(self.documents.error.as_ref().map(|error| {
+                div()
+                    .text_color(rgb(theme.error))
+                    .child(rakit_core::i18n::translate(error))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(
+                        Button::new("query-file-cancel")
+                            .small()
+                            .label(t("Cancel"))
+                            .disabled(pending)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("query-file-submit")
+                            .small()
+                            .primary()
+                            .label(t(label))
+                            .disabled(pending)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| {
+                                    view.submit_file_form(window, cx)
+                                }),
+                            ),
+                    ),
+            )
+    }
+
+    fn destinations(
+        &self,
+        source: &Source,
+        item: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Destination {
+        let folders = self
+            .documents
+            .snapshots
+            .get(source)
+            .map_or(&[][..], |workspace| &workspace.folders);
+        let mut destinations = vec![(None, t("Query root").to_owned())];
+        for folder in folders {
+            let mut names = vec![folder.name.as_str()];
+            let mut ancestor = Some(folder.id);
+            let mut valid = true;
+            while let Some(id) = ancestor {
+                if item.kind == Kind::Folder && item.id == id {
+                    valid = false;
+                    break;
+                }
+                let Some(parent) = folders
+                    .iter()
+                    .find(|parent| parent.id == id)
+                    .and_then(|folder| folder.parent_id)
+                    .and_then(|id| folders.iter().find(|folder| folder.id == id))
+                else {
+                    break;
+                };
+                names.push(&parent.name);
+                ancestor = Some(parent.id);
+            }
+            if valid {
+                names.reverse();
+                destinations.push((Some(folder.id), names.join(" / ")));
+            }
+        }
+        let parent = self
+            .documents
+            .snapshots
+            .get(source)
+            .and_then(|workspace| match item.kind {
+                Kind::Folder => {
+                    workspace
+                        .folders
+                        .iter()
+                        .find(|folder| folder.id == item.id)?
+                        .parent_id
+                }
+                Kind::Note => {
+                    workspace
+                        .notes
+                        .iter()
+                        .find(|note| note.id == item.id)?
+                        .folder_id
+                }
+            });
+        let selected = destinations
+            .iter()
+            .position(|(id, _)| *id == parent)
+            .unwrap_or(0);
+        let (ids, labels): (Vec<_>, Vec<SharedString>) = destinations
+            .into_iter()
+            .map(|(id, name)| (id, name.into()))
+            .unzip();
+        let select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(labels),
+                Some(IndexPath::new(selected)),
+                window,
+                cx,
+            )
+        });
+        Destination { select, ids }
+    }
+
+    pub(super) fn file_form_title(form: &Form) -> &'static str {
+        form.title
+    }
+
+    pub(super) fn file_items(&self, source: &Source, entry: Option<Entry>) -> Vec<Item> {
+        let command = |command| Command::Files(command);
+        let mut items = Vec::new();
+        let folder = entry
+            .filter(|entry| entry.kind == Kind::Folder)
+            .map(|entry| entry.id);
+        if entry.is_none() || folder.is_some() {
+            items.push(
+                Item::new(
+                    "New query",
+                    command(FileCommand::Create(source.clone(), folder, None)),
+                )
+                .disabled(!self.writable),
+            );
+            items.push(
+                Item::new(
+                    "New folder",
+                    command(FileCommand::NewFolder(source.clone(), folder)),
+                )
+                .disabled(!self.writable),
+            );
+        }
+        if let Some(entry) = entry {
+            items.push(
+                Item::new(
+                    "Rename",
+                    command(FileCommand::Rename(source.clone(), entry)),
+                )
+                .disabled(!self.writable),
+            );
+            items.push(
+                Item::new(
+                    "Move to…",
+                    command(FileCommand::Move(source.clone(), entry)),
+                )
+                .disabled(!self.writable),
+            );
+            items.push(
+                Item::new(
+                    "Move to Trash",
+                    command(FileCommand::Trash(source.clone(), entry)),
+                )
+                .disabled(!self.writable)
+                .separated(),
+            );
+        } else {
+            items.push(Item::new(
+                "Refresh",
+                command(FileCommand::Refresh(source.clone())),
+            ));
+            if source.link.is_some() {
+                items.push(
+                    Item::new(
+                        "Unlink folder",
+                        command(FileCommand::Unlink(source.clone())),
+                    )
+                    .disabled(!self.writable),
+                );
+            } else {
+                items.push(
+                    Item::new("Link folder…", command(FileCommand::Link(source.owner))).disabled(
+                        !self.writable || self.documents.links.contains_key(&source.owner),
+                    ),
+                );
+            }
+        }
+        items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Command, DatabaseView, Dialog, FileCommand, Source};
+    use crate::prefs::Prefs;
+    use gpui::{AppContext, EntityInputHandler, TestAppContext};
+    use rakit_core::{DataDir, database, settings::Settings};
+    use std::time::Duration;
+
+    #[gpui::test]
+    fn query_files_autosave_and_flush_before_closing(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("demo.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE reports(id INTEGER);")
+            .unwrap();
+        let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+        let owner = database::save_sqlite(&data, None, &path, Some("Demo")).unwrap();
+        let source = Source::local(owner);
+        let query_root = data.root().join("queries").join(owner.to_string());
+        std::fs::create_dir_all(&query_root).unwrap();
+        let report = query_root.join("report.sql");
+        std::fs::write(&report, "SELECT 1").unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let database = cx.new(|cx| DatabaseView::new(&data, cx));
+            view = Some(database.clone());
+            gpui_kit::base::Root::new(database, window, cx)
+        });
+        let view = view.unwrap();
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.command(
+                    Command::Files(FileCommand::Toggle(source.clone(), None)),
+                    window,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let file = view.read_with(cx, |view, _| view.documents.snapshots[&source].notes[0].id);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.command(
+                    Command::Files(FileCommand::Open(source.clone(), file)),
+                    window,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let editor = view.read_with(cx, |view, _| {
+            view.query(view.active.unwrap()).unwrap().editor.clone()
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(0..8), "SELECT 2", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "SELECT 1");
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "SELECT 2");
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(0..8), "SELECT 3", window, cx)
+            });
+            view.update(cx, |view, cx| {
+                view.close_active(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "SELECT 3");
+        assert!(view.read_with(cx, |view, _| view.active.is_none()));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.command(
+                    Command::Files(FileCommand::Open(source.clone(), file)),
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert_eq!(
+            view.read_with(cx, |view, cx| view
+                .query(view.active.unwrap())
+                .unwrap()
+                .editor
+                .read(cx)
+                .value()
+                .to_string()),
+            "SELECT 3",
+        );
+        let editor = view.read_with(cx, |view, _| {
+            view.query(view.active.unwrap()).unwrap().editor.clone()
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(0..8), "SELECT 4", window, cx);
+            })
+        });
+        cx.simulate_keystrokes("cmd-s");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "SELECT 4");
+
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(0..8), "SELECT 5", window, cx);
+            })
+        });
+        let wait =
+            cx.update(|_, cx| view.update(cx, |view, cx| view.prepare_query_quit(cx).unwrap()));
+        cx.run_until_parked();
+        assert_eq!(wait.try_recv(), Ok(()));
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "SELECT 5");
+        std::fs::write(&report, "SELECT 6").unwrap();
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(0..8), "SELECT 7", window, cx);
+            });
+            view.update(cx, |view, cx| {
+                view.close_active(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| matches!(
+            &view.dialog,
+            Some(Dialog::QueryFile(form)) if matches!(form.change, Change::Discard(_))
+        )));
+        cx.update(|window, cx| view.update(cx, |view, cx| view.submit_file_form(window, cx)));
+        assert!(view.read_with(cx, |view, _| view.active.is_none()));
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "SELECT 6");
+    }
+}

@@ -208,3 +208,7 @@ pub(super) fn ssh_target(words: &[String], fragment: &str) -> bool {
     }
     !expects_value && (!options || !fragment.starts_with('-'))
 }
+
+#[cfg(test)]
+#[path = "tests/aliases.rs"]
+mod ported_tests;

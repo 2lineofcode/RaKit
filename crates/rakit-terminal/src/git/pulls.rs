@@ -193,3 +193,7 @@ fn parse_files(text: &str, expected: usize) -> Result<Vec<File>, String> {
     }
     Ok(files)
 }
+
+#[cfg(test)]
+#[path = "tests/pulls.rs"]
+mod ported_tests;

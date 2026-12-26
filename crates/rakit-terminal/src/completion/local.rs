@@ -182,3 +182,7 @@ fn list_paths(
     }
     Ok(output)
 }
+
+#[cfg(test)]
+#[path = "tests/local.rs"]
+mod ported_tests;

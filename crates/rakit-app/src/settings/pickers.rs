@@ -183,12 +183,14 @@ impl SettingsPanel {
     /// Return the preferences to what they were before the drawer's preview.
     pub(super) fn drop_preview(&mut self, cx: &mut App) {
         if let Some(picker) = self.picker.take() {
+            discard_preview_photo(&picker.saved, cx);
             cx.global_mut::<Prefs>().settings = picker.saved;
         }
     }
 
     pub(super) fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(picker) = self.picker.take() {
+            discard_preview_photo(&picker.saved, cx);
             cx.global_mut::<Prefs>().settings = picker.saved;
             self.error = None;
             self.preview(cx);
@@ -240,9 +242,22 @@ impl SettingsPanel {
                 changes
             }
         };
-        if self.write(changes, cx) {
-            self.close_picker(window, cx);
-        }
+        let previous = picker.saved.background_image.clone();
+        let handle = window.window_handle();
+        self.write(changes, cx, move |_, cx| {
+            // One photo slot: the replaced file is no longer referenced.
+            if let Some(previous) = previous
+                && Prefs::get(cx).settings.background_image.as_ref() != Some(&previous)
+            {
+                crate::background::discard(&previous);
+            }
+            let panel = cx.entity();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    panel.update(cx, |this, cx| this.close_picker(window, cx));
+                });
+            });
+        });
     }
 
     /// Choices left by the search, as ids in list order.
@@ -452,7 +467,7 @@ impl SettingsPanel {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import theme".into()),
+            prompt: Some(t("Import theme").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = picked.await else {
@@ -537,7 +552,7 @@ impl SettingsPanel {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Use as background".into()),
+            prompt: Some(t("Use as background").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = picked.await else {
@@ -551,11 +566,14 @@ impl SettingsPanel {
                 .await;
             let _ = this.update(cx, |this, cx| match imported {
                 Ok(id) => {
-                    if this.picker.is_some() {
+                    if let Some(picker) = &this.picker {
+                        discard_preview_photo(&picker.saved, cx);
                         let settings = &mut cx.global_mut::<Prefs>().settings;
                         settings.background_image = Some(id);
                         settings.background = "custom".into();
                         this.preview(cx);
+                    } else {
+                        crate::background::discard(&id);
                     }
                 }
                 Err(error) => {
@@ -864,11 +882,12 @@ impl SettingsPanel {
                         ),
                     ),
             )
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().mb(px(8.)).text_color(rgb(theme.warning)).child(error)),
-            )
+            .children(self.error.clone().map(|error| {
+                div()
+                    .mb(px(8.))
+                    .text_color(rgb(theme.warning))
+                    .child(rakit_core::i18n::translate(&error))
+            }))
             .child(body)
             .child(
                 div()
@@ -945,4 +964,14 @@ fn choice_list(scroll: &ScrollHandle, rows: Vec<Stateful<Div>>) -> impl IntoElem
         .overflow_y_scroll()
         .track_scroll(scroll)
         .children(rows)
+}
+
+/// Delete a photo imported for a preview that will not be applied.
+fn discard_preview_photo(saved: &rakit_core::settings::Settings, cx: &App) {
+    let current = &Prefs::get(cx).settings.background_image;
+    if let Some(current) = current
+        && saved.background_image.as_ref() != Some(current)
+    {
+        crate::background::discard(current);
+    }
 }

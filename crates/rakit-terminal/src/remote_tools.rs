@@ -155,8 +155,8 @@ impl RemoteTarget {
         {
             return Err(invalid());
         }
-        let child = mux_command(&self.socket, false)
-            .arg(remote)
+        let child = self
+            .server_command(remote)
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -181,6 +181,35 @@ impl RemoteTarget {
             return Err(invalid());
         }
         Ok(output.stdout)
+    }
+
+    #[cfg(not(test))]
+    fn server_command(&self, remote: String) -> Command {
+        let mut command = mux_command(&self.socket, false);
+        command.arg(remote);
+        command
+    }
+
+    /// Tests may stand a local shell in for the server, with its own home folder.
+    #[cfg(test)]
+    fn server_command(&self, remote: String) -> Command {
+        match tests::SERVER_HOME.with_borrow(Clone::clone) {
+            Some(home) => {
+                let mut command = Command::new("/bin/sh");
+                command
+                    .args(["-c", &remote])
+                    .env_clear()
+                    .env("HOME", home)
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("GIT_CONFIG_NOSYSTEM", "1");
+                command
+            }
+            None => {
+                let mut command = mux_command(&self.socket, false);
+                command.arg(remote);
+                command
+            }
+        }
     }
 
     fn read(&self, operation: &str, args: &[&str], stop: &AtomicBool) -> Result<Vec<u8>, String> {
@@ -643,7 +672,12 @@ exec python3 -I -c "$2"
         Ok((size.parse().map_err(|_| "Invalid SSH file size.")?, limited))
     }
 
-    pub fn prepare_file_action(&self, path: &str, stop: &AtomicBool) -> Result<String, String> {
+    /// The entry's identity, and whether it is a folder.
+    pub fn prepare_file_action(
+        &self,
+        path: &str,
+        stop: &AtomicBool,
+    ) -> Result<(String, bool), String> {
         let result = self.explorer_action("prepare", path, "", "", false, stop)?;
         let stamp = result
             .strip_prefix(['d', 'f'])
@@ -655,7 +689,7 @@ exec python3 -I -c "$2"
                         .all(|c| c.is_ascii_digit() || c == b':' || c == b'-')
             })
             .ok_or("Invalid SSH file identity.")?;
-        Ok(stamp.into())
+        Ok((stamp.into(), result.starts_with('d')))
     }
 
     pub fn mutate_file(
@@ -905,6 +939,13 @@ fn parse_directory(path: &str, bytes: &[u8]) -> Result<explorer::Directory, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        pub(super) static SERVER_HOME: std::cell::RefCell<Option<PathBuf>> = Default::default();
+    }
+
+    #[path = "git.rs"]
+    mod git_helpers;
 
     #[test]
     fn saved_connections_use_their_own_socket_regardless_of_session_id() {

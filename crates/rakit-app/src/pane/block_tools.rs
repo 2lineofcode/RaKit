@@ -16,6 +16,7 @@ use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::Block;
 use regex::{Regex, RegexBuilder};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BlockCommand {
@@ -131,6 +132,50 @@ struct Entry {
     command: String,
     detail: String,
     status: Status,
+}
+
+fn detail(outcome: String, cwd: Option<&str>) -> String {
+    match cwd {
+        Some(cwd) => format!("{outcome} · {}", short_path(cwd)),
+        None => outcome,
+    }
+}
+
+/// The running command, then finished ones newest first, narrowed by the
+/// status and by `query` in lower case.
+fn timeline(
+    running: Option<Entry>,
+    blocks: &[Arc<Block>],
+    status: Status,
+    query: &str,
+) -> Vec<Entry> {
+    let finished = blocks
+        .iter()
+        .rev()
+        .filter(|block| !block.command.is_empty())
+        .map(|block| {
+            let mut outcome = match block.exit_status {
+                Some(0) => t("Success").to_owned(),
+                Some(code) => format!("Exit {code}"),
+                None => t("Exit status unknown").to_owned(),
+            };
+            if let Some(seconds) = block.seconds {
+                outcome = format!("{outcome} · {}", duration(seconds));
+            }
+            Entry {
+                id: block.id,
+                block: Some(block.id),
+                command: block.command.replace('\n', " ⏎ "),
+                detail: detail(outcome, block.cwd.as_deref()),
+                status: Status::of(block.exit_status),
+            }
+        });
+    running
+        .into_iter()
+        .chain(finished)
+        .filter(|entry| status == Status::All || entry.status == status)
+        .filter(|entry| entry.command.to_lowercase().contains(query))
+        .collect()
 }
 
 /// A small toggle of the filter bar.
@@ -415,10 +460,6 @@ impl Pane {
     fn timeline_entries(&self, cx: &App) -> Vec<Entry> {
         let query = self.timeline_query.read(cx).value().trim().to_lowercase();
         let status = self.history.status;
-        let detail = |outcome: String, cwd: Option<&str>| match cwd {
-            Some(cwd) => format!("{outcome} · {}", short_path(cwd)),
-            None => outcome,
-        };
         let running = self.history.live.as_ref().map(|(command, _)| Entry {
             id: self.terminal.next_block_id(),
             block: None,
@@ -429,35 +470,7 @@ impl Pane {
             ),
             status: Status::Running,
         });
-        let finished = self
-            .history
-            .blocks
-            .iter()
-            .rev()
-            .filter(|block| !block.command.is_empty())
-            .map(|block| {
-                let mut outcome = match block.exit_status {
-                    Some(0) => t("Success").to_owned(),
-                    Some(code) => format!("Exit {code}"),
-                    None => t("Exit status unknown").to_owned(),
-                };
-                if let Some(seconds) = block.seconds {
-                    outcome = format!("{outcome} · {}", duration(seconds));
-                }
-                Entry {
-                    id: block.id,
-                    block: Some(block.id),
-                    command: block.command.replace('\n', " ⏎ "),
-                    detail: detail(outcome, block.cwd.as_deref()),
-                    status: Status::of(block.exit_status),
-                }
-            });
-        running
-            .into_iter()
-            .chain(finished)
-            .filter(|entry| status == Status::All || entry.status == status)
-            .filter(|entry| entry.command.to_lowercase().contains(&query))
-            .collect()
+        timeline(running, &self.history.blocks, status, &query)
     }
 
     fn jump_to_entry(&mut self, block: Option<u64>, cx: &mut Context<Self>) {
@@ -665,5 +678,58 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+    }
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    // Not `*`: GPUI's prelude has its own `test`.
+    use super::{Arc, Block, Entry, Status, timeline};
+
+    fn block(id: u64, command: &str, exit_status: Option<u8>) -> Arc<Block> {
+        Arc::new(Block {
+            id,
+            command: command.into(),
+            cwd: None,
+            remote_session: 0,
+            exit_status,
+            seconds: None,
+            lines: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn lists_commands_newest_first_and_narrows_by_status_and_text() {
+        let blocks = [
+            block(1, "make Test", Some(0)),
+            block(2, "", Some(0)),
+            block(3, "false", Some(1)),
+            block(4, "printf a\nprintf b", None),
+        ];
+        let running = || {
+            Some(Entry {
+                id: 5,
+                block: None,
+                command: "sleep 9".into(),
+                detail: String::new(),
+                status: Status::Running,
+            })
+        };
+        let ids = |status, query| -> Vec<u64> {
+            timeline(running(), &blocks, status, query)
+                .iter()
+                .map(|entry| entry.id)
+                .collect()
+        };
+        // Output without a command is not a command.
+        assert_eq!(ids(Status::All, ""), [5, 4, 3, 1]);
+        assert_eq!(ids(Status::Running, ""), [5]);
+        assert_eq!(ids(Status::Failed, ""), [3]);
+        assert_eq!(ids(Status::Success, ""), [1]);
+        assert_eq!(ids(Status::Unknown, ""), [4]);
+        assert_eq!(ids(Status::All, "test"), [1]);
+        assert_eq!(ids(Status::Failed, "test"), [0; 0]);
+        let entries = timeline(None, &blocks, Status::Unknown, "");
+        assert_eq!(entries[0].command, "printf a ⏎ printf b");
     }
 }

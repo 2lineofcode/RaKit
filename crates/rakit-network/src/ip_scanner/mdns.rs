@@ -106,21 +106,23 @@ unsafe extern "C" fn reply(
         return;
     }
     answer.records += 1;
-    if kind == 12 && class == 1 && length <= 255 && !data.is_null() {
-        if let Some(name) =
+    if kind == 12
+        && class == 1
+        && length <= 255
+        && !data.is_null()
+        && let Some(name) =
             ptr_name(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), usize::from(length)) })
-        {
-            if flags & 2 == 0 || ttl == 0 {
-                answer
-                    .names
-                    .retain(|previous| !previous.eq_ignore_ascii_case(&name));
-            } else if !answer
+    {
+        if flags & 2 == 0 || ttl == 0 {
+            answer
                 .names
-                .iter()
-                .any(|previous| previous.eq_ignore_ascii_case(&name))
-            {
-                answer.names.push(name);
-            }
+                .retain(|previous| !previous.eq_ignore_ascii_case(&name));
+        } else if !answer
+            .names
+            .iter()
+            .any(|previous| previous.eq_ignore_ascii_case(&name))
+        {
+            answer.names.push(name);
         }
     }
     answer.finished = answer.records >= 16 || (flags & 1 == 0 && !answer.names.is_empty());

@@ -31,6 +31,7 @@ pub(super) struct Shortcuts {
     overrides: Overrides,
     problem: Option<String>,
     editing: Option<Editing>,
+    saving: bool,
     _query: Subscription,
     _load: Task<()>,
 }
@@ -49,6 +50,7 @@ impl Shortcuts {
             overrides: Overrides::new(),
             problem: None,
             editing: None,
+            saving: false,
             _query: events,
             _load: Self::load(cx),
         }
@@ -273,13 +275,45 @@ impl SettingsPanel {
             return;
         };
         let next = self.shortcuts.proposal(&action, binding);
-        let saved = match (&self.data, &self.shortcuts.text) {
+        if self.shortcuts.saving {
+            return;
+        }
+        let prepared = match (&self.data, &self.shortcuts.text) {
             (Some(data), Some(expected)) if data.is_writable() => {
-                keybindings::save(data, expected.as_deref(), &next)
+                Ok((data.clone(), expected.clone(), next.clone()))
             }
             (Some(data), _) if !data.is_writable() => Err(READ_ONLY.to_owned()),
             _ => Err(t("Reload keybindings before editing.").to_owned()),
         };
+        let written = prepared.and_then(|(data, expected, next)| {
+            crate::settings_writer::submit(None, move || {
+                keybindings::save(&data, expected.as_deref(), &next)
+            })
+            .ok_or_else(|| "Settings are already being saved.".to_owned())
+        });
+        let written = match written {
+            Ok(written) => written,
+            Err(error) => return self.saved_shortcut(Err(error), next, cx),
+        };
+        self.shortcuts.saving = true;
+        cx.spawn(async move |this, cx| {
+            let Ok(saved) = written.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.shortcuts.saving = false;
+                this.saved_shortcut(saved, next, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn saved_shortcut(
+        &mut self,
+        saved: Result<String, String>,
+        next: Overrides,
+        cx: &mut Context<Self>,
+    ) {
         match saved {
             Ok(text) => {
                 self.shortcuts.apply(next, cx);
