@@ -31,6 +31,8 @@ pub(super) struct PingPane {
     pending_focus: bool,
     dialog: Option<Dialog>,
     copied: bool,
+    /// Width of the detail drawer, as last dragged.
+    drawer_width: f32,
     loaded: bool,
     selected: Option<i64>,
     incidents: Vec<Incident>,
@@ -67,6 +69,7 @@ impl PingPane {
             pending_focus: false,
             dialog: None,
             copied: false,
+            drawer_width: DRAWER.0,
             loaded: false,
             selected: None,
             incidents: Vec::new(),
@@ -283,6 +286,18 @@ impl Drop for PingPane {
         if let Some(ping) = self.ping.take() {
             self.background.spawn(async move { ping.close() }).detach();
         }
+    }
+}
+
+/// The drawer's first and narrowest width, and its widest.
+const DRAWER: (f32, f32) = (340., 640.);
+
+/// Dragging the drawer's left edge.
+struct DrawerResize;
+
+impl Render for DrawerResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
     }
 }
 
@@ -673,8 +688,8 @@ impl PingPane {
         let figure = |label: &'static str, value: String, tone: Option<Tone>| {
             div().flex().flex_col().child(caption(label, theme)).child(
                 div()
-                    .text_size(ui_text(28.))
-                    .line_height(ui_text(36.))
+                    .text_size(ui_text(22.))
+                    .line_height(ui_text(29.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tone.map_or(theme.heading, |tone| tone.color(theme))))
                     .child(value),
@@ -873,6 +888,13 @@ impl PingPane {
             .inset_0()
             .flex()
             .justify_end()
+            .on_drag_move(
+                cx.listener(|pane, event: &DragMoveEvent<DrawerResize>, _, cx| {
+                    let width = f32::from(event.bounds.right() - event.event.position.x);
+                    pane.drawer_width = width.clamp(DRAWER.0, DRAWER.1);
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .id("ping-backdrop")
@@ -889,8 +911,9 @@ impl PingPane {
             .child(
                 div()
                     .flex_shrink(1.)
-                    .w(px(440.))
-                    .h_full()
+                    .relative()
+                    .w(px(self.drawer_width))
+                    .h_full() // The margin around the card is dimmed like the rest. .bg(rgba(0x00000066))
                     .py(px(crate::ui::GAP))
                     .pr(px(crate::ui::GAP))
                     .child(
@@ -908,6 +931,21 @@ impl PingPane {
                             .child(heading)
                             .child(actions)
                             .child(content),
+                    )
+                    .child(
+                        crate::ui::resize_handle(
+                            "ping-drawer-resize",
+                            Axis::Horizontal,
+                            crate::ui::HandleLine::Gap,
+                            false,
+                            theme,
+                        )
+                        .absolute()
+                        .left(px(-crate::ui::HANDLE_SIZE / 2.))
+                        .top(px(20.))
+                        .bottom(px(20.))
+                        .occlude()
+                        .on_drag(DrawerResize, |_, _, _, cx| cx.new(|_| DrawerResize)),
                     ),
             )
     }

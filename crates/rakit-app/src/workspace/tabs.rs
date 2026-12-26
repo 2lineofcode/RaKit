@@ -1052,6 +1052,11 @@ impl Workspace {
             }))
             .children(tabs)
             .children(plus)
+            .children(self.network_visible.then(|| {
+                let tabs = self.network.0.update(cx, |tools, cx| tools.tabs(cx));
+                tabs.ml(px(ui::GAP))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            }))
             .child(
                 div()
                     .flex_1()

@@ -12,6 +12,10 @@ pub struct Dropdown {
     /// Translated when drawn.
     options: Vec<&'static str>,
     pub selected: usize,
+    /// Options read at run time; used in place of `options` when not empty.
+    pub items: Vec<SharedString>,
+    /// Picking does something once; the trigger keeps showing the label.
+    action: bool,
     pub disabled: bool,
     label: &'static str,
     /// An icon trigger in place of the current value.
@@ -35,6 +39,8 @@ impl Dropdown {
         Self {
             options,
             selected: 0,
+            items: Vec::new(),
+            action: false,
             disabled: false,
             label,
             glyph: None,
@@ -50,6 +56,19 @@ impl Dropdown {
         self
     }
 
+    pub fn action(mut self) -> Self {
+        self.action = true;
+        self
+    }
+
+    fn names(&self) -> Vec<SharedString> {
+        if self.items.is_empty() {
+            self.options.iter().map(|name| t(name).into()).collect()
+        } else {
+            self.items.clone()
+        }
+    }
+
     fn set_open(&mut self, open: Option<usize>, cx: &mut Context<Self>) {
         self.open = open.filter(|_| !self.disabled);
         cx.notify();
@@ -62,7 +81,7 @@ impl Dropdown {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.options.len().saturating_sub(1);
+        let last = self.names().len().saturating_sub(1);
         match (event.keystroke.key.as_str(), self.open) {
             ("down" | "up" | "enter" | "space", None) => self.set_open(Some(self.selected), cx),
             ("down", Some(at)) => self.set_open(Some((at + 1).min(last)), cx),
@@ -89,7 +108,11 @@ impl Render for Dropdown {
                 }),
             None => ui::value_button(
                 "dropdown",
-                self.options.get(self.selected).map_or("", |name| t(name)),
+                if self.action {
+                    t(self.label).into()
+                } else {
+                    self.names().get(self.selected).cloned().unwrap_or_default()
+                },
                 open,
                 theme,
             )
@@ -113,11 +136,11 @@ impl Render for Dropdown {
             this.set_open(open, cx);
         }));
         let list = self.open.map(|at| {
-            let rows = self.options.iter().enumerate().map(|(index, name)| {
+            let rows = self.names().into_iter().enumerate().map(|(index, name)| {
                 ui::menu_item(
                     ("choice", index),
-                    t(name),
-                    index == self.selected,
+                    name,
+                    !self.action && index == self.selected,
                     index == at,
                     theme,
                 )

@@ -294,8 +294,8 @@ pub(super) fn table_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div>
         .flex()
         .items_center()
         .w_full()
-        .h(px(48.))
-        .pl(px(12.))
+        .h(px(44.))
+        .px(px(12.))
         .rounded(px(controls::CONTROL_RADIUS))
         .whitespace_nowrap()
         .hover(move |row| row.bg(rgb(theme.raised)))
@@ -693,28 +693,6 @@ pub(crate) fn grouped(value: usize) -> String {
         out.push(digit);
     }
     out
-}
-
-/// The drop-down that stands in for RaKit's `<select>`.
-pub(super) fn select(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    theme: Theme,
-) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .h(px(controls::CONTROL_HEIGHT))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(label.into())
-                .child(icon("chevron-down", 12., theme.secondary)),
-        )
 }
 
 /// The muted footnote under a results table.

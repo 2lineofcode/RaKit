@@ -2,16 +2,13 @@ use super::{
     port_scan::{ScanJob, field},
     ui::{self, Col, Tone},
 };
+use crate::dropdown::{Dropdown, Picked};
 use crate::{
     icons::icon,
     prefs::{Prefs, ui_text},
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Disableable,
-    input::{InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use rakit_core::{
     DataDir,
     i18n::{t, tf},
@@ -43,6 +40,7 @@ pub(super) struct IpScannerPane {
     _quit: Subscription,
     responding_only: bool,
     subnets: Vec<Subnet>,
+    subnet_picker: Entity<Dropdown>,
     loading_subnets: bool,
     error: Option<String>,
 }
@@ -58,7 +56,11 @@ impl IpScannerPane {
             }
         });
 
+        let subnet_picker =
+            cx.new(|cx| Dropdown::new(Vec::new(), "Local subnet", 140., cx).action());
+
         Self {
+            subnet_picker,
             target: None,
             ports: None,
             search: None,
@@ -209,6 +211,19 @@ impl IpScannerPane {
             .get_or_insert_with(|| field("Search…", "", window, cx));
         let search = search.clone();
         if self.enter.is_empty() {
+            let picker = self.subnet_picker.clone();
+            self.enter.push(cx.subscribe_in(
+                &picker,
+                window,
+                |pane, _, picked: &Picked, window, cx| {
+                    if let (Some(subnet), Some((target, _))) =
+                        (pane.subnets.get(picked.0), &pane.target)
+                    {
+                        let cidr = subnet.cidr.clone();
+                        target.update(cx, |input, cx| input.set_value(cidr, window, cx));
+                    }
+                },
+            ));
             for input in [&target, &ports] {
                 self.enter
                     .push(cx.subscribe(input, |pane, _, event: &InputEvent, cx| {
@@ -288,50 +303,41 @@ impl Render for IpScannerPane {
                 }
             }),
         );
-        let subnets: Vec<(String, String)> = self
+        let subnets: Vec<SharedString> = self
             .subnets
             .iter()
-            .map(|subnet| {
-                (
-                    format!("{} · {}", subnet.interface, subnet.cidr),
-                    subnet.cidr.clone(),
-                )
-            })
+            .map(|subnet| format!("{} · {}", subnet.interface, subnet.cidr).into())
             .collect();
-        let input = target.clone();
-        let subnet = ui::select("ip-subnet", t("Local subnet"), theme)
-            .disabled(running || subnets.is_empty())
-            .dropdown_menu(move |mut menu, _, _| {
-                for (label, cidr) in &subnets {
-                    let (input, cidr) = (input.clone(), cidr.clone());
-                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
-                        move |_, window, cx| {
-                            input.update(cx, |input, cx| input.set_value(cidr.clone(), window, cx));
-                        },
-                    ));
-                }
-                menu
-            });
+        self.subnet_picker.update(cx, |picker, _| {
+            picker.disabled = running || subnets.is_empty();
+            picker.items = subnets;
+        });
+        // What to scan on one row, how to scan it on the next.
         let toolbar = ui::toolbar(theme)
-            .child(
-                ui::input_box(&target, "IPv4 subnet or range", running, theme, window, cx)
-                    .flex_1()
-                    .min_w(px(180.)),
-            )
-            .child(subnet)
+            .flex_col()
+            .items_stretch()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .flex_1()
-                    .min_w(px(165.))
-                    .gap(px(6.))
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(theme.secondary))
-                    .child(div().whitespace_nowrap().child(t("TCP ports")))
-                    .child(ui::input_box(&ports, "TCP ports", running, theme, window, cx).flex_1()),
+                    .gap(px(8.))
+                    .child(
+                        ui::input_box(&target, "IPv4 subnet or range", running, theme, window, cx)
+                            .flex_1(),
+                    )
+                    .child(self.subnet_picker.clone())
+                    .child(toggle),
             )
-            .child(toggle);
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(ui_text(11.))
+                    .text_color(rgb(theme.muted))
+                    .child(div().flex_none().child(t("TCP ports")))
+                    .child(ui::input_box(&ports, "TCP ports", running, theme, window, cx).flex_1()),
+            );
 
         let status = match snapshot.status {
             "running" if snapshot.total == 0 => Some(("Scanning", Tone::Accent)),

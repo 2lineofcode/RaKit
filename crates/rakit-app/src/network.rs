@@ -233,39 +233,31 @@ impl NetworkTools {
 }
 
 impl NetworkTools {
-    fn nav_item(&self, index: usize, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn nav_item(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Prefs::get(cx).theme;
         let (name, glyph, _) = TABS[index];
         let chosen = self.tab == index;
-        crate::ui::list_row(("network-tab", index), chosen, theme)
-            .role(Role::Tab)
-            .aria_selected(chosen)
-            .aria_label(t(name))
-            .h(px(34.))
-            .gap(px(10.))
-            .px(px(8.))
-            .border_1()
-            .border_color(transparent_black())
-            .focus_visible(move |item| item.border_color(rgb(theme.accent)))
-            .text_color(rgb(if chosen {
-                theme.heading
-            } else {
-                theme.secondary
-            }))
-            .when(narrow, |item| {
-                item.justify_center()
-                    .tooltip(move |window, cx| crate::ui::tooltip(t(name)).build(window, cx))
+        // The segment holds its label; reversed, the icon leads it.
+        crate::ui::segment(("network-tab", index), t(name), chosen, theme)
+            // A faint fill shows where the other tabs end.
+            .when(!chosen, |tab| tab.bg(rgba((theme.heading << 8) | 0x0c)))
+            .h(px(crate::ui::CONTROL_HEIGHT))
+            // The chosen tab's light fill needs a firm edge, or it reads smaller.
+            .when(chosen, |tab| {
+                tab.border_color(rgba((theme.heading << 8) | 0x38))
+                    .shadow_sm()
             })
+            .flex_row_reverse()
+            .gap(px(6.))
             .child(crate::icons::icon(
                 glyph,
-                16.,
+                14.,
                 if chosen {
                     theme.accent
                 } else {
                     theme.secondary
                 },
             ))
-            .when(!narrow, |item| item.child(t(name)))
             .track_focus(&self.tab_focus[index])
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select(index, window, cx);
@@ -276,8 +268,8 @@ impl NetworkTools {
                     return;
                 }
                 let next = match event.keystroke.key.as_str() {
-                    "up" | "left" => (index + TABS.len() - 1) % TABS.len(),
-                    "down" | "right" => (index + 1) % TABS.len(),
+                    "left" => (index + TABS.len() - 1) % TABS.len(),
+                    "right" => (index + 1) % TABS.len(),
                     "home" => 0,
                     "end" => TABS.len() - 1,
                     _ => return,
@@ -289,8 +281,27 @@ impl NetworkTools {
     }
 }
 
+impl NetworkTools {
+    /// The tool tabs, which the workspace shows in the title bar.
+    pub fn tabs(&mut self, cx: &mut Context<Self>) -> Div {
+        let items: Vec<_> = (0..TABS.len())
+            .map(|index| self.nav_item(index, cx))
+            .collect();
+        div()
+            .flex_none()
+            .font_family(".SystemUIFont")
+            .text_size(crate::prefs::ui_text(12.))
+            // Outside the page, so Escape needs its own way to close it.
+            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(Close)))
+            .on_action(cx.listener(|_, _: &ClosePane, _, cx| cx.emit(Close)))
+            .flex()
+            .gap(px(4.))
+            .children(items)
+    }
+}
+
 impl Render for NetworkTools {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let pane: AnyView = match self.tab {
             1 => self.traceroute.as_ref().unwrap().clone().into(),
@@ -299,39 +310,13 @@ impl Render for NetworkTools {
             4 => self.local_ports.as_ref().unwrap().clone().into(),
             _ => self.ping.clone().into(),
         };
-        let narrow = window.viewport_size().width < px(760.);
-        let items: Vec<_> = (0..TABS.len())
-            .map(|index| self.nav_item(index, narrow, cx))
-            .collect();
-        let (name, _, about) = TABS[self.tab];
-        let nav = div()
-            .id("network-nav")
-            .role(Role::TabList)
-            .flex_none()
-            .w(px(if narrow { 52. } else { 184. }))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p(px(8.))
-            .border_r_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
-            .children(items);
+        let (_, _, about) = TABS[self.tab];
         let header = div()
             .flex_none()
-            .flex()
-            .flex_col()
             .px(px(ui::PAGE))
-            .pt(px(16.))
-            .pb(px(14.))
-            .child(
-                div()
-                    .text_size(crate::prefs::ui_text(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.heading))
-                    .child(t(name)),
-            )
-            .child(div().text_color(rgb(theme.muted)).child(t(about)));
+            .py(px(12.))
+            .text_color(rgb(theme.muted))
+            .child(t(about));
         div()
             .id("network-tools")
             .track_focus(&self.focus)
@@ -343,6 +328,7 @@ impl Render for NetworkTools {
                 }),
             )
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -350,16 +336,7 @@ impl Render for NetworkTools {
             .font_family(".SystemUIFont")
             .text_size(crate::prefs::ui_text(12.))
             .text_color(rgb(theme.text))
-            .child(nav)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(header)
-                    .child(div().flex().flex_1().min_h_0().min_w_0().child(pane)),
-            )
+            .child(header)
+            .child(div().flex().flex_1().min_h_0().min_w_0().child(pane))
     }
 }

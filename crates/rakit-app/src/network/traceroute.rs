@@ -499,47 +499,66 @@ impl TraceroutePane {
                     .text_color(secondary)
                     .child(format!("{replies}/{}", hop.probes.len())),
             );
-        div().flex_none().child(row).when(open, |wrapper| {
-            wrapper.child(
-                div().px(px(12.)).pb(px(10.)).bg(rgb(theme.card)).child(
+        // An open hop and its probes read as one card.
+        div()
+            .flex_none()
+            .mb(px(2.))
+            .rounded(px(crate::ui::CARD_RADIUS))
+            .when(open, |card| {
+                card.mb(px(6.))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .bg(ui::alpha(theme.heading, 0x08))
+            })
+            .child(row)
+            .when(open, |card| {
+                card.child(
                     div()
                         .flex()
-                        .gap(px(12.))
+                        .gap(px(8.))
                         .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(rgb(theme.line))
+                        .pt(px(4.))
+                        .pb(px(12.))
                         .children(hop.probes.iter().enumerate().map(|(index, probe)| {
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(5.))
+                                .gap(px(3.))
+                                .px(px(12.))
+                                .py(px(10.))
+                                .rounded(px(crate::ui::CARD_RADIUS))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .bg(rgb(theme.surface))
                                 .child(
                                     div()
                                         .text_size(ui_text(11.))
-                                        .text_color(secondary)
+                                        .text_color(rgb(theme.muted))
                                         .child(format!("{} {}", t("Probe"), index + 1)),
                                 )
-                                .child(probe.address.map_or_else(
-                                    || t("No response").to_owned(),
-                                    |ip| ip.to_string(),
-                                ))
                                 .child(
                                     div()
-                                        .flex()
-                                        .gap(px(5.))
-                                        .child(latency(probe.rtt_ms))
-                                        .children(probe.annotation.clone().map(|code| {
-                                            div().text_color(rgb(theme.warning)).child(code)
-                                        })),
+                                        .text_size(ui_text(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.heading))
+                                        .child(latency(probe.rtt_ms)),
+                                )
+                                .child(div().truncate().text_color(secondary).child(
+                                    probe.address.map_or_else(
+                                        || t("No response").to_owned(),
+                                        |ip| ip.to_string(),
+                                    ),
+                                ))
+                                .children(
+                                    probe.annotation.clone().map(|code| {
+                                        div().text_color(rgb(theme.warning)).child(code)
+                                    }),
                                 )
                         })),
-                ),
-            )
-        })
+                )
+            })
     }
 
     fn history_row(
