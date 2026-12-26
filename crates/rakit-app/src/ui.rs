@@ -6,7 +6,8 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Sizable,
     checkbox::Checkbox,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
+    scroll::{Scrollbar, ScrollbarHandle},
     tooltip::Tooltip,
 };
 use rakit_core::theme::Theme;
@@ -326,6 +327,50 @@ pub fn text_field_control(
         .children(trailing)
 }
 
+/// A [`text_field`] under its label, for forms.
+pub fn form_field(
+    label: &'static str,
+    state: &Entity<InputState>,
+    disabled: bool,
+    window: &Window,
+    cx: &App,
+    theme: Theme,
+) -> Div {
+    let label = rakit_core::i18n::t(label);
+    let focused = state.focus_handle(cx).is_focused(window);
+    let input = Input::new(state).aria_label(label).disabled(disabled);
+    let field = text_field_control(input, focused, None, Vec::new(), theme);
+    dialog_field(label, field, theme)
+}
+
+/// A multi-line form input without a label.
+pub fn form_area(
+    state: &Entity<TextareaState>,
+    disabled: bool,
+    window: &Window,
+    cx: &App,
+    theme: Theme,
+) -> Div {
+    let focused = state.focus_handle(cx).is_focused(window);
+    text_area_control(Textarea::new(state).disabled(disabled), focused, theme)
+        .text_size(ui_text(12.))
+}
+
+/// Multi-line input with the same focus border and fill as the text field.
+pub fn text_area_control(input: Textarea, focused: bool, theme: Theme) -> Div {
+    div()
+        .py(px(2.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(if focused { theme.accent } else { theme.control }))
+        .bg(rgb(if focused {
+            theme.terminal.background
+        } else {
+            theme.control
+        }))
+        .child(input.appearance(false))
+}
+
 /// A selectable row of a list or tree. Hover is a faint tint and selection a
 /// stronger one, so both stay apart. The caller sets the height and content.
 pub fn list_row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
@@ -344,6 +389,18 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> State
                 row.hover(move |row| row.bg(tint(theme.heading, 0x0c)))
             }
         })
+}
+
+pub fn keycap(label: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .rounded(px(CONTROL_RADIUS))
+        .bg(rgb(theme.control))
+        .px(px(8.))
+        .py(px(2.))
+        .text_size(ui_text(12.))
+        .text_color(rgb(theme.secondary))
+        .child(label.into())
 }
 
 /// The current value of a setting that opens a list of choices: a soft fill with
@@ -537,6 +594,24 @@ pub fn choice_card(
     selected: bool,
     theme: Theme,
 ) -> Stateful<Div> {
+    let color = if selected {
+        theme.accent
+    } else {
+        theme.secondary
+    };
+    let mark = crate::icons::icon(glyph, 16., color);
+    choice_card_with(id, mark, title, detail, selected, theme)
+}
+
+/// A [`choice_card`] with its own mark, such as a logo, in place of the icon.
+pub fn choice_card_with(
+    id: impl Into<ElementId>,
+    mark: impl IntoElement,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Stateful<Div> {
     let tint = |color: u32, alpha: u32| rgba((color << 8) | alpha);
     div()
         .id(id)
@@ -559,15 +634,7 @@ pub fn choice_card(
             }
         })
         .focus_visible(move |card| card.border_color(rgb(theme.heading)))
-        .child(crate::icons::icon(
-            glyph,
-            16.,
-            if selected {
-                theme.accent
-            } else {
-                theme.secondary
-            },
-        ))
+        .child(mark)
         .child(
             div()
                 .flex_1()
@@ -623,6 +690,28 @@ pub fn dialog_button(
     .tab_index(0)
     .focus_visible(move |button| button.border_color(rgb(theme.heading)))
     .enabled(enabled)
+}
+
+/// A scrollbar laid over a scroll area that cannot hold it itself, from `top`
+/// down. The parent is `relative` and as large as the area.
+pub fn scrollbar<H: ScrollbarHandle + Clone>(
+    id: &'static str,
+    handle: &H,
+    axis: Axis,
+    top: f32,
+) -> Div {
+    div()
+        .absolute()
+        .top(px(top))
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .child(
+            Scrollbar::new(handle)
+                .id(id)
+                .axis(axis)
+                .viewport_from_layout(),
+        )
 }
 
 /// Width of the grabbable area of a resize handle.

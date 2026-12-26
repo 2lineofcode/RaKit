@@ -6,9 +6,8 @@ use crate::{icons::icon_button, prefs::ui_text};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Disableable, IndexPath, Sizable,
-    button::Button,
     checkbox::Checkbox,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputState, TextareaState},
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
 use rakit_core::{
@@ -917,7 +916,13 @@ impl DatabaseView {
         cx.notify();
     }
 
-    pub fn schema_body(&self, form: &Schema, theme: Theme, cx: &mut Context<Self>) -> Div {
+    pub fn schema_body(
+        &self,
+        form: &Schema,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let profile = self
             .profiles
             .iter()
@@ -945,9 +950,10 @@ impl DatabaseView {
                 .text_color(rgb(theme.secondary))
                 .child(t(text))
         };
-        let text = |caption, input: &Entity<InputState>| {
-            label(caption).child(Input::new(input).disabled(self.busy))
+        let text = |caption, input: &Entity<InputState>, cx: &App| {
+            crate::ui::form_field(caption, input, self.busy, window, cx, theme)
         };
+        let area = |state, cx: &App| crate::ui::form_area(state, self.busy, window, cx, theme);
         let pick = |caption, state: &Choices| {
             label(caption).child(
                 Select::new(state)
@@ -986,55 +992,65 @@ impl DatabaseView {
                                 }
                             }))
                     };
-                    rows = rows.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&column.name).small().disabled(self.busy)),
-                            )
-                            .child(
-                                div().w(px(100.)).child(
-                                    Select::new(&column.kind)
-                                        .small()
-                                        .accessibility_label(t("Data type"))
-                                        .disabled(self.busy),
-                                ),
-                            )
-                            .child(toggle(true, column.primary, "PK"))
-                            .child(toggle(false, column.primary || column.required, "Required"))
-                            .when(columns.len() > 1 && !self.busy, |row| {
-                                row.child(
-                                    icon_button(
-                                        ("database-create-drop-column", key),
-                                        "trash",
-                                        t("Remove column"),
+                    rows =
+                        rows.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().flex_1().min_w_0().child(
+                                    crate::ui::text_field_control(
+                                        Input::new(&column.name).disabled(self.busy),
+                                        column.name.focus_handle(cx).is_focused(window),
+                                        None,
+                                        Vec::new(),
                                         theme,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
-                                            if let Some(Dialog::Schema(form)) = &mut view.dialog
-                                                && let Form::Table { columns, .. } = &mut form.form
-                                            {
-                                                columns.remove(index);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
+                                    ),
+                                ))
+                                .child(
+                                    div().w(px(100.)).child(
+                                        Select::new(&column.kind)
+                                            .small()
+                                            .accessibility_label(t("Data type"))
+                                            .disabled(self.busy),
+                                    ),
                                 )
-                            }),
-                    );
+                                .child(toggle(true, column.primary, "PK"))
+                                .child(toggle(false, column.primary || column.required, "Required"))
+                                .when(columns.len() > 1 && !self.busy, |row| {
+                                    row.child(
+                                        icon_button(
+                                            ("database-create-drop-column", key),
+                                            "trash",
+                                            t("Remove column"),
+                                            theme,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |view, _, _, cx| {
+                                                if let Some(Dialog::Schema(form)) = &mut view.dialog
+                                                    && let Form::Table { columns, .. } =
+                                                        &mut form.form
+                                                {
+                                                    columns.remove(index);
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        );
                 }
-                body.child(text("Table name", name)).child(rows).child(
-                    Button::new("database-create-add-column")
-                        .small()
-                        .label(t("Add column"))
-                        .disabled(self.busy || columns.len() >= 64)
-                        .on_click(cx.listener(|view, _, window, cx| {
+                let full = self.busy || columns.len() >= 64;
+                body.child(text("Table name", name, cx)).child(rows).child(
+                    crate::ui::dialog_button(
+                        "database-create-add-column",
+                        t("Add column"),
+                        crate::ui::Kind::Plain,
+                        !full,
+                        theme,
+                    )
+                    .when(!full, |add| {
+                        add.on_click(cx.listener(|view, _, window, cx| {
                             if let Some(Dialog::Schema(form)) = &mut view.dialog
                                 && let Form::Table { columns, next, .. } = &mut form.form
                             {
@@ -1047,13 +1063,14 @@ impl DatabaseView {
                                 *next += 1;
                                 cx.notify();
                             }
-                        })),
+                        }))
+                    }),
                 )
             }
             Form::View { name, query } => body
                 .child(note(target))
-                .child(text("View name", name))
-                .child(label("View query").child(Textarea::new(query).disabled(self.busy))),
+                .child(text("View name", name, cx))
+                .child(label("View query").child(area(query, cx))),
             Form::Edit(edit) => {
                 let body = body.child(note(target));
                 let action = edit.actions[edit.selected];
@@ -1092,22 +1109,22 @@ impl DatabaseView {
                 };
                 let parts = div().flex().flex_col().gap(px(8.));
                 let parts = match action {
-                    Action::RenameTable => parts.child(text("Name", &fields.name)),
+                    Action::RenameTable => parts.child(text("Name", &fields.name, cx)),
                     Action::AddColumn => parts
-                        .child(text("Name", &fields.name))
+                        .child(text("Name", &fields.name, cx))
                         .child(pick("Data type", &fields.kind))
-                        .child(text("Default SQL literal", &fields.default))
+                        .child(text("Default SQL literal", &fields.default, cx))
                         .child(check("Not Null", cx)),
                     Action::RenameColumn => parts
                         .child(pick("Column", &fields.object))
-                        .child(text("New name", &fields.name)),
+                        .child(text("New name", &fields.name, cx)),
                     Action::DropColumn => parts.child(pick("Column", &fields.object)),
                     Action::ColumnType => parts
                         .child(pick("Column", &fields.object))
                         .child(pick("Data type", &fields.kind)),
                     Action::ColumnDefault => parts
                         .child(pick("Column", &fields.object))
-                        .child(text("Default SQL literal", &fields.default))
+                        .child(text("Default SQL literal", &fields.default, cx))
                         .child(note(t("Leave blank to drop the default.").into())),
                     Action::ColumnRequired => parts
                         .child(pick("Column", &fields.object))
@@ -1116,54 +1133,42 @@ impl DatabaseView {
                         .when(matches!(action, Action::ColumnComment), |parts| {
                             parts.child(pick("Column", &fields.object))
                         })
-                        .child(
-                            label("Comment").child(Textarea::new(&fields.body).disabled(self.busy)),
-                        ),
+                        .child(label("Comment").child(area(&fields.body, cx))),
                     Action::Reference => parts
-                        .child(text("New column name", &fields.name))
+                        .child(text("New column name", &fields.name, cx))
                         .child(pick("Data type", &fields.kind))
-                        .child(text("Referenced table", &fields.target_table))
-                        .child(text("Referenced column", &fields.target_column))
+                        .child(text("Referenced table", &fields.target_table, cx))
+                        .child(text("Referenced column", &fields.target_column, cx))
                         .child(pick("Update rule", &fields.update))
                         .child(pick("Delete rule", &fields.delete)),
                     Action::SaveForeignKey => parts
                         .child(pick("Replace existing", &fields.object))
-                        .child(text("Name for new or renamed object", &fields.name))
-                        .child(
-                            label("Columns").child(Textarea::new(&fields.body).disabled(self.busy)),
-                        )
-                        .child(text("Referenced schema", &fields.target_schema))
-                        .child(text("Referenced table", &fields.target_table))
-                        .child(
-                            label("Referenced columns")
-                                .child(Textarea::new(&fields.target_columns).disabled(self.busy)),
-                        )
+                        .child(text("Name for new or renamed object", &fields.name, cx))
+                        .child(label("Columns").child(area(&fields.body, cx)))
+                        .child(text("Referenced schema", &fields.target_schema, cx))
+                        .child(text("Referenced table", &fields.target_table, cx))
+                        .child(label("Referenced columns").child(area(&fields.target_columns, cx)))
                         .child(pick("Update rule", &fields.update))
                         .child(pick("Delete rule", &fields.delete)),
                     Action::DropForeignKey => parts.child(pick("Foreign key name", &fields.object)),
                     Action::SaveIndex => parts
                         .child(pick("Replace existing", &fields.object))
-                        .child(text("Name for new or renamed object", &fields.name))
-                        .child(
-                            label("Columns").child(Textarea::new(&fields.body).disabled(self.busy)),
-                        )
+                        .child(text("Name for new or renamed object", &fields.name, cx))
+                        .child(label("Columns").child(area(&fields.body, cx)))
                         .child(check("Unique", cx)),
                     Action::DropIndex => parts.child(pick("Index name", &fields.object)),
                     Action::SaveTrigger => parts
                         .child(pick("Replace existing", &fields.object))
-                        .child(text("Name for new or renamed object", &fields.name))
+                        .child(text("Name for new or renamed object", &fields.name, cx))
                         .child(pick("Timing", &fields.timing))
                         .child(pick("Event", &fields.event))
                         .map(|parts| {
                             if matches!(form.destination, Destination::Postgres { .. }) {
                                 parts
-                                    .child(text("Function schema", &fields.target_table))
-                                    .child(text("Function name", &fields.target_column))
+                                    .child(text("Function schema", &fields.target_table, cx))
+                                    .child(text("Function name", &fields.target_column, cx))
                             } else {
-                                parts.child(
-                                    label("Trigger body")
-                                        .child(Textarea::new(&fields.body).disabled(self.busy)),
-                                )
+                                parts.child(label("Trigger body").child(area(&fields.body, cx)))
                             }
                         }),
                     Action::DropTrigger => parts.child(pick("Trigger name", &fields.object)),

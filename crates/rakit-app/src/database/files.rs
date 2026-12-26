@@ -2,9 +2,8 @@
 use super::{Command, DatabaseView, dialog::Dialog, menu::Item};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Disableable, IndexPath, Sizable,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState},
+    IndexPath,
+    input::{InputEvent, InputState},
     select::{SearchableVec, Select, SelectState},
 };
 use rakit_core::{
@@ -1147,7 +1146,13 @@ impl DatabaseView {
         self.access_files(source, action, window, cx);
     }
 
-    pub(super) fn file_form_body(&self, form: &Form, theme: Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn file_form_body(
+        &self,
+        form: &Form,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pending = self.documents.busy;
         let label = match form.change {
             Change::Trash(_) => "Move to Trash",
@@ -1167,16 +1172,12 @@ impl DatabaseView {
                     .child(description.clone())
             }))
             .children(form.name.as_ref().map(|input| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(t(if matches!(form.change, Change::Create { .. }) {
-                        "Query name"
-                    } else {
-                        "Name"
-                    }))
-                    .child(Input::new(input).disabled(pending))
+                let label = if matches!(form.change, Change::Create { .. }) {
+                    "Query name"
+                } else {
+                    "Name"
+                };
+                crate::ui::form_field(label, input, pending, window, cx, theme)
             }))
             .children(form.destination.as_ref().map(|destination| {
                 div()
@@ -1196,30 +1197,43 @@ impl DatabaseView {
                     .child(rakit_core::i18n::translate(error))
             }))
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(6.))
+                crate::ui::dialog_footer()
                     .child(
-                        Button::new("query-file-cancel")
-                            .small()
-                            .label(t("Cancel"))
-                            .disabled(pending)
-                            .on_click(
+                        crate::ui::dialog_button(
+                            "query-file-cancel",
+                            t("Cancel"),
+                            crate::ui::Kind::Plain,
+                            !pending,
+                            theme,
+                        )
+                        .when(!pending, |cancel| {
+                            cancel.on_click(
                                 cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
-                            ),
+                            )
+                        }),
                     )
                     .child(
-                        Button::new("query-file-submit")
-                            .small()
-                            .primary()
-                            .label(t(label))
-                            .disabled(pending)
-                            .on_click(
+                        crate::ui::dialog_button(
+                            "query-file-submit",
+                            t(label),
+                            if matches!(
+                                form.change,
+                                Change::Trash(_) | Change::Discard(_) | Change::DiscardTabs(..)
+                            ) {
+                                crate::ui::Kind::Danger
+                            } else {
+                                crate::ui::Kind::Primary
+                            },
+                            !pending,
+                            theme,
+                        )
+                        .when(!pending, |submit| {
+                            submit.on_click(
                                 cx.listener(|view, _, window, cx| {
                                     view.submit_file_form(window, cx)
                                 }),
-                            ),
+                            )
+                        }),
                     ),
             )
     }

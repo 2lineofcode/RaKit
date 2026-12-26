@@ -2416,7 +2416,7 @@ impl Render for SettingsPanel {
                 .map(IntoElement::into_any_element)
                 .collect()
         } else if shortcuts {
-            vec![self.shortcuts_page(theme, window, cx)]
+            vec![self.shortcuts_page(theme, cx)]
         } else {
             let page = self.page(&choices, theme, window, cx);
             page.into_iter()
@@ -2516,6 +2516,7 @@ impl Render for SettingsPanel {
             .flex_col()
             .bg(rgb(theme.terminal.background))
             .child(header)
+            .children(shortcuts.then(|| self.shortcuts_toolbar(theme, window, cx)))
             .when(has_tabs, |content| {
                 content.child(
                     div()

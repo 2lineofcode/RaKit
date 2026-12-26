@@ -4,10 +4,6 @@ use super::{Command, Content, DatabaseView, menu::Item};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
-};
 use rakit_core::{
     i18n::{t, tf},
     theme::Theme,
@@ -108,7 +104,9 @@ impl DatabaseView {
             .id("database-tabs")
             .flex()
             .min_w_0()
-            .h_full()
+            .items_center()
+            .gap(px(2.))
+            .pl(px(6.))
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
         for tab in &self.tabs {
@@ -150,32 +148,25 @@ impl DatabaseView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h_full()
+                    .h(px(28.))
                     .max_w(px(220.))
-                    .border_r_1()
-                    .border_color(rgb(theme.line))
+                    .rounded(px(crate::ui::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(transparent_black())
                     .text_color(rgb(color))
                     .cursor_pointer()
                     .track_focus(&tab.focus)
                     .tab_index(0)
                     .map(|tab| {
                         if selected {
-                            tab.bg(rgb(theme.surface)).child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .h(px(2.))
-                                    .bg(rgb(theme.accent)),
-                            )
+                            tab.bg(rgb(theme.control))
                         } else {
                             tab.hover(|tab| tab.bg(rgb(theme.raised)))
                         }
                     })
                     .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<DraggedTab>(move |tab, _, _, _| {
-                        tab.border_1().border_color(rgb(theme.accent))
+                        tab.border_color(rgb(theme.accent))
                     })
                     .on_drop(cx.listener(move |view, drag: &DraggedTab, _, cx| {
                         view.move_tab(drag.id, id, cx)
@@ -271,10 +262,9 @@ impl DatabaseView {
             .flex_none()
             .items_center()
             .min_w_0()
-            .h(px(35.))
+            .h(px(40.))
             .border_b_1()
             .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
             .text_size(ui_text(12.))
             .child(list)
             .child(
@@ -297,18 +287,26 @@ impl DatabaseView {
             .flex()
             .flex_col()
             .flex_1()
+            .min_h_0()
             .items_center()
             .justify_center()
-            .gap(px(12.))
-            .p(px(16.))
+            .gap(px(14.))
+            .p(px(24.))
             .text_size(ui_text(12.))
             .text_color(rgb(theme.muted));
-        let available = self
+        if !self.profiles_loaded {
+            return content.child(t(if self.error.is_some() {
+                "Saved connections unavailable"
+            } else {
+                "Loading…"
+            }));
+        }
+        let available: Vec<_> = self
             .profiles
             .iter()
-            .any(|profile| profile.path.is_some() || profile.postgres.is_some());
-        let ready_sql = self
-            .profiles
+            .filter(|profile| profile.path.is_some() || profile.postgres.is_some())
+            .collect();
+        let ready_sql = available
             .iter()
             .find(|profile| {
                 self.catalogs
@@ -318,42 +316,137 @@ impl DatabaseView {
                         || self.postgres_query_available(profile.id))
             })
             .map(|profile| profile.id);
-        if !self.profiles_loaded {
-            content.child(t(if self.error.is_some() {
-                "Saved connections unavailable"
-            } else {
-                "Loading…"
-            }))
-        } else if !available {
-            content.child(
-                Button::new("database-empty-add")
-                    .primary()
-                    .small()
-                    .label(t("Add Database Connection"))
-                    .disabled(self.busy || !self.writable)
-                    .on_click(cx.listener(|view, _, window, cx| view.open_wizard(window, cx))),
+        let cards = available.iter().map(|profile| {
+            let id = profile.id;
+            let open = self.catalogs.get(&id).is_some_and(super::Catalog::is_open);
+            let detail = profile
+                .path
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map_or_else(
+                    || profile.kind.clone(),
+                    |file| format!("{} · {}", profile.kind, file.to_string_lossy()),
+                );
+            crate::ui::list_row(("database-open", id as usize), false, theme)
+                .tab_index(0)
+                .role(Role::Button)
+                .w_full()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(8.))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(crate::ui::CONTROL_RADIUS))
+                        .bg(rgb(theme.control))
+                        .child(icon(
+                            if profile.path.is_some() {
+                                "database"
+                            } else {
+                                "server"
+                            },
+                            16.,
+                            theme.accent,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.heading))
+                                .child(profile.label.clone()),
+                        )
+                        .child(div().truncate().text_size(ui_text(11.)).child(detail)),
+                )
+                .when(open, |row| {
+                    row.child(div().size(px(7.)).rounded_full().bg(rgb(theme.success)))
+                })
+                .child(icon("chevron-right", 14., theme.muted))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    // Show the connection in the tree; never fold it from here.
+                    view.collapsed.retain(|entry| *entry != id);
+                    if !view.catalog_usable(id) {
+                        view.toggle_profile(id, window, cx);
+                    }
+                    cx.notify();
+                }))
+        });
+        let content = content
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(44.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(crate::ui::CARD_RADIUS))
+                    .bg(rgba((theme.accent << 8) | 0x1f))
+                    .child(icon("database", 22., theme.accent)),
             )
-        } else if let Some(target) = ready_sql {
-            content.child(
-                Button::new("database-empty-query")
-                    .primary()
-                    .small()
-                    .label(t("New query"))
-                    .disabled(self.busy)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_query(target, String::new(), window, cx)
+            .child(
+                div()
+                    .text_center()
+                    .child(
+                        div()
+                            .text_size(ui_text(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.heading))
+                            .child(t("Database")),
+                    )
+                    .child(t(if available.is_empty() {
+                        "No saved connections"
+                    } else {
+                        "Choose a connection"
                     })),
             )
-        } else {
-            content.child(
-                Button::new("database-empty-choose")
-                    .small()
-                    .label(t("Choose a connection"))
-                    .disabled(self.busy)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.focus_first_connection(window, cx)),
-                    ),
-            )
-        }
+            .when(!available.is_empty(), |content| {
+                content.child(
+                    div()
+                        .id("database-connections")
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .w_full()
+                        .max_w(px(360.))
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(cards),
+                )
+            });
+        content.child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(8.))
+                .children(ready_sql.map(|target| {
+                    crate::ui::primary_button("database-empty-query", t("New query"), theme)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if !view.busy {
+                                view.open_query(target, String::new(), window, cx)
+                            }
+                        }))
+                }))
+                .child(
+                    crate::ui::button("database-empty-add", t("Add Database Connection"), theme)
+                        .tab_index(0)
+                        .when(self.busy || !self.writable, |button| button.opacity(0.45))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            if !view.busy && view.writable {
+                                view.open_wizard(window, cx)
+                            }
+                        })),
+                ),
+        )
     }
 }

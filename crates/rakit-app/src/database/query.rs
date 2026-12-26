@@ -32,6 +32,8 @@ use std::{
 pub(super) const MAX_QUERY_BYTES: usize = 64 * 1024;
 const LINE: f32 = 17.;
 const PADDING: f32 = 12.;
+/// What the editor leaves for the result below it.
+const RESULT: f32 = 230.;
 
 enum Outcome {
     Raw(sqlite::Outcome),
@@ -1051,6 +1053,12 @@ impl DatabaseView {
         query.postgres_run = None;
         query.postgres_write = false;
         let reload_raw = std::mem::take(&mut query.reload_raw);
+        if matches!(
+            outcome,
+            Ok(Outcome::Projected(_) | Outcome::Raw(sqlite::Outcome::Rows(_)))
+        ) {
+            query.grid.show_statement(&query.ran);
+        }
         match outcome {
             Ok(Outcome::Projected(page)) => {
                 let grid = &mut query.grid;
@@ -1686,7 +1694,8 @@ impl DatabaseView {
         let line = state.line_height().map_or(LINE, f32::from);
         let min = if embedded { line * 3. + PADDING } else { 64. };
         let room = query.pane_height.get();
-        let max = (room - 144. - 39.).max(min);
+        // Below the 39px toolbar, keep the result's header and some rows.
+        let max = (room - RESULT - 39.).max(min);
         let max = if embedded {
             max.min(line * 10. + PADDING)
         } else {

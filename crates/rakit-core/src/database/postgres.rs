@@ -430,9 +430,21 @@ fn tls_connector(target: &Target) -> Result<postgres_native_tls::MakeTlsConnecto
         .map_err(|_| "Unable to initialize PostgreSQL TLS.")
 }
 
+/// The whole time allowed for connecting and one operation.
+const READ_LIMIT: Duration = Duration::from_secs(8);
+
 async fn with_client<T>(
     target: &Target,
     password: Option<&[u8]>,
+    read: impl AsyncFnOnce(&Client) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    with_client_for(target, password, READ_LIMIT, read).await
+}
+
+async fn with_client_for<T>(
+    target: &Target,
+    password: Option<&[u8]>,
+    limit: Duration,
     read: impl AsyncFnOnce(&Client) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
     if target.engine.mysql_protocol()
@@ -469,7 +481,11 @@ async fn with_client<T>(
     if let Some(password) = password.filter(|password| !password.is_empty()) {
         config.password(password);
     }
-    let timeout = Duration::from_secs(if redshift { 18 } else { 8 });
+    let timeout = if redshift {
+        Duration::from_secs(18)
+    } else {
+        limit
+    };
     tokio::time::timeout(timeout, async {
         let (client, connection) = config.connect(tls).await.map_err(|error| {
             match error.code().map(|code| code.code()) {

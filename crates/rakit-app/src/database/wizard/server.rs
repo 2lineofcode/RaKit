@@ -1,14 +1,12 @@
 //! PostgreSQL setup fields for the Database Vault wizard.
 
+use super::super::{Content, query::table_statement};
 use super::{DatabaseView, Wizard};
+use crate::icons::icon;
 use crate::prefs::ui_text;
+use crate::ui::{self, Enabled as _, Kind};
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Disableable, Sizable,
-    button::Button,
-    checkbox::Checkbox,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
-};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use rakit_core::{
     database::{self, postgres},
     i18n::t,
@@ -189,6 +187,38 @@ impl Server {
 }
 
 impl DatabaseView {
+    /// Turn a table tab holding edited SQL into a query tab, so that closing
+    /// the connection does not close it with the draft.
+    fn keep_table_drafts(&mut self, profile: i64, cx: &mut Context<Self>) {
+        let engine = self.server_engine(profile);
+        // Search, document, and key-value tables have no query tab.
+        if engine.is_some_and(|engine| {
+            engine.key_value() || engine.search() || engine == postgres::Engine::MongoDB
+        }) {
+            return;
+        }
+        for mut tab in std::mem::take(&mut self.tabs) {
+            tab.content = match tab.content {
+                Content::Table(table)
+                    if tab.profile == profile && {
+                        let (size, offset) = table.query.synced;
+                        table.query.editor.read(cx).value().as_ref()
+                            != table_statement(engine, &table.name, size, offset)
+                    } =>
+                {
+                    let mut query = table.query;
+                    self.next_query_number += 1;
+                    query.number = self.next_query_number;
+                    tab.load = None;
+                    tab.error = None;
+                    Content::Query(Box::new(query))
+                }
+                content => content,
+            };
+            self.tabs.push(tab);
+        }
+    }
+
     fn wizard_changed(&mut self, cx: &mut Context<Self>) {
         self.dialog_error = None;
         if let Some(wizard) = self.wizard() {
@@ -337,8 +367,9 @@ impl DatabaseView {
                 match saved {
                     Ok(id) => {
                         if edited.is_some() {
+                            view.keep_table_drafts(id, cx);
+                            // Clears results; drafts stay in their query tabs.
                             view.close_connection(id, cx);
-                            view.forget_postgres_query_cache(id);
                             if let Some(profile) =
                                 view.profiles.iter_mut().find(|profile| profile.id == id)
                             {
@@ -366,43 +397,38 @@ impl DatabaseView {
         &self,
         wizard: &Wizard,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let fields = &wizard.server;
-        let label = |text| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .text_size(ui_text(11.))
-                .text_color(rgb(theme.secondary))
-                .child(t(text))
-        };
-        let input = |text, state: &Entity<InputState>| {
-            label(text)
-                .min_w_0()
-                .flex_1()
-                .child(Input::new(state).aria_label(t(text)).disabled(self.busy))
-        };
         let engine = wizard.engine();
         let search = engine.is_some_and(postgres::Engine::search);
         let opensearch = engine == Some(postgres::Engine::OpenSearch);
+        let forced = engine.is_some_and(postgres::Engine::requires_tls);
+        let tls = fields.tls || forced;
+        let input = |text: &'static str, state: &Entity<InputState>, cx: &App| {
+            self.wizard_field(text, state, window, cx, theme).flex_1()
+        };
         let mut form = div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
-                    .gap(px(10.))
-                    .child(input("Host", &fields.host))
-                    .child(input("Port", &fields.port)),
+                    .gap(px(8.))
+                    .child(input("Host", &fields.host, cx))
+                    .child(
+                        self.wizard_field("Port", &fields.port, window, cx, theme)
+                            .w(px(110.))
+                            .flex_none(),
+                    ),
             )
             .when(!search, |form| {
                 form.child(
                     div()
                         .flex()
-                        .gap(px(10.))
+                        .gap(px(8.))
                         .child(input(
                             if engine.is_some_and(postgres::Engine::key_value) {
                                 "Database number"
@@ -410,12 +436,13 @@ impl DatabaseView {
                                 "Database"
                             },
                             &fields.database,
+                            cx,
                         ))
-                        .child(input("Username", &fields.username)),
+                        .child(input("Username", &fields.username, cx)),
                 )
             })
             .when(opensearch, |form| {
-                form.child(input("Username", &fields.username))
+                form.child(input("Username", &fields.username, cx))
             })
             .child(input(
                 if engine == Some(postgres::Engine::Elasticsearch) {
@@ -424,63 +451,98 @@ impl DatabaseView {
                     "Password"
                 },
                 &fields.password,
-            ))
-            .child(
-                Checkbox::new("database-postgres-tls")
-                    .label(t("TLS"))
-                    .checked(
-                        fields.tls || wizard.engine().is_some_and(postgres::Engine::requires_tls),
-                    )
-                    .disabled(
-                        self.busy || wizard.engine().is_some_and(postgres::Engine::requires_tls),
-                    )
-                    .on_click(cx.listener(|view, checked, _, cx| {
-                        if let Some(wizard) = view.wizard() {
-                            wizard.server.tls = *checked;
-                        }
-                        view.wizard_changed(cx);
-                    })),
-            )
-            .child(
-                Button::new("database-postgres-advanced")
-                    .small()
-                    .label(t("Advanced options"))
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(wizard) = view.wizard() {
-                            wizard.server.advanced = !wizard.server.advanced;
-                        }
-                        cx.notify();
-                    })),
-            );
+                cx,
+            ));
+        let locked = self.busy || forced;
+        form = form.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().child(t("TLS")))
+                .child(
+                    ui::toggle("database-postgres-tls", tls, theme)
+                        .aria_label(t("TLS"))
+                        .tab_index(0)
+                        .enabled(!locked)
+                        .when(!locked, |toggle| {
+                            toggle.on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(wizard) = view.wizard() {
+                                    wizard.server.tls = !wizard.server.tls;
+                                }
+                                view.wizard_changed(cx);
+                            }))
+                        }),
+                ),
+        );
+        form = form.child(
+            ui::list_row("database-postgres-advanced", false, theme)
+                .role(Role::Button)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(ui::CONTROL_HEIGHT))
+                .text_color(rgb(theme.secondary))
+                .child(icon(
+                    if fields.advanced {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    12.,
+                    theme.secondary,
+                ))
+                .child(t("Advanced options"))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(wizard) = view.wizard() {
+                        wizard.server.advanced = !wizard.server.advanced;
+                    }
+                    cx.notify();
+                })),
+        );
         if fields.advanced {
             if opensearch {
-                form = form.child(input("Index pattern", &fields.database));
+                form = form.child(input("Index pattern", &fields.database, cx));
             }
             if engine == Some(postgres::Engine::MongoDB) {
-                form = form.child(input("Authentication database", &fields.auth_database));
+                form = form.child(input("Authentication database", &fields.auth_database, cx));
             }
+            let empty = self.busy || fields.url.read(cx).value().trim().is_empty();
             form = form.child(
                 div()
                     .flex()
                     .items_end()
                     .gap(px(8.))
-                    .child(input("Connection URL", &fields.url))
+                    .child(input("Connection URL", &fields.url, cx))
                     .child(
-                        Button::new("database-postgres-url")
-                            .small()
-                            .label(t("Use URL"))
-                            .disabled(self.busy || fields.url.read(cx).value().trim().is_empty())
-                            .on_click(cx.listener(|view, _, window, cx| {
+                        ui::dialog_button(
+                            "database-postgres-url",
+                            t("Use URL"),
+                            Kind::Plain,
+                            !empty,
+                            theme,
+                        )
+                        .h(px(ui::CONTROL_HEIGHT))
+                        .when(!empty, |import| {
+                            import.on_click(cx.listener(|view, _, window, cx| {
                                 view.import_postgres_url(window, cx)
-                            })),
+                            }))
+                        }),
                     ),
             );
             if fields.tls && engine != Some(postgres::Engine::MongoDB) {
-                form = form.child(
-                    label("CA certificate (PEM)")
-                        .child(Textarea::new(&fields.ca).disabled(self.busy)),
-                );
+                let focused = fields.ca.focus_handle(cx).is_focused(window);
+                form = form.child(ui::dialog_field(
+                    t("CA certificate (PEM)"),
+                    ui::text_area_control(
+                        Textarea::new(&fields.ca).disabled(self.busy),
+                        focused,
+                        theme,
+                    )
+                    .text_size(ui_text(12.)),
+                    theme,
+                ));
             }
         }
         form

@@ -86,10 +86,14 @@ fn parse(field: &Field, original: Option<&Value>, input: &Input) -> Result<Value
     {
         real()
     } else {
+        // BLOB affinity (also an untyped column) stores text as typed.
+        let numeric = !declared.is_empty() && !declared.contains("BLOB");
         match original {
-            Some(Value::Integer(_)) => integer(),
+            // NUMERIC and untyped columns also hold fractions.
+            Some(Value::Integer(_)) => integer().or_else(|_| real()),
             Some(Value::Real(_)) => real(),
             Some(Value::Text(_)) => Ok(Value::Text(text.clone())),
+            _ if !numeric => Ok(Value::Text(text.clone())),
             _ => Ok(integer()
                 .or_else(|_| real())
                 .unwrap_or_else(|_| Value::Text(text.clone()))),
@@ -366,6 +370,56 @@ mod tests {
         assert_eq!(apply(Change::Duplicate(old[1].clone(), vec![])), Ok(1));
         assert_eq!(apply(Change::Insert(vec![])), Ok(1));
         assert_eq!(apply(Change::Delete(rows(&path))), Ok(4));
+    }
+
+    fn stored(path: &Path, sql: &str) -> Vec<String> {
+        Connection::open(path)
+            .unwrap()
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn new_values_without_numeric_affinity_stay_text() {
+        let (_directory, path) = fixture("CREATE TABLE t(a, b TEXT, c BLOB);");
+        let values = ["a", "b", "c"].map(|name| (name.to_owned(), text("007")));
+        let none = Path::new("/nonexistent");
+        change(&path, "t", none, Change::Insert(values.to_vec())).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("INSERT INTO t DEFAULT VALUES")
+            .unwrap();
+        let empty = rows(&path).remove(1);
+        change(&path, "t", none, Change::Update(empty, values.to_vec())).unwrap();
+        assert_eq!(
+            stored(&path, "SELECT quote(a) || quote(b) || quote(c) FROM t"),
+            ["'007''007''007'"; 2]
+        );
+    }
+
+    #[test]
+    fn integers_outside_int_columns_accept_fractions() {
+        let (_directory, path) = fixture(
+            "CREATE TABLE t(a NUMERIC, b DECIMAL(10,2), c);
+             INSERT INTO t VALUES (1, 2, 3);",
+        );
+        let values = ["a", "b", "c"].map(|name| (name.to_owned(), text("10.5")));
+        let row = rows(&path).remove(0);
+        change(
+            &path,
+            "t",
+            Path::new("/nonexistent"),
+            Change::Update(row, values.to_vec()),
+        )
+        .unwrap();
+        assert_eq!(
+            stored(&path, "SELECT quote(a) || quote(b) || quote(c) FROM t"),
+            ["10.510.510.5"]
+        );
     }
 
     #[test]

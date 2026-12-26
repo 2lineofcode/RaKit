@@ -7,7 +7,7 @@ use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Icon, IndexPath, Sizable, WindowExt,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, MoveDown},
     notification::Notification,
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
@@ -18,7 +18,13 @@ use rakit_core::{
     i18n::{Language, language, t, tf},
     theme::Theme,
 };
-use std::{cell::Cell, cmp::Ordering, collections::BTreeSet};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    cmp::Ordering,
+    collections::BTreeSet,
+    mem::{Discriminant, discriminant},
+    rc::Rc,
+};
 
 pub const PAGE_SIZES: [u32; 4] = [10, 25, 50, 100];
 pub(super) type PageSizes = SearchableVec<SharedString>;
@@ -37,6 +43,50 @@ pub(super) fn format_count(count: impl Into<u64>) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+/// Characters of a value that a cell and its tooltip show.
+const PREVIEW: usize = 500;
+
+/// A cell's one-line text and its tooltip, or `None` for NULL.
+pub(super) type Preview = Option<(SharedString, SharedString)>;
+/// (index, row number, cells) of a shown row.
+pub(super) type PreviewRow = (usize, usize, Vec<Preview>);
+
+fn preview(value: &str) -> (SharedString, SharedString) {
+    let full: SharedString = match value.char_indices().nth(PREVIEW) {
+        Some((end, _)) => format!("{}…", &value[..end]).into(),
+        None => value.to_owned().into(),
+    };
+    let line = if full.contains(['\n', '\r']) {
+        full.replace(['\n', '\r'], " ").into()
+    } else {
+        full.clone()
+    };
+    (line, full)
+}
+
+/// Everything the shown rows depend on.
+#[derive(PartialEq)]
+struct ShownKey {
+    /// Where the loaded rows are, and how many.
+    data: (usize, usize),
+    needle: String,
+    sort: Option<(String, bool)>,
+    filters: Vec<(String, Discriminant<Operator>, String)>,
+    offset: u32,
+    size: u32,
+    language: Language,
+}
+
+/// The filtered, sorted, and searched rows, kept between frames.
+struct Shown {
+    key: ShownKey,
+    rows: Rc<Vec<(usize, usize)>>,
+    offset: u32,
+    total: Option<u64>,
+    has_next: bool,
+    preview: OnceCell<Rc<Vec<PreviewRow>>>,
 }
 
 /// What a grid keeps besides its data.
@@ -59,6 +109,9 @@ pub struct Grid {
     pub scroll: UniformListScrollHandle,
     pub across: ScrollHandle,
     pub resizing: Cell<Option<(usize, f32)>>,
+    /// The statement whose result was last scrolled to.
+    statement: String,
+    shown: RefCell<Option<Rc<Shown>>>,
 }
 
 pub const COLUMN: f32 = 180.;
@@ -110,6 +163,8 @@ impl Grid {
             scroll: Default::default(),
             across: Default::default(),
             resizing: Default::default(),
+            statement: String::new(),
+            shown: Default::default(),
         }
     }
 
@@ -134,6 +189,16 @@ impl Grid {
     pub fn reset_rows(&mut self) {
         self.selected.clear();
         self.active = None;
+        self.shown.take();
+    }
+
+    /// Start at the top left again when a different statement's result arrives.
+    pub(super) fn show_statement(&mut self, statement: &str) {
+        if self.statement != statement {
+            self.statement = statement.to_owned();
+            self.across.set_offset(Point::default());
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
     }
 
     pub fn filtered(&self) -> bool {
@@ -150,7 +215,8 @@ pub struct View<'a> {
     pub column_by_index: bool,
     writable: bool,
     /// Shown rows as (index into `data.rows`, row number).
-    pub rows: Vec<(usize, usize)>,
+    pub rows: Rc<Vec<(usize, usize)>>,
+    shown: Rc<Shown>,
     pub offset: u32,
     pub total: Option<u64>,
     pub has_next: bool,
@@ -158,6 +224,27 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
+    /// The text of the shown cells, built once for the shown rows.
+    pub(super) fn previews(&self) -> Rc<Vec<PreviewRow>> {
+        self.shown
+            .preview
+            .get_or_init(|| {
+                Rc::new(
+                    self.rows
+                        .iter()
+                        .map(|&(index, number)| {
+                            let values = self.data.rows[index]
+                                .iter()
+                                .map(|value| value.as_deref().map(preview))
+                                .collect();
+                            (index, number, values)
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
+    }
+
     pub fn column_info(&self, column: usize) -> Option<&sqlite::Column> {
         self.page
             .and_then(|page| page.info.get(column))
@@ -379,73 +466,97 @@ impl DatabaseView {
 
     pub(super) fn grid_view(&self, id: u64, cx: &App) -> Option<View<'_>> {
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
-        let (grid, data, page, order, offset, total, has_next) = match &tab.content {
+        // A source that pages for itself has its offset, total, and next page.
+        let (grid, data, page, paged) = match &tab.content {
             Content::Table(table) if !table.query.has_result() => {
                 let page = table.page.as_ref()?;
-                let order: Vec<_> = (0..page.rows.rows.len()).collect();
-                let offset = table.page_offset;
-                (
-                    &table.grid,
-                    &page.rows,
-                    Some(page),
-                    order,
-                    offset,
-                    page.total,
-                    page.more,
-                )
+                let paged = (table.page_offset, page.total, page.more);
+                (&table.grid, &page.rows, Some(page), Some(paged))
             }
             _ if let Some(query) = self.query(id)
                 && let Some(result) = &query.projected =>
             {
                 let page = &result.page;
-                (
-                    &query.grid,
-                    &page.rows,
-                    Some(page),
-                    (0..page.rows.rows.len()).collect(),
-                    result.offset,
-                    page.total,
-                    page.more,
-                )
+                let paged = (result.offset, page.total, page.more);
+                (&query.grid, &page.rows, Some(page), Some(paged))
             }
             _ => {
                 let query = self.query(id)?;
-                let data = query.rows.as_ref()?;
-                let order = local_order(data, &query.grid);
-                let total = order.len() as u64;
-                let offset = query.grid.offset.min(total.saturating_sub(1) as u32);
-                let offset = offset - offset % query.grid.size;
-                let has_next = u64::from(offset + query.grid.size) < total;
-                let order = order
-                    .into_iter()
-                    .skip(offset as usize)
-                    .take(query.grid.size as usize)
-                    .collect();
-                (
-                    &query.grid,
-                    data,
-                    None,
-                    order,
-                    offset,
-                    Some(total),
-                    has_next,
-                )
+                (&query.grid, query.rows.as_ref()?, None, None)
             }
         };
         let needle = grid.search.read(cx).value().trim().to_lowercase();
-        let rows = order
-            .into_iter()
-            .enumerate()
-            .filter(|(_, index)| {
-                needle.is_empty()
-                    || data.rows[*index].iter().any(|value| {
-                        value
-                            .as_ref()
-                            .is_some_and(|value| value.to_lowercase().contains(&needle))
-                    })
-            })
-            .map(|(position, index)| (index, offset as usize + position + 1))
-            .collect();
+        let key = ShownKey {
+            data: (data.rows.as_ptr() as usize, data.rows.len()),
+            needle: needle.clone(),
+            sort: grid
+                .sort
+                .as_ref()
+                .map(|sort| (sort.column.clone(), sort.descending)),
+            filters: grid
+                .filters
+                .iter()
+                .map(|filter| {
+                    (
+                        filter.column.clone(),
+                        discriminant(&filter.operator),
+                        filter.value.clone(),
+                    )
+                })
+                .collect(),
+            offset: paged.map_or(grid.offset, |paged| paged.0),
+            size: grid.size,
+            language: language(),
+        };
+        let cached = grid
+            .shown
+            .borrow()
+            .as_ref()
+            .filter(|shown| shown.key == key)
+            .cloned();
+        let shown = cached.unwrap_or_else(|| {
+            let (order, offset, total, has_next): (Vec<usize>, _, _, _) = match paged {
+                Some((offset, total, more)) => {
+                    ((0..data.rows.len()).collect(), offset, total, more)
+                }
+                None => {
+                    let order = local_order(data, grid);
+                    let total = order.len() as u64;
+                    let offset = grid.offset.min(total.saturating_sub(1) as u32);
+                    let offset = offset - offset % grid.size;
+                    let has_next = u64::from(offset + grid.size) < total;
+                    let order = order
+                        .into_iter()
+                        .skip(offset as usize)
+                        .take(grid.size as usize)
+                        .collect();
+                    (order, offset, Some(total), has_next)
+                }
+            };
+            let rows = order
+                .into_iter()
+                .enumerate()
+                .filter(|(_, index)| {
+                    needle.is_empty()
+                        || data.rows[*index].iter().any(|value| {
+                            value
+                                .as_ref()
+                                .is_some_and(|value| value.to_lowercase().contains(&needle))
+                        })
+                })
+                .map(|(position, index)| (index, offset as usize + position + 1))
+                .collect();
+            let shown = Rc::new(Shown {
+                key,
+                rows: Rc::new(rows),
+                offset,
+                total,
+                has_next,
+                preview: OnceCell::new(),
+            });
+            grid.shown.replace(Some(shown.clone()));
+            shown
+        });
         Some(View {
             grid,
             data,
@@ -458,11 +569,12 @@ impl DatabaseView {
                         .as_ref()
                         .is_some_and(|result| result.postgres)
             }),
-            rows,
-            offset,
-            total,
-            has_next,
+            rows: shown.rows.clone(),
+            offset: shown.offset,
+            total: shown.total,
+            has_next: shown.has_next,
             needle,
+            shown,
         })
     }
 
@@ -583,7 +695,12 @@ impl DatabaseView {
         let chosen = view.chosen();
         let edit_row = match chosen.as_slice() {
             [(index, _)] => Some(*index),
-            [] => view.grid.active.map(|(row, _)| row),
+            // Not a row that the page search hides.
+            [] => view
+                .grid
+                .active
+                .map(|(row, _)| row)
+                .filter(|row| view.rows.iter().any(|shown| shown.0 == *row)),
             _ => None,
         }
         .filter(|&index| self.row_editable(view, index));
@@ -604,12 +721,19 @@ impl DatabaseView {
             .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
             .child(
-                div().w(px(180.)).child(
-                    Input::new(&view.grid.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon("search", 14., theme.secondary)),
-                ),
+                div()
+                    .w(px(180.))
+                    .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
+                        if this.enter_grid(id, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        Input::new(&view.grid.search)
+                            .small()
+                            .cleanable(true)
+                            .prefix(icon("search", 14., theme.secondary)),
+                    ),
             )
             .child(
                 button("database-reload", "refresh", "Reload")

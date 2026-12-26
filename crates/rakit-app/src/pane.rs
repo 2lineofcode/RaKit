@@ -997,16 +997,7 @@ impl Pane {
                 .px(px(8.))
                 .child(icon(glyph, 16., theme.secondary))
                 .child(div().flex_1().min_w_0().truncate().child(t(name)))
-                .children(shortcut.map(|shortcut| {
-                    div()
-                        .flex_none()
-                        .rounded(px(crate::ui::CONTROL_RADIUS))
-                        .bg(rgb(theme.control))
-                        .px(px(8.))
-                        .py(px(2.))
-                        .text_size(ui_text(12.))
-                        .child(shortcut)
-                }))
+                .children(shortcut.map(|shortcut| crate::ui::keycap(shortcut, theme)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let rows = actions.into_iter().map(|(name, glyph, action)| {

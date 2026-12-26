@@ -314,6 +314,22 @@ impl CompletionProvider for Provider {
             },
         );
         let relation = source.map(|(_, name)| name).or_else(|| embedded.cloned());
+        // SQLite structures are read once per table until the catalog changes.
+        let (cached_sqlite, revision) = match (&self.view.upgrade(), &relation) {
+            (Some(view), Some(name)) if engine.is_none() => {
+                let explorer = &view.read(cx).explorer;
+                let cached = explorer
+                    .loaded_structure(profile, name)
+                    .map(|structure| structure.columns.clone())
+                    .or_else(|| {
+                        explorer
+                            .completion_columns(profile, name)
+                            .map(<[_]>::to_vec)
+                    });
+                (cached, explorer.completion_revision)
+            }
+            _ => (None, 0),
+        };
         let view = self.view.clone();
         cx.spawn(async move |cx| {
             let mut items = Vec::new();
@@ -402,19 +418,38 @@ impl CompletionProvider for Provider {
                     Some(relation.schema),
                 );
             }
-            if let (Some(path), Some(relation)) = (path, relation)
-                && let Ok(structure) = cx
-                    .background_spawn(async move { sqlite::structure(&path, &relation) })
+            let sqlite_columns = if let Some(columns) = cached_sqlite {
+                columns
+            } else if let (Some(path), Some(name)) = (path, relation) {
+                let read = name.clone();
+                match cx
+                    .background_spawn(async move { sqlite::structure(&path, &read) })
                     .await
-            {
-                for column in structure.columns {
-                    add(
-                        &column.name,
-                        quoted(&column.name),
-                        CompletionItemKind::FIELD,
-                        Some(column.data_type),
-                    );
+                {
+                    Ok(structure) => {
+                        let columns = structure.columns;
+                        let _ = view.update(cx, |view, _| {
+                            view.explorer.remember_completion_columns(
+                                revision,
+                                profile,
+                                name,
+                                columns.clone(),
+                            );
+                        });
+                        columns
+                    }
+                    Err(_) => Vec::new(),
                 }
+            } else {
+                Vec::new()
+            };
+            for column in sqlite_columns {
+                add(
+                    &column.name,
+                    quoted(&column.name),
+                    CompletionItemKind::FIELD,
+                    Some(column.data_type),
+                );
             }
             let postgres_columns = if let Some(columns) = cached {
                 columns

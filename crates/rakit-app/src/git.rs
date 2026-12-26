@@ -157,9 +157,8 @@ enum Menu {
 /// What a typed name or message is for.
 #[derive(Clone)]
 enum Ask {
-    Commit(&'static str, String),
+    Commit(&'static str, String, &'static str),
     Branch(&'static str, Branch),
-    Rewrite(&'static str, String),
     Comment(send::Place),
 }
 
@@ -215,6 +214,9 @@ pub struct GitPanel {
     ask: Option<(Ask, &'static str)>,
     answer: Entity<InputState>,
     rewrite_message: Entity<TextareaState>,
+    _rewrite_message: Subscription,
+    action_focus: FocusHandle,
+    window: AnyWindowHandle,
     _answer: Subscription,
     field: history::SearchField,
     searching: Option<Task<()>>,
@@ -230,6 +232,9 @@ pub struct GitPanel {
     file: Option<usize>,
     /// The last commit action, to offer stashing when local changes refused it.
     stash_retry: Option<(&'static str, String, &'static str, String)>,
+    stash_message: Entity<InputState>,
+    stash_reapply: bool,
+    _stash_message: Subscription,
     /// Where the CLI agent that would take context runs, when there is one.
     pub agent: Option<Host>,
     pub review: SharedReview,
@@ -240,6 +245,13 @@ impl Drop for GitPanel {
         self.stop.store(true, Ordering::Release);
         self.write_stop.store(true, Ordering::Release);
     }
+}
+
+fn commit_message_valid(message: &str) -> bool {
+    message.len() <= 8192
+        && !message
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
 fn diff_lines(text: &str) -> Arc<Vec<SharedString>> {
@@ -305,12 +317,25 @@ impl GitPanel {
         let answered = cx.subscribe_in(
             &answer,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.answer(window, cx);
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. }
+                    if !matches!(this.ask, Some((Ask::Commit("rebase", ..), _))) =>
+                {
+                    this.answer(window, cx)
                 }
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
+        let stash_message =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("Optional stash message")));
+        let stash_message_changed = cx.subscribe(&stash_message, |_, _, _: &InputEvent, cx| {
+            cx.notify();
+        });
+        let rewrite_message = cx.new(|cx| TextareaState::new(window, cx));
+        let rewrite_message_changed = cx.subscribe(&rewrite_message, |_, _, _: &InputEvent, cx| {
+            cx.notify();
+        });
         Self {
             target: SessionTarget::Local(None),
             branch: String::new(),
@@ -354,7 +379,10 @@ impl GitPanel {
             menu: None,
             ask: None,
             answer,
-            rewrite_message: cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6)),
+            rewrite_message,
+            _rewrite_message: rewrite_message_changed,
+            action_focus: cx.focus_handle(),
+            window: window.window_handle(),
             _answer: answered,
             field: history::SearchField::Message,
             searching: None,
@@ -363,6 +391,9 @@ impl GitPanel {
             tip: None,
             tip_history: None,
             stash_retry: None,
+            stash_message,
+            stash_reapply: true,
+            _stash_message: stash_message_changed,
             pull_state: "open",
             pull: None,
             file: None,
@@ -400,6 +431,7 @@ impl GitPanel {
             self.branch_selection = Default::default();
             self.menu = None;
             self.ask = None;
+            self.stash_retry = None;
             self.list_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.target = target;
@@ -424,6 +456,7 @@ impl GitPanel {
         self.resizing = None;
         self.menu = None;
         self.ask = None;
+        self.stash_retry = None;
         self.tip = None;
         self.tip_history = None;
         self.marked.clear();
@@ -446,8 +479,8 @@ impl GitPanel {
             }
         } else if self.menu.take().is_some() {
             // The list still has focus.
-        } else if let Some((ask, _)) = self.ask.take() {
-            self.focus_after_ask(&ask, window, cx);
+        } else if self.ask.is_some() {
+            self.dismiss_action(window, cx);
         } else {
             let collapsed = if self.catalog_focus.is_focused(window) {
                 self.branch_selection.collapse()
@@ -462,10 +495,29 @@ impl GitPanel {
         cx.notify();
     }
 
+    fn dismiss_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some((ask, _)) = self.ask.take() {
+            if matches!(ask, Ask::Commit(..)) {
+                self.stash_retry = None;
+                self.error = None;
+            }
+            self.focus_after_ask(&ask, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn offers_stash(&self) -> bool {
+        self.stash_retry.is_some()
+            && self.error.as_deref() == Some("Commit or stash changes before changing revisions.")
+    }
+
     fn focus_after_ask(&self, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
             Ask::Branch(..) => &self.catalog_focus,
-            Ask::Commit(..) | Ask::Rewrite(..) => &self.commits_focus,
+            Ask::Commit(..) => &self.commits_focus,
             Ask::Comment(..) => &self.focus,
         }
         .focus(window, cx);
@@ -588,10 +640,20 @@ impl GitPanel {
                     return;
                 }
                 panel.busy = false;
-                if result.is_ok() {
-                    if matches!(panel.ask, Some((Ask::Rewrite(..), _))) {
+                if result.is_ok()
+                    || result.as_ref().is_err_and(|notice| {
+                        notice.starts_with("Operation completed")
+                            || notice.starts_with("The operation completed,")
+                    })
+                {
+                    if matches!(panel.ask, Some((Ask::Commit(..), _))) {
                         panel.ask = None;
+                        let focus = panel.commits_focus.clone();
+                        let _ = panel
+                            .window
+                            .update(cx, |_, window, cx| focus.focus(window, cx));
                     }
+                    panel.stash_retry = None;
                     panel.commit_selection = Default::default();
                     panel.branch_selection = Default::default();
                     panel.tip = None;
@@ -601,6 +663,12 @@ impl GitPanel {
                 panel.refresh(cx);
                 // After the refresh, which clears the previous error.
                 panel.error = result.err();
+                if panel.offers_stash() {
+                    let focus = panel.stash_message.focus_handle(cx);
+                    let _ = panel
+                        .window
+                        .update(cx, |_, window, cx| focus.focus(window, cx));
+                }
                 cx.emit(Event::Updated);
                 cx.notify();
             });
@@ -776,21 +844,15 @@ impl GitPanel {
         if self.busy {
             return;
         }
-        if let Some((Ask::Rewrite(action, selection), _)) = self.ask.clone() {
-            let text = if action == "squash" {
-                self.rewrite_message.read(cx).value().to_string()
-            } else {
-                self.answer.read(cx).value().trim().to_owned()
-            };
-            if text.trim().is_empty() {
-                return;
+        if let Some((Ask::Commit(action, selection, mode), _)) = self.ask.clone() {
+            if !self.offers_stash() && self.action_ready(action, cx) {
+                let text = match action {
+                    "squash" | "reword" => self.rewrite_message.read(cx).value().to_string(),
+                    "rebase" | "branch" | "tag" => self.answer.read(cx).value().trim().to_owned(),
+                    _ => String::new(),
+                };
+                self.commit_action(action, selection, mode, text, cx);
             }
-            if action == "squash" && text.len() > 8192 {
-                self.error = Some("Enter a squash commit message up to 8 KiB.".into());
-                cx.notify();
-                return;
-            }
-            self.confirm_rewrite(action, selection, text, window, cx);
             return;
         }
         let text = self.answer.read(cx).value().trim().to_owned();
@@ -802,13 +864,23 @@ impl GitPanel {
         };
         self.focus_after_ask(&ask, window, cx);
         match ask {
-            Ask::Commit(action, hash) => self.commit_action(action, hash, "", text, cx),
+            Ask::Commit(..) => unreachable!(),
             Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),
-            Ask::Rewrite(..) => unreachable!(),
             Ask::Comment(place) => {
                 self.add_comment(place, text);
                 cx.notify();
             }
+        }
+    }
+
+    fn action_ready(&self, action: &str, cx: &App) -> bool {
+        match action {
+            "squash" | "reword" => {
+                let message = self.rewrite_message.read(cx).value();
+                !message.trim().is_empty() && commit_message_valid(&message)
+            }
+            "rebase" | "branch" | "tag" => !self.answer.read(cx).value().trim().is_empty(),
+            _ => true,
         }
     }
 
@@ -1187,16 +1259,21 @@ impl GitPanel {
         );
     }
 
-    fn prepare_rewrite(
+    fn prepare_commit_action(
         &mut self,
         action: &'static str,
         hashes: String,
+        mode: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.busy {
             return;
         }
+        self.stash_retry = None;
+        self.stash_reapply = true;
+        self.stash_message
+            .update(cx, |input, cx| input.set_value("", window, cx));
         let target = self.target.clone();
         let tab = self.tab;
         let expected = target.clone();
@@ -1214,12 +1291,16 @@ impl GitPanel {
                 &repo.commit_action("context", "", "", "", "", &flag)?,
             )?;
             let selection = format!("{}:{}:{hashes}", context.head, context.reference);
-            let message = if action == "squash" {
-                repo.commit_action("message", &hashes, "", "", "", &flag)?
-                    .trim_end_matches('\n')
-                    .to_owned()
-            } else {
-                String::new()
+            let message = match action {
+                "squash" | "reword" => {
+                    let message = repo.commit_action("message", &hashes, "", "", "", &flag)?;
+                    if action == "squash" {
+                        message.trim_end_matches('\n').to_owned()
+                    } else {
+                        message
+                    }
+                }
+                _ => String::new(),
             };
             Ok::<_, String>((selection, message))
         });
@@ -1231,23 +1312,25 @@ impl GitPanel {
                 }
                 panel.loading = false;
                 match result {
-                    Ok((selection, message)) if action == "squash" => {
-                        panel
-                            .rewrite_message
-                            .update(cx, |input, cx| input.set_value(message, window, cx));
-                        panel.rewrite_message.focus_handle(cx).focus(window, cx);
-                        panel.ask =
-                            Some((Ask::Rewrite(action, selection), t("Squash commit message")));
-                    }
-                    Ok((selection, _)) if action == "rebase" => panel.prompt_for(
-                        Ask::Rewrite(action, selection),
-                        t("Destination revision"),
-                        "",
-                        window,
-                        cx,
-                    ),
-                    Ok((selection, _)) => {
-                        panel.confirm_rewrite(action, selection, String::new(), window, cx)
+                    Ok((selection, message)) => {
+                        let ask = Ask::Commit(action, selection, mode);
+                        let (title, ..) = view::commit_action_labels(action, mode);
+                        match action {
+                            "squash" | "reword" => {
+                                panel
+                                    .rewrite_message
+                                    .update(cx, |input, cx| input.set_value(message, window, cx));
+                                panel.rewrite_message.focus_handle(cx).focus(window, cx);
+                                panel.ask = Some((ask, title));
+                            }
+                            "rebase" | "branch" | "tag" => {
+                                panel.prompt_for(ask, title, "", window, cx);
+                            }
+                            _ => {
+                                panel.action_focus.focus(window, cx);
+                                panel.ask = Some((ask, title));
+                            }
+                        }
                     }
                     Err(error) => panel.error = Some(error),
                 }
@@ -1256,35 +1339,6 @@ impl GitPanel {
         })
         .detach();
         cx.notify();
-    }
-
-    fn confirm_rewrite(
-        &mut self,
-        action: &'static str,
-        selection: String,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let title = match action {
-            "rebase" => "Rebase onto the destination revision?",
-            "squash" => "Squash selected commits?",
-            "fixup" => "Fix up selected commits?",
-            "delete" => "Delete selected commits?",
-            _ => "Revert selected commits?",
-        };
-        let detail = if action == "rebase" {
-            format!(
-                "Rewrite the selected commits onto {text}. Continue only if you intend to rewrite history."
-            )
-        } else if action == "revert" {
-            "Create commits that revert the selected revisions.".to_owned()
-        } else {
-            "This rewrites the current branch history.".to_owned()
-        };
-        self.confirm(title, &detail, window, cx, move |panel, cx| {
-            panel.commit_action(action, selection, "", text, cx);
-        });
     }
 
     /// `text` is a new ref, a rebase destination, or an edited commit message.
@@ -1296,19 +1350,27 @@ impl GitPanel {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        if action == "patch" {
-            self.save_patch(selection, cx);
+        if self.busy {
             return;
         }
-        self.stash_retry = Some((action, selection.clone(), mode, text.clone()));
+        self.stash_retry = (!matches!(action, "reword" | "stash-apply" | "stash-delete"))
+            .then(|| (action, selection.clone(), mode, text.clone()));
         self.run_commit_action(action, selection, mode.to_owned(), text, cx);
     }
 
-    /// Run the refused action again with the local changes stashed. `stash` is
-    /// `apply` to put them back afterwards, or `keep`.
-    fn stash_and_continue(&mut self, stash: &'static str, cx: &mut Context<Self>) {
+    fn stash_message_valid(&self, cx: &App) -> bool {
+        let message = self.stash_message.read(cx).value();
+        message.len() <= 128 && !message.chars().any(char::is_control)
+    }
+
+    fn stash_and_continue(&mut self, cx: &mut Context<Self>) {
+        if self.busy || !self.stash_message_valid(cx) {
+            return;
+        }
         if let Some((action, selection, mode, text)) = self.stash_retry.take() {
-            let mode = format!("{mode}\u{1f}{stash}");
+            let message = self.stash_message.read(cx).value();
+            let stash = if self.stash_reapply { "apply" } else { "keep" };
+            let mode = format!("{mode}\u{1f}{stash}\u{1f}{message}");
             self.run_commit_action(action, selection, mode, text, cx);
         }
     }
@@ -1328,9 +1390,13 @@ impl GitPanel {
         };
         self.write(cx, move |repo, stop| {
             // A notice, such as "your changes remain in Stashes", is shown too.
-            match repo.commit_action(action, &selection, &name, &mode, &message, stop)? {
-                notice if notice.starts_with("Operation completed") => Err(notice),
-                _ => Ok(()),
+            match repo.commit_action(action, &selection, &name, &mode, &message, stop) {
+                Err(error) if action == "reword"
+                    && error == "Commit or stash changes before changing revisions." => {
+                    Err(t("Restart RaKit or reconnect SSH to load the updated commit-message action. Your draft is preserved.").into())
+                }
+                Ok(notice) if notice.is_empty() => Ok(()),
+                Ok(notice) | Err(notice) => Err(notice),
             }
         });
     }

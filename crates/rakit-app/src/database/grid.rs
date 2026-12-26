@@ -28,6 +28,101 @@ struct ColumnResize {
     column: usize,
 }
 
+/// Columns drawn beyond each side of the window while scrolling sideways.
+const OVERSCAN: f32 = 200.;
+
+/// Whether one line of `text` in the window's font is wider than `room`.
+fn overflows(
+    text: &SharedString,
+    points: f32,
+    weight: FontWeight,
+    room: f32,
+    window: &Window,
+) -> bool {
+    let size = ui_text(points).to_pixels(window.rem_size());
+    // No glyph is this wide, so a short value needs no shaping.
+    if text.chars().count() as f32 * f32::from(size) * 1.5 <= room {
+        return false;
+    }
+    let mut font = window.text_style().font();
+    font.weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    // Shaped lines are cached from frame to frame.
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), size, &[run], None);
+    line.width > px(room)
+}
+
+/// A header's name and type, each with a tooltip where it is cut off.
+#[derive(IntoElement)]
+struct Heading {
+    index: usize,
+    name: SharedString,
+    data_type: Option<SharedString>,
+    primary_key: bool,
+    not_null: bool,
+    /// The width the two lines have.
+    room: f32,
+    theme: Theme,
+}
+
+impl RenderOnce for Heading {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let theme = self.theme;
+        let marks = if self.primary_key { 17. } else { 0. } + if self.not_null { 10. } else { 0. };
+        let hint = |line: Stateful<Div>, text: SharedString| {
+            line.tooltip(move |window, cx| crate::ui::tooltip(text.clone()).build(window, cx))
+        };
+        let cut = overflows(
+            &self.name,
+            12.,
+            FontWeight::SEMIBOLD,
+            self.room - marks,
+            window,
+        );
+        let name = div()
+            .id(("database-heading-name", self.index))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .min_w_0()
+            .when(self.primary_key, |name| {
+                name.child(icon("key", 14., theme.heading))
+            })
+            .when(self.not_null, |name| {
+                name.child(div().flex_none().text_color(rgb(theme.error)).child("*"))
+            })
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .when(cut, |line| hint(line, self.name.clone()));
+        let data_type = self.data_type.map(|data_type| {
+            let cut = overflows(&data_type, 11., FontWeight::NORMAL, self.room, window);
+            div()
+                .id(("database-heading-type", self.index))
+                .truncate()
+                .text_size(ui_text(11.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(theme.muted))
+                .child(data_type.clone())
+                .when(cut, |line| hint(line, data_type))
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(name)
+            .children(data_type)
+    }
+}
+
 fn checkbox(id: impl Into<ElementId>, on: bool, partial: bool, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
@@ -127,6 +222,31 @@ impl DatabaseView {
         }
     }
 
+    /// Focus the grid on its first shown cell. False when it has no rows.
+    pub(super) fn enter_grid(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = self.grid_view(id, cx) else {
+            return false;
+        };
+        let Some(&(row, _)) = view.rows.first() else {
+            return false;
+        };
+        if view.data.columns.is_empty() {
+            return false;
+        }
+        let across = &view.grid.across;
+        across.set_offset(point(px(0.), across.offset().y));
+        view.grid.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+        view.grid.focus.focus(window, cx);
+        TextSelection::clear(window, cx);
+        self.activate(id, Some((row, 0)), cx);
+        true
+    }
+
     fn grid_key(
         &mut self,
         id: u64,
@@ -166,10 +286,7 @@ impl DatabaseView {
             .filter(|(row, column)| shown.contains(row) && *column < columns);
         let Some((row, column)) = active else {
             if keys.key == "down" && !modifiers.modified() {
-                let across = &view.grid.across;
-                across.set_offset(point(px(0.), across.offset().y));
-                view.grid.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
-                self.activate(id, Some((shown[0], 0)), cx);
+                self.enter_grid(id, window, cx);
                 cx.stop_propagation();
             }
             return;
@@ -233,6 +350,8 @@ impl DatabaseView {
                 .min(grid.across.max_offset().x)
                 .max(px(0.));
             grid.across.set_offset(point(-scroll, position.y));
+            // Copying takes a text selection first, which is stale by now.
+            TextSelection::clear(window, cx);
             if let Some(grid) = self.grid_mut(id) {
                 grid.active = Some((shown[at], column));
                 grid.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
@@ -248,7 +367,7 @@ impl DatabaseView {
         view: &View<'_>,
         theme: Theme,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let grid = view.grid;
         let busy = self.grid_busy(id);
         if !cx.has_active_drag() {
@@ -265,14 +384,17 @@ impl DatabaseView {
         let all = !view.rows.is_empty() && chosen == view.rows.len();
         let shown: Vec<usize> = view.rows.iter().map(|row| row.0).collect();
         let line = rgb(theme.line);
-        let pinned_x = -grid.across.offset().x;
-        let control = move |index: usize| {
+        // A wheel step can overshoot the end until layout clamps it, which would
+        // leave the pinned column in the middle of the table.
+        let pinned_x =
+            (-grid.across.offset().x).clamp(px(0.), grid.across.max_offset().x.max(px(0.)));
+        let control = move |index: usize, left: Pixels| {
             div()
                 .id(("database-row-control", index))
                 .absolute()
                 .top_0()
-                .left(pinned_x)
-                .occlude()
+                .left(left)
+                .block_mouse_except_scroll()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -293,7 +415,7 @@ impl DatabaseView {
             .border_color(line)
             .text_color(rgb(theme.heading))
             .child(div().flex_none().w(px(CONTROL)));
-        let header_control = control(usize::MAX)
+        let header_control = control(usize::MAX, pinned_x)
             .debug_selector(|| "database-grid-pinned-header".into())
             .bg(rgb(theme.panel))
             .child(
@@ -332,32 +454,19 @@ impl DatabaseView {
                 .filter(|sort| sort.column == key)
                 .map(|sort| sort.descending);
             let filtered = grid.filters.iter().any(|filter| filter.column == key);
-            let name = div()
-                .flex()
-                .items_center()
-                .gap(px(3.))
-                .min_w_0()
-                .when(info.is_some_and(|info| info.primary_key), |name| {
-                    name.child(icon("key", 14., theme.heading))
-                })
-                .when(info.is_some_and(|info| info.not_null), |name| {
-                    name.child(div().flex_none().text_color(rgb(theme.error)).child("*"))
-                })
-                .child(div().min_w_0().truncate().child(column.clone()));
-            let title = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(name)
-                .children(info.filter(|info| !info.data_type.is_empty()).map(|info| {
-                    div()
-                        .truncate()
-                        .text_size(ui_text(11.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(rgb(theme.muted))
-                        .child(info.data_type.clone())
-                }));
+            // Padding and border; then the two buttons and their gaps.
+            let buttons = if search_index { 0. } else { 44. };
+            let title = Heading {
+                index,
+                name: column.clone().into(),
+                data_type: info
+                    .filter(|info| !info.data_type.is_empty())
+                    .map(|info| info.data_type.clone().into()),
+                primary_key: info.is_some_and(|info| info.primary_key),
+                not_null: info.is_some_and(|info| info.not_null),
+                room: widths[index] - 19. - buttons,
+                theme,
+            };
             let sort_key = key.clone();
             let sort = icon_button(
                 ("database-sort", index),
@@ -488,20 +597,20 @@ impl DatabaseView {
             );
         }
         head = head.child(header_control);
-        let rows: Rc<Vec<(usize, usize, Vec<Option<String>>)>> = Rc::new(
-            view.rows
-                .iter()
-                .map(|&(index, number)| (index, number, view.data.rows[index].clone()))
-                .collect(),
-        );
+        let rows = view.previews();
         let selected = grid.selected.clone();
         let active = grid.active;
         let this = cx.entity().downgrade();
         let focus = grid.focus.clone();
         let cells = widths.clone();
-        let body: AnyElement = if rows.is_empty() {
+        let scrolled = grid.across.clone();
+        // Outside the horizontal scroller, so scrolling right cannot hide it.
+        let empty = rows.is_empty().then(|| {
             div()
-                .flex_1()
+                .debug_selector(|| "database-grid-empty".into())
+                .absolute()
+                .top(px(HEAD))
+                .left_0()
                 .p(px(12.))
                 .text_color(rgb(theme.muted))
                 .child(t(if view.needle.is_empty() {
@@ -509,9 +618,17 @@ impl DatabaseView {
                 } else {
                     "No matching rows on this page"
                 }))
-                .into_any_element()
+        });
+        let body: AnyElement = if rows.is_empty() {
+            div().flex_1().into_any_element()
         } else {
-            uniform_list("database-rows", rows.len(), move |range, _, _| {
+            let mut list = uniform_list("database-rows", rows.len(), move |range, window, _| {
+                // Layout has clamped the offset by now.
+                let pinned = (-scrolled.offset().x).max(px(0.));
+                // Columns outside the window are drawn as empty space.
+                let limit = f32::from(scrolled.max_offset().x).max(0.);
+                let from = (-f32::from(scrolled.offset().x)).clamp(0., limit) - OVERSCAN;
+                let to = from + f32::from(window.viewport_size().width) + 2. * OVERSCAN;
                 range
                     .map(|position| {
                         let (index, number, values) = &rows[position];
@@ -531,7 +648,7 @@ impl DatabaseView {
                             .when(position % 2 == 1, |row| row.bg(rgb(theme.panel)))
                             .when(marked, |row| row.bg(rgba((theme.accent << 8) | 0x17)))
                             .child(div().flex_none().w(px(CONTROL)));
-                        let row_control = control(index)
+                        let row_control = control(index, pinned)
                             .bg(rgb(if marked {
                                 theme.accent_soft
                             } else {
@@ -579,7 +696,14 @@ impl DatabaseView {
                                         });
                                     }),
                             );
+                        let mut left = CONTROL;
                         for (column, value) in values.iter().enumerate() {
+                            let start = left;
+                            left += cells[column];
+                            if left < from || start > to {
+                                row = row.child(div().flex_none().w(px(cells[column])));
+                                continue;
+                            }
                             let current = active == Some((index, column));
                             let (click, menu, focus) = (this.clone(), this.clone(), focus.clone());
                             row = row.child(
@@ -598,20 +722,32 @@ impl DatabaseView {
                                         gpui::transparent_black()
                                     })
                                     .when(current, |cell| cell.bg(rgb(theme.accent_soft)))
-                                    .when_some(value.as_ref(), |cell, value| {
-                                        let value: SharedString = value.clone().into();
-                                        cell.tooltip(move |window, cx| {
-                                            crate::ui::tooltip(value.clone()).build(window, cx)
-                                        })
-                                    })
+                                    // A tooltip only where the value does not fit.
+                                    .when_some(
+                                        value
+                                            .as_ref()
+                                            .filter(|(line, full)| {
+                                                line != full
+                                                    || overflows(
+                                                        line,
+                                                        12.,
+                                                        FontWeight::NORMAL,
+                                                        cells[column] - 16.,
+                                                        window,
+                                                    )
+                                            })
+                                            .map(|(_, full)| full.clone()),
+                                        |cell, value| {
+                                            cell.tooltip(move |window, cx| {
+                                                crate::ui::tooltip(value.clone()).build(window, cx)
+                                            })
+                                        },
+                                    )
                                     .child(div().min_w_0().truncate().map(|text| {
                                         match value {
-                                            Some(value) => text.child(
-                                                SelectableText::new(
-                                                    "text",
-                                                    value.replace('\n', " "),
-                                                )
-                                                .in_paint_order(),
+                                            Some((line, _)) => text.child(
+                                                SelectableText::new("text", line.clone())
+                                                    .in_paint_order(),
                                             ),
                                             None => text
                                                 .italic()
@@ -660,11 +796,28 @@ impl DatabaseView {
             })
             .track_scroll(&grid.scroll)
             .flex_1()
-            .min_h_0()
-            .into_any_element()
+            .min_h_0();
+            // The list has no builder for this.
+            list.style().restrict_scroll_to_axis = Some(true);
+            list.into_any_element()
         };
         let across = grid.across.clone();
-        div()
+        // The header was placed before layout clamped the offset; draw it again
+        // if that moved.
+        let settle = {
+            let across = grid.across.clone();
+            canvas(
+                move |_, window, _| {
+                    if (-across.offset().x).max(px(0.)) != pinned_x {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        };
+        let scroller = div()
             .id("database-grid")
             .track_focus(&grid.focus)
             .tab_index(0)
@@ -707,9 +860,9 @@ impl DatabaseView {
             .flex_1()
             .min_h_0()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&grid.across)
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-            .text_size(ui_text(12.))
             .child(
                 div()
                     .flex()
@@ -717,6 +870,7 @@ impl DatabaseView {
                     .h_full()
                     .min_w_full()
                     .w(width)
+                    .child(settle)
                     .child(head)
                     .child(
                         div()
@@ -734,7 +888,28 @@ impl DatabaseView {
                             })
                             .child(body),
                     ),
-            )
+            );
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .text_size(ui_text(12.))
+            .child(scroller)
+            .children(empty)
+            .child(crate::ui::scrollbar(
+                "database-grid-down",
+                &grid.scroll,
+                Axis::Vertical,
+                HEAD,
+            ))
+            .child(crate::ui::scrollbar(
+                "database-grid-across",
+                &grid.across,
+                Axis::Horizontal,
+                0.,
+            ))
     }
 
     /// The data tab of a grid: toolbar, rows, and status bar.

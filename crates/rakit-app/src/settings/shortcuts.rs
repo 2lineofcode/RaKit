@@ -1,12 +1,8 @@
 //! The Keyboard Shortcuts page: search, record, and save `keybindings.json`.
 
-use super::{READ_ONLY, SettingsPanel, button, field, heading, modal, overlay};
+use super::{READ_ONLY, SettingsPanel, modal, overlay};
 use crate::prefs::ui_text;
-use crate::ui::{Enabled, primary_button};
-use crate::{
-    icons::{icon, icon_button},
-    prefs::Prefs,
-};
+use crate::ui::{self, Kind, icon_button};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
 use rakit_core::i18n::t;
@@ -40,8 +36,9 @@ pub(super) struct Shortcuts {
 impl Shortcuts {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsPanel>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search shortcuts")));
-        let events = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+        let events = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.scroll.set_offset(Point::default());
                 cx.notify();
             }
         });
@@ -366,14 +363,49 @@ impl SettingsPanel {
         .detach();
     }
 
-    pub(super) fn shortcuts_page(
-        &mut self,
+    pub(super) fn shortcuts_toolbar(
+        &self,
         theme: Theme,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(20.))
+            .pt(px(8.))
+            .child(
+                ui::text_field(
+                    &self.shortcuts.query,
+                    t("Search shortcuts"),
+                    Some("search"),
+                    Vec::new(),
+                    window,
+                    cx,
+                    theme,
+                )
+                .flex_1()
+                .min_w_0(),
+            )
+            .child(
+                icon_button("keybindings-open", "file-code", t("Open file"), theme)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_keybindings(cx))),
+            )
+            .child(
+                icon_button("keybindings-reload", "refresh", t("Reload"), theme)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.shortcuts._load = Shortcuts::load(cx);
+                    })),
+            )
+    }
+
+    pub(super) fn shortcuts_page(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcuts.query.read(cx).value().trim().to_lowercase();
-        let visible: Vec<(String, String, String)> = keybindings::actions()
+        let visible: Vec<_> = keybindings::actions()
             .into_iter()
             .filter_map(|(id, label, defaults)| {
                 let chords = keybindings::chords(&self.shortcuts.overrides, &id, &defaults);
@@ -383,115 +415,72 @@ impl SettingsPanel {
                     .map(|chord| keybindings::format_chord(chord))
                     .collect();
                 shown.dedup();
-                let shown = shown.join(", ");
-                format!("{label} {id} {shown} {}", chords.join(" "))
+                format!("{label} {id} {} {}", shown.join(", "), chords.join(" "))
                     .to_lowercase()
                     .contains(&query)
                     .then_some((id, label, shown))
             })
             .collect();
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div().flex_1().flex().items_center().child(
-                    field(
-                        &self.shortcuts.query,
-                        t("Search shortcuts"),
-                        theme,
-                        window,
-                        cx,
-                    )
-                    .flex_1(),
-                ),
-            )
-            .child(
-                icon_button("keybindings-open", "file-code", t("Open file"), theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_keybindings(cx))),
-            )
-            .child(
-                icon_button("keybindings-reload", "refresh", t("Reload"), theme).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.shortcuts._load = Shortcuts::load(cx);
-                    }),
-                ),
-            );
         let groups = [
-            (t("Workspace"), "workspace:", "window"),
-            (t("Terminal"), "terminal:", "terminal"),
-            (t("Notes"), "notes:", "file-text"),
-            (t("Database"), "database:", "database"),
+            (t("Workspace"), "workspace:"),
+            (t("Terminal"), "terminal:"),
+            (t("Notes"), "notes:"),
+            (t("Database"), "database:"),
         ]
         .into_iter()
-        .filter_map(|(title, prefix, glyph)| {
+        .filter_map(|(title, prefix)| {
             let rows: Vec<_> = visible
                 .iter()
                 .filter(|(id, ..)| id.starts_with(prefix))
-                .map(|(id, label, chord)| {
+                .map(|(id, label, chords)| {
                     let action = id.clone();
                     let name = label.clone();
                     div()
-                        .id(SharedString::from(id.clone()))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .min_h(px(29.))
-                        .px(px(12.))
-                        .py(px(3.))
-                        .border_t_1()
-                        .border_color(rgb(theme.line))
-                        .cursor_pointer()
-                        .hover(move |row| row.bg(rgb(theme.raised)))
-                        .child(div().min_w_0().child(label.clone()))
+                        .p(px(4.))
                         .child(
-                            div()
-                                .flex_none()
-                                .text_size(ui_text(11.))
-                                .text_color(rgb(theme.muted))
-                                .child(if chord.is_empty() {
-                                    t("Unassigned").to_owned()
-                                } else {
-                                    chord.clone()
-                                }),
+                            ui::list_row(SharedString::from(id.clone()), false, theme)
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .focus_visible(move |row| row.bg(rgb(theme.raised)))
+                                .min_h(px(ui::CONTROL_HEIGHT))
+                                .gap(px(12.))
+                                .px(px(12.))
+                                .py(px(4.))
+                                .text_size(ui_text(13.))
+                                .child(div().flex_1().min_w_0().child(label.clone()))
+                                .child(
+                                    div()
+                                        .max_w(relative(0.5))
+                                        .flex()
+                                        .flex_wrap()
+                                        .justify_end()
+                                        .gap(px(4.))
+                                        .children(
+                                            chords
+                                                .iter()
+                                                .map(|chord| ui::keycap(chord.clone(), theme)),
+                                        )
+                                        .when(chords.is_empty(), |keys| {
+                                            keys.text_size(ui_text(12.))
+                                                .text_color(rgb(theme.muted))
+                                                .child(t("Unassigned"))
+                                        }),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_shortcut(action.clone(), name.clone(), window, cx);
+                                })),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_shortcut(action.clone(), name.clone(), window, cx)
-                        }))
+                        .into_any_element()
                 })
                 .collect();
-            (!rows.is_empty()).then(|| {
-                div()
-                    .flex_none()
-                    .overflow_hidden()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.control))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .bg(rgba((theme.accent << 8) | 0x14))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme.heading))
-                            .child(icon(glyph, 15., theme.accent))
-                            .child(title),
-                    )
-                    .children(rows)
-            })
+            (!rows.is_empty()).then(|| ui::group(title, rows, theme))
         })
         .collect::<Vec<_>>();
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(toolbar)
+            .gap(px(24.))
             .children(
                 self.shortcuts
                     .problem
@@ -512,72 +501,108 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let editing = self.shortcuts.editing.as_ref()?;
-        let _ = Prefs::get(cx);
-        let ready = editing.candidate.is_some() && editing.error.is_none();
+        let saving = self.shortcuts.saving;
+        let ready = editing.candidate.is_some() && editing.error.is_none() && !saving;
+        let current = self.shortcuts.label(&editing.action);
         let recorder = div()
-            .mt(px(14.))
-            .h(px(32.))
+            .min_h(px(ui::CONTROL_HEIGHT * 2.))
             .flex()
             .items_center()
-            .px(px(9.))
-            .rounded(px(4.))
+            .justify_center()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(ui::CONTROL_RADIUS))
             .border_1()
             .border_color(rgb(if editing.error.is_some() {
                 theme.error
             } else {
-                theme.accent
+                theme.control
             }))
             .bg(rgb(theme.control))
             .map(|recorder| match &editing.candidate {
-                Some(chord) => recorder.child(keybindings::format_chord(chord)),
+                Some(chord) => recorder.child(
+                    ui::keycap(keybindings::format_chord(chord), theme)
+                        .bg(rgb(theme.surface))
+                        .text_color(rgb(theme.heading)),
+                ),
                 None => recorder
-                    .text_color(rgb(theme.muted))
+                    .text_color(rgb(theme.secondary))
+                    .child(crate::icons::icon("key", 16., theme.muted))
                     .child(t("Press a shortcut")),
             });
         let dialog = modal(theme)
+            .w(px(460.))
+            .child(
+                ui::dialog_header(editing.label.clone(), theme).child(
+                    ui::dialog_close("keybinding-close", theme)
+                        .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                ),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(heading(editing.label.clone(), theme))
-                    .child(
-                        icon_button("keybinding-close", "x", t("Close"), theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
-                    ),
-            )
-            .child(recorder)
-            .children(
-                editing
-                    .error
-                    .clone()
-                    .map(|error| div().mt(px(6.)).text_color(rgb(theme.error)).child(error)),
+                    .gap(px(8.))
+                    .text_color(rgb(theme.secondary))
+                    .child(t("Current shortcut"))
+                    .when(current.is_empty(), |row| {
+                        row.child(div().text_color(rgb(theme.muted)).child(t("Unassigned")))
+                    })
+                    .when(!current.is_empty(), |row| {
+                        row.child(ui::keycap(current, theme))
+                    }),
             )
             .child(
-                div()
-                    .mt(px(18.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
+                ui::dialog_field(t("New shortcut"), recorder, theme).children(
+                    editing
+                        .error
+                        .as_ref()
+                        .map(|error| div().text_color(rgb(theme.error)).child(error.clone())),
+                ),
+            )
+            .child(
+                ui::dialog_footer()
                     .child(
-                        icon_button("keybinding-clear", "minus", t("Clear shortcut"), theme)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.save_shortcut(Some(None), cx)),
-                            ),
+                        ui::dialog_button(
+                            "keybinding-clear",
+                            t("Clear shortcut"),
+                            Kind::Plain,
+                            !saving,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save_shortcut(Some(None), cx))),
                     )
                     .child(
-                        icon_button("keybinding-default", "discard", t("Use default"), theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_shortcut(None, cx))),
+                        ui::dialog_button(
+                            "keybinding-default",
+                            t("Use default"),
+                            Kind::Plain,
+                            !saving,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save_shortcut(None, cx))),
                     )
                     .child(div().flex_1())
                     .child(
-                        button("keybinding-cancel", t("Cancel"), theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                        ui::dialog_button(
+                            "keybinding-cancel",
+                            t("Cancel"),
+                            Kind::Plain,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .child(
-                        primary_button("keybinding-apply", t("Apply"), theme)
-                            .enabled(ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.apply_candidate(cx))),
+                        ui::dialog_button(
+                            "keybinding-apply",
+                            t("Apply"),
+                            if ready { Kind::Primary } else { Kind::Plain },
+                            ready,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_candidate(cx))),
                     ),
             );
         Some(overlay("keybinding-backdrop", dialog, cx))

@@ -2379,12 +2379,14 @@ impl Render for Workspace {
                                 .filter(|_| self.monitor_visible)
                                 .map(|(monitor, _)| monitor.clone()),
                         )
-                        .children(self.database.clone().filter(|_| self.database_visible))
                         .children(self.ssh_page.and(self.ssh.clone()));
-                    // Notes draws its own cards.
+                    // Notes and Database draw their own cards.
                     match self.notes.as_ref().filter(|_| self.notes_visible) {
                         Some((notes, _)) => content.child(notes.clone()),
-                        None => content.child(ui::card(page, frame).flex_1()),
+                        None => match self.database.as_ref().filter(|_| self.database_visible) {
+                            Some(database) => content.child(database.clone()),
+                            None => content.child(ui::card(page, frame).flex_1()),
+                        },
                     }
                 }
             })

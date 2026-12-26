@@ -1,11 +1,12 @@
 //! Saved snippets dialog, following RaKit's DatabaseSnippets.tsx.
 use super::{DatabaseView, dialog::Dialog};
 use crate::icons::icon;
+use crate::ui::{self, Kind};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, TextareaState},
 };
 use rakit_core::{
     database::snippets::{self, Dialect, Snippet},
@@ -341,17 +342,25 @@ impl DatabaseView {
         &self,
         library: &Library,
         theme: Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let tab = library.tab;
         let search = library.search.read(cx).value().trim().to_lowercase();
-        let button = |id, label| Button::new(id).small().label(t(label)).disabled(self.busy);
+        let button = |id: &'static str, label: &'static str, kind: Kind| {
+            ui::dialog_button(id, t(label), kind, !self.busy, theme)
+        };
         let mut body = div().capture_key_down(cx.listener(|view, event, window, cx| {
             view.snippet_key(event, window, cx);
         })).flex().flex_col().gap(px(8.)).child(
             div().flex().items_center().gap(px(3.))
-                .child(div().flex_1().child(Input::new(&library.search).small()
-                    .disabled(library.form.is_some()).prefix(icon("search", 13., theme.secondary))))
+                .child(div().flex_1().child(ui::text_field_control(
+                    Input::new(&library.search).disabled(library.form.is_some()),
+                    library.search.focus_handle(cx).is_focused(window),
+                    Some("search"),
+                    Vec::new(),
+                    theme,
+                )))
                 .when(self.writable, |row| {
                     row.child(Button::new("database-new-snippet").small().ghost().size(px(23.))
                         .tooltip(t("New snippet")).accessibility_label(t("New snippet"))
@@ -364,28 +373,29 @@ impl DatabaseView {
                         })))
                 }),
         );
-        let cancel = button("database-snippets-cancel", "Cancel").on_click(cx.listener(
-            |view, _, window, cx| {
+        let cancel = button("database-snippets-cancel", "Cancel", Kind::Plain).on_click(
+            cx.listener(|view, _, window, cx| {
                 view.snippet_cancel(window, cx);
-            },
-        ));
+            }),
+        );
         match &library.form {
             Some(Form::Save { name, sql, .. }) => {
                 return body
-                    .child(
-                        div()
-                            .text_color(rgb(theme.secondary))
-                            .child(t("Snippet name")),
-                    )
-                    .child(Input::new(name).small().disabled(self.busy))
-                    .child(div().text_color(rgb(theme.secondary)).child(t("SQL")))
-                    .child(
-                        div()
-                            .font_family("Menlo")
-                            .child(Textarea::new(sql).disabled(self.busy)),
-                    )
-                    .child(div().flex().justify_end().gap(px(4.)).child(cancel).child(
-                        button("database-save-snippet", "Save").on_click(
+                    .child(ui::form_field(
+                        "Snippet name",
+                        name,
+                        self.busy,
+                        window,
+                        cx,
+                        theme,
+                    ))
+                    .child(ui::dialog_field(
+                        t("SQL"),
+                        ui::form_area(sql, self.busy, window, cx, theme).font_family("Menlo"),
+                        theme,
+                    ))
+                    .child(ui::dialog_footer().child(cancel).child(
+                        button("database-save-snippet", "Save", Kind::Primary).on_click(
                             cx.listener(|view, _, window, cx| view.save_snippet_form(window, cx)),
                         ),
                     ));
@@ -394,12 +404,12 @@ impl DatabaseView {
                 let id = item.id;
                 return body
                     .child(tf("Remove snippet “{0}”?", &[&item.name]))
-                    .child(div().flex().justify_end().gap(px(4.)).child(cancel).child(
-                        button("database-remove-snippet", "Remove").on_click(cx.listener(
-                            move |view, _, window, cx| {
+                    .child(ui::dialog_footer().child(cancel).child(
+                        button("database-remove-snippet", "Remove", Kind::Danger).on_click(
+                            cx.listener(move |view, _, window, cx| {
                                 view.update_snippets(Update::Remove(id), window, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     ));
             }
             None => {}
@@ -421,11 +431,13 @@ impl DatabaseView {
             .peekable();
         if matches.peek().is_none() {
             if self.dialog_error.is_some() && library.items.is_empty() {
-                return body.child(button("database-snippets-retry", "Retry").on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.update_snippets(Update::Load, window, cx);
-                    }),
-                ));
+                return body.child(
+                    button("database-snippets-retry", "Retry", Kind::Plain).on_click(cx.listener(
+                        |view, _, window, cx| {
+                            view.update_snippets(Update::Load, window, cx);
+                        },
+                    )),
+                );
             }
             return body.child(div().text_color(rgb(theme.secondary)).child(t(
                 if search.is_empty() {
@@ -444,12 +456,13 @@ impl DatabaseView {
                     .gap(px(2.))
                     .child(
                         div().flex_1().min_w_0().child(
-                            Button::new(("database-snippet", item.id as u64))
-                                .small()
-                                .w_full()
-                                .justify_start()
+                            ui::list_row(("database-snippet", item.id as u64), false, theme)
+                                .h(px(ui::CONTROL_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .tab_index(0)
                                 .track_focus(focus)
-                                .label(item.name.clone())
+                                .child(div().truncate().child(item.name.clone()))
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.insert_snippet(tab, &sql, window, cx)
                                 })),

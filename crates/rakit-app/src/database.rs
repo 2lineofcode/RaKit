@@ -99,6 +99,8 @@ enum Catalog {
     Failed(&'static str),
 }
 
+const SWITCH_BLOCKED: &str = "Wait for the running task before switching connections.";
+
 impl Catalog {
     fn is_open(&self) -> bool {
         matches!(self, Self::Ready(_) | Self::Postgres(_))
@@ -385,6 +387,9 @@ impl DatabaseView {
         if path.is_none() && (postgres.is_none() || password.is_none()) {
             return;
         }
+        if !self.catalogs.contains_key(&profile) && !self.close_other_connections(profile, cx) {
+            return;
+        }
         self.catalogs.entry(profile).or_insert(Catalog::Loading);
         let expected_path = path.clone();
         let expected_target = postgres.clone();
@@ -515,6 +520,35 @@ impl DatabaseView {
                 .tabs
                 .iter()
                 .any(|tab| tab.profile == profile && self.tab_running(tab.id))
+    }
+
+    fn can_switch_to(&self, keep: i64) -> bool {
+        self.catalogs
+            .keys()
+            .all(|&id| id == keep || self.can_close_connection(id))
+    }
+
+    /// Only one connection is open at a time. Refuses while another one is
+    /// still running something.
+    fn close_other_connections(&mut self, keep: i64, cx: &mut Context<Self>) -> bool {
+        if !self.can_switch_to(keep) {
+            self.error = Some(SWITCH_BLOCKED);
+            cx.notify();
+            return false;
+        }
+        if self.error == Some(SWITCH_BLOCKED) {
+            self.error = None;
+        }
+        let others: Vec<i64> = self
+            .catalogs
+            .keys()
+            .copied()
+            .filter(|id| *id != keep)
+            .collect();
+        for id in others {
+            self.close_connection(id, cx);
+        }
+        true
     }
 
     fn close_connection(&mut self, profile: i64, cx: &mut Context<Self>) {
@@ -972,14 +1006,12 @@ impl DatabaseView {
                 };
                 tab.load = None;
                 tab.error = loaded.as_ref().err().copied();
+                // The last page stays, with its toolbar.
                 if tab.error.is_some()
+                    && properties
                     && let Content::Table(table) = &mut tab.content
                 {
-                    if properties {
-                        table.structure = None;
-                    } else {
-                        table.page = None;
-                    }
+                    table.structure = None;
                 }
                 if let (Content::Table(table), Ok(loaded)) = (&mut tab.content, loaded) {
                     match loaded {
@@ -1091,14 +1123,12 @@ impl DatabaseView {
                 };
                 tab.load = None;
                 tab.error = loaded.as_ref().err().copied();
+                // The last page stays, with its toolbar.
                 if tab.error.is_some()
+                    && properties
                     && let Content::Table(table) = &mut tab.content
                 {
-                    if properties {
-                        table.structure = None;
-                    } else {
-                        table.page = None;
-                    }
+                    table.structure = None;
                 }
                 if search && let Content::Table(table) = &mut tab.content {
                     table.query.running = None;
@@ -1197,23 +1227,7 @@ impl DatabaseView {
 
     /// The Data and Properties tabs above a table.
     fn detail_tabs(&self, id: u64, table: &Table, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let mut rail = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .gap(px(4.))
-            .px(px(12.))
-            .pt(px(7.))
-            .bg(rgb(theme.frame))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.line)),
-            );
+        let mut rail = crate::ui::segmented(theme);
         let profile = self
             .tabs
             .iter()
@@ -1236,33 +1250,9 @@ impl DatabaseView {
                 !table.show_diagram && table.properties == properties
             });
             rail = rail.child(
-                div()
-                    .id(label)
-                    .relative()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded_t(px(7.))
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .text_size(ui_text(12.))
-                    .cursor_pointer()
+                crate::ui::segment(label, t(label), selected, theme)
                     .tab_index(0)
                     .when(properties.is_none(), |tab| tab.track_focus(&table.er_focus))
-                    .map(|tab| {
-                        if selected {
-                            tab.border_color(rgb(theme.line))
-                                .bg(rgb(theme.surface))
-                                .text_color(rgb(theme.accent))
-                        } else {
-                            tab.border_color(gpui::transparent_black())
-                                .text_color(rgb(theme.muted))
-                                .hover(|tab| {
-                                    tab.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
-                                })
-                        }
-                    })
-                    .child(t(label))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         if let Some(properties) = properties {
                             view.change_table(id, cx, |table| {
@@ -1275,7 +1265,14 @@ impl DatabaseView {
                     })),
             );
         }
-        rail
+        div()
+            .flex()
+            .flex_none()
+            .px(px(10.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .child(rail)
     }
 
     fn table_body(&self, id: u64, table: &Table, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -1314,7 +1311,15 @@ impl DatabaseView {
                     .iter()
                     .find(|tab| tab.id == id)
                     .and_then(|tab| tab.error);
-                hint(t(error.unwrap_or("Loading table data…")), theme).into_any_element()
+                let message = hint(t(error.unwrap_or("Loading table data…")), theme);
+                match error {
+                    // Without a page there is no result toolbar to retry from.
+                    Some(_) => div()
+                        .child(message)
+                        .child(self.retry_bar(id, table, theme, cx))
+                        .into_any_element(),
+                    None => message.into_any_element(),
+                }
             }
         };
         if let Some(mongo) = mongo {
@@ -1330,6 +1335,34 @@ impl DatabaseView {
                 .child(results);
         }
         body.child(self.query_pane(id, theme, cx).child(results))
+    }
+
+    fn retry_bar(&self, id: u64, table: &Table, theme: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .gap(px(8.))
+            .px(px(24.))
+            .py(px(6.))
+            .child(
+                crate::ui::button("database-retry", t("Reload"), theme)
+                    .tab_index(0)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.command(Command::Reload(id), window, cx)
+                    })),
+            )
+            .when(table.grid.filtered(), |bar| {
+                bar.child(
+                    crate::ui::button("database-retry-reset", t("Reset filters and sort"), theme)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.browse(id, cx, |grid| {
+                                grid.filters.clear();
+                                grid.sort = None;
+                                grid.offset = 0;
+                            })
+                        })),
+                )
+            })
     }
 
     fn query_body(&self, id: u64, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -1352,6 +1385,8 @@ struct Divider;
 impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
+        let frame = Prefs::get(cx).frame_fill(theme.frame);
+        self.reprompt_rejected_password(window, cx);
         self.sync_sql(window, cx);
         self.sync_page_size(window, cx);
         if std::mem::take(&mut self.focus_after_tab_close) && self.dialog.is_none() {
@@ -1382,17 +1417,28 @@ impl Render for DatabaseView {
         };
         let explorer = div()
             .h_full()
+            .flex()
             .min_w(px(160.))
             .map(|explorer| match self.explorer.width {
                 Some(width) => explorer.w(px(width)),
                 None => explorer.w(relative(0.26)),
             })
-            .child(self.explorer_panel(theme, window, cx));
+            .child(
+                crate::ui::card(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(self.explorer_panel(theme, window, cx)),
+                    frame,
+                )
+                .flex_1(),
+            );
         let measured_width = self.explorer.measured_width.clone();
         let divider = resize_handle(
             "database-divider",
             Axis::Horizontal,
-            HandleLine::Middle,
+            HandleLine::Gap,
             false,
             theme,
         )
@@ -1425,6 +1471,7 @@ impl Render for DatabaseView {
             cx.notify();
         }))
         .flex_none()
+        .w(px(crate::ui::GAP))
         .h_full()
         .on_drag(Divider, |_, _, _, cx| cx.new(|_| Empty));
         div()
@@ -1453,18 +1500,25 @@ impl Render for DatabaseView {
             .flex()
             .flex_1()
             .min_h_0()
-            .bg(rgb(theme.surface))
+            .min_w_0()
             .text_size(ui_text(12.))
+            .text_color(rgb(theme.text))
             .child(explorer)
             .child(divider)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.tab_strip(theme, cx))
-                    .child(body),
+                crate::ui::card(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .bg(rgb(theme.surface))
+                        .child(self.tab_strip(theme, cx))
+                        .child(body),
+                    frame,
+                )
+                .flex_1(),
             )
             .on_children_prepainted(move |children, _, _| {
                 if let [explorer, divider, data, ..] = children.as_slice() {

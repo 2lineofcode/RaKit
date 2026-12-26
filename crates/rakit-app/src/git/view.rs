@@ -12,7 +12,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Escape, Input, Textarea};
+use gpui_kit::component::input::{Escape, Textarea};
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::git::{self, Change, DiscardFile};
@@ -35,19 +35,6 @@ fn pane_width(preferred: Option<Pixels>, available: Pixels, reserve: Pixels) -> 
 
 fn alpha(color: u32, alpha: u32) -> Rgba {
     rgba((color << 8) | alpha)
-}
-
-fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .cursor_pointer()
-        .px(px(6.))
-        .rounded(px(4.))
-        .text_size(ui_text(11.))
-        .text_color(rgb(theme.secondary))
-        .hover(move |item| item.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
-        .child(label.into())
 }
 
 fn row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
@@ -485,25 +472,14 @@ impl GitPanel {
                     panel.commit(window, cx);
                 }
             }))
-            .child(
-                div()
-                    .py(px(2.))
-                    .rounded(px(ui::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(rgb(if focused { theme.accent } else { theme.control }))
-                    .bg(rgb(if focused {
-                        theme.terminal.background
-                    } else {
-                        theme.control
-                    }))
-                    .child(
-                        Textarea::new(&self.message)
-                            .appearance(false)
-                            .disabled(self.busy)
-                            .text_size(ui_text(12.))
-                            .aria_label(t("Commit message")),
-                    ),
-            )
+            .child(ui::text_area_control(
+                Textarea::new(&self.message)
+                    .disabled(self.busy)
+                    .text_size(ui_text(12.))
+                    .aria_label(t("Commit message")),
+                focused,
+                theme,
+            ))
             .child(if ready {
                 ui::primary_button("commit", t("Commit"), theme)
                     .w_full()
@@ -721,6 +697,303 @@ fn diff_line(row: &diff_rows::Row, theme: Theme) -> Div {
                 .border_color(rgb(theme.line)),
         )
         .child(side(new, theme.success))
+}
+
+pub(super) fn commit_action_labels(
+    action: &str,
+    mode: &str,
+) -> (&'static str, &'static str, &'static str, ui::Kind) {
+    let (title, submit, detail, kind) = match action {
+        "checkout" => (
+            "Check out revision",
+            "Check Out",
+            "This checks out the selected commit in detached HEAD.",
+            ui::Kind::Primary,
+        ),
+        "reset" => {
+            let detail = match mode {
+                "soft" => "Move HEAD and keep the index and working tree.",
+                "mixed" => "Move HEAD and reset the index while keeping working files.",
+                _ => "Move HEAD and reset the index and working tree to the selected commit.",
+            };
+            let title = match mode {
+                "soft" => "Reset HEAD (Soft)",
+                "mixed" => "Reset HEAD (Mixed)",
+                _ => "Reset HEAD (Hard)",
+            };
+            (title, "Reset HEAD", detail, ui::Kind::Danger)
+        }
+        "stash-apply" => ("Apply Stash", "Apply", "Stash is kept.", ui::Kind::Primary),
+        "stash-delete" => (
+            "Delete Stash",
+            "Delete",
+            "Remove this stash permanently.",
+            ui::Kind::Danger,
+        ),
+        "reword" => (
+            "Edit commit message",
+            "Save message",
+            "Rewrite this commit and its descendants.",
+            ui::Kind::Danger,
+        ),
+        "rebase" => (
+            "Rebase Onto",
+            "Rebase",
+            "Replay the selected commits onto the destination revision.",
+            ui::Kind::Danger,
+        ),
+        "revert" => (
+            "Revert revisions",
+            "Revert",
+            "Create commits that revert the selected revisions.",
+            ui::Kind::Primary,
+        ),
+        "squash" => (
+            "Squash commits",
+            "Squash commits",
+            "Combine the selected commits into one and rewrite their descendants.",
+            ui::Kind::Danger,
+        ),
+        "fixup" => (
+            "Fixup commits",
+            "Fixup commits",
+            "Combine the selected commits and keep the oldest commit message.",
+            ui::Kind::Danger,
+        ),
+        "delete" => (
+            "Delete revisions",
+            "Delete",
+            "Remove these commits from this branch.",
+            ui::Kind::Danger,
+        ),
+        "branch" => ("Create New Branch", "Create Branch", "", ui::Kind::Primary),
+        _ => ("Create New Tag", "Create Tag", "", ui::Kind::Primary),
+    };
+    (t(title), t(submit), t(detail), kind)
+}
+
+impl GitPanel {
+    fn action_dialog(
+        &self,
+        theme: Theme,
+        height: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (ask, title) = self.ask.as_ref()?;
+        let stash = self.offers_stash();
+        let (action, selection, mode) = match ask {
+            Ask::Commit(action, selection, mode) => (*action, selection.as_str(), *mode),
+            _ => ("", "", ""),
+        };
+        let (field, multiline) = if stash {
+            (t("Optional stash message"), false)
+        } else {
+            match action {
+                "squash" | "reword" => (t("Commit message"), true),
+                "rebase" => (t("Destination revision"), false),
+                "branch" => (t("New branch name"), false),
+                "tag" => (t("New tag name"), false),
+                "" => (*title, false),
+                _ => ("", false),
+            }
+        };
+        let (title, submit, detail, kind) = if stash {
+            (
+                t("Stash Current Local Changes"),
+                t("Stash and continue"),
+                t("Commit or stash changes before changing revisions."),
+                ui::Kind::Primary,
+            )
+        } else if action.is_empty() {
+            (*title, t("Continue"), "", ui::Kind::Primary)
+        } else {
+            commit_action_labels(action, mode)
+        };
+        let input = if stash {
+            &self.stash_message
+        } else {
+            &self.answer
+        };
+        let ready = !self.busy
+            && if stash {
+                self.stash_message_valid(cx)
+            } else if action.is_empty() {
+                !input.read(cx).value().trim().is_empty()
+            } else {
+                self.action_ready(action, cx)
+            };
+        let error = if stash {
+            (!self.stash_message_valid(cx)).then_some(t(
+                "Enter an optional stash message up to 128 UTF-8 bytes without control characters.",
+            ))
+        } else if multiline && !super::commit_message_valid(&self.rewrite_message.read(cx).value())
+        {
+            Some(t(
+                "Enter a commit message up to 8 KiB without control characters.",
+            ))
+        } else {
+            self.error.as_deref()
+        };
+        let context =
+            selection
+                .split_once(':')
+                .and_then(|(_, target)| target.split_once(':'))
+                .map(|(branch, hashes)| {
+                    let branch = if branch == "-" {
+                        t("Detached HEAD")
+                    } else {
+                        branch.trim_start_matches("refs/heads/")
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon("git-branch", 14., theme.muted))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme.secondary))
+                                .child(branch.to_owned()),
+                        )
+                        .children(hashes.split(',').map(|hash| {
+                            ui::keycap(hash.get(..8).unwrap_or(hash).to_owned(), theme)
+                        }))
+                });
+        let body = div()
+            .id("git-action-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(context)
+            .when(!detail.is_empty(), |body| {
+                body.child(div().text_color(rgb(theme.secondary)).child(detail))
+            })
+            .when(!field.is_empty(), |body| {
+                let control = if multiline {
+                    ui::text_area_control(
+                        Textarea::new(&self.rewrite_message)
+                            .h((height * 0.3).clamp(px(112.), px(260.)))
+                            .text_size(ui_text(12.))
+                            .aria_label(field)
+                            .readonly(self.busy),
+                        self.rewrite_message.focus_handle(cx).is_focused(window),
+                        theme,
+                    )
+                    .into_any_element()
+                } else {
+                    ui::text_field(input, field, None, Vec::new(), window, cx, theme)
+                        .into_any_element()
+                };
+                if action.is_empty() {
+                    body.child(control)
+                } else {
+                    body.child(ui::dialog_field(field, control, theme))
+                }
+            })
+            .when(stash, |body| {
+                body.child(
+                    ui::checkbox(
+                        "stash-reapply",
+                        t("Reapply changes after the operation"),
+                        self.stash_reapply,
+                        theme,
+                    )
+                    .on_click(cx.listener(|panel, checked: &bool, _, cx| {
+                        panel.stash_reapply = *checked;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child(t("Backup kept in Stashes.")),
+                )
+            })
+            .children(error.map(|error| {
+                div()
+                    .text_color(rgb(theme.error))
+                    .child(rakit_core::i18n::translate(error))
+            }));
+        let dialog = ui::dialog(theme)
+            .id("git-action-dialog")
+            .w(px(if multiline { 560. } else { 420. }))
+            .max_h(height - px(32.))
+            .track_focus(&self.action_focus)
+            .tab_group()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(multiline, |dialog| {
+                dialog
+                    .key_context(COMMIT_KEY_CONTEXT)
+                    .on_action(cx.listener(|panel, _: &CommitChanges, window, cx| {
+                        cx.stop_propagation();
+                        if !panel.rewrite_message.read(cx).is_composing() {
+                            panel.answer(window, cx);
+                        }
+                    }))
+            })
+            .child(
+                ui::dialog_header(title, theme)
+                    .flex_none()
+                    .when(!self.busy, |header| {
+                        header.child(ui::dialog_close("git-action-close", theme).on_click(
+                            cx.listener(|panel, _, window, cx| panel.dismiss_action(window, cx)),
+                        ))
+                    }),
+            )
+            .child(body)
+            .child(
+                ui::dialog_footer()
+                    .flex_none()
+                    .child(
+                        ui::dialog_button(
+                            "ask-cancel",
+                            t("Cancel"),
+                            ui::Kind::Plain,
+                            !self.busy,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|panel, _, window, cx| panel.dismiss_action(window, cx)),
+                        ),
+                    )
+                    .child(
+                        ui::dialog_button(
+                            "ask-ok",
+                            if self.busy { t("Working…") } else { submit },
+                            if ready { kind } else { ui::Kind::Plain },
+                            ready,
+                            theme,
+                        )
+                        .when(ready, |button| {
+                            button.on_click(cx.listener(move |panel, _, window, cx| {
+                                if stash {
+                                    panel.stash_and_continue(cx);
+                                } else {
+                                    panel.answer(window, cx);
+                                }
+                            }))
+                        }),
+                    ),
+            );
+        Some(
+            ui::scrim()
+                .id("git-action-scrim")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|panel, _, window, cx| {
+                        cx.stop_propagation();
+                        panel.dismiss_action(window, cx);
+                    }),
+                )
+                .child(dialog.dialog_in("git-action"))
+                .into_any_element(),
+        )
+    }
 }
 
 impl Render for GitPanel {
@@ -948,42 +1221,6 @@ impl Render for GitPanel {
                 }))
                 .child(status)
         });
-        // Offered only for the refusal that stashing solves.
-        let stash_offer = (self.stash_retry.is_some()
-            && self.error.as_deref() == Some("Commit or stash changes before changing revisions."))
-        .then(|| {
-            let choice = |id: &'static str, label: &'static str, stash: &'static str| {
-                div()
-                    .id(id)
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .cursor_pointer()
-                    .hover(move |item| item.bg(rgb(theme.raised)))
-                    .on_click(
-                        cx.listener(move |panel, _, _, cx| panel.stash_and_continue(stash, cx)),
-                    )
-                    .child(t(label))
-            };
-            div()
-                .flex_none()
-                .flex()
-                .gap(px(6.))
-                .px(px(12.))
-                .pb(px(7.))
-                .child(choice(
-                    "stash-apply-back",
-                    "Stash, continue and reapply",
-                    "apply",
-                ))
-                .child(choice(
-                    "stash-keep",
-                    "Stash, continue and keep in Stashes",
-                    "keep",
-                ))
-        });
         let sidebar = div()
             .flex_none()
             .w(sidebar_width)
@@ -1095,41 +1332,7 @@ impl Render for GitPanel {
         } else {
             self.detail(theme, family, cx)
         };
-        let prompt = self.ask.as_ref().map(|(ask, title)| {
-            let multiline = matches!(ask, Ask::Rewrite("squash", _));
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .border_t_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.panel))
-                .child(*title)
-                .child(div().flex_1().child(if multiline {
-                    Textarea::new(&self.rewrite_message)
-                        .aria_label(*title)
-                        .into_any_element()
-                } else {
-                    Input::new(&self.answer)
-                        .aria_label(*title)
-                        .into_any_element()
-                }))
-                .child(
-                    link("ask-ok", if multiline { "Continue" } else { "OK ↵" }, theme)
-                        .on_click(cx.listener(|panel, _, window, cx| panel.answer(window, cx))),
-                )
-                .child(link("ask-cancel", t("Cancel"), theme).on_click(cx.listener(
-                    |panel, _, window, cx| {
-                        if let Some((ask, _)) = panel.ask.take() {
-                            panel.focus_after_ask(&ask, window, cx);
-                            cx.notify();
-                        }
-                    },
-                )))
-        });
+        let prompt = self.action_dialog(theme, viewport.height, window, cx);
         let branch_divider = (branches && self.tip.is_some())
             .then(|| divider(true, left + sidebar_width + px(5.) + branch_width, cx));
         let content = if empty_pulls {
@@ -1209,14 +1412,16 @@ impl Render for GitPanel {
             .text_size(ui_text(12.))
             .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
-            .on_mouse_down_out(cx.listener(|panel, _, window, cx| panel.escape(window, cx)))
+            .on_mouse_down_out(cx.listener(|panel, _, window, cx| {
+                if panel.ask.is_none() {
+                    panel.escape(window, cx);
+                }
+            }))
             .child(header)
             .child(tab_bar)
             .children(toolbar)
-            .children(status)
-            .children(stash_offer)
-            .child(content)
-            .children(prompt);
+            .when(prompt.is_none(), |dialog| dialog.children(status))
+            .child(content);
         div()
             .absolute()
             .inset_0()
@@ -1264,6 +1469,8 @@ impl Render for GitPanel {
                 if key.key == "escape" {
                     cx.stop_propagation();
                     panel.escape(window, cx);
+                } else if panel.ask.is_some() {
+                    return;
                 } else if !panel.focus.is_focused(window) {
                     panel.list_key(event, window, cx);
                 } else if !key.modifiers.modified() {
@@ -1293,7 +1500,8 @@ impl Render for GitPanel {
                 }
             }))
             .child(dialog.dialog_in("git-window"))
-            .children(self.context_menu(theme, cx))
+            .children(self.context_menu(theme, viewport.height, cx))
+            .children(prompt)
     }
 }
 

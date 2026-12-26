@@ -1,6 +1,6 @@
 //! PostgreSQL query parsing and result wrapping adapted from RaKit's database/query_engine.rs.
 
-use super::{Target, with_client};
+use super::{Target, with_client, with_client_for};
 use crate::database::sqlite::{
     Column, Filter, Operator, Outcome, Page, Rows, Sort,
     projected::{self, ResultPage},
@@ -15,6 +15,11 @@ const READ_ONLY: &str = "Run a read-only PostgreSQL query.";
 const SINGLE: &str = "Run one SQL statement at a time.";
 const INVALID: &str = "PostgreSQL could not run the query. Check the SQL and names.";
 const PARAMS: &str = "Replace query parameters with SQL values before running.";
+const BUSY: &str = "This PostgreSQL table is busy. Try again.";
+/// Index builds and table rewrites outlast the 5 s limit of a query.
+const DDL_BEGIN: &str = "BEGIN READ WRITE; SET LOCAL standard_conforming_strings = on;
+     SET LOCAL statement_timeout = '60s'; SET LOCAL lock_timeout = '3s'";
+const DDL_LIMIT: Duration = Duration::from_secs(75);
 const MAX_COLUMNS: usize = 128;
 const MAX_ROWS: usize = 200;
 const MAX_BYTES: usize = 512 * 1024;
@@ -229,10 +234,24 @@ pub fn statement_at(engine: super::Engine, sql: &str, cursor: usize) -> &str {
 }
 
 fn failed(error: tokio_postgres::Error) -> &'static str {
-    match error.code().map(|code| code.code()) {
-        Some("25006") => READ_ONLY,
+    reason(error.code().map(|code| code.code()))
+}
+
+/// The reason for a server error, without the server's own message.
+fn reason(code: Option<&str>) -> &'static str {
+    match code {
+        Some("25006" | "0A000") => READ_ONLY,
+        Some("42601") => "PostgreSQL found a SQL syntax error.",
+        Some("42P01") => "PostgreSQL could not find a referenced table or view.",
+        Some("42703") => "PostgreSQL could not find a referenced column.",
+        Some("42501") => "The PostgreSQL user does not have permission to run this query.",
         Some("42P02" | "42P18") => PARAMS,
+        Some("55P03" | "40P01") => BUSY,
         Some("57014") => "PostgreSQL query timed out.",
+        Some(code) if code.starts_with("23") => {
+            "PostgreSQL rejected the change because it violates a constraint."
+        }
+        Some(code) if code.starts_with("22") => "PostgreSQL rejected a value for its type.",
         _ => INVALID,
     }
 }
@@ -729,27 +748,9 @@ pub async fn run(
         if target.engine != super::Engine::Postgres {
             return read.await;
         }
-        let cancel = async {
-            let mut poll = tokio::time::interval(Duration::from_millis(25));
-            loop {
-                poll.tick().await;
-                if canceled.load(Ordering::Acquire) {
-                    break;
-                }
-            }
-        };
         tokio::select! {
             result = read => result,
-            () = cancel => {
-                let token = client.cancel_token();
-                let tls = super::tls_connector(target)?;
-                let sent = tokio::time::timeout(Duration::from_millis(750), token.cancel_query(tls)).await;
-                if matches!(sent, Ok(Ok(()))) {
-                    Err("Query canceled.")
-                } else {
-                    Err("Unable to send the PostgreSQL cancel request.")
-                }
-            }
+            () = requested(canceled) => Err(cancel_statement(client, target).await),
         }
     })
     .await
@@ -842,13 +843,11 @@ pub async fn create_relation(
         _ => return Err(FAILED),
     };
     let committing = AtomicBool::new(false);
-    let result = with_client(target, Some(password), async |client| {
-        client
-            .batch_execute("BEGIN READ WRITE; SET LOCAL standard_conforming_strings = on")
-            .await
-            .map_err(|_| FAILED)?;
-        let statement = client.prepare(&sql).await.map_err(|_| FAILED)?;
-        client.execute(&statement, &[]).await.map_err(|_| FAILED)?;
+    let result = with_client_for(target, Some(password), DDL_LIMIT, async |client| {
+        let failed = |error| ddl_failed(error, FAILED);
+        client.batch_execute(DDL_BEGIN).await.map_err(failed)?;
+        let statement = client.prepare(&sql).await.map_err(failed)?;
+        client.execute(&statement, &[]).await.map_err(failed)?;
         committing.store(true, Ordering::Relaxed);
         client.batch_execute("COMMIT").await.map_err(|_| UNKNOWN)
     })
@@ -1075,16 +1074,22 @@ pub async fn alter_relation(
     statements.extend(sql);
     let sql = statements.join(";\n");
     let committing = AtomicBool::new(false);
-    let result = with_client(target, Some(password), async |client| {
+    let limit = if confirmation.is_some() {
+        DDL_LIMIT
+    } else {
+        super::READ_LIMIT
+    };
+    let result = with_client_for(target, Some(password), limit, async |client| {
+        let failed = |error| ddl_failed(error, WRITE);
         let begin = if confirmation.is_some() {
-            "BEGIN READ WRITE; SET LOCAL standard_conforming_strings = on"
+            DDL_BEGIN
         } else {
             "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
         };
-        client.batch_execute(begin).await.map_err(|_| WRITE)?;
+        client.batch_execute(begin).await.map_err(failed)?;
         if confirmation.is_some() {
             client.batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
-                .await.map_err(|_| WRITE)?;
+                .await.map_err(failed)?;
         }
         let row = client.query_opt(
             "SELECT pg_catalog.concat_ws('|', c.oid, c.xmin::pg_catalog.text,
@@ -1147,8 +1152,8 @@ pub async fn alter_relation(
             return Err("The schema changed. Generate a new preview before applying.");
         }
         for sql in &statements {
-            let statement = client.prepare(sql).await.map_err(|_| WRITE)?;
-            client.execute(&statement, &[]).await.map_err(|_| WRITE)?;
+            let statement = client.prepare(sql).await.map_err(failed)?;
+            client.execute(&statement, &[]).await.map_err(failed)?;
         }
         if let Some(oid) = index_oid
             && client.query_opt("SELECT oid FROM pg_catalog.pg_class WHERE oid=$1", &[&oid])
@@ -1162,7 +1167,7 @@ pub async fn alter_relation(
             return Err(UNKNOWN);
         }
         committing.store(false, Ordering::Relaxed);
-        result.map_err(|_| WRITE)?;
+        result.map_err(failed)?;
         Ok(None)
     }).await;
     if result.is_err() && committing.load(Ordering::Relaxed) {
@@ -1237,10 +1242,11 @@ pub async fn write(
         if canceled.load(Ordering::Acquire) {
             return Err(CANCELED);
         }
-        let rows = client
-            .execute(&statement, &[])
-            .await
-            .map_err(write_failed)?;
+        // Canceling here closes the connection before COMMIT.
+        let rows = tokio::select! {
+            result = client.execute(&statement, &[]) => result.map_err(write_failed)?,
+            () = requested(canceled) => return Err(cancel_statement(client, target).await),
+        };
         if canceled.load(Ordering::Acquire) {
             return Err(CANCELED);
         }
@@ -1268,11 +1274,63 @@ pub async fn write(
 }
 
 fn write_failed(error: tokio_postgres::Error) -> &'static str {
-    if error
-        .code()
-        .is_some_and(|code| code.code().starts_with("23"))
-    {
-        return "PostgreSQL rejected the change because it violates a constraint.";
+    match error.code().map(|code| code.code()) {
+        Some("25006") => "This PostgreSQL database or column is read-only.",
+        code => reason(code),
     }
-    failed(error)
+}
+
+fn ddl_failed(error: tokio_postgres::Error, fallback: &'static str) -> &'static str {
+    ddl_reason(error.code().map(|code| code.code()), fallback)
+}
+
+fn ddl_reason(code: Option<&str>, fallback: &'static str) -> &'static str {
+    match code {
+        Some("57014") => "The schema change took too long and was rolled back.",
+        Some("55P03" | "40P01") => BUSY,
+        Some("42601") => "PostgreSQL found a SQL syntax error.",
+        Some("42501") => "The PostgreSQL user does not have permission to run this query.",
+        _ => fallback,
+    }
+}
+
+/// Resolves once the user asks to cancel.
+async fn requested(canceled: &AtomicBool) {
+    let mut poll = tokio::time::interval(Duration::from_millis(25));
+    while !canceled.load(Ordering::Acquire) {
+        poll.tick().await;
+    }
+}
+
+/// Ask the server to stop the running statement.
+async fn cancel_statement(client: &super::Client, target: &Target) -> &'static str {
+    let token = client.cancel_token();
+    let Ok(tls) = super::tls_connector(target) else {
+        return "Unable to send the PostgreSQL cancel request.";
+    };
+    let sent = tokio::time::timeout(Duration::from_millis(750), token.cancel_query(tls)).await;
+    if matches!(sent, Ok(Ok(()))) {
+        "Query canceled."
+    } else {
+        "Unable to send the PostgreSQL cancel request."
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_reason_of_a_server_error() {
+        assert_eq!(
+            reason(Some("42601")),
+            "PostgreSQL found a SQL syntax error."
+        );
+        assert_eq!(reason(Some("40P01")), BUSY);
+        assert_eq!(reason(None), INVALID);
+        assert_eq!(
+            ddl_reason(Some("57014"), INVALID),
+            "The schema change took too long and was rolled back."
+        );
+    }
 }

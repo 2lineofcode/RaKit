@@ -186,3 +186,11 @@ Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi
 ## D29. Rupa Winc diterapkan sekarang lewat sistem desain
 
 **26 Desember 2026, atas permintaan pemilik proyek.** Penundaan kartu bergaya Winc di D14 berakhir: UI dirapikan mengikuti [sistem desain](design.md) tanpa menunggu paritas rupa dengan RaKit. Perilaku tetap mengikuti RaKit, dan warna tetap dari tema RaKit (D26).
+
+## D30. Database Workspace hanya membuka satu koneksi
+
+**26 Desember 2026, atas permintaan pemilik proyek.** Membuka koneksi lain menutup koneksi yang sedang terbuka. Tab tabel dari koneksi lama ikut tertutup, sedangkan tab query tetap ada dalam keadaan terlepas. Selama koneksi lama masih menjalankan sesuatu, pergantian ditolak.
+
+## D31. Profil server dengan password lama boleh diedit
+
+**26 Desember 2026, dipilih pemilik proyek.** Profil yang menyimpan referensi Keychain dari RaKit lama sekarang bisa diedit. Kalau target koneksi (host, port, database, user, atau opsi lain) berubah, referensi password dilepas dan password diisi ulang saat menyambung. Kalau hanya nama yang berubah, referensi tetap disimpan. RaKit Native tidak pernah membaca atau menghapus item Keychain lama, jadi item itu tertinggal.

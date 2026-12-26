@@ -119,6 +119,7 @@ pub fn save_postgres(
         return Err("Enter a valid PostgreSQL host, port, database, and username.");
     }
     target.certificate()?;
+    let retargeted = previous.is_some_and(|previous| previous.postgres.as_ref() != Some(target));
     let kind = target.engine.kind();
     let engine = target.engine;
     let mongo = target
@@ -158,13 +159,17 @@ pub fn save_postgres(
                 profile,
             )
             .map_err(|_| MISSING)?;
-        if current.has_credential || current.kind != kind || &current != previous {
+        if current.kind != kind || &current != previous {
             return Err("The PostgreSQL profile changed. Reopen its settings before saving.");
         }
         transaction
             .execute(
-                "UPDATE database_profiles SET label = ?1, target = ?2 WHERE id = ?3",
-                params![label, target.to_string(), previous.id],
+                // A password saved by the old app belongs to the target it was
+                // saved for. The Keychain item itself is never touched here.
+                "UPDATE database_profiles SET label = ?1, target = ?2,
+                 credential_ref = CASE WHEN ?4 THEN NULL ELSE credential_ref END
+                 WHERE id = ?3",
+                params![label, target.to_string(), previous.id, retargeted],
             )
             .map_err(|_| SAVE)?;
         transaction.commit().map_err(|_| SAVE)?;
@@ -338,5 +343,38 @@ mod tests {
         assert!(remove(&data, saved[1].id).is_err());
         remove(&data, id).unwrap();
         assert!(file.is_file());
+    }
+
+    #[test]
+    fn editing_drops_a_saved_password_only_when_the_target_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
+        let mut target = postgres::Target {
+            engine: Default::default(),
+            mongo: None,
+            host: "db.test".into(),
+            port: 5432,
+            database: "shop".into(),
+            username: "app".into(),
+            tls: true,
+            ca_pem: None,
+        };
+        let id = save_postgres(&data, None, "Shop", &target).unwrap();
+        layout::open(&data)
+            .unwrap()
+            .execute("UPDATE database_profiles SET credential_ref = 'old'", [])
+            .unwrap();
+        let saved = || profiles(&data).unwrap().remove(0);
+
+        save_postgres(&data, Some(&saved()), "Renamed", &target).unwrap();
+        assert!(saved().has_credential);
+
+        target.host = "other.test".into();
+        assert_eq!(
+            save_postgres(&data, Some(&saved()), "Renamed", &target),
+            Ok(id)
+        );
+        assert!(!saved().has_credential);
+        assert_eq!(saved().postgres, Some(target));
     }
 }

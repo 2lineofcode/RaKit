@@ -4,13 +4,10 @@ use super::{Catalog, DatabaseView, PostgresJob, dialog::Dialog};
 use crate::{
     icons::icon_button,
     prefs::{Prefs, ui_text},
+    ui::{self, Kind},
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Disableable, Sizable,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
-};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use rakit_core::{
     database::{postgres, sql, sqlite},
     i18n::{self, Language, t, tf},
@@ -507,6 +504,7 @@ impl DatabaseView {
         dialog: &SqlAi,
         theme: Theme,
         height: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let busy = dialog.abort.is_some();
@@ -515,12 +513,15 @@ impl DatabaseView {
             (Action::Draft, "Draft SQL"),
             (Action::Explain, "Explain SQL"),
         ] {
-            let mut button = Button::new(label).small().label(t(label)).disabled(busy);
-            if dialog.action == action {
-                button = button.primary();
-            }
+            let kind = if dialog.action == action {
+                Kind::Primary
+            } else {
+                Kind::Plain
+            };
+            let button = ui::dialog_button(label, t(label), kind, !busy, theme);
             modes = modes.child(button.on_click(cx.listener(move |view, _, window, cx| {
                 if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog
+                    && dialog.abort.is_none()
                     && dialog.action != action
                 {
                     dialog.action = action;
@@ -542,13 +543,25 @@ impl DatabaseView {
             .flex_col()
             .gap(px(6.))
             .p(px(8.))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .rounded(px(4.))
+            .rounded(px(ui::CARD_RADIUS))
+            .bg(rgb(theme.panel))
             .child(
-                Button::new("database-ai-schema")
-                    .small()
-                    .label(schema_title)
+                ui::list_row("database-ai-schema", false, theme)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(ui::CONTROL_HEIGHT))
+                    .tab_index(0)
+                    .child(crate::icons::icon(
+                        if dialog.expanded {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.,
+                        theme.secondary,
+                    ))
+                    .child(schema_title)
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog {
                             dialog.expanded = !dialog.expanded;
@@ -617,7 +630,15 @@ impl DatabaseView {
                         .child(small(description)),
                 );
             }
-            schema = schema.child(Input::new(&dialog.search).small());
+            schema = schema.child(ui::text_field(
+                &dialog.search,
+                t("Search"),
+                Some("search"),
+                Vec::new(),
+                window,
+                cx,
+                theme,
+            ));
             let mut choices = div().flex().flex_wrap().gap(px(6.));
             let names: Option<Vec<_>> = match (&dialog.source, self.catalogs.get(&dialog.profile)) {
                 (Source::Sqlite(_), Some(Catalog::Ready(catalog))) => Some(
@@ -645,17 +666,21 @@ impl DatabaseView {
                     .take(10)
                     .enumerate()
                 {
+                    let full =
+                        busy || dialog.metadata.is_some() || dialog.tables.len() >= MAX_TABLES;
                     choices = choices.child(
-                        Button::new(("database-ai-table", index))
-                            .small()
-                            .label(name.clone())
-                            .disabled(
-                                busy || dialog.metadata.is_some()
-                                    || dialog.tables.len() >= MAX_TABLES,
-                            )
-                            .on_click(
+                        ui::dialog_button(
+                            ("database-ai-table", index),
+                            name.clone(),
+                            Kind::Plain,
+                            !full,
+                            theme,
+                        )
+                        .when(!full, |add| {
+                            add.on_click(
                                 cx.listener(move |view, _, _, cx| view.ai_table(name.clone(), cx)),
-                            ),
+                            )
+                        }),
                     );
                 }
             } else {
@@ -673,7 +698,7 @@ impl DatabaseView {
             .flex_col()
             .gap(px(8.))
             .child(modes)
-            .child(Textarea::new(dialog.input()).disabled(busy))
+            .child(ui::form_area(dialog.input(), busy, window, cx, theme))
             .child(schema)
             .children(dialog.result.as_ref().map(|result| {
                 div()
@@ -692,58 +717,65 @@ impl DatabaseView {
             )
     }
 
-    pub(super) fn ai_actions(&self, dialog: &SqlAi, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ai_actions(&self, dialog: &SqlAi, theme: Theme, cx: &mut Context<Self>) -> Div {
         let busy = dialog.abort.is_some();
-        let mut actions = div().flex().gap(px(8.)).justify_end();
+        let mut actions = ui::dialog_footer();
         if let Some(result) = &dialog.result {
             let result = result.clone();
+            let copy = if dialog.copied {
+                "Copied"
+            } else {
+                "Copy AI result"
+            };
             actions = actions.child(
-                Button::new("database-ai-copy")
-                    .small()
-                    .label(t(if dialog.copied {
-                        "Copied"
-                    } else {
-                        "Copy AI result"
-                    }))
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                ui::dialog_button("database-ai-copy", t(copy), Kind::Plain, true, theme).on_click(
+                    cx.listener(move |view, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(result.clone()));
                         if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog {
                             dialog.copied = true;
                         }
                         cx.notify();
-                    })),
+                    }),
+                ),
             );
             if dialog.action == Action::Draft {
                 return actions.child(
-                    Button::new("database-ai-insert")
-                        .small()
-                        .primary()
-                        .label(t("Insert"))
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.insert_sql_ai(window, cx)),
-                        ),
+                    ui::dialog_button(
+                        "database-ai-insert",
+                        t("Insert"),
+                        Kind::Primary,
+                        true,
+                        theme,
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.insert_sql_ai(window, cx))),
                 );
             }
         }
+        let blocked = busy
+            || !valid_input(&dialog.input().read(cx).value())
+            || dialog
+                .tables
+                .iter()
+                .any(|table| !matches!(&table.schema, Some(Ok(_))));
+        let label = if busy {
+            "Generating…"
+        } else if dialog.result.is_some() {
+            "Retry"
+        } else {
+            "Generate"
+        };
         actions.child(
-            Button::new("database-ai-generate")
-                .small()
-                .primary()
-                .label(t(if busy {
-                    "Generating…"
-                } else if dialog.result.is_some() {
-                    "Retry"
-                } else {
-                    "Generate"
-                }))
-                .disabled(
-                    busy || !valid_input(&dialog.input().read(cx).value())
-                        || dialog
-                            .tables
-                            .iter()
-                            .any(|table| !matches!(&table.schema, Some(Ok(_)))),
-                )
-                .on_click(cx.listener(|view, _, window, cx| view.generate_sql_ai(window, cx))),
+            ui::dialog_button(
+                "database-ai-generate",
+                t(label),
+                Kind::Primary,
+                !blocked,
+                theme,
+            )
+            .when(!blocked, |generate| {
+                generate
+                    .on_click(cx.listener(|view, _, window, cx| view.generate_sql_ai(window, cx)))
+            }),
         )
     }
 }

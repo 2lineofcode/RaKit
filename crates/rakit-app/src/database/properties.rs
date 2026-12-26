@@ -5,7 +5,6 @@ use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::{Sizable, button::Button};
 use rakit_core::{
     database::sqlite,
     i18n::{t, tf},
@@ -252,9 +251,11 @@ impl DatabaseView {
         };
         let editable = self.can_edit_schema(*profile, &table.name);
         let edit = |id_key, text, area, cx: &mut Context<Self>| {
-            Button::new(id_key).small().label(t(text)).on_click(
-                cx.listener(move |view, _, window, cx| view.edit_schema(id, area, window, cx)),
-            )
+            crate::ui::button(id_key, t(text), theme)
+                .tab_index(0)
+                .on_click(
+                    cx.listener(move |view, _, window, cx| view.edit_schema(id, area, window, cx)),
+                )
         };
         let summary = div()
             .flex()

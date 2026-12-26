@@ -135,6 +135,21 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
         header.left()
     );
 
+    // A vertical wheel over the rows leaves the columns where they are.
+    let scrolled = cx.debug_bounds("database-grid-column-0").unwrap();
+    for delta in [-80., 80.] {
+        cx.simulate_event(ScrollEvent {
+            position: point(first.center().x, first.bottom() + px(20.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert_eq!(
+            cx.debug_bounds("database-grid-column-0").unwrap().left(),
+            scrolled.left()
+        );
+    }
+
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             let grid = view.grid_mut(tab).unwrap();

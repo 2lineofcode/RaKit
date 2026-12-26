@@ -293,10 +293,10 @@ impl DatabaseView {
             .gap(px(5.))
             .w_full()
             .min_w_0()
-            .min_h(px(22.))
-            .px(px(5.))
+            .min_h(px(if depth == 0 { 30. } else { 25. }))
+            .px(px(6.))
             .py(px(2.))
-            .rounded(px(4.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
             .text_size(ui_text(13.))
             .text_color(rgb(theme.secondary))
             .cursor_pointer()
@@ -342,30 +342,6 @@ impl DatabaseView {
         self.explorer.cursor = Some(node);
         self.explorer.reveal.set(true);
         cx.notify();
-    }
-
-    pub(super) fn focus_first_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let profile = self
-            .explorer
-            .rows
-            .borrow()
-            .iter()
-            .find_map(|row| match row.node {
-                Node::Profile(id)
-                    if self.profiles.iter().any(|profile| {
-                        profile.id == id && (profile.path.is_some() || profile.postgres.is_some())
-                    }) =>
-                {
-                    Some(id)
-                }
-                _ => None,
-            });
-        if let Some(profile) = profile {
-            self.explorer.focus.focus(window, cx);
-            self.move_cursor(Node::Profile(profile), cx);
-        } else {
-            self.filter_objects(window, cx);
-        }
     }
 
     /// From the filter box into the tree, preferring a matching relation.
@@ -712,12 +688,10 @@ impl DatabaseView {
                     }
                 }
             }
-            if !entry.has_credential {
-                items.push(
-                    Item::new("Edit connection", Command::EditConnection(profile))
-                        .disabled(!self.writable),
-                );
-            }
+            items.push(
+                Item::new("Edit connection", Command::EditConnection(profile))
+                    .disabled(!self.writable),
+            );
             items.push(rename);
             if !entry.has_credential {
                 items.push(remove.disabled(!self.writable));
@@ -816,10 +790,10 @@ impl DatabaseView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(4.))
+            .p(px(6.))
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(1.))
             .children(self.error.map(|error| {
                 div()
                     .mx(px(12.))
@@ -894,7 +868,7 @@ impl DatabaseView {
             .flex_none()
             .items_center()
             .gap(px(2.))
-            .min_h(px(34.))
+            .min_h(px(40.))
             .pr(px(6.))
             .border_b_1()
             .border_color(rgb(theme.line))
@@ -903,8 +877,8 @@ impl DatabaseView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .pl(px(9.))
-                    .text_size(ui_text(12.))
+                    .pl(px(12.))
+                    .text_size(ui_text(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.heading))
                     .child(t("Database")),

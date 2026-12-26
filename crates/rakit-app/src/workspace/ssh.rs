@@ -994,7 +994,7 @@ impl Vault {
                 )
             } else {
                 can_add.then(|| {
-                    button("first-ssh-host", t("New host"), true, theme)
+                    add_button("first-ssh-host", t("New host"), theme)
                         .track_focus(&self.add_focus.clone().tab_stop(true))
                         .on_click(
                             cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
@@ -1046,8 +1046,6 @@ impl Vault {
                 .group(group.clone())
                 .flex_none()
                 .w_full()
-                .max_w(px(PAGE_WIDTH))
-                .mx_auto()
                 .mb(px(8.))
                 .min_h(px(58.))
                 .flex()
@@ -1351,16 +1349,11 @@ pub(super) fn button(
     dialog_button(id, label, kind, true, theme)
 }
 
-/// The widest a list page grows before it centers.
-pub(super) const PAGE_WIDTH: f32 = 880.;
-
 /// The toolbar above a list: search, a count, and the add button on the right.
 pub(super) fn toolbar() -> Div {
     div()
         .flex_none()
         .w_full()
-        .max_w(px(PAGE_WIDTH + 32.))
-        .mx_auto()
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1430,19 +1423,17 @@ pub(super) fn field(
     dialog_field(label, control, theme)
 }
 
-/// A centred icon and title; add actions as children.
+/// An icon and title aligned to the list edge; add actions as children.
 pub(super) fn empty_state(glyph: &'static str, title: &'static str, theme: Theme) -> Div {
     div()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        .items_center()
-        .justify_center()
+        .items_start()
         .gap(px(10.))
-        .px(px(12.))
+        .px(px(16.))
         .pt(px(24.))
-        .pb(px(60.))
         .child(
             div()
                 .size(px(48.))

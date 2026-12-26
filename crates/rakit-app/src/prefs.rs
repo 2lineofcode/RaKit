@@ -155,8 +155,16 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
             .style
             .syntax = syntax;
     }
-    let colors = &mut kit.colors;
     let color = |value: u32| Hsla::from(rgb(value));
+    // The code editor sits on a card, so it takes the card's colors.
+    let editor = &mut std::sync::Arc::make_mut(&mut kit.highlight_theme).style;
+    editor.editor_background = Some(color(theme.surface));
+    editor.editor_foreground = Some(color(theme.text));
+    editor.editor_gutter_background = Some(color(theme.surface));
+    editor.editor_active_line = Some(color(theme.raised));
+    editor.editor_line_number = Some(color(theme.muted));
+    editor.editor_active_line_number = Some(color(theme.secondary));
+    let colors = &mut kit.colors;
     colors.background = color(theme.terminal.background);
     colors.foreground = color(theme.text);
     colors.muted = color(theme.control);

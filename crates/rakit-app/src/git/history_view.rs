@@ -52,9 +52,8 @@ fn pill(text: String, theme: Theme) -> Div {
 
 fn ref_badge(text: &str, kind: &str, theme: Theme) -> Div {
     let (background, foreground) = match kind {
-        "tag" => (0xffd34d, 0x302500),
-        "remote" => (theme.secondary, theme.surface),
-        _ => (theme.accent, theme.accent_contrast),
+        "remote" | "tag" => (theme.control, theme.secondary),
+        _ => (theme.accent_soft, theme.heading),
     };
     div()
         .min_w_0()
@@ -181,6 +180,11 @@ impl GitPanel {
             } else {
                 subject.to_owned()
             };
+            let visible_ref = commit
+                .refs
+                .iter()
+                .find(|reference| reference.name != "HEAD")
+                .or_else(|| commit.refs.first());
             let menu = picked.clone();
             rows.push(
                 div()
@@ -242,14 +246,14 @@ impl GitPanel {
                                             .children(base.map(|(branch, _)| {
                                                 ref_badge(branch, "branch", theme)
                                             }))
-                                            .children(commit.refs.iter().take(2).map(|reference| {
+                                            .children(visible_ref.map(|reference| {
                                                 ref_badge(&reference.name, &reference.kind, theme)
                                             }))
-                                            .when(commit.refs.len() > 2, |refs| {
+                                            .when(commit.refs.len() > 1, |refs| {
                                                 refs.child(
                                                     div().flex_none().child(format!(
                                                         "+{}",
-                                                        commit.refs.len() - 2
+                                                        commit.refs.len() - 1
                                                     )),
                                                 )
                                             }),
@@ -747,7 +751,12 @@ impl GitPanel {
     }
 
     /// The right-click menu of files, commits and branches.
-    pub(super) fn context_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn context_menu(
+        &self,
+        theme: Theme,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         type Run = Box<dyn Fn(&mut GitPanel, &mut Window, &mut Context<GitPanel>)>;
         let mut items: Vec<(&'static str, bool, bool, Run)> = Vec::new();
         let mut item = |label, enabled, separated, run: Run| {
@@ -836,7 +845,6 @@ impl GitPanel {
                         _ => None,
                     })
                     .collect();
-                let hash = commit.hash.clone();
                 let hashes = commits
                     .iter()
                     .map(|commit| commit.hash.as_str())
@@ -855,149 +863,68 @@ impl GitPanel {
                     false,
                     copy(hashes.replace(',', "\n")),
                 );
+                let info_hashes = hashes.clone();
                 item(
                     t("Copy commit info"),
-                    count > 0,
+                    bounded,
                     false,
-                    copy(
-                        commits
-                            .iter()
-                            .map(|commit| {
-                                format!(
-                                    "{}\n{} · {}\n{}",
-                                    commit.hash,
-                                    commit.author,
-                                    date::long(commit.timestamp),
-                                    commit.subject
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    ),
+                    Box::new(move |panel, _, cx| {
+                        let hashes = info_hashes.clone();
+                        panel.read(
+                            cx,
+                            move |repo, stop| repo.commit_action("info", &hashes, "", "", "", stop),
+                            |_, info, cx| cx.write_to_clipboard(ClipboardItem::new_string(info)),
+                        );
+                    }),
                 );
-                let rewrite = |action| -> Run {
+                let act = |action, mode| -> Run {
                     let hashes = hashes.clone();
                     Box::new(move |panel, window, cx| {
-                        panel.prepare_rewrite(action, hashes.clone(), window, cx)
-                    })
-                };
-                let act = |title: &'static str, action: &'static str, mode: &'static str| -> Run {
-                    let hash = hash.clone();
-                    Box::new(move |panel, window, cx| {
-                        let hash = hash.clone();
-                        panel.confirm(
-                            title,
-                            "This changes repository state.",
-                            window,
-                            cx,
-                            move |panel, cx| {
-                                panel.commit_action(action, hash, mode, String::new(), cx)
-                            },
-                        );
-                    })
-                };
-                let ask = |title: &'static str, action: &'static str, value: String| -> Run {
-                    let hash = hash.clone();
-                    Box::new(move |panel, window, cx| {
-                        panel.prompt_for(
-                            Ask::Commit(action, hash.clone()),
-                            title,
-                            &value,
-                            window,
-                            cx,
-                        )
+                        panel.prepare_commit_action(action, hashes.clone(), mode, window, cx)
                     })
                 };
                 if commit.stash {
-                    item(
-                        t("Apply Stash"),
-                        true,
-                        true,
-                        act("Apply stash?", "stash-apply", ""),
-                    );
-                    item(
-                        t("Delete Stash"),
-                        true,
-                        false,
-                        act("Delete stash?", "stash-delete", ""),
-                    );
+                    item(t("Apply Stash"), true, true, act("stash-apply", ""));
+                    item(t("Delete Stash"), true, false, act("stash-delete", ""));
                 } else {
-                    item(
-                        t("Check Out Revision…"),
-                        single,
-                        true,
-                        act("Check out revision?", "checkout", ""),
-                    );
-                    item(
-                        "Reset HEAD (Soft)…",
-                        single,
-                        true,
-                        act("Soft reset?", "reset", "soft"),
-                    );
-                    item(
-                        "Reset HEAD (Mixed)…",
-                        single,
-                        false,
-                        act("Mixed reset?", "reset", "mixed"),
-                    );
-                    item(
-                        "Reset HEAD (Hard)…",
-                        single,
-                        false,
-                        act("Hard reset?", "reset", "hard"),
-                    );
-                    item("Revert Revision…", bounded, false, rewrite("revert"));
-                    item("Rebase Onto…", bounded, false, rewrite("rebase"));
-                    item(
-                        t("Edit Commit Message…"),
-                        single,
-                        true,
-                        ask("New commit message", "reword", self.message_text.clone()),
-                    );
-                    item("Delete Revision…", bounded, false, rewrite("delete"));
+                    item(t("Check Out Revision…"), single, true, act("checkout", ""));
+                    item("Reset HEAD (Soft)…", single, true, act("reset", "soft"));
+                    item("Reset HEAD (Mixed)…", single, false, act("reset", "mixed"));
+                    item("Reset HEAD (Hard)…", single, false, act("reset", "hard"));
+                    item("Revert Revision…", bounded, false, act("revert", ""));
+                    item("Rebase Onto…", bounded, false, act("rebase", ""));
+                    item(t("Edit Commit Message…"), single, true, act("reword", ""));
+                    item("Delete Revision…", bounded, false, act("delete", ""));
                     item(
                         "Squash Commits…",
                         bounded && !single,
                         false,
-                        rewrite("squash"),
+                        act("squash", ""),
                     );
                     item(
                         "Fixup Commits…",
                         bounded && !single,
                         false,
-                        rewrite("fixup"),
+                        act("fixup", ""),
                     );
+                    item(t("Create New Branch…"), single, true, act("branch", ""));
+                    item(t("Create New Tag…"), single, false, act("tag", ""));
                     item(
-                        t("Create New Branch…"),
-                        single,
-                        true,
-                        ask(t("New branch name"), "branch", String::new()),
-                    );
-                    item(
-                        t("Create New Tag…"),
-                        single,
-                        false,
-                        ask("New tag name", t("tag"), String::new()),
-                    );
-                    item(
-                        "Copy Patch",
+                        t("Save Patch…"),
                         bounded,
                         true,
+                        Box::new(move |panel, _, cx| panel.save_patch(hashes.clone(), cx)),
+                    );
+                    item(
+                        t("Compare Revisions…"),
+                        count == 2,
+                        true,
                         Box::new(move |panel, _, cx| {
-                            panel.commit_action("patch", hashes.clone(), "", String::new(), cx)
+                            if let [newer, older] = commits.as_slice() {
+                                panel.compare(newer.hash.clone(), older.hash.clone(), cx);
+                            }
                         }),
                     );
-                    if let [newer, older] = commits.as_slice() {
-                        let (newer, older) = (newer.hash.clone(), older.hash.clone());
-                        item(
-                            "Compare Commits",
-                            true,
-                            false,
-                            Box::new(move |panel, _, cx| {
-                                panel.compare(newer.clone(), older.clone(), cx);
-                            }),
-                        );
-                    }
                 }
                 *position
             }
@@ -1104,51 +1031,36 @@ impl GitPanel {
                 *position
             }
         };
-        let rows = items
-            .into_iter()
-            .enumerate()
-            .map(|(index, (label, enabled, separated, run))| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(separated, |group| {
-                        group.child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
-                    })
-                    .child(
-                        div()
-                            .id(("git-menu", index))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(4.))
-                            .when(!enabled, |row| row.opacity(0.4))
-                            .when(enabled, |row| {
-                                row.cursor_pointer()
-                                    .hover(move |row| row.bg(rgb(theme.accent_soft)))
-                                    .on_click(cx.listener(move |panel, _, window, cx| {
-                                        cx.stop_propagation();
-                                        panel.menu = None;
-                                        run(panel, window, cx);
-                                        cx.notify();
-                                    }))
-                            })
-                            .child(label),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let menu = div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .min_w(px(190.))
-            .p(px(5.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .shadow_lg()
-            .text_size(ui_text(12.))
-            .line_height(ui_text(17.))
-            .text_color(rgb(theme.text))
+        let rows =
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, (label, enabled, separated, run))| {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .when(separated, |group| {
+                            group.child(div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(rgb(theme.line)))
+                        })
+                        .child(
+                            crate::ui::menu_item(("git-menu", index), label, false, false, theme)
+                                .when(!enabled, |row| row.opacity(0.45).cursor_default())
+                                .when(enabled, |row| {
+                                    row.hover(move |row| row.bg(rgb(theme.raised))).on_click(
+                                        cx.listener(move |panel, _, window, cx| {
+                                            cx.stop_propagation();
+                                            panel.menu = None;
+                                            run(panel, window, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                }),
+                        )
+                });
+        let menu = crate::ui::menu(theme)
+            .min_w(px(220.))
+            .max_h((height - px(24.)).min(px(420.)))
             .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
                 panel.menu = None;
                 cx.notify();

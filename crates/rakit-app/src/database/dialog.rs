@@ -10,12 +10,14 @@ use super::{
 };
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
-use crate::ui::{Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_title};
+use crate::ui::{
+    self, Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_title,
+};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Disableable, Sizable,
     button::Button,
-    input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Enter, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
 };
 use rakit_core::{
@@ -116,6 +118,13 @@ const FORMATS: [(export::Format, &str); 4] = [
     (export::Format::Json, "Structured data"),
     (export::Format::Markdown, "Table for docs and notes"),
 ];
+
+const CELL_TEXT: &str = "Cell text must be at most 16 KiB without NUL characters.";
+
+/// RaKit's `CellEditor` limit.
+fn valid_cell(text: &str) -> bool {
+    text.len() <= 16 * 1024 && !text.contains('\0')
+}
 
 fn note(text: String, theme: Theme) -> Div {
     div()
@@ -485,6 +494,10 @@ impl DatabaseView {
     }
 
     pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Connecting can be cancelled: dropping the dialog drops its task.
+        if self.connecting() {
+            self.busy = false;
+        }
         // A change in flight keeps its dialog until it reports.
         if self.busy || self.documents.busy && matches!(self.dialog, Some(Dialog::QueryFile(_))) {
             return;
@@ -514,12 +527,63 @@ impl DatabaseView {
         cx.notify();
     }
 
+    fn connecting(&self) -> bool {
+        self.busy
+            && matches!(
+                self.dialog,
+                Some(Dialog::PostgresPassword {
+                    connect: Some(_),
+                    ..
+                })
+            )
+    }
+
+    /// Install a connection the server accepted, closing the previous one.
+    /// False while that one is still running something.
+    fn accept_login(
+        &mut self,
+        profile: i64,
+        password: Arc<zeroize::Zeroizing<Vec<u8>>>,
+        catalog: Catalog,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.close_other_connections(profile, cx) {
+            return false;
+        }
+        self.postgres_passwords.insert(profile, password);
+        self.collapsed.retain(|&id| id != profile);
+        self.install_catalog(profile, catalog, cx);
+        true
+    }
+
+    /// Forget a password the server stopped accepting and ask for it again.
+    pub(super) fn reprompt_rejected_password(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.dialog.is_some() {
+            return;
+        }
+        let Some((profile, error, tab)) = self.tabs.iter_mut().find_map(|tab| {
+            let error = tab.error.filter(|e| postgres::authentication_failed(e))?;
+            Some((tab.profile, error, tab))
+        }) else {
+            return;
+        };
+        // Replaced, so this failure is answered only once.
+        tab.error = Some("Open the PostgreSQL connection before running a query.");
+        self.postgres_passwords.remove(&profile);
+        self.open_postgres_password(profile, window, cx);
+        self.dialog_error = Some(error);
+        cx.notify();
+    }
+
     fn submit_postgres_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Dialog::PostgresPassword {
             profile,
             target,
             input,
-            connect,
             ..
         }) = &mut self.dialog
         else {
@@ -548,6 +612,15 @@ impl DatabaseView {
             return;
         }
         let target = target.clone();
+        // Refused before connecting; checked again once the server answers.
+        if !self.can_switch_to(profile) {
+            self.dialog_error = Some(super::SWITCH_BLOCKED);
+            cx.notify();
+            return;
+        }
+        let Some(Dialog::PostgresPassword { input, connect, .. }) = &mut self.dialog else {
+            return;
+        };
         let Some(runtime) = crate::pane::terminal_ai_runtime() else {
             self.dialog_error = Some("Unable to start PostgreSQL connection.");
             cx.notify();
@@ -567,6 +640,8 @@ impl DatabaseView {
         }));
         self.busy = true;
         self.dialog_error = None;
+        // The disabled input takes no keys; Escape has to reach the dialog.
+        self.dialog_focus.focus(window, cx);
         *connect = Some(cx.spawn_in(window, async move |view, cx| {
             let loaded = (&mut job.0)
                 .await
@@ -579,10 +654,12 @@ impl DatabaseView {
                             entry.id == profile && entry.postgres.as_ref() == Some(&expected)
                         }) =>
                     {
-                        view.postgres_passwords.insert(profile, password);
-                        view.collapsed.retain(|&id| id != profile);
-                        view.install_catalog(profile, Catalog::Postgres(catalog), cx);
-                        view.close_dialog(window, cx);
+                        if view.accept_login(profile, password, Catalog::Postgres(catalog), cx) {
+                            view.close_dialog(window, cx);
+                        } else {
+                            view.dialog_error = Some(super::SWITCH_BLOCKED);
+                            cx.notify();
+                        }
                     }
                     Ok(_) => {
                         view.dialog_error =
@@ -666,6 +743,11 @@ impl DatabaseView {
                 if next == *original {
                     return self.close_dialog(window, cx);
                 }
+                if next.as_deref().is_some_and(|text| !valid_cell(text)) {
+                    self.dialog_error = Some(CELL_TEXT);
+                    cx.notify();
+                    return;
+                }
                 let value = next.map_or(edit::Input::Null, edit::Input::Text);
                 let (tab, target, change) = (
                     *tab,
@@ -687,12 +769,19 @@ impl DatabaseView {
                             | edit::Change::Duplicate(_, values) => values.as_slice(),
                             edit::Change::Delete(_) => &[],
                         };
-                        if let Some((name, _)) = values.iter().find(|(_, value)| {
-                            matches!(value, edit::Input::Text(text)
-                                if text.encode_utf16().take(16_385).count() > 16_384)
+                        if let Some((name, error)) = values.iter().find_map(|(name, value)| {
+                            let edit::Input::Text(text) = value else {
+                                return None;
+                            };
+                            if text.contains('\0') {
+                                Some((name, CELL_TEXT))
+                            } else if text.encode_utf16().take(16_385).count() > 16_384 {
+                                Some((name, "Enter a value of at most 16384 UTF-16 units."))
+                            } else {
+                                None
+                            }
                         }) {
-                            self.dialog_error =
-                                Some("Enter a value of at most 16384 UTF-16 units.");
+                            self.dialog_error = Some(error);
                             if let Some(field) =
                                 form.fields.iter().find(|field| field.name == *name)
                             {
@@ -744,7 +833,13 @@ impl DatabaseView {
         }
     }
 
-    fn row_fields(&self, form: &Form, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row_fields(
+        &self,
+        form: &Form,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let mut fields = div()
             .id("database-row-fields")
             .flex()
@@ -762,12 +857,17 @@ impl DatabaseView {
                 .items_start()
                 .gap(px(4.))
                 .child(
-                    div().flex_1().min_w(px(70.)).font_family("Menlo").child(
+                    ui::text_area_control(
                         Textarea::new(&field.input)
                             .aria_label(field.name.clone())
                             .small()
                             .disabled(self.busy),
-                    ),
+                        field.input.focus_handle(cx).is_focused(window),
+                        theme,
+                    )
+                    .flex_1()
+                    .min_w(px(70.))
+                    .font_family("Menlo"),
                 );
             if can_generate_uuid(&field.name, &field.declared) {
                 value = value.child(
@@ -819,17 +919,12 @@ impl DatabaseView {
                         .cursor_pointer()
                         .tab_index(0)
                         .child("NULL")
-                        .on_click(cx.listener(move |view, _, window, cx| {
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(Dialog::Row(form)) = &mut view.dialog
                                 && let Some(field) = form.fields.get_mut(index)
                             {
-                                let null = !field.null;
-                                if null {
-                                    field
-                                        .input
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                }
-                                field.null = null;
+                                // The text is kept: turning NULL off restores it.
+                                field.null = !field.null;
                                 cx.notify();
                             }
                         })),
@@ -913,8 +1008,9 @@ impl DatabaseView {
         let mut width = 500.;
         let mut heading = div().flex().items_center().justify_between().gap(px(14.));
         let title = |text: String| dialog_title(text, theme);
-        let cancel = button("database-dialog-cancel", "Cancel", Tone::Plain, !self.busy).when(
-            !self.busy,
+        let cancellable = !self.busy || self.connecting();
+        let cancel = button("database-dialog-cancel", "Cancel", Tone::Plain, cancellable).when(
+            cancellable,
             |cancel| {
                 cancel.on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)))
             },
@@ -929,7 +1025,8 @@ impl DatabaseView {
             Dialog::QueryFile(form) => {
                 width = 440.;
                 heading = heading.child(title(t(Self::file_form_title(form)).into()));
-                self.file_form_body(form, theme, cx).into_any_element()
+                self.file_form_body(form, theme, window, cx)
+                    .into_any_element()
             }
             Dialog::Snippets(library) => {
                 width = 430.;
@@ -937,7 +1034,8 @@ impl DatabaseView {
                     icon_button("database-snippets-close", "x", t("Close snippets"), theme)
                         .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx))),
                 );
-                self.snippets_body(library, theme, cx).into_any_element()
+                self.snippets_body(library, theme, window, cx)
+                    .into_any_element()
             }
             Dialog::SqlAi(dialog) => {
                 width = f32::from(window.viewport_size().width - px(28.)).clamp(280., 520.);
@@ -968,11 +1066,12 @@ impl DatabaseView {
                             cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
                         ),
                     );
-                actions = actions.child(self.ai_actions(dialog, cx));
+                actions = actions.child(self.ai_actions(dialog, theme, cx));
                 self.ai_body(
                     dialog,
                     theme,
                     (window.viewport_size().height - px(150.)).max(px(120.)),
+                    window,
                     cx,
                 )
                 .into_any_element()
@@ -1000,7 +1099,7 @@ impl DatabaseView {
                     .id("database-schema-body")
                     .max_h((window.viewport_size().height - px(150.)).max(px(120.)))
                     .overflow_y_scroll()
-                    .child(self.schema_body(form, theme, cx))
+                    .child(self.schema_body(form, theme, window, cx))
                     .into_any_element()
             }
             Dialog::Wizard(wizard) => {
@@ -1013,15 +1112,9 @@ impl DatabaseView {
                         })
                         .into(),
                     ))
-                    .child(
-                        icon_button("database-wizard-close", "x", t("Close"), theme)
-                            .role(Role::Button)
-                            .aria_label(t("Close"))
-                            .tab_index(0)
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
-                            ),
-                    );
+                    .child(ui::dialog_close("database-wizard-close", theme).on_click(
+                        cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
+                    ));
                 self.wizard_body(wizard, theme, window, cx)
                     .into_any_element()
             }
@@ -1033,8 +1126,7 @@ impl DatabaseView {
                     Tone::Primary,
                     !self.busy,
                 ));
-                field_label("Connection name", theme)
-                    .child(Input::new(input))
+                ui::form_field("Connection name", input, self.busy, window, cx, theme)
                     .into_any_element()
             }
             Dialog::PostgresPassword {
@@ -1065,9 +1157,9 @@ impl DatabaseView {
                             theme,
                         ))
                     })
-                    .child(
-                        field_label("Password", theme).child(Input::new(input).disabled(self.busy)),
-                    )
+                    .child(ui::form_field(
+                        "Password", input, self.busy, window, cx, theme,
+                    ))
                     .into_any_element()
             }
             Dialog::Remove { label, .. } => {
@@ -1120,23 +1212,9 @@ impl DatabaseView {
                     .iter()
                     .find(|entry| entry.0 == *operator)
                     .map_or("Contains", |entry| entry.1);
-                let select = div()
-                    .id("database-operator")
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(32.))
-                    .px(px(9.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.control))
-                    .text_size(ui_text(12.))
-                    .text_color(rgb(theme.text))
-                    .cursor_pointer()
+                let select = ui::value_button("database-operator", t(selected), false, theme)
+                    .w_full()
                     .tab_index(0)
-                    .child(t(selected))
-                    .child(icon("chevron-down", 12., theme.muted))
                     .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
                         let items = OPERATORS
                             .iter()
@@ -1150,7 +1228,7 @@ impl DatabaseView {
                     .gap(px(10.))
                     .child(field_label("Operator", theme).child(select))
                     .when(operator.needs_value(), |body| {
-                        body.child(field_label("Value", theme).child(Input::new(input)))
+                        body.child(ui::form_field("Value", input, self.busy, window, cx, theme))
                     })
                     .into_any_element()
             }
@@ -1189,88 +1267,44 @@ impl DatabaseView {
                 for (index, &(option, description)) in FORMATS.iter().enumerate() {
                     let checked = option == *format;
                     cards = cards.child(
-                        div()
-                            .id(("database-format", index))
-                            .flex()
-                            .items_start()
-                            .gap(px(8.))
-                            .w(px(195.))
-                            .p(px(10.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(rgb(if checked {
-                                theme.accent
-                            } else {
-                                theme.control_border
-                            }))
-                            .bg(rgb(if checked {
-                                theme.accent_soft
-                            } else {
-                                theme.control
-                            }))
-                            .cursor_pointer()
-                            .tab_index(0)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .mt(px(1.))
-                                    .size(px(14.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(if checked {
-                                        theme.accent
-                                    } else {
-                                        theme.control_border
-                                    }))
-                                    .when(checked, |radio| radio.border_4()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(option.label()),
-                                    )
-                                    .child(note(t(description).into(), theme)),
-                            )
-                            .on_key_down(cx.listener(
-                                move |view, event: &KeyDownEvent, window, cx| {
-                                    let key = &event.keystroke;
-                                    if key.modifiers.modified() {
-                                        return;
-                                    }
-                                    if matches!(key.key.as_str(), "space" | "enter") {
-                                        if let Some(Dialog::Results { format, .. }) =
-                                            &mut view.dialog
-                                        {
-                                            *format = option;
-                                            if key.key == "enter" {
-                                                view.submit_dialog(window, cx);
-                                            } else {
-                                                cx.notify();
-                                            }
-                                            cx.stop_propagation();
-                                        }
-                                    }
-                                },
-                            ))
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                        ui::choice_card(
+                            ("database-format", index),
+                            "file",
+                            option.label(),
+                            t(description),
+                            checked,
+                            theme,
+                        )
+                        .w(px(195.))
+                        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                            let key = &event.keystroke;
+                            if key.modifiers.modified() {
+                                return;
+                            }
+                            if matches!(key.key.as_str(), "space" | "enter") {
                                 if let Some(Dialog::Results { format, .. }) = &mut view.dialog {
                                     *format = option;
-                                    cx.notify();
+                                    if key.key == "enter" {
+                                        view.submit_dialog(window, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                    cx.stop_propagation();
                                 }
-                            })),
+                            }
+                        }))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(Dialog::Results { format, .. }) = &mut view.dialog {
+                                *format = option;
+                                cx.notify();
+                            }
+                        })),
                     );
                 }
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(7.))
+                    .gap(px(8.))
                     .child(note(t("Format").into(), theme))
                     .child(cards)
                     .into_any_element()
@@ -1281,11 +1315,9 @@ impl DatabaseView {
                         "Row {0}",
                         &[&super::result::format_count(*number as u64)],
                     )))
-                    .child(
-                        icon_button("database-details-close", "x", t("Close"), theme).on_click(
-                            cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
-                        ),
-                    );
+                    .child(ui::dialog_close("database-details-close", theme).on_click(
+                        cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
+                    ));
                 let mut list = div()
                     .id("database-details")
                     .flex()
@@ -1338,36 +1370,16 @@ impl DatabaseView {
                 let next = (!*null).then(|| input.read(cx).value().to_string());
                 if *nullable {
                     let null = *null;
-                    actions = actions.child(
-                        div()
-                            .id("database-cell-null")
-                            .mr_auto()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .cursor_pointer()
-                            .tab_index(0)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(13.))
-                                    .rounded(px(3.))
-                                    .border_1()
-                                    .border_color(rgb(theme.control_border))
-                                    .when(null, |check| {
-                                        check.child(icon("check", 11., theme.accent))
-                                    }),
-                            )
-                            .child(t("Set to NULL"))
-                            .on_click(cx.listener(|view, _, _, cx| {
+                    actions = actions.child(div().mr_auto().child(
+                        ui::checkbox("database-cell-null", t("Set to NULL"), null, theme).on_click(
+                            cx.listener(|view, checked: &bool, _, cx| {
                                 if let Some(Dialog::Cell { null, .. }) = &mut view.dialog {
-                                    *null = !*null;
+                                    *null = *checked;
                                     cx.notify();
                                 }
-                            })),
-                    );
+                            }),
+                        ),
+                    ));
                 }
                 actions = actions.child(cancel).child(submit(
                     "database-cell-save",
@@ -1387,11 +1399,7 @@ impl DatabaseView {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                             .child(note(tf("Row {0}", &[&number.to_string()]), theme)),
                     )
-                    .child(
-                        div()
-                            .font_family("Menlo")
-                            .child(Textarea::new(input).disabled(self.busy)),
-                    )
+                    .child(ui::form_area(input, self.busy, window, cx, theme).font_family("Menlo"))
                     .child(note(t("Shift+Enter adds a new line.").into(), theme))
                     .into_any_element()
             }
@@ -1437,7 +1445,7 @@ impl DatabaseView {
                             theme,
                         ))
                     })
-                    .child(self.row_fields(form, theme, cx))
+                    .child(self.row_fields(form, theme, window, cx))
                     .into_any_element()
             }
             Dialog::SearchDocument(form) => {
@@ -1649,5 +1657,116 @@ impl DatabaseView {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::SWITCH_BLOCKED;
+    use super::{Catalog, DatabaseView, Dialog, valid_cell};
+    use crate::prefs::Prefs;
+    use gpui::{AppContext, Task, TestAppContext, VisualTestContext};
+    use rakit_core::{
+        DataDir,
+        database::{self, postgres, sqlite},
+        settings::Settings,
+    };
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    fn server(id: i64) -> database::Profile {
+        database::Profile {
+            id,
+            label: format!("server {id}"),
+            kind: "postgres".into(),
+            path: None,
+            postgres: Some(
+                postgres::Target::from_url(
+                    "postgresql://me@localhost:1/db",
+                    postgres::Engine::Postgres,
+                )
+                .unwrap()
+                .0,
+            ),
+            has_credential: false,
+        }
+    }
+
+    #[gpui::test]
+    fn password_login_keeps_one_connection_and_cancels(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("demo.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE items(id INTEGER)")
+            .unwrap();
+        let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let database = cx.new(|cx| DatabaseView::new(&data, cx));
+            view = Some(database.clone());
+            gpui_kit::base::Root::new(database, window, cx)
+        });
+        let view = view.unwrap();
+        cx.executor().allow_parking();
+        settle(cx);
+        let catalog = || Catalog::Ready(sqlite::catalog(&path).unwrap());
+        let password = || Arc::new(zeroize::Zeroizing::new(b"secret".to_vec()));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.profiles = vec![server(1), server(2)];
+                view.catalogs.insert(1, catalog());
+                view.open_query(1, "SELECT 1".into(), window, cx);
+                let tab = view.active.unwrap();
+                view.query_mut(tab).unwrap().running = Some(Arc::new(AtomicBool::new(false)));
+
+                view.open_postgres_password(2, window, cx);
+                view.submit_dialog(window, cx);
+                assert_eq!(view.dialog_error, Some(SWITCH_BLOCKED));
+                assert!(!view.busy);
+                assert!(!view.accept_login(2, password(), catalog(), cx));
+                assert!(!view.postgres_passwords.contains_key(&2));
+
+                view.query_mut(tab).unwrap().running = None;
+                assert!(view.accept_login(2, password(), catalog(), cx));
+                assert!(view.catalogs.keys().eq([&2]));
+
+                let Some(Dialog::PostgresPassword { connect, .. }) = &mut view.dialog else {
+                    panic!("the password dialog closed");
+                };
+                *connect = Some(Task::ready(()));
+                view.busy = true;
+                view.close_dialog(window, cx);
+                assert!(view.dialog.is_none() && !view.busy);
+
+                // A rejected password is dropped and asked for again, once.
+                view.tab(tab).unwrap().profile = 2;
+                view.tab(tab).unwrap().error =
+                    Some("PostgreSQL authentication failed. Check the username and password.");
+                view.reprompt_rejected_password(window, cx);
+                assert!(view.postgres_passwords.is_empty());
+                assert!(matches!(view.dialog, Some(Dialog::PostgresPassword { .. })));
+                view.close_dialog(window, cx);
+                view.reprompt_rejected_password(window, cx);
+                assert!(view.dialog.is_none());
+            })
+        });
+    }
+
+    #[test]
+    fn cell_text_limit() {
+        assert!(valid_cell(&"a".repeat(16 * 1024)));
+        assert!(!valid_cell(&"a".repeat(16 * 1024 + 1)));
+        assert!(!valid_cell("a\0b"));
     }
 }

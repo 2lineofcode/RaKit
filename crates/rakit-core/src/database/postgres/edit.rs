@@ -11,6 +11,48 @@ use tokio_postgres::{Row as PgRow, types::ToSql};
 const ERROR: &str = "Unable to change the PostgreSQL row.";
 const CONFLICT: &str = "This row changed. Refresh the table before trying again.";
 const UNKNOWN: &str = "PostgreSQL did not confirm the change. Refresh the data before retrying.";
+const TOO_LONG: &str = "This value is too long to edit here.";
+const CELL_CHARS: usize = 256;
+
+/// The reason for a server error, without the server's own message.
+fn reason(code: Option<&str>, fallback: &'static str) -> &'static str {
+    match code {
+        Some("25006" | "42501") => "This PostgreSQL database or column is read-only.",
+        Some("55P03" | "40P01") => "This PostgreSQL table is busy. Try again.",
+        Some("57014") => "The PostgreSQL edit timed out.",
+        Some(code) if code.starts_with("22") || code.starts_with("23") => {
+            "A PostgreSQL type or constraint rejected the edit."
+        }
+        Some("42601") => "PostgreSQL found a SQL syntax error.",
+        Some("42P01") => "PostgreSQL could not find a referenced table or view.",
+        Some("42703") => "PostgreSQL could not find a referenced column.",
+        _ => fallback,
+    }
+}
+
+fn failed(error: tokio_postgres::Error) -> &'static str {
+    reason(error.code().map(|code| code.code()), ERROR)
+}
+
+/// A value the grid cannot show in full is marked like a BLOB: the column is
+/// left out of the forms, and a duplicate copies it inside the server.
+fn cell(value: Option<&str>) -> Value {
+    match value {
+        None => Value::Null,
+        Some(text) if text.chars().nth(CELL_CHARS).is_some() => Value::Blob(Vec::new()),
+        Some(text) => Value::Text(text.to_owned()),
+    }
+}
+
+fn editable(row: &Row, inputs: &[(String, Input)]) -> Result<(), &'static str> {
+    if inputs
+        .iter()
+        .any(|(name, _)| matches!(row.value(name), Some(Value::Blob(_))))
+    {
+        return Err(TOO_LONG);
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub(in crate::database) struct Stamp {
@@ -96,7 +138,7 @@ async fn access(
             &[&oid],
         )
         .await
-        .map_err(|_| ERROR)?;
+        .map_err(failed)?;
     for row in rows {
         let column = (|| {
             let kind: String = row.try_get(2)?;
@@ -186,7 +228,7 @@ async fn revision(client: &Client, oid: u32) -> Result<Arc<str>, &'static str> {
              FROM pg_catalog.pg_attrdef d WHERE d.adrelid=c.oid))
          FROM pg_catalog.pg_class c WHERE c.oid=$1",
         &[&oid],
-    ).await.map_err(|_| ERROR)?;
+    ).await.map_err(failed)?;
     row.try_get::<_, &str>(0).map(Arc::from).map_err(|_| ERROR)
 }
 
@@ -255,16 +297,14 @@ pub(super) fn snapshot(row: &PgRow, oid: u32, fields: &[Field], writes: &Writes)
                     .is_some_and(|insert| insert.iter().any(|column| column.name == field.name))
     }) {
         let value: Option<&str> = row.try_get(index).ok()?;
-        if value.is_some_and(|text| text.chars().nth(256).is_some()) {
-            return None;
-        }
         if field.primary_key {
-            key.push((field.name.clone(), Value::Text(value?.to_owned())));
+            // A cut key cannot identify the row.
+            let Value::Text(text) = cell(value) else {
+                return None;
+            };
+            key.push((field.name.clone(), Value::Text(text)));
         } else {
-            values.push((
-                field.name.clone(),
-                value.map_or(Value::Null, |text| Value::Text(text.to_owned())),
-            ));
+            values.push((field.name.clone(), cell(value)));
         }
     }
     Some(Row {
@@ -293,14 +333,17 @@ pub async fn change(
     let result =
         with_client(target, Some(password), async |client| {
             client
-                .batch_execute("BEGIN READ WRITE")
+                .batch_execute(
+                    "BEGIN READ WRITE; SET LOCAL search_path = pg_catalog;
+                     SET LOCAL lock_timeout = '3s'",
+                )
                 .await
-                .map_err(|_| ERROR)?;
+                .map_err(failed)?;
             let table = relation.qualified();
             client
                 .batch_execute(&format!("LOCK TABLE ONLY {table} IN ROW EXCLUSIVE MODE"))
                 .await
-                .map_err(|_| CONFLICT)?;
+                .map_err(|error| reason(error.code().map(|code| code.code()), CONFLICT))?;
             if relation_oid(client, relation).await? != oid {
                 return Err(CONFLICT);
             }
@@ -318,6 +361,7 @@ pub async fn change(
                     insert(client, &table, &columns, &inputs, Some((&row, oid))).await?;
                 }
                 Change::Update(row, inputs) if stable_key(&columns) && !inputs.is_empty() => {
+                    editable(&row, &inputs)?;
                     let values = input_values(&inputs)?;
                     let mut bindings = Vec::new();
                     let assignments = inputs
@@ -370,7 +414,7 @@ pub async fn change(
                 return Err(UNKNOWN);
             }
             committing.store(false, Ordering::Relaxed);
-            committed.map_err(|_| ERROR)
+            committed.map_err(failed)
         })
         .await;
     if result.is_err() && committing.load(Ordering::Relaxed) {
@@ -447,6 +491,9 @@ async fn insert(
     inputs: &[(String, Input)],
     source: Option<(&Row, u32)>,
 ) -> Result<(), &'static str> {
+    if let Some((row, _)) = source {
+        editable(row, inputs)?;
+    }
     let values = input_values(inputs)?;
     let mut bindings: Vec<&(dyn ToSql + Sync)> = Vec::new();
     let mut names = Vec::new();
@@ -489,7 +536,7 @@ async fn insert(
                     &bindings,
                 )
                 .await
-                .map_err(|_| ERROR)?;
+                .map_err(failed)?;
             if matched.is_none() {
                 return Err(CONFLICT);
             }
@@ -511,8 +558,174 @@ async fn exactly_one(
     sql: &str,
     bindings: &[&(dyn ToSql + Sync)],
 ) -> Result<(), &'static str> {
-    if client.execute(sql, bindings).await.map_err(|_| ERROR)? != 1 {
+    if client.execute(sql, bindings).await.map_err(failed)? != 1 {
         return Err(CONFLICT);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_value_locks_only_its_column() {
+        let long = "é".repeat(CELL_CHARS + 1);
+        let row = Row {
+            key: vec![("id".into(), Value::Text("1".into()))],
+            values: vec![
+                ("body".into(), cell(Some(&long))),
+                ("title".into(), cell(Some(&long[2..]))),
+            ],
+            postgres: None,
+        };
+        let input = |name: &str| vec![(name.to_owned(), Input::Text("x".into()))];
+        assert_eq!(editable(&row, &input("body")), Err(TOO_LONG));
+        assert_eq!(editable(&row, &input("title")), Ok(()));
+    }
+
+    #[test]
+    fn maps_server_codes_to_reasons() {
+        assert_eq!(
+            reason(Some("23505"), ERROR),
+            "A PostgreSQL type or constraint rejected the edit."
+        );
+        assert_eq!(
+            reason(Some("55P03"), CONFLICT),
+            "This PostgreSQL table is busy. Try again."
+        );
+        assert_eq!(reason(None, ERROR), ERROR);
+    }
+
+    /// Needs a throwaway server:
+    /// `RAKIT_TEST_PG=55432 cargo test -p rakit-core -- --ignored`.
+    #[test]
+    #[ignore = "needs a local PostgreSQL"]
+    fn works_against_a_local_server() {
+        use crate::database::postgres::{self, Relation, Target, query};
+        use std::sync::atomic::AtomicBool;
+
+        let port = std::env::var("RAKIT_TEST_PG").unwrap().parse().unwrap();
+        let target = Target {
+            engine: Default::default(),
+            mongo: None,
+            host: "127.0.0.1".into(),
+            port,
+            database: "postgres".into(),
+            username: "postgres".into(),
+            tls: false,
+            ca_pem: None,
+        };
+        let pw = b"rakit-test";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let off = AtomicBool::new(false);
+            let ddl = |sql: &'static str| {
+                let target = target.clone();
+                async move {
+                    let config = format!(
+                        "host=127.0.0.1 port={port} user=postgres password=rakit-test dbname={}",
+                        target.database
+                    );
+                    let (client, connection) =
+                        tokio_postgres::connect(&config, tokio_postgres::NoTls)
+                            .await
+                            .unwrap();
+                    tokio::spawn(connection);
+                    client.batch_execute(sql).await.unwrap();
+                }
+            };
+            ddl("DROP TABLE IF EXISTS items;
+                 CREATE TABLE items(id serial PRIMARY KEY, code text NOT NULL, body text,
+                     price numeric, at timestamptz DEFAULT now());
+                 INSERT INTO items(code, body, price) VALUES ('007', repeat('x', 300), 10.5)")
+            .await;
+            assert_eq!(
+                postgres::catalog(&target, Some(b"wrong")).await.err(),
+                Some(super::super::AUTHENTICATION_FAILED)
+            );
+            let relation = Relation {
+                schema: "public".into(),
+                name: "items".into(),
+                view: false,
+            };
+            let read = || postgres::preview(&target, pw, &relation, 0, 50, None, &[]);
+            let send = |page: &crate::database::sqlite::Page, change: Change| {
+                let writes = page.postgres_writes.as_ref().unwrap();
+                let (oid, revision) = (writes.oid, writes.revision.clone());
+                let (target, relation) = (&target, &relation);
+                async move { super::change(target, pw, relation, oid, &revision, change).await }
+            };
+            let text = |name: &str, value: &str| (name.to_owned(), Input::Text(value.into()));
+
+            let page = read().await.unwrap();
+            let row = page.snapshots[0].clone().unwrap();
+            send(
+                &page,
+                Change::Update(row.clone(), vec![text("code", "008")]),
+            )
+            .await
+            .unwrap();
+            // The old snapshot no longer matches.
+            assert!(
+                send(&page, Change::Update(row, vec![text("code", "009")]))
+                    .await
+                    .is_err()
+            );
+
+            let page = read().await.unwrap();
+            let row = page.snapshots[0].clone().unwrap();
+            send(&page, Change::Duplicate(row, vec![])).await.unwrap();
+            send(&page, Change::Insert(vec![text("code", "new")]))
+                .await
+                .unwrap();
+            assert_eq!(
+                send(
+                    &page,
+                    Change::Insert(vec![text("code", "bad"), text("price", "abc")])
+                )
+                .await,
+                Err("A PostgreSQL type or constraint rejected the edit.")
+            );
+
+            let page = read().await.unwrap();
+            assert_eq!(page.rows.rows.len(), 3);
+            assert_eq!(page.rows.rows[0][1].as_deref(), Some("008"));
+            let copied = query::run(
+                &target,
+                pw,
+                "SELECT count(*) FROM items WHERE length(body) = 300",
+                None,
+                None,
+                &off,
+            )
+            .await
+            .unwrap();
+            let query::ReadResult::Raw(rows) = copied else {
+                panic!("expected raw rows");
+            };
+            assert_eq!(rows.rows[0][0].as_deref(), Some("2"));
+
+            let doomed = page.snapshots.iter().flatten().cloned().collect();
+            send(&page, Change::Delete(doomed)).await.unwrap();
+            assert!(read().await.unwrap().rows.rows.is_empty());
+
+            query::write(&target, pw, "INSERT INTO items(code) VALUES ('w')", &off)
+                .await
+                .unwrap();
+            assert_eq!(read().await.unwrap().rows.rows.len(), 1);
+
+            let canceled = AtomicBool::new(true);
+            assert!(
+                query::write(&target, pw, "DELETE FROM items", &canceled)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(read().await.unwrap().rows.rows.len(), 1);
+            ddl("DROP TABLE items").await;
+        });
+    }
 }

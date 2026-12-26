@@ -4,8 +4,8 @@
 //! Emit [`ConnectInTerminal`] to open a saved host in a terminal tab.
 
 use super::ssh::{
-    ConnectInTerminal, PAGE_WIDTH, actions, add_button, backdrop, button, count_badge, dialog,
-    dialog_heading, field, note, search_box, toolbar,
+    ConnectInTerminal, actions, add_button, backdrop, button, count_badge, dialog, dialog_heading,
+    empty_state, field, note, search_box, toolbar,
 };
 use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::{
@@ -120,6 +120,7 @@ pub(super) struct TunnelsView {
     removing: Option<Tunnel>,
     opener: Option<FocusHandle>,
     cancel_focus: FocusHandle,
+    add_focus: FocusHandle,
     focus: FocusHandle,
     _searched: Subscription,
     _visibility: Subscription,
@@ -157,6 +158,7 @@ impl TunnelsView {
             removing: None,
             opener: None,
             cancel_focus: cx.focus_handle(),
+            add_focus: cx.focus_handle(),
             focus: cx.focus_handle(),
             _searched: searched,
             _visibility: cx.observe_window_visibility(window, |view, _, window, cx| {
@@ -472,6 +474,9 @@ impl TunnelsView {
         self.form_error = None;
         match self.opener.take() {
             Some(opener) => opener.focus(window, cx),
+            None if self.rows.is_empty() && self.editable() && !self.hosts.is_empty() => {
+                self.add_focus.focus(window, cx);
+            }
             None => self.search.focus_handle(cx).focus(window, cx),
         }
         cx.notify();
@@ -590,8 +595,6 @@ impl TunnelsView {
             .id(("ssh-tunnel", key))
             .flex_none()
             .w_full()
-            .max_w(px(PAGE_WIDTH))
-            .mx_auto()
             .mb(px(8.))
             .min_h(px(58.))
             .flex()
@@ -985,8 +988,18 @@ impl Render for TunnelsView {
             .collect();
         let can_add = self.editable() && !self.hosts.is_empty() && !modal;
 
-        let toolbar =
-            toolbar()
+        let add = add_button("new-tunnel", t("New tunnel"), theme)
+            .track_focus(&self.add_focus.clone().tab_stop(can_add))
+            .when(!can_add, |button| button.opacity(0.35).cursor_default())
+            .when(can_add, |button| {
+                button
+                    .on_click(cx.listener(|view, _, window, cx| view.start_edit(None, window, cx)))
+            });
+        let empty = self.rows.is_empty() && self.ready && self.load_error.is_none();
+        let (toolbar, empty_action) = if empty {
+            (None, can_add.then_some(add))
+        } else {
+            let controls = toolbar()
                 .child(search_box(
                     &self.search,
                     t("Search tunnels"),
@@ -994,23 +1007,13 @@ impl Render for TunnelsView {
                     cx,
                     theme,
                 ))
-                .child(
-                    add_button("new-tunnel", t("New tunnel"), theme)
-                        .tab_stop(can_add)
-                        .map(|button| {
-                            if can_add {
-                                button.on_click(cx.listener(|view, _, window, cx| {
-                                    view.start_edit(None, window, cx)
-                                }))
-                            } else {
-                                button.opacity(0.35).cursor_default()
-                            }
-                        }),
-                )
-                .child(div().flex_1())
                 .when(self.ready && self.load_error.is_none(), |bar| {
                     bar.child(count_badge(tf("{0} tunnels", &[&count.to_string()]), theme))
-                });
+                })
+                .child(div().flex_1())
+                .child(add);
+            (Some(controls), None)
+        };
 
         let notice = |message: &'static str| {
             div()
@@ -1018,7 +1021,7 @@ impl Render for TunnelsView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .px(px(12.))
+                .px(px(16.))
                 .py(px(4.))
                 .text_color(rgb(theme.warning))
                 .child(t(message))
@@ -1034,7 +1037,8 @@ impl Render for TunnelsView {
         let read_only = (self.ready && !self.writable)
             .then(|| notice("The RaKit profile is read-only until the port is validated."));
 
-        let body = if !cards.is_empty() {
+        let has_rows = !cards.is_empty();
+        let body = if has_rows {
             div()
                 .id("ssh-tunnel-list")
                 .flex_1()
@@ -1058,22 +1062,15 @@ impl Render for TunnelsView {
             } else {
                 "No saved tunnels"
             };
-            div()
-                .flex_1()
-                .pt(px(32.))
-                .flex()
-                .justify_center()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.secondary))
-                .child(t(title))
+            empty_state("plug", t(title), theme)
+                .children(empty_action)
                 .into_any_element()
         };
-        let heading = Some({
+        let heading = has_rows.then(|| {
             div()
                 .flex_none()
                 .w_full()
-                .max_w(px(PAGE_WIDTH))
-                .mx_auto()
+                .px(px(16.))
                 .flex()
                 .items_center()
                 .h(px(24.))
@@ -1099,7 +1096,7 @@ impl Render for TunnelsView {
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .child(toolbar)
+            .children(toolbar)
             .children(load_error)
             .children(self.action_error.map(notice))
             .children(read_only)
