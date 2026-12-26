@@ -10,7 +10,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     input::{Textarea, TextareaState},
-    text::{MarkdownExtensions, TextView},
+    text::{MarkdownExtensions, TextView, TextViewStyle},
 };
 use rakit_core::i18n::t;
 use rakit_core::{history::storable, theme::Theme};
@@ -33,6 +33,20 @@ const EXPLAIN: &str = "Explain the terminal failure and suggest the next diagnos
 struct Scope {
     remote: u64,
     cwd: String,
+}
+
+/// Compact code blocks and paragraphs, so an answer reads like terminal output
+/// rather than a web page.
+fn answer_style(theme: Theme) -> TextViewStyle {
+    let code = StyleRefinement::default()
+        .px(px(12.))
+        .py(px(6.))
+        .rounded(px(crate::ui::CONTROL_RADIUS))
+        .border_0()
+        .bg(rgb(theme.panel));
+    TextViewStyle::default()
+        .paragraph_gap(rems(0.5))
+        .code_block(code)
 }
 
 impl Scope {
@@ -668,7 +682,7 @@ impl Pane {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_color(rgb(theme.accent))
+                            .text_color(rgb(theme.muted))
                             .child(icon("lightbulb", 12., theme.accent))
                             .child(t("Ask AI")),
                     )
@@ -715,6 +729,7 @@ impl Pane {
             Some(Ok(answer)) => {
                 let markdown = TextView::markdown(("ai-markdown", id), answer.text.clone())
                     .selectable(true)
+                    .style(answer_style(theme))
                     .markdown_extensions(MarkdownExtensions::default().raw_html(false))
                     .link(|_, _| None)
                     .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)));
@@ -728,6 +743,7 @@ impl Pane {
                                 "",
                             );
                             icon_button("ai-copy-command", "copy", t("Copy command"), theme)
+                                .size(px(crate::ui::COMPACT_HEIGHT))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         command.clone(),
@@ -800,9 +816,10 @@ impl Pane {
             .text_color(rgb(theme.text))
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(8.))
+            .py(px(6.))
             .child(header)
-            .child(div().max_w(px(680.)).text_size(ui_text(13.)).child(body))
+            .child(div().max_w(px(640.)).text_size(ui_text(13.)).child(body))
     }
 
     /// The options of a question being typed, among the composer's chips.
@@ -983,8 +1000,7 @@ impl Pane {
                     .id("ai-hint")
                     .flex()
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(t("Waiting for AI suggestion…"))
-                            .build(window, cx)
+                        crate::ui::tooltip(t("Waiting for AI suggestion…")).build(window, cx)
                     })
                     .child(spinner(theme, cx))
                     .into_any_element()

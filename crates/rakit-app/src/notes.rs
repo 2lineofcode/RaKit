@@ -16,6 +16,9 @@ mod tests;
 use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::{Prefs, ui_text};
+use crate::ui::{
+    Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_header, scrim,
+};
 use editor::{NoteEditor, Session};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -23,7 +26,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewStyle},
-    tooltip::Tooltip,
 };
 use rakit_core::{
     DataDir,
@@ -1208,7 +1210,7 @@ impl NotesView {
                                 } else {
                                     "Edit Markdown"
                                 });
-                                move |window, cx| Tooltip::new(label).build(window, cx)
+                                move |window, cx| crate::ui::tooltip(label).build(window, cx)
                             })
                             .child(icon(
                                 if self.reading { "book" } else { "pencil" },
@@ -1262,17 +1264,13 @@ impl NotesView {
 
     fn dialog_view(&mut self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
-        let cancel = Button::new("notes-cancel")
-            .ghost()
-            .label(t("Cancel"))
-            .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)));
-        let buttons = div().flex().justify_end().gap(px(8.));
-        let heading = |text: &'static str| {
-            div()
-                .text_size(ui_text(15.))
-                .text_color(rgb(theme.heading))
-                .child(text)
+        let action = |id: &'static str, label: &'static str, kind: Tone, enabled: bool| {
+            dialog_button(id, t(label), kind, enabled, theme)
         };
+        let cancel = action("notes-cancel", "Cancel", Tone::Plain, true)
+            .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)));
+        let buttons = dialog_footer();
+        let heading = |text: &'static str| dialog_header(text, theme);
         let error = self
             .error
             .as_ref()
@@ -1300,12 +1298,15 @@ impl NotesView {
                     .children(error)
                     .child(
                         buttons.child(cancel).child(
-                            Button::new("notes-confirm-delete")
-                                .danger()
-                                .label(t("Delete selected items"))
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.delete(items.clone(), window, cx)
-                                })),
+                            action(
+                                "notes-confirm-delete",
+                                "Delete selected items",
+                                Tone::Danger,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| view.delete(items.clone(), window, cx),
+                            )),
                         ),
                     )
                     .into_any_element()
@@ -1318,38 +1319,38 @@ impl NotesView {
                 .child(t("Unsaved drafts will be lost."))
                 .child(
                     buttons.child(cancel).child(
-                        Button::new("notes-confirm-reload")
-                            .primary()
-                            .label(t("Reload notes from disk"))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.dialog = None;
-                                view.load(true, window, cx);
-                            })),
+                        action(
+                            "notes-confirm-reload",
+                            "Reload notes from disk",
+                            Tone::Primary,
+                            true,
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.dialog = None;
+                            view.load(true, window, cx);
+                        })),
                     ),
                 )
                 .into_any_element(),
-            Dialog::Name { item, input, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(heading(if item.is_none() {
-                    t("New folder")
-                } else {
-                    t("Rename")
-                }))
-                .child(Input::new(input))
-                .children(error)
-                .child(
-                    buttons.child(cancel).child(
-                        Button::new("notes-save-name")
-                            .primary()
-                            .label(t("Save"))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.save_name(window, cx)),
-                            ),
-                    ),
-                )
-                .into_any_element(),
+            Dialog::Name { item, input, .. } => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(heading(if item.is_none() {
+                        t("New folder")
+                    } else {
+                        t("Rename")
+                    }))
+                    .child(Input::new(input))
+                    .children(error)
+                    .child(buttons.child(cancel).child(
+                        action("notes-save-name", "Save", Tone::Primary, true).on_click(
+                            cx.listener(|view, _, window, cx| view.save_name(window, cx)),
+                        ),
+                    ))
+                    .into_any_element()
+            }
             Dialog::Import { data, issue } => {
                 let disabled = issue.is_some();
                 let pending = data.clone();
@@ -1399,11 +1400,17 @@ impl NotesView {
                     .children(error)
                     .child(
                         buttons.child(cancel).child(
-                            Button::new("notes-confirm-import")
-                                .primary()
-                                .label(t("Import"))
-                                .disabled(disabled || self.operation.is_some())
-                                .on_click(cx.listener(move |view, _, window, cx| {
+                            action(
+                                "notes-confirm-import",
+                                "Import",
+                                Tone::Primary,
+                                !(disabled || self.operation.is_some()),
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| {
+                                    if disabled || view.operation.is_some() {
+                                        return;
+                                    }
                                     let data = pending.clone();
                                     view.operate(
                                         Box::new(move |vault| {
@@ -1412,7 +1419,8 @@ impl NotesView {
                                         window,
                                         cx,
                                     );
-                                })),
+                                },
+                            )),
                         ),
                     )
                     .into_any_element()
@@ -1420,28 +1428,15 @@ impl NotesView {
             Dialog::Ai(dialog) => ai::render(dialog, theme, cx),
         };
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000066))
+            scrim()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
                 )
                 .child(
-                    div()
+                    dialog_panel(theme)
                         .w(px(440.))
                         .max_h(relative(0.85))
-                        .p(px(16.))
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(rgb(theme.control_border))
-                        .bg(rgb(theme.panel))
-                        .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(body)
                         .dialog_in("notes-dialog"),

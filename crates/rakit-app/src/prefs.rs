@@ -43,9 +43,28 @@ impl Prefs {
         px((f32::from(self.settings.font_size) * 1.35 * self.settings.line_height).round())
     }
 
-    /// A background color with the window opacity applied.
-    pub fn background(&self, color: u32) -> Rgba {
-        rgba((color << 8) | (self.settings.window_opacity * 255 / 100) as u32)
+    /// The window frame, painted once under everything else. It lets more
+    /// through than the surfaces so the cards stay apart.
+    pub fn frame_fill(&self, color: u32) -> Rgba {
+        let opacity = self.opacity();
+        with_alpha(color, opacity * opacity)
+    }
+
+    /// A card's surface over `frame_fill`: the two layers together come to the
+    /// window opacity, instead of stacking into a nearly solid window.
+    pub fn surface_fill(&self, color: u32) -> Rgba {
+        let opacity = self.opacity();
+        let frame = opacity * opacity;
+        let alpha = if opacity >= 1. {
+            1.
+        } else {
+            (opacity - frame) / (1. - frame)
+        };
+        with_alpha(color, alpha)
+    }
+
+    fn opacity(&self) -> f32 {
+        self.settings.window_opacity.min(100) as f32 / 100.
     }
 
     pub fn configure(&self, terminal: &Terminal) {
@@ -67,6 +86,10 @@ impl Prefs {
             &self.settings.word_chars,
         );
     }
+}
+
+fn with_alpha(color: u32, alpha: f32) -> Rgba {
+    rgba((color << 8) | (alpha * 255.).round() as u32)
 }
 
 fn mix(a: u32, b: u32) -> u32 {

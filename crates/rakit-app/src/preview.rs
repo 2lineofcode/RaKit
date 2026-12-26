@@ -203,6 +203,32 @@ impl FilePreview {
         })
     }
 
+    /// The handle in the gap before the docked card; the workspace places it.
+    pub(crate) fn handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        (self.docked() && !self.expanded).then(|| {
+            let theme = Prefs::get(cx).theme;
+            crate::ui::between_cards(resize_handle(
+                "preview-resize",
+                Axis::Horizontal,
+                HandleLine::Gap,
+                false,
+                theme,
+            ))
+            .on_drag(Divider, |_, _, _, cx| cx.new(|_| Divider))
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.share = SHARE;
+                    cx.notify();
+                }
+            }))
+        })
+    }
+
+    /// Width of the docked preview as a share of the row.
+    pub fn share(&self) -> f32 {
+        self.share
+    }
+
     /// Keep unsaved edits before another file takes the dock.
     /// Whether the dock takes a place in the window.
     pub fn docked(&self) -> bool {
@@ -1153,14 +1179,9 @@ impl Render for FilePreview {
             .flex_col()
             .min_w_0()
             .min_h_0()
-            .map(|dock| {
-                if self.expanded {
-                    dock.flex_1()
-                } else {
-                    dock.w(relative(self.share)).flex_none()
-                }
-            })
-            .bg(rgb(theme.terminal.background))
+            // The workspace's card sets the docked width.
+            .flex_1()
+            .bg(Prefs::get(cx).surface_fill(theme.terminal.background))
             .border_color(rgb(theme.line))
             .text_color(rgb(theme.text))
             .text_size(ui_text(12.))
@@ -1217,30 +1238,6 @@ impl Render for FilePreview {
                     .child(error)
             }))
             .child(body)
-            .when(!self.expanded, |dock| {
-                dock.child(
-                    resize_handle(
-                        "preview-resize",
-                        Axis::Horizontal,
-                        HandleLine::Start,
-                        false,
-                        theme,
-                    )
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .on_drag(Divider, |_, _, _, cx| cx.new(|_| Divider))
-                    .on_click(cx.listener(
-                        |this, event: &ClickEvent, _, cx| {
-                            if event.click_count() == 2 {
-                                this.share = SHARE;
-                                cx.notify();
-                            }
-                        },
-                    )),
-                )
-            })
             .slide_from_right("preview-dock")
             .into_any_element()
     }

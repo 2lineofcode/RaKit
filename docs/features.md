@@ -123,7 +123,7 @@ Rangkaian verifikasi otomatis meluluskan 276 tes library di `rakit-core`, `rakit
 | System Monitor: metrik, pohon proses, aksi proses | system-monitor | 🟨 |
 | Menu bar: popup, latency, network speed | settings | 🟨 |
 
-Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat sudah dipindahkan beserta kirim host antar-alat, dari dan ke halaman SSH, riwayat host bersama di SQLite, serta Settings → Network Tools. Menulis host, riwayat, dan pengaturan hanya berjalan di profil terisolasi. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Selisih dari RaKit lama: resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit dan profil bisa ditulis.
+Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat sudah dipindahkan beserta kirim host antar-alat, dari dan ke halaman SSH, riwayat host bersama di SQLite, serta Settings → Network Tools. Menulis host, riwayat, dan pengaturan hanya berjalan di profil terisolasi. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Selisih dari RaKit lama: resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit dan profil bisa ditulis. Kelima tab memakai navigasi segmented, field bersama dan tabel tanpa garis antarbaris. Ping menampilkan aksi Tambah host berlabel serta kontrol mulai dan berhenti yang ringkas.
 
 System Monitor dibuka lewat menu workspace, Command Palette, atau `⌥5`. Dashboard native memakai kolektor macOS dari RaKit lama untuk delapan kartu KPI, pohon proses, dan detail PID. Urutan kartu, lebar, dan visibilitas memakai tabel SQLite yang sama. Tes dengan profil terisolasi memeriksa layout lama yang masih memuat kolom GPU, pembacaan metrik, detail PID, dan penghentian child uji. Pemeriksaan visual berdampingan masih menunggu tahap validasi.
 
@@ -148,6 +148,9 @@ Selisih dari RaKit lama:
 - Popup menu bar menampilkan folder dan jumlah catatan langsung tanpa membaca isi Markdown.
 
 ## Fase 6: Database
+
+Wizard Add Database Connection hanya menampilkan SQLite dan PostgreSQL.
+
 
 | Fitur | Acuan | Status |
 | --- | --- | --- |

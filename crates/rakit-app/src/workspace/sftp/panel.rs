@@ -6,7 +6,7 @@ use crate::icons::{icon, icon_button_base};
 use crate::prefs::ui_text;
 use crate::workspace::{FindTerminal, HiddenFiles};
 use gpui::{prelude::*, *};
-use gpui_kit::component::{input::Input, kbd::Kbd, tooltip::Tooltip};
+use gpui_kit::component::{input::Input, kbd::Kbd};
 use rakit_core::{
     i18n::{t, tf},
     theme::Theme,
@@ -72,7 +72,7 @@ fn tool(
                 };
                 binding.unwrap_or_else(|| Kbd::label(shortcut))
             });
-            Tooltip::new(label).key_binding(key).build(window, cx)
+            crate::ui::tooltip(label).key_binding(key).build(window, cx)
         })
         .border_1()
         .border_color(transparent_black())
@@ -296,9 +296,7 @@ impl SftpView {
                 .border_1()
                 .border_color(transparent_black())
                 .aria_label(label)
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
-                })
+                .tooltip(move |window, cx| crate::ui::tooltip(label).build(window, cx))
                 .child(icon(glyph, 16., theme.secondary))
                 .map(|button| {
                     if enabled {

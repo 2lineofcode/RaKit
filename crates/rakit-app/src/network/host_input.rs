@@ -1,7 +1,10 @@
 //! RaKit's host field with autocomplete from the shared host history.
 
 use super::ui;
-use crate::prefs::{Prefs, ui_text};
+use crate::{
+    prefs::{Prefs, ui_text},
+    ui as controls,
+};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 use rakit_core::{DataDir, i18n::t};
@@ -172,56 +175,51 @@ impl Render for HostInput {
                         .id("host-suggestions")
                         .occlude()
                         .absolute()
-                        .top(px(34.))
+                        .top(px(controls::CONTROL_HEIGHT + 4.))
                         .left_0()
                         .right_0()
                         .max_h(px(180.))
                         .overflow_y_scroll()
                         .p(px(4.))
-                        .rounded(px(4.))
+                        .rounded(px(controls::CARD_RADIUS))
                         .border_1()
-                        .border_color(rgb(theme.control_border))
-                        .bg(rgb(theme.frame))
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.surface))
                         .shadow_lg()
                         .text_size(ui_text(12.))
                         .children(matches.into_iter().enumerate().map(|(index, host)| {
                             let chosen = host.clone();
                             let removed = host.clone();
-                            div()
-                                .id(("host-suggestion", index))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .px(px(8.))
-                                .py(px(2.))
-                                .rounded(px(2.))
-                                .cursor_pointer()
-                                .when(self.selected == Some(index), |row| {
-                                    row.bg(rgb(theme.accent_soft))
-                                })
-                                .hover(move |row| row.bg(rgb(theme.accent_soft)))
-                                // Keep the field focused, or the list closes before the click.
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.choose(chosen.clone(), window, cx)
-                                }))
-                                .child(div().flex_1().min_w_0().truncate().child(host))
-                                .child(
-                                    ui::icon_button(
-                                        ("host-remove", index),
-                                        "x",
-                                        t("Delete from history"),
-                                        true,
-                                        theme,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.remove(removed.clone(), cx);
-                                        }),
-                                    )
-                                    .size(px(24.)),
+                            controls::list_row(
+                                ("host-suggestion", index),
+                                self.selected == Some(index),
+                                theme,
+                            )
+                            .h(px(controls::CONTROL_HEIGHT))
+                            .gap(px(8.))
+                            .px(px(8.))
+                            // Keep the field focused, or the list closes before the click.
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose(chosen.clone(), window, cx)
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(host))
+                            .child(
+                                ui::icon_button(
+                                    ("host-remove", index),
+                                    "x",
+                                    t("Delete from history"),
+                                    true,
+                                    theme,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.remove(removed.clone(), cx);
+                                    }),
                                 )
+                                .size(px(controls::COMPACT_HEIGHT)),
+                            )
                         })),
                 ))
             })

@@ -273,7 +273,7 @@ impl Render for IpScannerPane {
         rows.sort_unstable_by_key(|row| row.address.parse::<Ipv4Addr>().ok());
         let count = rows.len();
 
-        let toggle = ui::boxed_button(
+        let toggle = ui::filled_button(
             "ip-toggle",
             if running { "debug-stop" } else { "play" },
             t(if running { "Stop scan" } else { "Start scan" }),

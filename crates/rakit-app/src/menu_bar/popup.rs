@@ -10,7 +10,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::Escape,
     popover::Popover,
-    tooltip::Tooltip,
 };
 use rakit_core::{
     DataDir,
@@ -307,7 +306,7 @@ impl Render for Popup {
             .rounded(px(4.))
             .hover(move |style| style.bg(rgb(theme.raised)))
             .child(icon("x", 13., theme.secondary))
-            .tooltip(|window, cx| Tooltip::new(t("Close")).build(window, cx))
+            .tooltip(|window, cx| crate::ui::tooltip(t("Close")).build(window, cx))
             .on_click(|_, window, _| window.remove_window());
         let header = div()
             .flex()

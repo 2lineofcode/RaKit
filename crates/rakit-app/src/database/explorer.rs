@@ -1821,9 +1821,7 @@ impl DatabaseView {
                     },
                     &[title],
                 ));
-                move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-                }
+                move |window, cx| crate::ui::tooltip(hint.clone()).build(window, cx)
             })
             .child(chevron(details.is_some(), theme))
             .on_click(cx.listener(move |view, _, _, cx| {

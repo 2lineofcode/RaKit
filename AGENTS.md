@@ -21,6 +21,15 @@ Native macOS rewrite of RaKit in Rust and GPUI. Reply in Bahasa Indonesia, keep 
 
 - Run only one instance of RaKit Native. Before launching, check for a running `dev-watch` or `rakit-app`. A running `make run` rebuilds and relaunches on its own, so never start a second one or ask the user to.
 
+## Running cargo
+
+Several agents share this machine (8 GB RAM) with a running `dev-watch`.
+
+- Run every cargo command as `scripts/cargo-agent <args>`, for example `scripts/cargo-agent check --locked -p rakit-app`. Do not call `cargo`, `make check`, or `make test` directly. It builds into `target/agent` and queues behind other agents' builds.
+- "waiting for another agent's cargo" is normal. Run long builds in the background and wait for the completion notice. Do not start a second copy, poll with `sleep`, or kill another agent's or `dev-watch`'s cargo process.
+- The queue covers only this wrapper. Do not set another `CARGO_TARGET_DIR` to get around it.
+- Check the narrowest target: `-p <crate>`, and a test filter. Run workspace-wide commands only for validation.
+
 ## UI components
 
 The UI grew with each screen styling its own controls, so the same control looks different from page to page. Keep it consistent:
@@ -29,7 +38,7 @@ The UI grew with each screen styling its own controls, so the same control looks
 - If a control is missing there, or lacks a variant, add it to `ui.rs` and use it from the screen.
 - When you touch an area that still has its own version, move it to the shared one if that stays within the task; otherwise say it is still unmigrated.
 - A change to a shared control applies to every place that uses it. Do not fork a local copy to get a different look.
-- Follow the tokens and layout in [design](docs/design.md). Migrated so far: text buttons in Settings, every resize handle, and the window frame cards (`ui::card`). Still local: other buttons, icon buttons, tabs, inputs and search boxes, dialogs and menus, list rows, badges, and empty states. Update this list as areas move.
+- Follow the tokens and layout in [design](docs/design.md). Migrated so far: text buttons in Settings, every resize handle, the window frame cards (`ui::card`), and the switches and row groups in Settings (`ui::toggle`, `ui::group`), the text fields in Explorer, Command Timeline, Settings and its drawers (`ui::text_field`), Network Tools text and search fields, the Explorer, drawer, and host suggestion rows (`ui::list_row`), the inner tabs in Settings and Network Tools (`ui::segmented`), and Codicon buttons using `ui::icon_button`. Also the Git dialog frame, tabs, commit box, and change rows, and the Settings selects (`ui::value_button`). Hover hints use `ui::tooltip`. Modal dialogs use `ui::scrim`, `ui::dialog`, `ui::dialog_header`, `ui::dialog_close`, `ui::dialog_field`, `ui::dialog_footer`, and `ui::dialog_button`. The command palette uses `ui::dialog` and `ui::list_row`. Still local: other buttons, tabs, inputs and search boxes, menus, the footers inside the Database wizard, snippets, query file, and SQL AI dialogs, other list rows, badges, and empty states. Update this list as areas move.
 
 ## Porting code
 

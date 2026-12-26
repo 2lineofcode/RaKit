@@ -252,9 +252,7 @@ impl Pane {
                 .items_center()
                 .justify_center()
                 .rounded(px(4.))
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
-                })
+                .tooltip(move |window, cx| crate::ui::tooltip(label).build(window, cx))
                 .when(on, |item| item.bg(rgb(theme.accent_soft)))
                 .when(!enabled, |item| item.opacity(0.4))
                 .when(enabled, |item| {

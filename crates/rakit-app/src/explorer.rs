@@ -80,6 +80,8 @@ pub struct Explorer {
     marks: HashMap<String, Mark>,
     menu: Option<Point<Pixels>>,
     selected: Option<Entry>,
+    /// The tree's scroll position, moved to follow the keyboard.
+    scroll: ScrollHandle,
     /// The file preview; the workspace places it right of the terminals.
     pub preview: Entity<FilePreview>,
     name: Entity<InputState>,
@@ -202,6 +204,7 @@ impl Explorer {
             marks: HashMap::new(),
             menu: None,
             selected: None,
+            scroll: ScrollHandle::new(),
             preview,
             name,
             naming: None,

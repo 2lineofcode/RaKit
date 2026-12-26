@@ -9,10 +9,7 @@ use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use crate::ui::{HandleLine, resize_handle};
 use gpui::{prelude::*, *};
-use gpui_kit::{
-    base::{SelectableText, TextSelection},
-    component::tooltip::Tooltip,
-};
+use gpui_kit::base::{SelectableText, TextSelection};
 use rakit_core::{
     database::sqlite,
     i18n::{t, tf},
@@ -425,7 +422,7 @@ impl DatabaseView {
             .right_0()
             .tab_index(0)
             .aria_label(resize_label.clone())
-            .tooltip(move |window, cx| Tooltip::new(resize_label.clone()).build(window, cx))
+            .tooltip(move |window, cx| crate::ui::tooltip(resize_label.clone()).build(window, cx))
             .on_key_down({
                 let columns = columns.clone();
                 cx.listener(move |view, event: &KeyDownEvent, _, cx| {
@@ -604,7 +601,7 @@ impl DatabaseView {
                                     .when_some(value.as_ref(), |cell, value| {
                                         let value: SharedString = value.clone().into();
                                         cell.tooltip(move |window, cx| {
-                                            Tooltip::new(value.clone()).build(window, cx)
+                                            crate::ui::tooltip(value.clone()).build(window, cx)
                                         })
                                     })
                                     .child(div().min_w_0().truncate().map(|text| {

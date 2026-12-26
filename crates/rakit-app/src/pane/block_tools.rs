@@ -8,9 +8,8 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveToStart, MoveUp},
-    tooltip::Tooltip,
+use gpui_kit::component::input::{
+    Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveToStart, MoveUp,
 };
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
@@ -192,7 +191,7 @@ fn toggle(id: &'static str, label: &'static str, on: bool, theme: Theme) -> Stat
         .cursor_pointer()
         .when(on, |item| item.bg(rgb(theme.accent_soft)))
         .hover(move |item| item.bg(rgb(theme.raised)))
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .tooltip(move |window, cx| crate::ui::tooltip(label).build(window, cx))
 }
 
 fn glyph(name: &'static str, on: bool, theme: Theme) -> Svg {
@@ -500,7 +499,7 @@ impl Pane {
         cx.notify();
     }
 
-    pub(crate) fn render_timeline(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_timeline(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Prefs::get(cx).theme;
         let entries = self.timeline_entries(cx);
         let empty = entries.is_empty().then(|| {
@@ -594,9 +593,6 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.surface))
             .text_size(ui_text(12.))
             .text_color(rgb(theme.text))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
@@ -625,30 +621,25 @@ impl Pane {
                     this.jump_to_entry(entry.block, cx);
                 }
             }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.timeline_query).aria_label(t("Search commands")),
-                        ),
-                    )
-                    .child(
-                        toggle("timeline-filter", t("Filter by status"), filtered, theme)
-                            .h(px(26.))
-                            .child(glyph("filter", filtered, theme))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.history.status_menu = !this.history.status_menu;
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(div().px(px(crate::ui::GAP)).pb(px(4.)).child({
+                let filter = toggle("timeline-filter", t("Filter by status"), filtered, theme)
+                    .size(px(22.))
+                    .child(glyph("filter", filtered, theme))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history.status_menu = !this.history.status_menu;
+                        cx.notify();
+                    }))
+                    .into_any_element();
+                crate::ui::text_field(
+                    &self.timeline_query,
+                    t("Search commands"),
+                    Some("search"),
+                    vec![filter],
+                    window,
+                    cx,
+                    theme,
+                )
+            }))
             .children(statuses.map(|list| list.menu_in("timeline-statuses")))
             .child(
                 div()

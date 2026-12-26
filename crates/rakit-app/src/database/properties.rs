@@ -5,7 +5,7 @@ use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::{Sizable, button::Button, tooltip::Tooltip};
+use gpui_kit::component::{Sizable, button::Button};
 use rakit_core::{
     database::sqlite,
     i18n::{t, tf},
@@ -189,7 +189,7 @@ fn property_grid((headings, rows, empty): Grid, theme: Theme) -> Stateful<Div> {
                         SelectableText::new("property-value", value.replace('\n', " "))
                             .in_paint_order(),
                     )
-                    .tooltip(move |window, cx| Tooltip::new(value.clone()).build(window, cx)),
+                    .tooltip(move |window, cx| crate::ui::tooltip(value.clone()).build(window, cx)),
             );
         }
         table = table.child(entry);

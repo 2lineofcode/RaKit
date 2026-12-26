@@ -186,33 +186,18 @@ impl Monitor {
                     .items_center()
                     .justify_center()
                     .occlude()
-                    .bg(rgba(0x00000066))
+                    .bg(rgba(0x00000080))
                     .text_color(rgb(theme.text))
                     .text_size(ui_text(12.))
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_stop(window, cx)))
                     .child(
-                        div()
+                        crate::ui::dialog(theme)
                             .id("monitor-stop-dialog")
                             .role(Role::AlertDialog)
                             .aria_label(t(label))
-                            .occlude()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .p(px(20.))
                             .w(px(400.).min(viewport.width - px(32.)))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .bg(rgb(theme.panel))
-                            .shadow_lg()
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .text_size(ui_text(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t(label)),
-                            )
+                            .child(crate::ui::dialog_header(t(label), theme))
                             .child(
                                 div()
                                     .flex()
@@ -234,14 +219,12 @@ impl Monitor {
                                     .child(rakit_core::i18n::translate(error))
                             }))
                             .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap(px(8.))
+                                crate::ui::dialog_footer()
                                     .child(
-                                        control(
+                                        crate::ui::dialog_button(
                                             "monitor-stop-cancel",
-                                            "Cancel",
+                                            t("Cancel"),
+                                            crate::ui::Kind::Plain,
                                             !stop.pending,
                                             theme,
                                         )
@@ -253,13 +236,13 @@ impl Monitor {
                                         ),
                                     )
                                     .child(
-                                        control(
+                                        crate::ui::dialog_button(
                                             "monitor-stop-submit",
-                                            if stop.pending { "Processing…" } else { label },
+                                            t(if stop.pending { "Processing…" } else { label }),
+                                            crate::ui::Kind::Danger,
                                             !stop.pending,
                                             theme,
                                         )
-                                        .text_color(rgb(theme.error))
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
                                                 this.submit_stop(window, cx)
@@ -727,22 +710,13 @@ impl Monitor {
         let field_width = grid_cell_width(content_width, 120., fields.len());
         let dismiss = cx.listener(|this, _, window, cx| this.dismiss(window, cx));
         let card =
-            div()
+            crate::ui::dialog(theme)
                 .id("monitor-process-dialog")
                 .role(Role::Dialog)
                 .aria_label(p.name.clone())
                 .occlude()
                 .w(dialog_width)
                 .max_h((viewport.height - px(40.)).max(px(0.)))
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .p(px(20.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.panel))
-                .shadow_lg()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -880,7 +854,7 @@ impl Monitor {
                     .items_center()
                     .justify_center()
                     .occlude()
-                    .bg(rgba(0x00000066))
+                    .bg(rgba(0x00000080))
                     .text_color(rgb(theme.text))
                     .text_size(ui_text(12.))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))

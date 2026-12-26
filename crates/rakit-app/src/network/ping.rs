@@ -3,13 +3,13 @@ use super::{
     host_input::{HostInput, Submit},
     ui::{self, Col, Tone},
 };
+use crate::ui::{Kind, dialog_button};
 use crate::{
     icons::icon,
     prefs::{Prefs, ui_text},
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use rakit_core::{
     DataDir,
     i18n::{t, translate},
@@ -471,6 +471,9 @@ impl PingPane {
         };
         let label: SharedString = state.host.clone().into();
         ui::table_row(("ping-host", id as usize), theme)
+            .role(Role::Button)
+            .tab_index(0)
+            .focus_visible(move |row| row.bg(rgb(theme.raised)))
             .cursor_pointer()
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.select(Some(id));
@@ -490,14 +493,17 @@ impl PingPane {
                             .id(("ping-grip", id as usize))
                             .flex_none()
                             .w(px(16.))
-                            .h(px(26.))
+                            .h(px(crate::ui::COMPACT_HEIGHT))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_grab()
+                            .role(Role::Button)
+                            .aria_label(t("Drag to reorder · Alt+↑/↓"))
+                            .focus_visible(move |grip| grip.bg(rgb(theme.raised)))
                             .tab_index(0)
                             .tooltip(|window, cx| {
-                                Tooltip::new(t("Drag to reorder · Alt+↑/↓")).build(window, cx)
+                                crate::ui::tooltip(t("Drag to reorder · Alt+↑/↓")).build(window, cx)
                             })
                             .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
                                 let step: isize = match event.keystroke.key.as_str() {
@@ -558,8 +564,8 @@ impl PingPane {
                                 div()
                                     .truncate()
                                     .mt(px(2.))
-                                    .text_size(ui_text(11.))
-                                    .text_color(rgb(theme.secondary))
+                                    .text_size(ui_text(12.))
+                                    .text_color(rgb(theme.muted))
                                     .child(status),
                             ),
                     ),
@@ -591,8 +597,7 @@ impl PingPane {
                                     pane.run(Some(id), !running, cx);
                                 }),
                             )
-                            .w(px(24.))
-                            .h(px(26.)),
+                            .size(px(crate::ui::COMPACT_HEIGHT)),
                         )
                         .child(
                             ui::icon_button(
@@ -606,8 +611,7 @@ impl PingPane {
                                     pane.action(cx, move |ping| ping.remove(id));
                                 }),
                             )
-                            .w(px(24.))
-                            .h(px(26.)),
+                            .size(px(crate::ui::COMPACT_HEIGHT)),
                         ),
                 ),
             )
@@ -1027,17 +1031,15 @@ impl PingPane {
                 .map(|row| row.snapshot.host.clone())
                 .unwrap_or_default()
         };
-        let cancel = ui::text_button(
-            "ping-dialog-cancel",
-            None,
-            t("Cancel"),
-            true,
-            theme,
-            cx.listener(|pane, _, _, cx| {
+        let action = |id: &'static str, label: &'static str, kind: Kind| {
+            dialog_button(id, t(label), kind, true, theme)
+        };
+        let cancel = action("ping-dialog-cancel", "Cancel", Kind::Plain).on_click(cx.listener(
+            |pane, _, _, cx| {
                 pane.dialog = None;
                 cx.notify();
-            }),
-        );
+            },
+        ));
         let text = |value: String| {
             div()
                 .mb(px(8.))
@@ -1056,14 +1058,8 @@ impl PingPane {
                 (
                     "Edit alias",
                     body,
-                    ui::text_button(
-                        "ping-alias-save",
-                        None,
-                        t("Save"),
-                        true,
-                        theme,
-                        cx.listener(move |pane, _, _, cx| pane.save_alias(id, cx)),
-                    ),
+                    action("ping-alias-save", "Save", Kind::Primary)
+                        .on_click(cx.listener(move |pane, _, _, cx| pane.save_alias(id, cx))),
                 )
             }
             Dialog::Remove(id) => (
@@ -1072,34 +1068,22 @@ impl PingPane {
                     text(host(id)),
                     text(t("Stops Ping and deletes saved events.").into()),
                 ],
-                ui::text_button(
-                    "ping-remove-confirm",
-                    None,
-                    t("Remove"),
-                    true,
-                    theme,
-                    cx.listener(move |pane, _, _, cx| {
+                action("ping-remove-confirm", "Remove", Kind::Danger).on_click(cx.listener(
+                    move |pane, _, _, cx| {
                         pane.dialog = None;
                         pane.action(cx, move |ping| ping.remove(id));
-                    }),
-                )
-                .text_color(rgb(theme.error)),
+                    },
+                )),
             ),
             Dialog::ClearHistory(id) => (
                 "Clear Ping history?",
                 vec![text(t("Delete saved events? Live probes are kept.").into())],
-                ui::text_button(
-                    "ping-clear-confirm",
-                    None,
-                    t("Delete"),
-                    true,
-                    theme,
-                    cx.listener(move |pane, _, _, cx| {
+                action("ping-clear-confirm", "Delete", Kind::Danger).on_click(cx.listener(
+                    move |pane, _, _, cx| {
                         pane.dialog = None;
                         pane.action(cx, move |ping| ping.clear_history(id));
-                    }),
-                )
-                .text_color(rgb(theme.error)),
+                    },
+                )),
             ),
         };
         body.push(
@@ -1155,10 +1139,12 @@ impl Render for PingPane {
         host.update(cx, |host, _| host.disabled = unavailable);
         let can_add = enabled && count < 20 && !host.read(cx).value(cx).trim().is_empty();
         let toolbar = ui::toolbar()
-            .child(ui::form().child(host).child(ui::boxed_button(
-                "ping-add",
-                "plus",
-                t("Add host"),
+            .child(ui::form().child(host).child(ui::action(
+                if can_add {
+                    crate::ui::primary_button("ping-add", t("Add host"), theme)
+                } else {
+                    crate::ui::button("ping-add", t("Add host"), theme)
+                },
                 can_add,
                 theme,
                 cx.listener(|pane, _, window, cx| pane.add(window, cx)),
@@ -1174,7 +1160,7 @@ impl Render for PingPane {
                                 .child(format!("{count} {}", t("/ 20 hosts"))),
                         )
                     })
-                    .child(ui::boxed_button(
+                    .child(ui::icon_button(
                         "ping-start-all",
                         "play",
                         t("Start all"),
@@ -1182,7 +1168,7 @@ impl Render for PingPane {
                         theme,
                         cx.listener(|pane, _, _, cx| pane.run(None, true, cx)),
                     ))
-                    .child(ui::boxed_button(
+                    .child(ui::icon_button(
                         "ping-stop-all",
                         "debug-stop",
                         t("Stop all"),
@@ -1199,15 +1185,25 @@ impl Render for PingPane {
             .collect();
         let body = div()
             .id("ping-hosts")
+            .mx(px(8.))
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .gap(px(4.))
             .overflow_y_scroll()
             .children(rows)
             .when(count == 0, |body| {
                 body.child(if self.loaded {
-                    ui::empty(t("No saved hosts."), None, theme)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(24.))
+                        .text_color(rgb(theme.secondary))
+                        .child(icon("pulse", 24., theme.muted))
+                        .child(t("No saved hosts."))
                 } else {
                     ui::loading(t("Loading saved hosts…"), theme)
                 })
@@ -1243,7 +1239,7 @@ impl Render for PingPane {
         ui::page(theme)
             .on_action(cx.listener(Self::escape))
             .child(toolbar)
-            .child(ui::table_head(&COLUMNS, theme))
+            .child(ui::table_head(&COLUMNS, theme).mx(px(8.)))
             .child(body)
             .children(ui::notice(messages, theme))
             .children(drawer.map(|drawer| ui::window_layer(drawer, 1, theme, window)))

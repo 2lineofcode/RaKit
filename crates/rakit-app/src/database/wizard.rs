@@ -123,6 +123,9 @@ impl Wizard {
     }
 
     fn matches_driver(&self, driver: usize, cx: &App) -> bool {
+        if !matches!(DRIVERS[driver], None | Some(Engine::Postgres)) {
+            return false;
+        }
         let query = self.search.read(cx).value().trim().to_lowercase();
         driver_label(driver).to_lowercase().contains(&query)
             || DRIVERS[driver].is_some_and(|engine| engine.kind().contains(&query))

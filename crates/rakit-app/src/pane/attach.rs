@@ -9,7 +9,6 @@ use gpui::{
     AnyElement, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
     Window, div, prelude::*, px, rgb,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use std::{
@@ -400,7 +399,7 @@ impl Pane {
                         .mr(px(4.))
                         .rounded(px(5.))
                         .bg(rgb(theme.accent_soft))
-                        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                        .tooltip(move |window, cx| crate::ui::tooltip(name).build(window, cx))
                         .child(icon(agent_icon(name), 13., theme.accent)),
                 )
                 .child(

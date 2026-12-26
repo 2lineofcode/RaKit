@@ -7,7 +7,6 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::{
     input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
-    tooltip::Tooltip,
 };
 use rakit_core::{
     DataDir,
@@ -259,7 +258,6 @@ impl Render for LocalPortsPane {
             .gap_x(px(8.))
             .child(
                 ui::search_box(&search, "Search local ports", theme, window, cx)
-                    .h(px(30.))
                     .w_auto()
                     .flex_1()
                     .min_w(px(180.)),
@@ -267,7 +265,7 @@ impl Render for LocalPortsPane {
             .child(select)
             .child(
                 ui::actions()
-                    .child(ui::boxed_button(
+                    .child(ui::filled_button(
                         "port-refresh",
                         "refresh",
                         t("Refresh"),
@@ -311,7 +309,8 @@ impl Render for LocalPortsPane {
                                             .truncate()
                                             .when_some(entry.executable.clone(), |name, path| {
                                                 name.tooltip(move |window, cx| {
-                                                    Tooltip::new(path.clone()).build(window, cx)
+                                                    crate::ui::tooltip(path.clone())
+                                                        .build(window, cx)
                                                 })
                                             })
                                             .child(entry.process.clone()),
@@ -350,7 +349,7 @@ impl Render for LocalPortsPane {
                                             .id(("binding-address", index))
                                             .truncate()
                                             .tooltip(move |window, cx| {
-                                                Tooltip::new(full.clone()).build(window, cx)
+                                                crate::ui::tooltip(full.clone()).build(window, cx)
                                             })
                                             .child(entry.address.clone())
                                     })

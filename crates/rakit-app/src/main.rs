@@ -210,7 +210,14 @@ fn main() {
                                     });
                                 });
                             });
-                            cx.new(|cx| gpui_kit::base::Root::new(workspace, window, cx))
+                            // The component root paints an opaque background, which would
+                            // hide Window opacity. The workspace paints its own.
+                            cx.new(|cx| {
+                                gpui::Styled::bg(
+                                    gpui_kit::base::Root::new(workspace, window, cx),
+                                    gpui::transparent_black(),
+                                )
+                            })
                         },
                     )
                     .await

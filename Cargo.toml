@@ -7,6 +7,17 @@ exclude = ["vendor/accesskit_macos", "vendor/alacritty_terminal"]
 edition = "2024"
 rust-version = "1.100"
 
+# Optimize the SVG rasterizer in debug builds: without it, drawing a terminal
+# background takes over a second. Everything else stays quick to rebuild.
+[profile.dev.package.resvg]
+opt-level = 2
+[profile.dev.package.usvg]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

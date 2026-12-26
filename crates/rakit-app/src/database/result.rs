@@ -10,7 +10,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     notification::Notification,
     select::{SearchableVec, Select, SelectEvent, SelectState},
-    tooltip::Tooltip,
 };
 use num_bigint::BigInt;
 use objc2_foundation::{NSLocale, NSRange, NSString, NSStringCompareOptions};
@@ -694,7 +693,7 @@ impl DatabaseView {
                     .tab_index(0)
                     .aria_label(t("RaKit's internal database is read-only here."))
                     .tooltip(|window, cx| {
-                        Tooltip::new(t("RaKit's internal database is read-only here."))
+                        crate::ui::tooltip(t("RaKit's internal database is read-only here."))
                             .build(window, cx)
                     })
                     .child(badge(t("Read-only").to_owned(), Some(theme.warning), theme)),

@@ -6,6 +6,7 @@ use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::ui::{HandleLine, resize_handle};
+use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::workspace::ssh::{
     ConnectInTerminal, actions, backdrop, button, dialog, dialog_heading, endpoint, field,
 };
@@ -317,9 +318,7 @@ impl SftpView {
             .max_h(window.viewport_size().height - px(96.))
             .child(
                 dialog_heading(t(title), theme).child(
-                    icon_button("sftp-dialog-close", "x", t("Close"), theme)
-                        .size(px(23.))
-                        .tab_index(0)
+                    dialog_close("sftp-dialog-close", theme)
                         .on_click(cx.listener(|view, _, window, cx| view.close_modal(window, cx))),
                 ),
             );
@@ -355,7 +354,7 @@ impl SftpView {
             }
             Modal::Name { input, .. } => {
                 confirm = Some(("Save", true, false));
-                body.child(field(t("Name"), input, theme))
+                body.child(field(t("Name"), input, window, cx, theme))
             }
             Modal::Delete { names, .. } => {
                 confirm = Some(("Delete", true, true));
@@ -389,14 +388,13 @@ impl SftpView {
                         .on_click(cx.listener(|view, _, window, cx| view.close_modal(window, cx))),
                 )
                 .child(
-                    button(
+                    dialog_button(
                         "sftp-confirm",
                         t(if self.busy { "Working…" } else { label }),
-                        !danger,
+                        if danger { Kind::Danger } else { Kind::Primary },
+                        enabled,
                         theme,
                     )
-                    .when(danger, |button| button.text_color(rgb(theme.error)))
-                    .when(!enabled, |button| button.opacity(0.4))
                     .on_click(cx.listener(|view, _, window, cx| view.submit(window, cx))),
                 )
         }));

@@ -7,6 +7,7 @@ use super::ssh::{
     ConnectInTerminal, actions, add_button, backdrop, button, count_badge, dialog, dialog_heading,
     field, note, search_box, toolbar,
 };
+use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::{
     icons::icon_button,
     motion::Motion,
@@ -711,8 +712,7 @@ impl TunnelsView {
                     .text_color(rgb(theme.accent))
                     .hover(|link| link.underline())
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                            .build(window, cx)
+                        crate::ui::tooltip(tooltip.clone()).build(window, cx)
                     })
                     .child(destination)
                     .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}/")))
@@ -854,14 +854,12 @@ impl TunnelsView {
                         theme,
                     )
                     .child(
-                        icon_button("close-tunnel-dialog", "x", t("Close"), theme)
-                            .size(px(23.))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
-                            ),
+                        dialog_close("close-tunnel-dialog", theme).on_click(
+                            cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
+                        ),
                     ),
                 )
-                .child(field(t("Name"), name, theme))
+                .child(field(t("Name"), name, window, cx, theme))
                 .child(
                     div()
                         .flex()
@@ -879,17 +877,17 @@ impl TunnelsView {
                                 .disabled(self.busy),
                         ),
                 )
-                .child(field(t("Local port"), local, theme))
+                .child(field(t("Local port"), local, window, cx, theme))
                 .child(
                     div()
                         .flex()
                         .gap(px(12.))
                         .child(
-                            field(t("Destination host"), remote_host, theme)
+                            field(t("Destination host"), remote_host, window, cx, theme)
                                 .flex_1()
                                 .min_w_0(),
                         )
-                        .child(field(t("Port"), remote, theme).w(px(110.))),
+                        .child(field(t("Port"), remote, window, cx, theme).w(px(110.))),
                 )
                 .child(note(
                     t("Destination is reached from the SSH server."),
@@ -921,11 +919,14 @@ impl TunnelsView {
                     actions()
                         .child(cancel.track_focus(&self.cancel_focus.clone().tab_stop(true)))
                         .child(
-                            button("confirm-tunnel-remove", t("Remove tunnel"), false, theme)
-                                .text_color(rgb(theme.error))
-                                .on_click(
-                                    cx.listener(|view, _, window, cx| view.remove(window, cx)),
-                                ),
+                            dialog_button(
+                                "confirm-tunnel-remove",
+                                t("Remove tunnel"),
+                                Kind::Danger,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(|view, _, window, cx| view.remove(window, cx))),
                         ),
                 )
         };

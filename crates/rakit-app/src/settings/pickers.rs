@@ -3,7 +3,7 @@
 use super::{Event, SettingsPanel, button, field, heading};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
-use crate::ui::primary_button;
+use crate::ui::{self, primary_button};
 use crate::{
     icons::{icon, icon_button},
     prefs::Prefs,
@@ -694,11 +694,13 @@ impl SettingsPanel {
                     .gap(px(6.))
                     .mb(px(10.))
                     .child(div().flex().gap(px(6.)).children(modes))
-                    .child(
-                        field(&picker.query, t("Search themes"), theme, window, cx)
-                            .h(px(28.))
-                            .w(px(150.)),
-                    ),
+                    .child(div().w(px(150.)).child(search(
+                        &picker.query,
+                        t("Search themes"),
+                        theme,
+                        window,
+                        cx,
+                    ))),
             )
             .child(choice_list(&picker.scroll, rows))
             .when(list.is_empty(), |body| {
@@ -747,7 +749,9 @@ impl SettingsPanel {
             .enumerate()
             .map(|(index, (id, name))| {
                 choice_row(index, id.clone(), name.clone(), *id == selected, theme, cx)
-                    .when(*id == current, |row| row.child("✓"))
+                    .when(*id == current, |row| {
+                        row.child(icon("check", 14., theme.accent))
+                    })
             })
             .collect();
         let label = if settings.background_image.is_some() {
@@ -766,11 +770,9 @@ impl SettingsPanel {
                     .flex_none()
                     .h(px(120.))
                     .overflow_hidden()
-                    .mb(px(10.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.terminal.background))
+                    .mb(px(8.))
+                    .rounded(px(ui::CARD_RADIUS))
+                    .bg(rgb(theme.panel))
                     .children(art)
                     .when(photo, |preview| {
                         preview.child(
@@ -789,7 +791,7 @@ impl SettingsPanel {
                     }),
             )
             .child(
-                div().flex().mb(px(10.)).child(
+                div().flex().flex_col().mb(px(12.)).child(
                     button("background-photo", label, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.pick_photo(cx))),
                 ),
@@ -800,8 +802,8 @@ impl SettingsPanel {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .mb(px(10.))
-                    .child(t("Opacity"))
+                    .mb(px(12.))
+                    .child(div().text_color(rgb(theme.muted)).child(t("Opacity")))
                     .child(
                         div().flex_1().child(
                             Slider::new(opacity)
@@ -817,12 +819,13 @@ impl SettingsPanel {
                             .child(format!("{}%", settings.background_opacity)),
                     ),
             )
-            .child(
-                field(&picker.query, t("Search backgrounds"), theme, window, cx)
-                    .flex_none()
-                    .h(px(28.))
-                    .mb(px(10.)),
-            )
+            .child(div().flex_none().mb(px(8.)).child(search(
+                &picker.query,
+                t("Search backgrounds"),
+                theme,
+                window,
+                cx,
+            )))
             .child(choice_list(&picker.scroll, rows))
             .when(list.is_empty(), |body| {
                 body.child(
@@ -857,10 +860,9 @@ impl SettingsPanel {
             .h_full()
             .flex()
             .flex_col()
-            .p(px(16.))
-            .border_l_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.frame))
+            .p(px(14.))
+            .rounded(px(ui::CARD_RADIUS))
+            .bg(rgb(theme.terminal.background))
             .shadow_lg()
             .font_family(".SystemUIFont")
             .text_size(ui_text(12.))
@@ -912,6 +914,7 @@ impl SettingsPanel {
                 .occlude()
                 .flex()
                 .justify_end()
+                .p(px(ui::GAP))
                 .bg(rgba(0x0000_0022))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -931,27 +934,25 @@ fn choice_row(
     theme: Theme,
     cx: &mut Context<SettingsPanel>,
 ) -> Stateful<Div> {
-    div()
-        .id(("choice", index))
-        .flex_none()
-        .flex()
-        .items_center()
+    ui::list_row(("choice", index), chosen, theme)
         .justify_between()
         .gap(px(10.))
-        .min_h(px(34.))
-        .px(px(8.))
-        .py(px(5.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(if chosen {
-            theme.accent
-        } else {
-            theme.control_border
-        }))
-        .when(chosen, |row| row.bg(rgb(theme.accent_soft)))
-        .cursor_pointer()
+        .min_h(px(36.))
+        .px(px(10.))
+        .py(px(6.))
         .child(div().min_w_0().truncate().child(name))
         .on_click(cx.listener(move |this, _, _, cx| this.choose(id.clone(), cx)))
+}
+
+/// The drawer's search box.
+fn search(
+    input: &Entity<InputState>,
+    label: &'static str,
+    theme: Theme,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    ui::text_field(input, label, Some("search"), Vec::new(), window, cx, theme)
 }
 
 fn choice_list(scroll: &ScrollHandle, rows: Vec<Stateful<Div>>) -> impl IntoElement {
@@ -961,7 +962,7 @@ fn choice_list(scroll: &ScrollHandle, rows: Vec<Stateful<Div>>) -> impl IntoElem
         .min_h_0()
         .flex()
         .flex_col()
-        .gap(px(3.))
+        .gap(px(4.))
         .overflow_y_scroll()
         .track_scroll(scroll)
         .children(rows)

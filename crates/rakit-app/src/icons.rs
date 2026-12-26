@@ -1,8 +1,6 @@
 //! The icons the original RaKit draws (see `assets/icons/LICENSE-CODICONS`).
 
 use gpui::{prelude::*, *};
-use gpui_kit::component::tooltip::Tooltip;
-use rakit_core::theme::Theme;
 use std::borrow::Cow;
 
 macro_rules! assets {
@@ -187,35 +185,7 @@ pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
-/// A square button showing one icon, named by its tooltip.
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    name: &'static str,
-    label: impl Into<SharedString>,
-    theme: Theme,
-) -> Stateful<Div> {
-    let label = label.into();
-    icon_button_base(id, name, theme)
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-}
-
-pub(crate) fn icon_button_base(
-    id: impl Into<ElementId>,
-    name: &'static str,
-    theme: Theme,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(crate::ui::CONTROL_RADIUS))
-        .cursor_pointer()
-        .hover(move |item| item.bg(rgb(theme.raised)))
-        .child(icon(name, 16., theme.secondary))
-}
+pub use crate::ui::{icon_button, icon_button_base};
 
 /// `~/…` for paths under the home folder.
 pub fn short_path(path: &str) -> String {

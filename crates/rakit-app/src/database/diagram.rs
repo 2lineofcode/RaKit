@@ -12,7 +12,6 @@ use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Sizable,
     input::{Input, InputEvent, InputState},
-    tooltip::Tooltip,
 };
 use layout::{Card, HEADER, ROW, Route, WIDTH, XY};
 use rakit_core::{
@@ -490,7 +489,7 @@ impl Diagram {
                     )
                     .tooltip({
                         let name = name.clone();
-                        move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                        move |window, cx| crate::ui::tooltip(name.clone()).build(window, cx)
                     })
                     .child(icon("table", 13. * zoom, theme.accent))
                     .child(div().min_w_0().flex_1().truncate().child(name))
@@ -556,7 +555,7 @@ impl Diagram {
                     .border_color(rgb(theme.line))
                     .text_size(font(11.))
                     .text_color(rgb(theme.text))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| crate::ui::tooltip(tip.clone()).build(window, cx))
                     .child(
                         div()
                             .w(k(25.))
@@ -616,7 +615,7 @@ impl Diagram {
                         format!("+{}", card.hidden)
                     })
                     .tooltip(move |window, cx| {
-                        Tooltip::new(t(if expanded {
+                        crate::ui::tooltip(t(if expanded {
                             "Show fewer columns"
                         } else {
                             "Show more columns"
@@ -1074,7 +1073,7 @@ impl Diagram {
             .block_mouse_except_scroll()
             .tab_index(0)
             .cursor_crosshair()
-            .tooltip(|window, cx| Tooltip::new(t("Diagram minimap")).build(window, cx))
+            .tooltip(|window, cx| crate::ui::tooltip(t("Diagram minimap")).build(window, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

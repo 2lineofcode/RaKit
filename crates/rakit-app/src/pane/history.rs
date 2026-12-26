@@ -14,7 +14,6 @@ use gpui_kit::component::input::{
     Escape, IndentInline, Input, MoveDown, MoveEnd, MoveRight, MoveToNextWord, MoveUp,
     OutdentInline,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use rakit_core::i18n::t;
 use rakit_core::{
     DataDir,
@@ -1071,7 +1070,7 @@ impl Pane {
                                 row.tooltip({
                                     let details = details.clone();
                                     move |window, cx| {
-                                        Tooltip::new(details.clone()).build(window, cx)
+                                        crate::ui::tooltip(details.clone()).build(window, cx)
                                     }
                                 })
                                 .child(

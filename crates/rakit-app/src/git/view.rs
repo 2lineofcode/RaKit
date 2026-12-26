@@ -5,7 +5,7 @@ use super::{
 };
 use crate::motion::Motion;
 use crate::prefs::ui_text;
-use crate::ui::{HandleLine, resize_handle};
+use crate::ui::{self, Enabled, HandleLine, resize_handle};
 use crate::{
     explorer::view::{file_icon, guides},
     icons::{icon, icon_button, short_path},
@@ -54,17 +54,13 @@ fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) 
         .child(label.into())
 }
 
-fn row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
+fn row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
+    ui::list_row(id, selected, theme)
+        .h(px(26.))
+        .mx(px(ui::GAP))
+        .my(px(1.))
         .gap(px(7.))
-        .px(px(10.))
-        .py(px(5.))
-        .cursor_pointer()
-        .hover(move |row| row.bg(rgb(theme.control)))
+        .pr(px(6.))
 }
 
 fn grow(text: String) -> Div {
@@ -181,10 +177,11 @@ impl GitPanel {
         let selected = self.marked.contains(&(path.clone(), group.clone()));
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
         let (glyph, color) = file_icon(name, theme);
-        let status = match file.group.as_str() {
-            "conflicts" => theme.error,
-            "staged" | "untracked" => theme.success,
-            _ => theme.secondary,
+        let status = match badge(&file.status) {
+            _ if file.group == "conflicts" => theme.error,
+            "D" | "!" => theme.error,
+            "A" | "U" => theme.success,
+            _ => theme.warning,
         };
         let staged = group == "staged";
         let working = matches!(group.as_str(), "modified" | "untracked");
@@ -194,17 +191,15 @@ impl GitPanel {
         let order = order.clone();
         let stage = (path.clone(), group.clone());
         let discard = (path.clone(), group.clone());
-        row(("change", index), theme)
+        row(("change", index), selected, theme)
             .group("change")
             .relative()
             .children(guides(depth, theme))
             .pl(px(if self.tree {
-                20. + depth as f32 * 12.
+                14. + depth as f32 * 12.
             } else {
-                20.
+                8.
             }))
-            .pr(px(4.))
-            .when(selected, |row| row.bg(rgb(theme.accent_soft)))
             .child(icon(glyph, 14., color))
             .child(
                 div()
@@ -225,12 +220,6 @@ impl GitPanel {
                                 .child(folder.to_owned()),
                         )
                     }),
-            )
-            .child(
-                div()
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(status))
-                    .child(badge(&file.status)),
             )
             .child(
                 div()
@@ -279,6 +268,16 @@ impl GitPanel {
                             )),
                         )
                     }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(14.))
+                    .text_center()
+                    .text_size(ui_text(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(status))
+                    .child(badge(&file.status)),
             )
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
                 let keys = event.modifiers();
@@ -348,14 +347,13 @@ impl GitPanel {
                 div()
                     .id(("group", number))
                     .flex_none()
-                    .min_h(px(34.))
+                    .h(px(28.))
+                    .mt(px(4.))
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .px(px(8.))
-                    .border_y_1()
-                    .border_color(rgb(theme.line))
-                    .bg(rgb(theme.control))
+                    .pl(px(ui::GAP + 4.))
+                    .pr(px(ui::GAP + 4.))
                     .cursor_pointer()
                     .text_size(ui_text(11.))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -369,7 +367,21 @@ impl GitPanel {
                         12.,
                         theme.secondary,
                     ))
-                    .child(div().flex_1().child(label))
+                    .child(label)
+                    .child(
+                        div()
+                            .min_w(px(18.))
+                            .h(px(16.))
+                            .px(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgb(theme.control))
+                            .text_size(ui_text(10.))
+                            .child(members.len().to_string()),
+                    )
+                    .child(div().flex_1())
                     .when(ready && group == "modified", |header| {
                         header.child(
                             small_button("discard-all", "discard", t("Discard all changes"), theme)
@@ -404,20 +416,6 @@ impl GitPanel {
                             )),
                         )
                     })
-                    .child(
-                        div()
-                            .min_w(px(18.))
-                            .h(px(16.))
-                            .px(px(5.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.))
-                            .bg(rgb(theme.accent))
-                            .text_size(ui_text(10.))
-                            .text_color(rgb(theme.accent_contrast))
-                            .child(members.len().to_string()),
-                    )
                     .on_click(
                         cx.listener(move |panel, _, _, cx| {
                             panel.toggle_group(group.to_owned(), cx)
@@ -438,11 +436,11 @@ impl GitPanel {
                         let key = format!("{group}/{path}");
                         let closed = self.collapsed.contains(&key);
                         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-                        row(("folder", index), theme)
+                        row(("folder", index), false, theme)
                             .relative()
                             .children(guides(depth, theme))
                             .gap(px(5.))
-                            .pl(px(8. + depth as f32 * 12.))
+                            .pl(px(4. + depth as f32 * 12.))
                             .text_color(rgb(theme.secondary))
                             .child(icon(
                                 if closed {
@@ -471,7 +469,8 @@ impl GitPanel {
     }
 
     /// The commit box over the changes list.
-    fn commit_box(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn commit_box(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let focused = self.message.read(cx).focus_handle(cx).is_focused(window);
         let ready = !self.busy
             && !self.loading
             && git::commit::validate_message(&self.message.read(cx).value()).is_ok()
@@ -483,7 +482,7 @@ impl GitPanel {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(10.))
+            .p(px(8.))
             .key_context(COMMIT_KEY_CONTEXT)
             .on_action(cx.listener(move |panel, _: &CommitChanges, window, cx| {
                 if ready && !panel.message.read(cx).is_composing() {
@@ -491,35 +490,33 @@ impl GitPanel {
                 }
             }))
             .child(
-                Textarea::new(&self.message)
-                    .disabled(self.busy)
-                    .text_size(ui_text(12.))
-                    .aria_label(t("Commit message")),
-            )
-            .child(
                 div()
-                    .id("commit")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .h(px(30.))
-                    .rounded(px(5.))
-                    .bg(rgb(theme.accent))
-                    .text_color(rgb(theme.accent_contrast))
-                    .font_weight(FontWeight::MEDIUM)
-                    .map(|button| {
-                        if ready {
-                            button.cursor_pointer().on_click(
-                                cx.listener(|panel, _, window, cx| panel.commit(window, cx)),
-                            )
-                        } else {
-                            button.opacity(0.5)
-                        }
-                    })
-                    .child(icon("check", 14., theme.accent_contrast))
-                    .child(t("Commit")),
+                    .py(px(2.))
+                    .rounded(px(ui::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(rgb(if focused { theme.accent } else { theme.control }))
+                    .bg(rgb(if focused {
+                        theme.terminal.background
+                    } else {
+                        theme.control
+                    }))
+                    .child(
+                        Textarea::new(&self.message)
+                            .appearance(false)
+                            .disabled(self.busy)
+                            .text_size(ui_text(12.))
+                            .aria_label(t("Commit message")),
+                    ),
             )
+            .child(if ready {
+                ui::primary_button("commit", t("Commit"), theme)
+                    .w_full()
+                    .on_click(cx.listener(|panel, _, window, cx| panel.commit(window, cx)))
+            } else {
+                ui::button("commit", t("Commit"), theme)
+                    .w_full()
+                    .enabled(false)
+            })
     }
 
     /// The right side: the chosen file's header, the files of a commit, and the diff.
@@ -531,7 +528,7 @@ impl GitPanel {
             .map_or(self.lines.len(), Vec::len);
         let header = div()
             .flex_none()
-            .min_h(px(34.))
+            .min_h(px(36.))
             .flex()
             .items_center()
             .gap(px(7.))
@@ -580,8 +577,11 @@ impl GitPanel {
                 .flex_1()
                 .flex()
                 .items_center()
+                .flex_col()
                 .justify_center()
-                .text_color(rgb(theme.secondary))
+                .gap(px(8.))
+                .text_color(rgb(theme.muted))
+                .child(icon("git-branch", 28., theme.muted))
                 .child(note)
                 .into_any_element()
         } else {
@@ -775,25 +775,26 @@ impl Render for GitPanel {
             format!("Local · {}", short_path(cwd))
         };
         let width = (viewport.width * 0.9).min(viewport.width - px(24.));
-        let left = (viewport.width - width) / 2. + px(1.);
+        let left = (viewport.width - width) / 2. + px(1. + ui::GAP);
+        // The columns sit inside the dialog's border and padding.
+        let inner = width - px(2. + 2. * ui::GAP);
         let branches = self.tab == Tab::Branches;
         let reserve = if branches {
-            (width * 0.6).min(px(365.))
+            (inner * 0.6).min(px(365.))
         } else {
             px(200.)
         };
-        let sidebar_width = pane_width(self.widths[self.tab.index()], width, reserve);
-        let history_available = width - sidebar_width - px(5.);
+        let sidebar_width = pane_width(self.widths[self.tab.index()], inner, reserve);
+        let history_available = inner - sidebar_width - px(5.);
         let branch_width = pane_width(self.branch_commits_width, history_available, px(200.));
         let header = div()
             .flex_none()
+            .h(px(44.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .px(px(12.))
-            .py(px(6.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
+            .pl(px(14.))
+            .pr(px(8.))
             .child(
                 div()
                     .text_size(ui_text(14.))
@@ -807,7 +808,7 @@ impl Render for GitPanel {
                     .min_w_0()
                     .truncate()
                     .text_size(ui_text(11.))
-                    .text_color(rgb(theme.secondary))
+                    .text_color(rgb(theme.muted))
                     .child(location),
             )
             .when(!remote || !self.branch.is_empty(), |header| {
@@ -815,17 +816,17 @@ impl Render for GitPanel {
                     div()
                         .max_w(width * 0.3)
                         .min_w_0()
+                        .h(px(ui::COMPACT_HEIGHT))
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .px(px(7.))
-                        .py(px(3.))
-                        .rounded(px(4.))
-                        .bg(rgb(theme.accent))
-                        .text_size(ui_text(10.))
+                        .px(px(9.))
+                        .rounded_full()
+                        .bg(rgb(theme.accent_soft))
+                        .text_size(ui_text(11.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.accent_contrast))
-                        .child(icon("git-branch", 13., theme.accent_contrast))
+                        .text_color(rgb(theme.heading))
+                        .child(icon("git-branch", 13., theme.accent))
                         .child(div().min_w_0().truncate().child(self.branch.clone())),
                 )
             })
@@ -833,56 +834,16 @@ impl Render for GitPanel {
                 icon_button("git-close", "x", t("Close"), theme)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             );
-        let tab_bar = div()
-            .flex_none()
-            .relative()
-            .flex()
-            .gap(px(4.))
-            .px(px(12.))
-            .pt(px(4.))
-            .bg(rgb(theme.frame))
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.line)),
-            )
-            .children(
-                Tab::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (tab, label))| {
-                        let chosen = self.tab == tab;
-                        div()
-                            .id(("git-tab", index))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .flex_none()
-                            .rounded_t(px(7.))
-                            .border_1()
-                            .cursor_pointer()
-                            .map(|item| {
-                                if chosen {
-                                    item.border_color(rgb(theme.line))
-                                        .border_b_0()
-                                        .bg(rgb(theme.surface))
-                                        .text_color(rgb(theme.accent))
-                                } else {
-                                    item.border_color(rgba(0))
-                                        .text_color(rgb(theme.muted))
-                                        .hover(move |item| item.bg(rgb(theme.raised)))
-                                }
-                            })
-                            .child(label)
-                            .on_click(cx.listener(move |panel, _, window, cx| {
-                                panel.focus.focus(window, cx);
-                                panel.select_tab(tab, window, cx);
-                            }))
+        let tabs = ui::segmented(theme).children(Tab::ALL.into_iter().enumerate().map(
+            |(index, (tab, label))| {
+                ui::segment(("git-tab", index), label, self.tab == tab, theme).on_click(
+                    cx.listener(move |panel, _, window, cx| {
+                        panel.focus.focus(window, cx);
+                        panel.select_tab(tab, window, cx);
                     }),
-            );
+                )
+            },
+        ));
         let tree = self.tree;
         let toggle = |id: &'static str, glyph, label, on: bool| {
             small_button(id, glyph, label, theme)
@@ -895,88 +856,74 @@ impl Render for GitPanel {
             Tab::Pulls => t("Search pull requests"),
             _ => t("Search Git history"),
         };
-        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let filter = match self.tab {
             Tab::History => Some((&self.search_field, t("History search field"), 92.)),
             Tab::Pulls => Some((&self.pull_filter, t("Pull request status"), 85.)),
             _ => None,
         };
-        let toolbar = div()
-            .flex_none()
-            .min_h(px(if changes { 34. } else { 38. }))
-            .flex()
-            .items_center()
-            .gap(px(if changes { 2. } else { 8. }))
-            .px(px(12.))
-            .when(!changes, |bar| bar.py(px(6.)))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .when(changes, |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .gap(px(2.))
-                        .mr(px(6.))
-                        .child(
-                            toggle("view-tree", "list-tree", t("View as tree"), tree).on_click(
-                                cx.listener(|panel, _, _, cx| {
-                                    panel.tree = true;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            toggle("view-list", "list", t("View as list"), !tree).on_click(
-                                cx.listener(|panel, _, _, cx| {
-                                    panel.tree = false;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-            })
-            .when_some(filter, |bar, (state, label, width)| {
-                bar.child(
-                    div().flex_none().w(px(width)).h(px(26.)).child(
-                        Select::new(state)
-                            .accessibility_label(label)
-                            .small()
-                            .h(px(26.))
-                            .rounded(px(4.))
-                            .text_size(ui_text(12.))
-                            .text_color(rgb(theme.text))
-                            .bg(rgb(theme.control))
-                            .border_color(rgb(theme.control_border))
-                            .disabled(self.busy),
+        let refresh = small_button("git-refresh", "refresh", t("Refresh"), theme)
+            .when(self.busy || self.loading, |button| button.opacity(0.5))
+            .on_click(cx.listener(|panel, _, _, cx| {
+                if !panel.busy && !panel.loading {
+                    panel.refresh(cx);
+                }
+            }));
+        let views = changes.then(|| {
+            div()
+                .flex()
+                .gap(px(2.))
+                .child(
+                    toggle("view-tree", "list-tree", t("View as tree"), tree).on_click(
+                        cx.listener(|panel, _, _, cx| {
+                            panel.tree = true;
+                            cx.notify();
+                        }),
                     ),
                 )
-            })
-            .when(!changes, |bar| {
+                .child(
+                    toggle("view-list", "list", t("View as list"), !tree).on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.tree = false;
+                            cx.notify();
+                        },
+                    )),
+                )
+        });
+        let toolbar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .p(px(8.))
+            .when_some(filter, |bar, (state, label, width)| {
                 bar.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(rgb(if search_focused {
-                            theme.accent
-                        } else {
-                            theme.control_border
-                        }))
-                        .bg(rgb(theme.control))
+                        .flex_none()
+                        .w(px(width))
+                        .h(px(ui::CONTROL_HEIGHT))
                         .child(
-                            Input::new(&self.search)
-                                .appearance(false)
+                            Select::new(state)
+                                .accessibility_label(label)
                                 .small()
-                                .h(px(24.))
+                                .h(px(ui::CONTROL_HEIGHT))
+                                .rounded(px(ui::CONTROL_RADIUS))
                                 .text_size(ui_text(12.))
-                                .aria_label(search_label),
+                                .text_color(rgb(theme.text))
+                                .bg(rgb(theme.control))
+                                .border_color(rgb(theme.control))
+                                .disabled(self.busy),
                         ),
                 )
             })
+            .child(div().flex_1().min_w_0().child(ui::text_field(
+                &self.search,
+                search_label,
+                Some("search"),
+                Vec::new(),
+                window,
+                cx,
+                theme,
+            )))
             .when(
                 matches!(self.tab, Tab::History | Tab::Stashes) && !self.typed(cx).is_empty(),
                 |bar| {
@@ -991,21 +938,24 @@ impl Render for GitPanel {
                             })),
                     )
                 },
-            )
-            .child(
-                small_button("git-refresh", "refresh", t("Refresh"), theme)
-                    .when(self.busy || self.loading, |button| button.opacity(0.5))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        if !panel.busy && !panel.loading {
-                            panel.refresh(cx);
-                        }
-                    })),
             );
-        let (toolbar, branch_toolbar) = if branches {
-            (None, Some(toolbar))
+        let (toolbar, branch_toolbar, refresh) = if changes {
+            (None, None, Some(refresh))
+        } else if branches {
+            (None, Some(toolbar.child(refresh)), None)
         } else {
-            (Some(toolbar), None)
+            (Some(toolbar.child(refresh)), None, None)
         };
+        let tab_bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(ui::GAP))
+            .pb(px(ui::GAP))
+            .child(tabs)
+            .child(div().flex().gap(px(2.)).children(views).children(refresh));
         let status = status.map(|status| {
             div()
                 .flex_none()
@@ -1061,7 +1011,7 @@ impl Render for GitPanel {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(alpha(theme.secondary, 0x08))
+            .bg(rgb(theme.terminal.background))
             .children(branch_toolbar)
             .child(
                 div()
@@ -1082,7 +1032,7 @@ impl Render for GitPanel {
                     .flex()
                     .flex_col()
                     .when(self.tab == Tab::Changes, |list| {
-                        list.child(self.commit_box(theme, cx))
+                        list.child(self.commit_box(theme, window, cx))
                     })
                     .when(matches!(self.tab, Tab::History | Tab::Stashes), |list| {
                         list.child(
@@ -1111,7 +1061,7 @@ impl Render for GitPanel {
                     "git-resize"
                 },
                 Axis::Horizontal,
-                HandleLine::Middle,
+                HandleLine::Gap,
                 self.resizing.is_some_and(|(active, _, _)| active == branch),
                 theme,
             )
@@ -1145,6 +1095,7 @@ impl Render for GitPanel {
                 .overflow_y_scroll()
                 .track_scroll(&self.branch_scroll)
                 .track_focus(&self.commits_focus)
+                .bg(rgb(theme.terminal.background))
                 .on_scroll(cx.listener(|panel, event, window, cx| {
                     panel.scroll_history(true, event, window, cx);
                 }))
@@ -1242,11 +1193,26 @@ impl Render for GitPanel {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(sidebar)
+                .px(px(ui::GAP))
+                .pb(px(ui::GAP))
+                .child(ui::card(sidebar, rgb(theme.frame)).flex_none())
                 .child(divider(false, left + sidebar_width, cx))
-                .children(commits)
+                .children(commits.map(|list| ui::card(list, rgb(theme.frame)).flex_none()))
                 .children(branch_divider)
-                .child(right)
+                .child(
+                    ui::card(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .bg(rgb(theme.terminal.background))
+                            .child(right),
+                        rgb(theme.frame),
+                    )
+                    .flex_1(),
+                )
         };
         let dialog = div()
             .w(width)
@@ -1254,10 +1220,10 @@ impl Render for GitPanel {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(ui::CARD_RADIUS + ui::GAP))
             .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.surface))
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.frame))
             .shadow_lg()
             .font_family(".SystemUIFont")
             .text_size(ui_text(12.))
@@ -1291,7 +1257,7 @@ impl Render for GitPanel {
                         ));
                     } else {
                         panel.widths[panel.tab.index()] =
-                            Some(pane_width(Some(size), width, reserve));
+                            Some(pane_width(Some(size), inner, reserve));
                     }
                     cx.notify();
                 }

@@ -13,7 +13,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
+    input::{Escape, InputEvent, InputState, MoveDown, MoveUp},
     slider::{Slider, SliderEvent, SliderState},
 };
 use rakit_core::i18n::{self, t, tf};
@@ -1227,8 +1227,7 @@ fn matches(query: &str) -> Vec<Matches> {
     groups
 }
 
-/// A bordered button of the dialog.
-/// A text field drawn like RaKit's inputs.
+/// The dialog's text field.
 fn field(
     input: &Entity<InputState>,
     label: impl Into<SharedString>,
@@ -1236,58 +1235,12 @@ fn field(
     window: &Window,
     cx: &App,
 ) -> Div {
-    let focused = input.focus_handle(cx).is_focused(window);
-    div()
-        .h(px(30.))
-        .flex()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(if focused {
-            theme.accent
-        } else {
-            theme.control_border
-        }))
-        .bg(rgb(theme.control))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(input).appearance(false).aria_label(label.into())),
-        )
+    crate::ui::text_field(input, label, None, Vec::new(), window, cx, theme)
 }
 
 /// The rows of one dialog group.
-fn section(theme: Theme, glyph: &'static str, title: &'static str, rows: Vec<AnyElement>) -> Div {
-    div()
-        .flex_none()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.control))
-        .child(
-            div()
-                .rounded_t(px(5.))
-                .bg(rgba((theme.accent << 8) | 0x14))
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .px(px(12.))
-                .py(px(8.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.heading))
-                .child(icon(glyph, 15., theme.accent))
-                .child(title),
-        )
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            div()
-                .when(index > 0, |line| {
-                    line.border_t_1().border_color(rgb(theme.line))
-                })
-                .child(row)
-        }))
+fn section(theme: Theme, _glyph: &'static str, title: &'static str, rows: Vec<AnyElement>) -> Div {
+    crate::ui::group(title, rows, theme)
 }
 
 impl SettingsPanel {
@@ -1313,13 +1266,14 @@ impl SettingsPanel {
             .items_center()
             .justify_between()
             .gap(px(20.))
-            .px(px(12.))
-            .py(px(8.))
+            .px(px(16.))
+            .py(px(10.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .when(revealed, |row| row.bg(rgb(theme.accent_soft)))
             .child(
                 div()
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                    .child(div().child(label))
                     .when(!note.is_empty(), |text| {
                         text.child(
                             div()
@@ -1383,28 +1337,8 @@ impl SettingsPanel {
             .map_or_else(|| choice.value.to_string(), |(_, name)| name.clone());
         let open = self.menu.as_ref().is_some_and(|menu| menu.id == id);
         let bounds = self.bounds.clone();
-        div()
-            .id(id)
-            .relative()
-            .flex_none()
+        crate::ui::value_button(id, name, open, theme)
             .w(px(width))
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.))
-            .px(px(7.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(if open {
-                theme.accent
-            } else {
-                theme.control_border
-            }))
-            .bg(rgb(theme.control))
-            .cursor_pointer()
-            .child(div().min_w_0().truncate().child(name))
-            .child(icon("chevron-down", 12., theme.muted))
             .child(
                 canvas(
                     move |painted, _, _| {
@@ -1585,23 +1519,7 @@ impl SettingsPanel {
             return div().into_any_element();
         };
         let on = choice.value == Value::Bool(true);
-        div()
-            .id(id)
-            .flex_none()
-            .size(px(15.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(3.))
-            .border_1()
-            .border_color(rgb(if on {
-                theme.accent
-            } else {
-                theme.control_border
-            }))
-            .bg(rgb(if on { theme.accent } else { theme.panel }))
-            .cursor_pointer()
-            .children(on.then(|| icon("check", 12., theme.accent_contrast)))
+        crate::ui::toggle(id, on, theme)
             .on_click(cx.listener(move |this, _, _, cx| this.set(id, (!on).into(), cx)))
             .into_any_element()
     }
@@ -1903,7 +1821,7 @@ impl SettingsPanel {
                 };
                 let name = self.theme_name(theme.dark, cx);
                 let mode = self.select(choices, "/general/theme", 166., theme, cx);
-                let picker = button("color-theme", name, theme)
+                let picker = crate::ui::value_button("color-theme", name, false, theme)
                     .w(px(166.))
                     .on_click(cx.listener(|this, _, window, cx| this.open_themes(window, cx)))
                     .into_any_element();
@@ -2304,27 +2222,34 @@ impl SettingsPanel {
     /// The confirmation before every preference returns to its default.
     fn confirm(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.confirm_clear_trace {
-            let dialog =
-                modal(theme)
-                    .child(heading(t("Clear trace history?"), theme))
-                    .child(div().mt(px(14.)).line_height(ui_text(20.)).child(t(
-                        "Saved traceroute results are removed. Settings and hosts are kept.",
-                    )))
-                    .child(
-                        div()
-                            .mt(px(22.))
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(button("clear-trace-cancel", t("Cancel"), theme).on_click(
-                                cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
-                            ))
-                            .child(
-                                button("clear-trace-confirm", t("Clear history"), theme).on_click(
-                                    cx.listener(|this, _, _, cx| this.clear_trace_history(cx)),
-                                ),
-                            ),
-                    );
+            let dialog = modal(theme)
+                .child(heading(t("Clear trace history?"), theme))
+                .child(div().text_color(rgb(theme.secondary)).child(t(
+                    "Saved traceroute results are removed. Settings and hosts are kept.",
+                )))
+                .child(
+                    crate::ui::dialog_footer()
+                        .child(
+                            crate::ui::dialog_button(
+                                "clear-trace-cancel",
+                                t("Cancel"),
+                                crate::ui::Kind::Plain,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                        )
+                        .child(
+                            crate::ui::dialog_button(
+                                "clear-trace-confirm",
+                                t("Clear history"),
+                                crate::ui::Kind::Danger,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_trace_history(cx))),
+                        ),
+                );
             return Some(overlay("clear-trace-backdrop", dialog, cx));
         }
         if !self.confirm_restore {
@@ -2332,22 +2257,30 @@ impl SettingsPanel {
         }
         let dialog = modal(theme)
             .child(heading(t("Restore default settings?"), theme))
-            .child(div().mt(px(14.)).line_height(ui_text(20.)).child(t(
+            .child(div().text_color(rgb(theme.secondary)).child(t(
                 "Resets all app preferences. Keeps custom shortcuts, hosts, and history.",
             )))
             .child(
-                div()
-                    .mt(px(22.))
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
+                crate::ui::dialog_footer()
                     .child(
-                        button("restore-cancel", t("Cancel"), theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                        crate::ui::dialog_button(
+                            "restore-cancel",
+                            t("Cancel"),
+                            crate::ui::Kind::Plain,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .child(
-                        button("restore-confirm", t("Restore defaults"), theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                        crate::ui::dialog_button(
+                            "restore-confirm",
+                            t("Restore defaults"),
+                            crate::ui::Kind::Primary,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
                     ),
             );
         Some(overlay("restore-backdrop", dialog, cx))
@@ -2356,40 +2289,19 @@ impl SettingsPanel {
 
 /// A small dialog box above the settings dialog.
 fn modal(theme: Theme) -> Div {
-    div()
-        .occlude()
-        .w(px(410.))
-        .p(px(18.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.frame))
-        .shadow_lg()
+    crate::ui::dialog(theme)
+        .w(px(420.))
         .font_family(".SystemUIFont")
-        .text_size(ui_text(12.))
-        .line_height(ui_text(17.))
-        .text_color(rgb(theme.text))
 }
 
 fn heading(title: impl Into<SharedString>, theme: Theme) -> Div {
-    div()
-        .text_size(ui_text(15.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(theme.heading))
-        .child(title.into())
+    crate::ui::dialog_title(title, theme)
 }
 
 /// Dim everything behind `dialog`; a click outside dismisses it.
 fn overlay(id: &'static str, dialog: Div, cx: &mut Context<SettingsPanel>) -> AnyElement {
-    div()
+    crate::ui::scrim()
         .id(id)
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .justify_center()
-        .items_center()
-        .bg(rgba(0x0000_0066))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
@@ -2473,23 +2385,27 @@ impl Render for SettingsPanel {
         let shortcuts = self.destination == "Keyboard Shortcuts";
         let query = self.search.read(cx).value().trim().to_lowercase();
         let searching = !query.is_empty() && !shortcuts;
-        let segment = |name: &'static str, cx: &mut Context<Self>| {
+        let segment = |name: &'static str, glyph: &'static str, cx: &mut Context<Self>| {
             let chosen = self.destination == name;
             div()
                 .id(name)
-                .p(px(8.))
-                .rounded(px(4.))
+                .h(px(crate::ui::CONTROL_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .rounded(px(crate::ui::CONTROL_RADIUS))
                 .cursor_pointer()
                 .map(|item| {
                     if chosen {
-                        item.bg(rgba((theme.accent << 8) | 0x12))
-                            .text_color(rgb(theme.accent))
+                        item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
                     } else {
                         item.text_color(rgb(theme.secondary)).hover(move |item| {
                             item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
                         })
                     }
                 })
+                .child(icon(glyph, 15., theme.secondary))
                 .child(t(name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.search
@@ -2498,38 +2414,18 @@ impl Render for SettingsPanel {
                     this.focus.focus(window, cx);
                 }))
         };
-        let general = segment("General", cx);
-        let terminal = segment("Terminal", cx);
-        let network = segment("Network Tools", cx);
-        let ai = segment("AI", cx);
-        let keyboard = segment("Keyboard Shortcuts", cx);
+        let general = segment("General", "settings", cx);
+        let terminal = segment("Terminal", "terminal", cx);
+        let network = segment("Network Tools", "globe", cx);
+        let ai = segment("AI", "sparkles", cx);
+        let keyboard = segment("Keyboard Shortcuts", "text-cursor-input", cx);
         let tabs: Vec<_> = SETTINGS
             .iter()
             .filter(|(destination, tab, _)| *destination == self.destination && !tab.is_empty())
             .map(|&(destination, tab, _)| {
                 let chosen = self.tab == tab;
-                div()
-                    .id(tab)
-                    .px(px(13.))
-                    .py(px(9.))
-                    .rounded_t(px(7.))
-                    .border_1()
-                    .border_b_0()
-                    .cursor_pointer()
-                    .map(|item| {
-                        if chosen {
-                            item.border_color(rgb(theme.line))
-                                .bg(rgb(theme.panel))
-                                .text_color(rgb(theme.accent))
-                        } else {
-                            item.border_color(rgba(0))
-                                .text_color(rgb(theme.muted))
-                                .hover(move |item| {
-                                    item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
-                                })
-                        }
-                    })
-                    .child(t(tab))
+                crate::ui::segment(tab, t(tab), chosen, theme)
+                    .tab_index(0)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show(destination, tab, None, cx);
                         this.focus.focus(window, cx);
@@ -2553,51 +2449,33 @@ impl Render for SettingsPanel {
         };
         let empty = body.is_empty();
         let menu = self.options_menu(&choices, theme, cx);
-        let search_focused = self.search.focus_handle(cx).is_focused(window);
         let header = div()
             .flex_none()
+            .h(px(48.))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(14.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .child(div().flex_1().child(heading(t("Settings"), theme)))
+            .gap(px(6.))
+            .pl(px(20.))
+            .pr(px(10.))
+            .text_size(ui_text(13.))
+            .child(div().text_color(rgb(theme.muted)).child(t("Settings")))
+            .child(icon("chevron-right", 12., theme.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.heading))
+                    .child(t(self.destination)),
+            )
             .when(!shortcuts, |header| {
-                header
-                    .child(
-                        div()
-                            .w(px(264.))
-                            .h(px(30.))
-                            .flex()
-                            .items_center()
-                            .pl(px(8.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(if search_focused {
-                                theme.accent
-                            } else {
-                                theme.control_border
-                            }))
-                            .bg(rgb(theme.panel))
-                            .child(icon("search", 13., theme.secondary))
-                            .child(
-                                div().flex_1().text_size(ui_text(11.)).child(
-                                    Input::new(&self.search)
-                                        .appearance(false)
-                                        .aria_label(t("Search settings")),
-                                ),
-                            ),
-                    )
-                    .child(
-                        icon_button("settings-restore", "discard", t("Restore defaults"), theme)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_restore = true;
-                                this.focus.focus(window, cx);
-                                cx.notify();
-                            })),
-                    )
+                header.child(
+                    icon_button("settings-restore", "discard", t("Restore defaults"), theme)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.confirm_restore = true;
+                            this.focus.focus(window, cx);
+                            cx.notify();
+                        })),
+                )
             })
             .child(
                 icon_button("settings-close", "x", t("Close"), theme)
@@ -2605,20 +2483,38 @@ impl Render for SettingsPanel {
             );
         let sidebar = div()
             .flex_none()
-            .w(px(156.))
+            .w(px(200.))
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .child(
+                div()
+                    .h(px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    // The shortcuts page has its own search.
+                    .when(!shortcuts, |top| {
+                        top.child(crate::ui::text_field(
+                            &self.search,
+                            t("Search settings"),
+                            Some("search"),
+                            Vec::new(),
+                            window,
+                            cx,
+                            theme,
+                        ))
+                    }),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
                     .px(px(8.))
-                    .py(px(12.))
+                    .py(px(4.))
                     .child(general)
-                    .child(div().my(px(4.)).h(px(1.)).bg(rgb(theme.line)))
                     .child(terminal)
                     .child(network)
                     .child(ai)
@@ -2639,18 +2535,15 @@ impl Render for SettingsPanel {
             .min_w_0()
             .flex()
             .flex_col()
+            .bg(rgb(theme.terminal.background))
+            .child(header)
             .when(has_tabs, |content| {
                 content.child(
                     div()
                         .flex_none()
                         .flex()
-                        .gap(px(4.))
-                        .px(px(12.))
-                        .pt(px(7.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .bg(rgb(theme.frame))
-                        .children(tabs),
+                        .px(px(20.))
+                        .child(crate::ui::segmented(theme).children(tabs)),
                 )
             })
             .child(
@@ -2662,8 +2555,8 @@ impl Render for SettingsPanel {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
-                    .px(px(12.))
+                    .gap(px(24.))
+                    .px(px(20.))
                     .pt(px(16.))
                     .pb(px(20.))
                     .children(self.error.clone().map(|error| {
@@ -2687,27 +2580,20 @@ impl Render for SettingsPanel {
             .w(px(960.).min(viewport.width - px(48.)))
             .h(px(760.).min(viewport.height - px(96.)))
             .flex()
-            .flex_col()
             .overflow_hidden()
-            .rounded(px(9.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.terminal.background))
             .shadow_lg()
             .font_family(".SystemUIFont")
             .text_size(ui_text(12.))
             .line_height(ui_text(17.))
             .text_color(rgb(theme.text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(sidebar)
-                    .child(content),
-            );
+            .flex()
+            .child(sidebar)
+            .child(content);
         root.child(
             div()
                 .id("settings-backdrop")

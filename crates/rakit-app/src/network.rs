@@ -250,79 +250,41 @@ impl Render for NetworkTools {
             .min_w_0()
             .bg(rgb(theme.surface))
             .font_family(".SystemUIFont")
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_end()
-                    .gap(px(4.))
-                    .h(px(40.))
-                    .px(px(12.))
-                    .bg(rgb(theme.frame))
-                    .relative()
-                    // Painted first, so the selected tab covers its part of the hairline.
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(1.))
-                            .bg(rgb(theme.line)),
-                    )
-                    .children(TABS.into_iter().enumerate().map(|(index, label)| {
-                        let selected = self.tab == index;
-                        div()
-                            .id(("network-tab", index))
-                            .track_focus(&self.tab_focus[index])
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .h(px(33.))
-                            .px(px(13.))
-                            .rounded_t(px(7.))
-                            .border_1()
-                            .border_b_0()
-                            .relative()
-                            .border_color(transparent_black())
-                            .text_size(crate::prefs::ui_text(12.))
-                            .text_color(rgb(theme.muted))
-                            .map(|tab| {
-                                if selected {
-                                    tab.border_color(rgb(theme.line))
-                                        .bg(rgb(theme.surface))
-                                        .text_color(rgb(theme.accent))
-                                } else {
-                                    tab.mb(px(1.)).h(px(32.)).hover(move |tab| {
-                                        tab.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
-                                    })
+            .text_size(crate::prefs::ui_text(12.))
+            .child(div().flex_none().flex().px(px(12.)).pt(px(12.)).child(
+                crate::ui::segmented(theme).children(TABS.into_iter().enumerate().map(
+                    |(index, label)| {
+                        crate::ui::segment(
+                            ("network-tab", index),
+                            t(label),
+                            self.tab == index,
+                            theme,
+                        )
+                        .track_focus(&self.tab_focus[index])
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select(index, window, cx);
+                            this.focus(window, cx);
+                        }))
+                        .on_key_down(cx.listener(
+                            move |this, event: &KeyDownEvent, window, cx| {
+                                if event.keystroke.modifiers.modified() {
+                                    return;
                                 }
-                            })
-                            .focus_visible(move |tab| tab.border_color(rgb(theme.accent)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(index, window, cx);
-                                this.focus(window, cx);
-                            }))
-                            .on_key_down(cx.listener(
-                                move |this, event: &KeyDownEvent, window, cx| {
-                                    if event.keystroke.modifiers.modified() {
-                                        return;
-                                    }
-                                    let next = match event.keystroke.key.as_str() {
-                                        "left" => (index + TABS.len() - 1) % TABS.len(),
-                                        "right" => (index + 1) % TABS.len(),
-                                        "home" => 0,
-                                        "end" => TABS.len() - 1,
-                                        _ => return,
-                                    };
-                                    this.select(next, window, cx);
-                                    this.tab_focus[next].focus(window, cx);
-                                    cx.stop_propagation();
-                                },
-                            ))
-                            .child(t(label))
-                    })),
-            )
+                                let next = match event.keystroke.key.as_str() {
+                                    "left" => (index + TABS.len() - 1) % TABS.len(),
+                                    "right" => (index + 1) % TABS.len(),
+                                    "home" => 0,
+                                    "end" => TABS.len() - 1,
+                                    _ => return,
+                                };
+                                this.select(next, window, cx);
+                                this.tab_focus[next].focus(window, cx);
+                                cx.stop_propagation();
+                            },
+                        ))
+                    },
+                )),
+            ))
             .child(div().flex().flex_1().min_h_0().min_w_0().child(pane))
     }
 }

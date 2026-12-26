@@ -2,12 +2,12 @@
 //! the list and the live grid continues it below, so output never moves views.
 
 use super::{
-    Pane,
+    PAD, Pane,
     block_tools::{Filter, FilterFields, Status},
     find::Match,
     select::{Pos, Selection, links},
 };
-use crate::motion::Motion;
+use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button, short_path},
@@ -44,6 +44,8 @@ enum Row {
     Output(usize, usize, usize),
     OutputGap(usize),
     Gap(usize),
+    /// The bottom padding of a block that no other block or command follows.
+    Tail(usize),
     LiveGap,
     LiveMeta,
     LiveOutputGap,
@@ -53,9 +55,11 @@ enum Row {
 impl Row {
     fn height(self, line: Pixels, sticky: bool) -> Pixels {
         match self {
-            Self::Gap(block) => px(if block == 0 { 11. } else { 21. }),
-            Self::LiveGap => px(11.),
-            Self::OutputGap(_) | Self::LiveOutputGap => px(if sticky { 10. } else { 4. }),
+            // Bottom padding, space, divider, space, top padding.
+            Self::Gap(block) => px(if block == 0 { 13. } else { 25. }),
+            Self::LiveGap => px(21.),
+            Self::Tail(_) => px(PAD_Y),
+            Self::OutputGap(_) | Self::LiveOutputGap => px(if sticky { 10. } else { 8. }),
             _ => line,
         }
     }
@@ -69,7 +73,8 @@ impl Row {
             | Self::FilterGap(b)
             | Self::Output(b, _, _)
             | Self::OutputGap(b)
-            | Self::Gap(b) => Some(b),
+            | Self::Gap(b)
+            | Self::Tail(b) => Some(b),
             Self::Ask(_)
             | Self::LiveGap
             | Self::LiveMeta
@@ -77,6 +82,50 @@ impl Row {
             | Self::LiveCommand(_) => None,
         }
     }
+}
+
+/// Padding above and below a block's text, inside its highlight.
+const PAD_Y: f32 = 8.;
+/// Space between a block's highlight and the pane edge.
+const INSET: f32 = 6.;
+
+/// The soft background that groups a command with its output.
+fn card_fill(theme: Theme, hovered: bool) -> Rgba {
+    rgba((theme.heading << 8) | if hovered { 0x12 } else { 0x0a })
+}
+
+/// The top or bottom padding of a block, which rounds its highlight.
+fn block_end(top: bool, edge: Rgba, fill: Option<Rgba>) -> Div {
+    let radius = px(crate::ui::CARD_RADIUS);
+    div()
+        .relative()
+        .w_full()
+        .h(px(PAD_Y))
+        .children(fill.map(|fill| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(INSET))
+                .right(px(INSET))
+                .map(|half| match top {
+                    true => half.rounded_t(radius),
+                    false => half.rounded_b(radius),
+                })
+                .bg(fill)
+        }))
+        .child(edge_bar(edge))
+}
+
+/// The mark of a failed or picked block, along the pane edge.
+fn edge_bar(edge: Rgba) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(px(2.))
+        .bg(edge)
 }
 
 /// The open block menu.
@@ -220,6 +269,8 @@ pub(super) struct BlockList {
     revision: u64,
     pub(super) asks: Vec<super::ai::Entry>,
     collapsed: HashSet<u64>,
+    /// The block opened last and when, so only its fresh rows slide in.
+    unfolded: Option<(u64, usize, std::time::Instant)>,
     rows: Vec<Row>,
     /// The running command and its context line.
     pub(super) live: Option<(String, String)>,
@@ -365,6 +416,10 @@ impl BlockList {
                     self.rows
                         .extend(breaks(text, cols).map(|start| Row::Output(index, line, start)));
                 }
+            }
+            let followed = index + 1 < self.blocks.len() || self.live.is_some();
+            if !followed || asked(Some(block.id)).next().is_some() {
+                self.rows.push(Row::Tail(index));
             }
             self.rows.extend(asked(Some(block.id)));
         }
@@ -649,7 +704,10 @@ impl BlockList {
     }
 
     fn toggle(&mut self, id: u64) {
-        if !self.collapsed.remove(&id) {
+        if self.collapsed.remove(&id) {
+            let turn = self.unfolded.map_or(0, |(_, turn, _)| turn + 1);
+            self.unfolded = Some((id, turn, std::time::Instant::now()));
+        } else {
             self.collapsed.insert(id);
         }
         self.rebuild();
@@ -921,7 +979,7 @@ impl Pane {
                 };
                 row.child(
                     action("block-sticky", "pin", label)
-                        .when(!sticky_off, |button| button.bg(rgb(theme.accent_soft)))
+                        .when(!sticky_off, |button| button.bg(rgb(theme.control)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.history.sticky_off = !this.history.sticky_off;
@@ -1614,7 +1672,23 @@ impl Pane {
         } else {
             rgba(0)
         };
-        (edge, picked.then(|| rgb(theme.accent_soft)))
+        // A light wash: the edge bar already marks the block.
+        let fill = if picked {
+            rgba((theme.accent << 8) | 0x1f)
+        } else {
+            card_fill(theme, false)
+        };
+        (edge, Some(fill))
+    }
+
+    /// `block_paint`, with the soft fill of the block under the pointer.
+    fn block_fill(&self, index: usize, theme: Theme) -> (Rgba, Option<Rgba>) {
+        let (edge, fill) = self.block_paint(index, theme);
+        let hovered = self.history.hovered == Some(self.history.blocks[index].id);
+        if hovered && !self.history.picked.contains(&self.history.blocks[index].id) {
+            return (edge, Some(card_fill(theme, true)));
+        }
+        (edge, fill)
     }
 
     /// A card sizes itself; its height is reported back for the scroll math.
@@ -1648,9 +1722,17 @@ impl Pane {
             .id(("block-row", row))
             .w_full()
             .relative()
-            .border_t_1()
-            .border_color(rgb(Prefs::get(cx).theme.line))
             .py(px(10.))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .left(px(INSET))
+                    .right(px(INSET))
+                    .rounded(px(crate::ui::CARD_RADIUS))
+                    .bg(card_fill(Prefs::get(cx).theme, false)),
+            )
             .child(self.ai_card(index, cx))
             .child(measure)
     }
@@ -1667,34 +1749,43 @@ impl Pane {
         let id = self.history.blocks[position].id;
         let base = div()
             .id(("block-row", index))
+            .relative()
             .h(height)
             .w_full()
             .whitespace_nowrap()
             .overflow_hidden();
         // The gap is the end of one block, the divider, and the start of the next.
         if matches!(row, Row::Gap(_)) {
-            let half = |block: Option<usize>| {
-                let (edge, fill) =
-                    block.map_or((rgba(0), None), |block| self.block_paint(block, theme));
-                div()
-                    .h(px(10.))
-                    .w_full()
-                    .border_l_2()
-                    .border_color(edge)
-                    .when_some(fill, |half, fill| half.bg(fill))
-            };
+            let previous = index
+                .checked_sub(1)
+                .and_then(|at| self.history.rows[at].block());
+            let (edge, fill) = self.block_fill(position, theme);
             return base
-                .children(position.checked_sub(1).map(|previous| half(Some(previous))))
-                .child(div().w_full().h(px(1.)).bg(rgb(theme.line)))
-                .child(half(Some(position)));
+                .flex()
+                .flex_col()
+                .justify_end()
+                .children(previous.map(|previous| {
+                    let (edge, fill) = self.block_fill(previous, theme);
+                    block_end(false, edge, fill).absolute().top_0().left_0()
+                }))
+                .child(block_end(true, edge, fill));
         }
-        let (edge, fill) = self.block_paint(position, theme);
+        let (edge, fill) = self.block_fill(position, theme);
+        if matches!(row, Row::Tail(_)) {
+            return base.child(block_end(false, edge, fill));
+        }
         let element = base
-            .pl(px(12.))
-            .pr(px(14.))
-            .border_l_2()
-            .border_color(edge)
-            .when_some(fill, |row, fill| row.bg(fill));
+            .px(PAD)
+            .children(fill.map(|fill| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(INSET))
+                    .right(px(INSET))
+                    .bg(fill)
+            }))
+            .child(edge_bar(edge));
         // The filter bar lies over these rows, so they take no clicks.
         if matches!(row, Row::Filter(_) | Row::OutputGap(_)) {
             return element;
@@ -1746,15 +1837,18 @@ impl Pane {
                 let element = self.text_row(element, at, styled.layout().clone(), cx);
                 let foldable = line == 0 && start == 0 && !block.lines.is_empty();
                 let hinted = foldable && self.history.heading == Some(id);
-                let glyph = if self.history.collapsed.contains(&id) {
-                    "chevron-right"
+                let folded = self.history.collapsed.contains(&id);
+                // The chevron turns into place from where it pointed before.
+                let (glyph, from) = if folded {
+                    ("chevron-right", std::f32::consts::FRAC_PI_2)
                 } else {
-                    "chevron-down"
+                    ("chevron-down", -std::f32::consts::FRAC_PI_2)
                 };
                 element.child(
                     div()
                         .id(("block-command", index))
                         .relative()
+                        .font_weight(FontWeight::SEMIBOLD)
                         .size_full()
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             // A drag or a modified click selects; only a plain one folds.
@@ -1773,9 +1867,26 @@ impl Pane {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .child(icon(glyph, 14., theme.secondary))
+                                .child(icon(glyph, 14., theme.secondary).with_animation(
+                                    ("fold-turn", id * 2 + u64::from(folded)),
+                                    timing(160),
+                                    move |svg, delta| {
+                                        svg.with_transformation(Transformation::rotate(radians(
+                                            from * (1. - delta),
+                                        )))
+                                    },
+                                ))
                         }))
-                        .child(div().when(hinted, |text| text.pl(px(18.))).child(styled)),
+                        .child(if hinted {
+                            div()
+                                .child(styled)
+                                .with_animation(("fold-room", id), timing(140), |text, delta| {
+                                    text.pl(px(18. * delta))
+                                })
+                                .into_any_element()
+                        } else {
+                            div().child(styled).into_any_element()
+                        }),
                 )
             }
             Row::FilterGap(_) => element.text_color(rgb(theme.muted)).child("⋯"),
@@ -1816,8 +1927,19 @@ impl Pane {
                     line,
                     byte: start,
                 };
-                self.text_row(element, at, styled.layout().clone(), cx)
-                    .child(styled)
+                let row = self.text_row(element, at, styled.layout().clone(), cx);
+                match self.history.unfolded {
+                    Some((open, turn, since))
+                        if open == id && since.elapsed().as_millis() < 200 =>
+                    {
+                        row.child(div().relative().child(styled).with_animation(
+                            ("unfold", turn * 1_000_000 + index),
+                            timing(180),
+                            |text, delta| text.top(px(-8. * (1. - delta))),
+                        ))
+                    }
+                    _ => row.child(styled),
+                }
             }
             _ => element,
         }
@@ -1846,9 +1968,29 @@ impl Pane {
             cx.notify();
         });
         match row {
-            Row::LiveGap => element
-                .px_0()
-                .child(div().w_full().h(px(1.)).bg(rgb(theme.line))),
+            Row::LiveGap => {
+                let last = self.history.blocks.len().checked_sub(1);
+                let after_block = index
+                    .checked_sub(1)
+                    .and_then(|at| self.history.rows[at].block())
+                    == last;
+                element
+                    .px_0()
+                    .relative()
+                    .children(last.filter(|_| after_block).map(|block| {
+                        let (edge, fill) = self.block_fill(block, theme);
+                        block_end(false, edge, fill)
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(PAD)
+                            .right(PAD)
+                            .top(px(PAD_Y + 4.))
+                            .h(px(1.))
+                            .bg(rgb(theme.line)),
+                    )
+            }
             Row::LiveMeta => element
                 .cursor_pointer()
                 .on_click(jump)
@@ -1856,6 +1998,7 @@ impl Pane {
                 .text_color(rgb(theme.muted))
                 .child(meta.clone()),
             Row::LiveCommand(line) => element
+                .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .on_click(jump)
                 .child(command.lines().nth(line).unwrap_or_default().to_owned()),
@@ -1904,6 +2047,7 @@ impl Pane {
                             div()
                                 .h(line_height)
                                 .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(command.lines().next().unwrap_or_default().to_owned()),
                         ),
                 ),
@@ -1946,6 +2090,7 @@ impl Pane {
                                 .id("pinned-command")
                                 .h(line_height)
                                 .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
                                 .child(command)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1993,12 +2138,13 @@ impl Pane {
         &self,
         line_height: Pixels,
         below: Option<Pixels>,
+        // The live grid's font, so finished output keeps its weight and ligatures.
+        font: Font,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let prefs = Prefs::get(cx);
         let theme = prefs.theme;
         let sticky_headers = prefs.settings.sticky_headers;
-        let family = prefs.settings.font_family.clone();
         let size = prefs.font_size();
         let count = self.history.rows.len();
         self.history.line.set(line_height);
@@ -2104,13 +2250,7 @@ impl Pane {
             .map(|area| match below {
                 // The pane's own background shows through above the live grid.
                 Some(_) => area.overflow_hidden(),
-                None => area
-                    .bg(rgb(theme.terminal.background))
-                    .pb(px(10.))
-                    .children(crate::background::layer(
-                        !self.history.blocks.is_empty(),
-                        cx,
-                    )),
+                None => area.pb(px(4.)),
             })
             .id("block-list")
             // A click on the empty space around the blocks drops the selection.
@@ -2164,7 +2304,7 @@ impl Pane {
                 }
             }))
             .text_color(rgb(theme.terminal.foreground))
-            .font_family(family)
+            .font(font)
             .text_size(size)
             .line_height(line_height)
             .child(list)
@@ -2234,10 +2374,10 @@ mod tests {
         let line = gpui::px(18.);
         scroll.sync(&rows, &[], 1, line, true);
         let (start, end) = scroll.span(4, 4);
-        assert_eq!((start, end), (gpui::px(57.), gpui::px(75.)));
+        assert_eq!((start, end), (gpui::px(59.), gpui::px(77.)));
         assert_eq!(scroll.row_at(start + gpui::px(3.)).item_ix, 4);
         scroll.sync(&rows, &[], 1, line, false);
-        assert_eq!(scroll.span(4, 4).0, gpui::px(51.));
+        assert_eq!(scroll.span(4, 4).0, gpui::px(57.));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::{
     CloseTab, OpenSystemMonitor, Tab, Workspace,
     panes::{DragPane, PaneTarget},
 };
-use crate::motion::Motion;
+use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
 use crate::ui;
 use crate::{
@@ -12,10 +12,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    input::{Escape, Input, InputEvent, InputState},
-    tooltip::Tooltip,
-};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::AgentStatus;
@@ -78,7 +75,7 @@ impl Render for TabGhost {
             .rounded(px(8.))
             .border_1()
             .border_color(rgb(theme.accent))
-            .bg(rgb(theme.terminal.background))
+            .bg(Prefs::get(cx).surface_fill(theme.terminal.background))
             .text_color(rgb(self.color))
             .text_size(ui_text(11.))
             .font_weight(FontWeight::BOLD)
@@ -146,7 +143,7 @@ fn tint(tab: &Tab, theme: Theme) -> Option<u32> {
 }
 
 fn tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| crate::ui::tooltip(text.clone()).build(window, cx)
 }
 
 /// Pinned tabs always lead; the sort keeps the order within each group.
@@ -284,106 +281,74 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    pub(super) fn rename_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn rename_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let rename = self.rename.as_ref()?;
         let theme = Prefs::get(cx).theme;
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(30.))
-                .px(px(11.))
-                .flex()
-                .items_center()
-                .rounded(px(5.))
-                .border_1()
-                .cursor_pointer()
-                .child(label)
-        };
-        let dialog = div()
-            .occlude()
-            .w(px(410.))
-            .max_w_full()
-            .p(px(18.))
-            .flex()
-            .flex_col()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .shadow_lg()
-            .text_size(ui_text(12.))
-            .text_color(rgb(theme.text))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.finish_rename(false, window, cx);
-            }))
-            // Workspace shortcuts wait until the dialog is gone.
-            .capture_action(|_: &CloseTab, _, cx| cx.stop_propagation())
-            .capture_action(|_: &super::ClosePane, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(
-                cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mb(px(14.))
-                    .child(
-                        div()
-                            .text_size(ui_text(15.))
-                            .text_color(rgb(theme.heading))
-                            .child(t("Rename tab")),
+        let dialog =
+            crate::ui::dialog(theme)
+                .w(px(400.))
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.finish_rename(false, window, cx);
+                }))
+                // Workspace shortcuts wait until the dialog is gone.
+                .capture_action(|_: &CloseTab, _, cx| cx.stop_propagation())
+                .capture_action(|_: &super::ClosePane, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(
+                    cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
+                )
+                .child(crate::ui::dialog_header(t("Rename tab"), theme).child(
+                    crate::ui::dialog_close("rename-dismiss", theme).on_click(
+                        cx.listener(|this, _, window, cx| this.finish_rename(false, window, cx)),
+                    ),
+                ))
+                .child(crate::ui::dialog_field(
+                    t("Tab name"),
+                    crate::ui::text_field(
+                        &rename.input,
+                        t("Tab name"),
+                        None,
+                        Vec::new(),
+                        window,
+                        cx,
+                        theme,
                     )
-                    .child(
-                        icon_button("rename-dismiss", "x", t("Close"), theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.finish_rename(false, window, cx)
-                            }),
+                    .h(px(32.)),
+                    theme,
+                ))
+                .child(
+                    crate::ui::dialog_footer()
+                        .child(
+                            crate::ui::dialog_button(
+                                "rename-cancel",
+                                t("Cancel"),
+                                crate::ui::Kind::Plain,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.finish_rename(false, window, cx),
+                            )),
+                        )
+                        .child(
+                            crate::ui::dialog_button(
+                                "rename-save",
+                                t("Save"),
+                                crate::ui::Kind::Primary,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.finish_rename(true, window, cx),
+                            )),
                         ),
-                    ),
-            )
-            .child(
-                div()
-                    .mb(px(6.))
-                    .text_color(rgb(theme.secondary))
-                    .child(t("Tab name")),
-            )
-            .child(Input::new(&rename.input).aria_label(t("Tab name")))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .mt(px(18.))
-                    .child(
-                        button("rename-cancel", t("Cancel"))
-                            .border_color(rgb(theme.control_border))
-                            .bg(rgb(theme.control))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.finish_rename(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        button("rename-save", t("Save"))
-                            .border_color(rgb(theme.accent))
-                            .bg(rgb(theme.accent))
-                            .text_color(rgb(theme.terminal.background))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.finish_rename(true, window, cx)
-                            })),
-                    ),
-            );
+                );
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(16.))
-                .bg(rgba(0x0000_0066))
-                .occlude()
+            crate::ui::scrim()
                 .child(dialog.dialog_in("rename-dialog"))
                 .into_any_element(),
         )
@@ -642,6 +607,11 @@ impl Workspace {
                 .into_any_element();
         }
         let width = if folder { 176. } else { 160. };
+        let born = !pinned
+            && !vertical
+            && self
+                .born_tab
+                .is_some_and(|(tab, at)| tab == id && at.elapsed().as_millis() < 220);
         let item = item
             .h(px(ui::COMPACT_HEIGHT))
             .rounded(px(ui::CONTROL_RADIUS))
@@ -723,7 +693,17 @@ impl Workspace {
             ),
         }
         .children(marks.into_iter().flatten())
-        .into_any_element()
+        .map(|item| {
+            if !born {
+                return item.into_any_element();
+            }
+            // A new tab widens into its place.
+            item.overflow_hidden()
+                .with_animation(("tab-in", id as usize), timing(180), move |item, delta| {
+                    item.w(px(width * delta)).min_w(px(0.))
+                })
+                .into_any_element()
+        })
     }
 
     fn new_tab_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -896,9 +876,26 @@ impl Workspace {
     /// The scrolling list of tabs.
     fn tab_list(&self, vertical: bool, collapsed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let accent = Prefs::get(cx).theme.accent;
-        let tabs: Vec<_> = (0..self.tabs.len())
+        let mut tabs: Vec<_> = (0..self.tabs.len())
             .map(|index| self.tab_item(index, vertical, collapsed, cx))
             .collect();
+        // An empty pill narrows where a tab was, so its neighbours close in.
+        if let Some((at, turn, since)) = self.closed_tab
+            && !vertical
+            && since.elapsed().as_millis() < 200
+        {
+            let theme = Prefs::get(cx).theme;
+            let ghost = div()
+                .flex_none()
+                .h(px(ui::COMPACT_HEIGHT))
+                .rounded(px(ui::CONTROL_RADIUS))
+                .bg(rgba((theme.heading << 8) | 0x0c))
+                .with_animation(("tab-out", turn), timing(160), |ghost, delta| {
+                    ghost.w(px(160. * (1. - delta))).mr(px(-4. * delta))
+                })
+                .into_any_element();
+            tabs.insert(at.min(tabs.len()), ghost);
+        }
         div()
             .id("terminal-tabs")
             .track_scroll(&self.tab_scroll)
@@ -973,7 +970,7 @@ impl Workspace {
             .flex_col()
             .min_h_0()
             .w(px(if collapsed { 44. } else { 164. }))
-            .bg(rgb(theme.terminal.background))
+            .bg(Prefs::get(cx).surface_fill(theme.terminal.background))
             .child(
                 div()
                     .flex()
@@ -1026,7 +1023,6 @@ impl Workspace {
                 },
             ))
             .pr(px(8.))
-            .bg(rgb(theme.frame))
             .children(terminal.then(|| {
                 div()
                     .id("toggle-explorer")

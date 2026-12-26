@@ -2,11 +2,7 @@
 
 use crate::motion::Motion;
 use crate::prefs::ui_text;
-use crate::{
-    icons::{icon, icon_button},
-    prefs::Prefs,
-    settings::SETTINGS,
-};
+use crate::{icons::icon, prefs::Prefs, settings::SETTINGS, ui};
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{
@@ -982,7 +978,7 @@ impl Palette {
         }
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn list(&self, cx: &mut Context<Self>) -> Div {
         let theme = Prefs::get(cx).theme;
         let raw = self.query.read(cx).value();
         let groups = self.groups(cx);
@@ -1005,9 +1001,25 @@ impl Palette {
         let key = |text: SharedString| {
             div()
                 .flex_none()
+                .min_w(px(20.))
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(5.))
+                .rounded(px(5.))
+                .bg(rgba((theme.heading << 8) | 0x12))
                 .text_size(ui_text(10.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(theme.secondary))
                 .child(text)
+        };
+        let hint = |keys: String, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(key(keys.into()))
+                .child(t(label))
         };
         let row_at = self.row.clone();
         let label_of = |action: &str| keybindings::shortcut_label(&self.shortcuts, action);
@@ -1022,9 +1034,9 @@ impl Palette {
                 children.push(
                     div()
                         .flex_none()
-                        .px(px(9.))
-                        .pt(px(if children.is_empty() { 7. } else { 11. }))
-                        .pb(px(4.))
+                        .px(px(10.))
+                        .pt(px(if children.is_empty() { 4. } else { 12. }))
+                        .pb(px(6.))
                         .text_size(ui_text(10.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.muted))
@@ -1044,46 +1056,31 @@ impl Palette {
                     .category
                     .filter(|_| label == "Recent" || (label.is_empty() && !raw.starts_with('@')));
                 let detail = (!item.detail.is_empty()).then_some(item.detail);
-                let trailing = detail.is_none();
                 let row_at = row_at.clone();
                 children.push(
-                    div()
-                        .id(("palette-item", at))
-                        .flex_none()
+                    ui::list_row(("palette-item", at), chosen, theme)
                         .relative()
-                        .flex()
-                        .items_center()
                         .gap(px(10.))
-                        .min_h(px(32.))
-                        .px(px(9.))
-                        .py(px(6.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .map(|row| {
-                            if chosen {
-                                let row_at = row_at.clone();
-                                row.bg(rgb(theme.accent_soft))
-                                    .text_color(rgb(theme.heading))
-                                    .child(
-                                        canvas(
-                                            move |bounds, _, _| row_at.set(bounds.bottom_left()),
-                                            |_, _, _, _| {},
-                                        )
-                                        .absolute()
-                                        .inset_0(),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .top_0()
-                                            .bottom_0()
-                                            .w(px(2.))
-                                            .bg(rgb(theme.accent)),
-                                    )
-                            } else {
-                                row.hover(move |row| row.bg(rgb(theme.raised)))
+                        .h(px(36.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        // One highlight: the mouse moves the selection.
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            if this.selected != at && this.menu.is_none() {
+                                this.selected = at;
+                                cx.notify();
                             }
+                        }))
+                        .when(chosen, |row| {
+                            let row_at = row_at.clone();
+                            row.text_color(rgb(theme.heading)).child(
+                                canvas(
+                                    move |bounds, _, _| row_at.set(bounds.bottom_left()),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
                         })
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.choose(at, window, cx)),
@@ -1097,7 +1094,25 @@ impl Palette {
                                 }),
                             )
                         })
-                        .child(icon(item.glyph, 16., theme.secondary))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .bg(rgba((theme.heading << 8) | 0x0c))
+                                .child(icon(
+                                    item.glyph,
+                                    14.,
+                                    if chosen {
+                                        theme.accent
+                                    } else {
+                                        theme.secondary
+                                    },
+                                )),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -1122,10 +1137,11 @@ impl Palette {
                         }))
                         .map(|row| match item.shortcut {
                             Some(shortcut) => row.child(key(shortcut.into())),
-                            None => row.children((chosen || !trailing).then(|| {
-                                icon("arrow-right", 14., theme.muted)
-                                    .when(!chosen, |arrow| arrow.invisible())
-                            })),
+                            // Every row keeps the arrow's place, so details line up.
+                            None => row.child(
+                                icon("arrow-right", 14., theme.secondary)
+                                    .when(!chosen, |arrow| arrow.invisible()),
+                            ),
                         })
                         .into_any_element(),
                 );
@@ -1168,14 +1184,13 @@ impl Palette {
                 }
                 Target::Choice(_) => "Open",
             };
-            format!("↵ {}", t(verb))
+            verb
         });
         let saved = current.and_then(|item| match item.target {
             Target::Saved(entry) => Some(entry),
             _ => None,
         });
         let has_saved = saved.is_some();
-        let focused = self.query.focus_handle(cx).is_focused(window);
         let actions_chord = self.shortcuts.clone();
         div()
             .flex()
@@ -1206,10 +1221,10 @@ impl Palette {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .px(px(14.))
-                    .py(px(10.))
+                    .h(px(52.))
+                    .px(px(16.))
                     .border_b_1()
-                    .border_color(rgb(if focused { theme.accent } else { theme.line }))
+                    .border_color(rgba((theme.heading << 8) | 0x14))
                     .text_color(rgb(theme.muted))
                     .child(icon("search", 17., theme.muted))
                     .child(
@@ -1220,16 +1235,9 @@ impl Palette {
                         ),
                     )
                     .child(
-                        div()
+                        key("esc".into())
                             .id("palette-escape")
-                            .px(px(5.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(theme.control_border))
-                            .text_size(ui_text(10.))
                             .cursor_pointer()
-                            .child("esc")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
                     ),
             )
@@ -1239,7 +1247,8 @@ impl Palette {
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .p(px(6.))
+                    .p(px(8.))
+                    .gap(px(2.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(children),
@@ -1252,26 +1261,21 @@ impl Palette {
                     .items_center()
                     .gap_x(px(14.))
                     .gap_y(px(4.))
-                    .px(px(14.))
-                    .py(px(7.))
+                    .px(px(16.))
+                    .py(px(9.))
                     .border_t_1()
-                    .border_color(rgb(theme.line))
-                    .text_size(ui_text(10.))
+                    .border_color(rgba((theme.heading << 8) | 0x14))
+                    .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
-                    .child("↑ ↓")
-                    .children(primary)
+                    .child(hint("↑↓".into(), "Select"))
+                    .children(primary.map(|verb| hint("↵".into(), verb)))
                     .children(
                         (has_saved && !actions_hint.is_empty())
-                            .then(|| format!("{actions_hint} {}", t("Actions"))),
+                            .then(|| hint(actions_hint, "Actions")),
                     )
                     .child(div().flex_1())
-                    .children(
-                        (!files_hint.is_empty()).then(|| format!("{files_hint} {}", t("Files"))),
-                    )
-                    .children(
-                        (!saved_hint.is_empty())
-                            .then(|| format!("{saved_hint} {}", t("Saved Commands"))),
-                    ),
+                    .children((!files_hint.is_empty()).then(|| hint(files_hint, "Files")))
+                    .children((!saved_hint.is_empty()).then(|| hint(saved_hint, "Saved Commands"))),
             )
     }
 
@@ -1338,58 +1342,16 @@ impl Palette {
     /// The save and fill forms, headed like RaKit's dialogs.
     fn form(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = Prefs::get(cx).theme;
-        let base = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .px(px(11.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(rgb(theme.control_border))
-                .bg(rgb(theme.control))
-                .text_color(rgb(theme.secondary))
-                .cursor_pointer()
-                .child(label)
-        };
-        // GPUI takes one hover style per element, so each variant sets its own.
-        let button = |id: &'static str, label: &'static str| {
-            base(id, label).hover(move |button| button.bg(rgb(theme.raised)))
-        };
-        let primary = |id: &'static str, label: &'static str| {
-            base(id, label)
-                .border_color(rgb(theme.accent))
-                .bg(rgb(theme.accent))
-                .text_color(rgb(theme.accent_contrast))
-                .hover(move |button| button.bg(rgb(theme.accent)).opacity(0.9))
+        let action = |id: &'static str, label: &'static str, kind: ui::Kind, enabled: bool| {
+            ui::dialog_button(id, t(label), kind, enabled, theme)
         };
         let heading = |title: SharedString| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(ui_text(15.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.heading))
-                        .child(title),
-                )
-                .child(
-                    icon_button("form-close", "x", t("Close"), theme)
-                        .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-                )
+            ui::dialog_header(title, theme).child(
+                ui::dialog_close("form-close", theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+            )
         };
-        let field = |label: String, control: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(div().text_color(rgb(theme.secondary)).child(label))
-                .child(control)
-        };
+        let field = |label: String, control: AnyElement| ui::dialog_field(label, control, theme);
         let check = |id: SharedString, on: bool, label: &'static str| {
             div()
                 .id(id)
@@ -1421,7 +1383,7 @@ impl Palette {
                 .child(label)
         };
         let error = |text: &'static str| div().text_color(rgb(theme.error)).child(t(text));
-        let actions = || div().flex().justify_end().gap(px(8.)).mt(px(6.));
+        let actions = ui::dialog_footer;
         let body = div()
             .id("form")
             .flex()
@@ -1442,12 +1404,11 @@ impl Palette {
                 .child(
                     actions()
                         .child(
-                            button("cancel-command", t("Cancel"))
+                            action("cancel-command", "Cancel", ui::Kind::Plain, true)
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                         )
                         .child(
-                            button("delete-command", t("Delete"))
-                                .text_color(rgb(theme.error))
+                            action("delete-command", "Delete", ui::Kind::Danger, true)
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                         ),
                 ),
@@ -1492,9 +1453,11 @@ impl Palette {
                                     this.sync_fields(window, cx);
                                 })),
                         )
-                        .child(button("add-argument", t("Add argument")).on_click(
-                            cx.listener(|this, _, window, cx| this.add_argument(window, cx)),
-                        )),
+                        .child(
+                            action("add-argument", "Add argument", ui::Kind::Plain, true).on_click(
+                                cx.listener(|this, _, window, cx| this.add_argument(window, cx)),
+                            ),
+                        ),
                 )
                 .children(problem.map(error))
                 .children(arguments.into_iter().filter_map(|argument| {
@@ -1539,23 +1502,22 @@ impl Palette {
                 .child(
                     actions()
                         .children(id.map(|_| {
-                            button("ask-delete", t("Delete")).on_click(cx.listener(
-                                |this, _, _, cx| {
+                            action("ask-delete", "Delete", ui::Kind::Danger, true).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     if let Mode::Edit(editor) = &mut this.mode {
                                         editor.deleting = true;
                                     }
                                     this.error = None;
                                     cx.notify();
-                                },
-                            ))
+                                }),
+                            )
                         }))
                         .child(
-                            button("cancel-command", t("Cancel"))
+                            action("cancel-command", "Cancel", ui::Kind::Plain, true)
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                         )
                         .child(
-                            primary("save-command", t("Save"))
-                                .when(problem.is_some(), |save| save.opacity(0.35))
+                            action("save-command", "Save", ui::Kind::Primary, problem.is_none())
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                         ),
                 )
@@ -1618,12 +1580,12 @@ impl Palette {
                     .child(
                         actions()
                             .child(
-                                button("cancel-fill", t("Cancel")).on_click(
+                                action("cancel-fill", "Cancel", ui::Kind::Plain, true).on_click(
                                     cx.listener(|this, _, window, cx| this.back(window, cx)),
                                 ),
                             )
                             .child(
-                                primary("insert-command", t("Insert command"))
+                                action("insert-command", "Insert command", ui::Kind::Primary, true)
                                     .on_click(cx.listener(|this, _, _, cx| this.insert_filled(cx))),
                             ),
                     )
@@ -1748,11 +1710,11 @@ impl Render for Palette {
         let viewport = window.viewport_size();
         let form = self.form(cx);
         let editing = form.is_some();
-        let body = form.unwrap_or_else(|| self.list(window, cx));
+        let body = form.unwrap_or_else(|| self.list(cx));
         let (width, height) = if editing {
-            (px(410.), viewport.height - px(48.))
+            (px(440.), viewport.height - px(48.))
         } else {
-            (px(560.), px(360.).min(viewport.height - px(56.)))
+            (px(600.), px(420.).min(viewport.height - px(56.)))
         };
         div()
             .absolute()
@@ -1761,7 +1723,7 @@ impl Render for Palette {
             .flex()
             .justify_center()
             .items_center()
-            .bg(rgba(if editing { 0x0000_0066 } else { 0x0000_0044 }))
+            .bg(rgba(if editing { 0x0000_0080 } else { 0x0000_0066 }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
                 if this.menu.take().is_some() {
@@ -1788,21 +1750,15 @@ impl Render for Palette {
                 },
             ))
             .child(
-                div()
+                ui::dialog(theme)
                     .w(width.min(viewport.width - px(32.)))
                     .max_h(height)
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .rounded(px(if editing { 9. } else { 10. }))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.frame))
-                    .shadow_lg()
+                    .p_0()
+                    .gap_0()
                     .font_family(".SystemUIFont")
-                    .text_size(ui_text(12.))
-                    .line_height(ui_text(17.))
-                    .text_color(rgb(theme.text))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         if this.menu.is_none() {
                             cx.emit(Event::Close);

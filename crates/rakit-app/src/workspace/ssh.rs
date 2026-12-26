@@ -8,6 +8,10 @@ use super::tunnels::TunnelsView;
 use super::{MAX_PANES, Workspace};
 use crate::network::{HostTool, OpenHost};
 use crate::prefs::ui_text;
+use crate::ui::{Kind, dialog_button, dialog_field, text_field};
+pub(super) use crate::ui::{
+    dialog_close, dialog_footer as actions, dialog_header as dialog_heading, scrim as backdrop,
+};
 use crate::{
     icons::{icon, icon_button},
     motion::Motion,
@@ -1250,29 +1254,29 @@ impl Vault {
                 "Edit host"
             });
             dialog(window, theme)
-                .child(
-                    dialog_heading(title, theme).child(
-                        icon_button("close-ssh-dialog", "x", t("Close"), theme)
-                            .size(px(23.))
-                            .on_click(
-                                cx.listener(|vault, _, window, cx| vault.close_dialog(window, cx)),
-                            ),
+                .child(dialog_heading(title, theme).child(
+                    dialog_close("close-ssh-dialog", theme).on_click(
+                        cx.listener(|vault, _, window, cx| vault.close_dialog(window, cx)),
                     ),
-                )
-                .child(field(t("Name"), name, theme))
-                .child(field(t("Host"), host, theme))
+                ))
+                .child(field(t("Name"), name, window, cx, theme))
+                .child(field(t("Host"), host, window, cx, theme))
                 .child(
                     div()
                         .flex()
                         .gap(px(12.))
-                        .child(field(t("Username"), username, theme).flex_1().min_w_0())
-                        .child(field(t("Port"), port, theme).w(px(110.))),
+                        .child(
+                            field(t("Username"), username, window, cx, theme)
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .child(field(t("Port"), port, window, cx, theme).w(px(110.))),
                 )
                 .children(
                     editor
                         .password
                         .as_ref()
-                        .map(|input| field(t("Password"), input, theme)),
+                        .map(|input| field(t("Password"), input, window, cx, theme)),
                 )
                 .children(editor.has_password.then(|| {
                     Checkbox::new("clear-ssh-password")
@@ -1313,11 +1317,14 @@ impl Vault {
                     actions()
                         .child(cancel.track_focus(&self.cancel_focus.clone().tab_stop(true)))
                         .child(
-                            button("confirm-ssh-remove", t("Remove host"), false, theme)
-                                .text_color(rgb(theme.error))
-                                .on_click(
-                                    cx.listener(|vault, _, window, cx| vault.remove(window, cx)),
-                                ),
+                            dialog_button(
+                                "confirm-ssh-remove",
+                                t("Remove host"),
+                                Kind::Danger,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(|vault, _, window, cx| vault.remove(window, cx))),
                         ),
                 )
         };
@@ -1340,40 +1347,8 @@ pub(super) fn button(
     primary: bool,
     theme: Theme,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .tab_index(0)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .border_1()
-        .cursor_pointer()
-        .text_size(ui_text(12.))
-        .map(|button| {
-            if primary {
-                button
-                    .h(px(34.))
-                    .px(px(12.))
-                    .rounded(px(5.))
-                    .border_color(rgb(theme.accent))
-                    .bg(rgb(theme.accent))
-                    .text_color(rgb(theme.terminal.background))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|button| button.opacity(0.9))
-            } else {
-                button
-                    .h(px(30.))
-                    .px(px(11.))
-                    .rounded(px(4.))
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.control))
-                    .hover(move |button| button.bg(rgb(theme.raised)))
-            }
-        })
-        .focus_visible(move |button| button.border_color(rgb(theme.text)))
-        .child(label)
+    let kind = if primary { Kind::Primary } else { Kind::Plain };
+    dialog_button(id, label, kind, true, theme)
 }
 
 /// The toolbar above a list: search, add button, and a count on the right.
@@ -1436,42 +1411,9 @@ pub(super) fn count_badge(text: impl Into<SharedString>, theme: Theme) -> Div {
         .child(text.into())
 }
 
-/// The dimmed layer behind a dialog, covering its positioned parent.
-pub(super) fn backdrop() -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgba(0x00000066))
-}
-
-/// A dialog panel to put inside [`backdrop`].
+/// A dialog panel to put inside [`scrim`].
 pub(super) fn dialog(window: &Window, theme: Theme) -> Div {
-    div()
-        .w(px(410.).min(window.viewport_size().width - px(40.)))
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .p(px(16.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.frame))
-        .shadow_lg()
-}
-
-pub(super) fn dialog_heading(title: &'static str, theme: Theme) -> Div {
-    div().flex().items_center().mb(px(10.)).child(
-        div()
-            .flex_1()
-            .text_size(ui_text(18.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(theme.heading))
-            .child(title),
-    )
+    crate::ui::dialog(theme).w(px(420.).min(window.viewport_size().width - px(32.)))
 }
 
 pub(super) fn note(text: &'static str, theme: Theme) -> Div {
@@ -1481,24 +1423,16 @@ pub(super) fn note(text: &'static str, theme: Theme) -> Div {
         .child(text)
 }
 
-/// The right-aligned buttons at the bottom of a dialog.
-pub(super) fn actions() -> Div {
-    div().flex().justify_end().gap(px(8.)).mt(px(12.))
-}
-
 /// A labelled input inside a dialog.
-pub(super) fn field(label: &'static str, input: &Entity<InputState>, theme: Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(ui_text(11.))
-                .text_color(rgb(theme.secondary))
-                .child(label),
-        )
-        .child(Input::new(input).text_size(ui_text(12.)).aria_label(label))
+pub(super) fn field(
+    label: &'static str,
+    input: &Entity<InputState>,
+    window: &Window,
+    cx: &App,
+    theme: Theme,
+) -> Div {
+    let control = text_field(input, label, None, Vec::new(), window, cx, theme).h(px(32.));
+    dialog_field(label, control, theme)
 }
 
 /// A centred icon and title; add actions as children.

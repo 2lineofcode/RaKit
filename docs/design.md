@@ -97,7 +97,7 @@ Komponen hanya memakai peran `Theme`, sehingga semua tema RaKit tetap berlaku ([
 | Button | Tinggi 28, isian `control`, tanpa border | hover `raised`; nonaktif redup |
 | Button utama | Isian `accent`. Maksimal satu per layar atau dialog | hover sedikit pudar |
 | Button ikon | Persegi 24 atau 28, tanpa latar, selalu ber-tooltip | hover `raised`; aktif `raised` |
-| Input dan search | Tinggi 28, isian `control`, ikon di kiri, tanpa border | fokus: cincin `accent` |
+| Input dan search | Tinggi 28, isian `control`, ikon di kiri, tombol opsi di dalam kotak, tanpa border | fokus: isian jadi warna kartu dengan satu garis `accent` 1 pt, tanpa halo |
 | Select | Teks nilai + panah dua arah, tanpa kotak | hover `raised` |
 | Toggle | 32 × 18, nyala `accent` | pengganti checkbox di Settings |
 | Segmented | Track `control`; pilihan aktif pil `surface` berborder `line` | untuk tab di dalam panel |
@@ -141,7 +141,9 @@ Setiap tahap diperiksa di aplikasi sebelum lanjut.
 5. Explorer, Git, SSH/SFTP, Database, Notes, Network, System Monitor.
 6. Menu, dialog, keadaan kosong.
 
-Status: tahap 1 dan 2 sudah diterapkan, belum diperiksa di aplikasi. Traffic light masih di title bar, belum di kartu sidebar. Resize handle pane masih bergaris sampai tahap 3. Sisanya masih gaya lama.
+Status: tahap 1 dan 2 diterapkan. Split pane sudah berupa kartu dan Settings sudah memakai kelompok, toggle, dan segmented; keduanya belum diperiksa di aplikasi. Traffic light masih di title bar. Di Settings, select, input angka, popup, dan breadcrumb masih gaya lama.
+
+Network Tools memakai segmented yang sama dengan pengalih tab di Settings, kolom hasil tanpa garis antarbaris, serta field dan tombol dari komponen bersama. Daftar saran host memakai sorotan netral yang sama dengan Explorer.
 
 ## Ide dari Winc setelah paritas
 

@@ -2,6 +2,7 @@
 
 use super::{Axis, Layout, MAX_PER_TAB, Tab, Workspace};
 use crate::prefs::ui_text;
+use crate::ui;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
     icons::{icon, icon_button, short_path},
@@ -524,6 +525,13 @@ impl Workspace {
         Some(self.render_layout(&layout, cx))
     }
 
+    /// Whether the shown panes are cards of their own.
+    pub(super) fn split_shown(&self) -> bool {
+        self.tabs
+            .get(self.active_tab)
+            .is_some_and(|tab| tab.layout.panes().len() > 1)
+    }
+
     /// While something is dragged the terminals must not see the pointer.
     pub(super) fn drag_shield(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let divider = self.divider.and_then(|(node, _)| {
@@ -583,14 +591,13 @@ impl Workspace {
         let divider = resize_handle(
             ("divider", node as usize),
             axis,
-            HandleLine::Middle,
+            HandleLine::Gap,
             dragging,
             theme,
         )
         .absolute()
         // A press on the divider must not reach the terminals beside it.
         .occlude()
-        .bg(rgb(theme.terminal.background))
         .map(|divider| {
             if horizontal {
                 divider
@@ -629,6 +636,7 @@ impl Workspace {
         div()
             .relative()
             .flex()
+            .gap(px(ui::GAP))
             .when(!horizontal, |split| split.flex_col())
             .flex_1()
             .min_w_0()
@@ -674,6 +682,7 @@ impl Workspace {
         let split = tab.is_some_and(|tab| tab.layout.panes().len() > 1);
         let maximized = tab.is_some_and(|tab| tab.maximized);
         let focused = tab.is_some_and(|tab| tab.active == pane);
+        let group = SharedString::from(format!("pane-{pane}"));
         let header = split.then(|| {
             let folder = content
                 .read(cx)
@@ -701,10 +710,8 @@ impl Workspace {
                     .focus(move |handle| handle.border_color(rgb(theme.accent)))
                     .cursor_grab()
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(t(
-                            "Drag to move pane or use arrow keys",
-                        ))
-                        .build(window, cx)
+                        crate::ui::tooltip(t("Drag to move pane or use arrow keys"))
+                            .build(window, cx)
                     })
                     .on_drag(DragPane(pane), move |_, _, _, cx| {
                         cx.new(|_| super::tabs::Ghost(ghost.clone()))
@@ -735,7 +742,10 @@ impl Workspace {
                     .into_any_element()
             };
             let button = |id: &'static str, name, tooltip| {
-                icon_button((id, pane), name, tooltip, theme).size(px(22.))
+                icon_button((id, pane), name, tooltip, theme)
+                    .size(px(22.))
+                    .invisible()
+                    .group_hover(group.clone(), |button| button.visible())
             };
             div()
                 .flex_none()
@@ -803,31 +813,13 @@ impl Workspace {
                     .bg(rgba((theme.accent << 8) | 0x61)),
             )
         });
-        let corner = (split && focused && !maximized).then(|| {
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let mut path = PathBuilder::fill();
-                    path.move_to(bounds.origin);
-                    path.line_to(bounds.top_right());
-                    path.line_to(bounds.bottom_left());
-                    path.close();
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(theme.accent));
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size(px(16.))
-        });
         let border = if focused {
-            rgba((theme.accent << 8) | 0x12)
+            rgba((theme.accent << 8) | 0x90)
         } else {
             rgba(0)
         };
-        div()
+        let frame = div()
+            .group(group)
             .relative()
             .flex()
             .flex_col()
@@ -835,10 +827,13 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
-            .when(split, |frame| frame.border_t_1())
+            // A lone pane is the card itself and needs no edge.
+            .when(split, |frame| {
+                frame
+                    .border_1()
+                    .rounded(px(ui::CARD_RADIUS))
+                    .bg(Prefs::get(cx).surface_fill(theme.terminal.background))
+            })
             .border_color(border)
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<DragPane>, _, _| {
@@ -854,7 +849,6 @@ impl Workspace {
             )
             .children(header)
             .child(div().flex().flex_col().flex_1().min_h_0().child(content))
-            .children(corner)
             .children(moving.then(|| {
                 // The pane being moved is covered, so its new place stands out.
                 let mix = |shift: u32| {
@@ -868,8 +862,13 @@ impl Workspace {
                     .border_color(rgb(theme.accent))
                     .bg(rgb((mix(16) << 16) | (mix(8) << 8) | mix(0)))
             }))
-            .children(zone)
-            .into_any_element()
+            .children(zone);
+        if split {
+            let window = Prefs::get(cx).frame_fill(theme.frame);
+            ui::card(frame, window).flex_1().into_any_element()
+        } else {
+            frame.into_any_element()
+        }
     }
 }
 

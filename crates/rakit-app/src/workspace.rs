@@ -481,6 +481,10 @@ pub struct Workspace {
     error: Option<&'static str>,
     explorer: Entity<Explorer>,
     explorer_visible: bool,
+    explorer_slot: crate::motion::Reveal,
+    /// The tab opened last, and where one was just closed, for their motion.
+    born_tab: Option<(u32, std::time::Instant)>,
+    closed_tab: Option<(usize, usize, std::time::Instant)>,
     _explorer: Subscription,
     /// Present only while visible; dropping it cancels Git work.
     git: Option<Entity<GitPanel>>,
@@ -630,6 +634,9 @@ impl Workspace {
             explorer,
             _explorer: inserted,
             explorer_visible: false,
+            explorer_slot: Default::default(),
+            born_tab: None,
+            closed_tab: None,
             git: None,
             git_review: Default::default(),
             ssh: None,
@@ -1606,6 +1613,7 @@ impl Workspace {
             maximized: false,
         });
         self.active_tab = self.tabs.len() - 1;
+        self.born_tab = Some((tab, std::time::Instant::now()));
         self.focus(id, window, cx);
     }
 
@@ -1936,6 +1944,8 @@ impl Workspace {
             tab.maximized = false;
         } else {
             self.tabs.remove(index);
+            let turn = self.closed_tab.map_or(0, |(_, turn, _)| turn + 1);
+            self.closed_tab = Some((index, turn, std::time::Instant::now()));
             if self.active_tab > index {
                 self.active_tab -= 1;
             }
@@ -2010,12 +2020,13 @@ impl Render for Workspace {
                 .into_any_element()
         });
         let shield = self.drag_shield(cx);
+        self.explorer_slot.set(self.explorer_visible);
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(Prefs::get(cx).background(theme.frame))
+            .bg(Prefs::get(cx).frame_fill(theme.frame))
             // Before the panes and tabs report where a dragged pane is.
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<panes::DragPane>, _, cx| {
@@ -2291,7 +2302,7 @@ impl Render for Workspace {
             }))
             .child(self.title_bar(vertical, window, cx))
             .child({
-                let frame = Prefs::get(cx).background(theme.frame);
+                let frame = Prefs::get(cx).frame_fill(theme.frame);
                 let terminals = !self.network_visible
                     && !self.notes_visible
                     && !self.database_visible
@@ -2306,34 +2317,45 @@ impl Render for Workspace {
                     .px(px(ui::GAP))
                     .pb(px(ui::GAP));
                 if terminals {
+                    let explorer_handle = self
+                        .explorer_visible
+                        .then(|| self.explorer.read(cx).handle(theme));
+                    let preview_handle = preview.update(cx, |preview, cx| preview.handle(cx));
                     content
                         .children(vertical.then(|| ui::card(self.tab_rail(cx), frame).flex_none()))
-                        .children(
-                            self.explorer_visible
-                                .then(|| ui::card(self.explorer.clone(), frame).flex_none()),
-                        )
+                        .children(self.explorer_slot.present().then(|| {
+                            let width = self.explorer.read(cx).width();
+                            let card = ui::card(self.explorer.clone(), frame);
+                            self.explorer_slot.wrap(card, width, ui::GAP)
+                        }))
+                        .children(explorer_handle)
                         // An expanded preview covers the terminals.
                         .children((!preview.read(cx).covers_terminal()).then(|| {
-                            ui::card(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .child(panel)
-                                    .children(shield),
-                                frame,
-                            )
-                            .flex_1()
+                            let area = div()
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .child(panel)
+                                .children(shield);
+                            // Split panes are cards already.
+                            if self.split_shown() {
+                                area
+                            } else {
+                                ui::card(area, frame).flex_1()
+                            }
                         }))
+                        .children(preview_handle)
                         .children(preview.read(cx).docked().then(|| {
                             let covers = preview.read(cx).covers_terminal();
+                            let share = preview.read(cx).share();
+                            // A percentage only resolves on the row's own child.
                             ui::card(preview.clone(), frame).map(|card| {
                                 if covers {
                                     card.flex_1()
                                 } else {
-                                    card.flex_none()
+                                    card.w(relative(share)).flex_none()
                                 }
                             })
                         }))
@@ -2366,7 +2388,7 @@ impl Render for Workspace {
             .children(self.git.clone())
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
-            .children(self.rename_dialog(cx))
+            .children(self.rename_dialog(window, cx))
             .children(self.error.map(|error| {
                 div()
                     .px_2()

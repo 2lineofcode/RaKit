@@ -1,0 +1,15 @@
+#!/bin/sh
+# Cargo for coding agents: scripts/cargo-agent check -p rakit-app
+#
+# Uses target/agent, so agents never hold the build lock that dev-watch needs.
+# Runs one agent build at a time across all worktrees, to stay within RAM.
+# Each worktree keeps its own target: sharing one can reuse stale artifacts.
+cd "$(dirname "$0")/.." || exit 1
+common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+lock="$common/cargo-agent.lock"
+export CARGO_TARGET_DIR="$PWD/target/agent"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+if ! /usr/bin/lockf -k -s -t 0 "$lock" true; then
+  echo "cargo-agent: waiting for another agent's cargo to finish" >&2
+fi
+exec /usr/bin/lockf -k "$lock" cargo "$@"

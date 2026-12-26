@@ -629,8 +629,6 @@ fn button(
         .role(Role::Button)
         .aria_label(t(label))
         .hover(move |el| el.bg(rgb(theme.raised)))
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(t(label)).build(window, cx)
-        })
+        .tooltip(move |window, cx| crate::ui::tooltip(t(label)).build(window, cx))
         .child(icon(glyph, 16., theme.secondary))
 }

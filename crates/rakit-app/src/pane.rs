@@ -684,10 +684,7 @@ impl Pane {
                 chip("chip-folder", theme.accent)
                     .tooltip({
                         let full = SharedString::from(cwd.clone());
-                        move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
-                                .build(window, cx)
-                        }
+                        move |window, cx| crate::ui::tooltip(full.clone()).build(window, cx)
                     })
                     .child(icon("folder", 11., theme.accent))
                     .child(div().truncate().child(short_path(cwd)))
@@ -986,7 +983,7 @@ impl Render for Pane {
         let background = theme.terminal.background;
         let foreground = theme.terminal.foreground;
         self.line = line_height;
-        let surface = prefs.background(background);
+        let surface = prefs.surface_fill(background);
         let composer_font = prefs.settings.font_family.clone();
         let ghost_font = SharedString::from(composer_font.clone());
         let composer_weight = FontWeight(f32::from(prefs.settings.font_weight));
@@ -1068,7 +1065,10 @@ impl Render for Pane {
         }
         let blocks = self
             .showing_blocks()
-            .then(|| self.render_blocks(line_height, below, cx));
+            .then(|| self.render_blocks(line_height, below, base_font.clone(), cx));
+        // With no live grid under it, the block list takes the whole area. The
+        // grid is left unpainted then, so the list needs no opaque backdrop.
+        let covered = blocks.is_some() && below.is_none();
         div()
             .size_full()
             .flex()
@@ -1255,6 +1255,9 @@ impl Render for Pane {
                                     ElementInputHandler::new(bounds, pane.clone()),
                                     cx,
                                 );
+                                if covered {
+                                    return;
+                                }
                                 for run in frame.runs {
                                     let start = origin
                                         + point(

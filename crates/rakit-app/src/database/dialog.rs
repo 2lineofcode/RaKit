@@ -10,10 +10,11 @@ use super::{
 };
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
+use crate::ui::{Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_title};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
     input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
 };
@@ -906,30 +907,24 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
-        let button = |id: &'static str, label: &'static str| {
-            Button::new(id).small().label(t(label)).disabled(self.busy)
+        let button = |id: &'static str, label: &'static str, kind: Tone, enabled: bool| {
+            dialog_button(id, t(label), kind, enabled, theme)
         };
         let mut width = 500.;
         let mut heading = div().flex().items_center().justify_between().gap(px(14.));
-        let title = |text: String| {
-            div()
-                .text_size(ui_text(18.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.heading))
-                .child(text)
+        let title = |text: String| dialog_title(text, theme);
+        let cancel = button("database-dialog-cancel", "Cancel", Tone::Plain, !self.busy).when(
+            !self.busy,
+            |cancel| {
+                cancel.on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)))
+            },
+        );
+        let submit = |id: &'static str, label: &'static str, kind: Tone, enabled: bool| {
+            button(id, label, kind, enabled).when(enabled, |submit| {
+                submit.on_click(cx.listener(|view, _, window, cx| view.submit_dialog(window, cx)))
+            })
         };
-        let cancel = button("database-dialog-cancel", "Cancel")
-            .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)));
-        let submit = |id: &'static str, label: &'static str| {
-            button(id, label)
-                .on_click(cx.listener(|view, _, window, cx| view.submit_dialog(window, cx)))
-        };
-        let mut actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_end()
-            .gap(px(8.));
+        let mut actions = dialog_footer();
         let body: AnyElement = match dialog {
             Dialog::QueryFile(form) => {
                 width = 440.;
@@ -987,15 +982,20 @@ impl DatabaseView {
                 actions = actions.child(cancel);
                 if form.reviewing() {
                     actions = actions.child(
-                        button("database-schema-back", "Back")
-                            .on_click(cx.listener(|view, _, _, cx| view.schema_back(cx))),
+                        button("database-schema-back", "Back", Tone::Plain, !self.busy).when(
+                            !self.busy,
+                            |back| {
+                                back.on_click(cx.listener(|view, _, _, cx| view.schema_back(cx)))
+                            },
+                        ),
                     );
                 }
-                actions = actions.child(
-                    submit("database-schema-submit", form.submit(self.busy))
-                        .primary()
-                        .disabled(self.busy || !form.ready(cx)),
-                );
+                actions = actions.child(submit(
+                    "database-schema-submit",
+                    form.submit(self.busy),
+                    Tone::Primary,
+                    !self.busy && form.ready(cx),
+                ));
                 div()
                     .id("database-schema-body")
                     .max_h((window.viewport_size().height - px(150.)).max(px(120.)))
@@ -1027,9 +1027,12 @@ impl DatabaseView {
             }
             Dialog::Rename { input, .. } => {
                 heading = heading.child(title(t("Rename connection").into()));
-                actions = actions
-                    .child(cancel)
-                    .child(submit("database-dialog-save", "Save").primary());
+                actions = actions.child(cancel).child(submit(
+                    "database-dialog-save",
+                    "Save",
+                    Tone::Primary,
+                    !self.busy,
+                ));
                 field_label("Connection name", theme)
                     .child(Input::new(input))
                     .into_any_element()
@@ -1041,9 +1044,12 @@ impl DatabaseView {
                 ..
             } => {
                 heading = heading.child(title(tf("Connect to {0}", &[label]).into()));
-                actions = actions
-                    .child(cancel)
-                    .child(submit("database-postgres-connect", "Connect").primary());
+                actions = actions.child(cancel).child(submit(
+                    "database-postgres-connect",
+                    "Connect",
+                    Tone::Primary,
+                    !self.busy,
+                ));
                 div()
                     .flex()
                     .flex_col()
@@ -1066,9 +1072,12 @@ impl DatabaseView {
             }
             Dialog::Remove { label, .. } => {
                 heading = heading.child(title(t("Remove connection").into()));
-                actions = actions
-                    .child(cancel)
-                    .child(submit("database-dialog-remove", "Remove"));
+                actions = actions.child(cancel).child(submit(
+                    "database-dialog-remove",
+                    "Remove",
+                    Tone::Danger,
+                    !self.busy,
+                ));
                 note(tf("Remove saved connection {0}?", &[label]), theme).into_any_element()
             }
             Dialog::Filter {
@@ -1083,20 +1092,30 @@ impl DatabaseView {
                 heading = heading.child(title(tf("Filter {0}", &[name])));
                 if *applied {
                     let (tab, column) = (*tab, column.clone());
-                    actions =
-                        actions.child(button("database-filter-clear", "Clear filter").on_click(
-                            cx.listener(move |view, _, window, cx| {
+                    actions = actions.child(
+                        button(
+                            "database-filter-clear",
+                            "Clear filter",
+                            Tone::Plain,
+                            !self.busy,
+                        )
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
                                 view.close_dialog(window, cx);
                                 view.browse(tab, cx, |grid| {
                                     grid.filters.retain(|entry| entry.column != column);
                                     grid.offset = 0;
                                 });
-                            }),
-                        ));
+                            },
+                        )),
+                    );
                 }
-                actions = actions
-                    .child(cancel)
-                    .child(submit("database-filter-apply", "Apply filter").primary());
+                actions = actions.child(cancel).child(submit(
+                    "database-filter-apply",
+                    "Apply filter",
+                    Tone::Primary,
+                    !self.busy,
+                ));
                 let selected = OPERATORS
                     .iter()
                     .find(|entry| entry.0 == *operator)
@@ -1160,13 +1179,12 @@ impl DatabaseView {
                             }))
                             .child(div().text_color(rgb(theme.text)).child(count)),
                     );
-                actions = actions.child(cancel).child(
-                    submit(
-                        "database-results-submit",
-                        if *copy { "Copy" } else { "Export" },
-                    )
-                    .primary(),
-                );
+                actions = actions.child(cancel).child(submit(
+                    "database-results-submit",
+                    if *copy { "Copy" } else { "Export" },
+                    Tone::Primary,
+                    !self.busy,
+                ));
                 let mut cards = div().flex().flex_wrap().gap(px(8.));
                 for (index, &(option, description)) in FORMATS.iter().enumerate() {
                     let checked = option == *format;
@@ -1351,14 +1369,12 @@ impl DatabaseView {
                             })),
                     );
                 }
-                actions = actions.child(cancel).child(
-                    submit(
-                        "database-cell-save",
-                        if self.busy { "Saving…" } else { "Save" },
-                    )
-                    .primary()
-                    .disabled(self.busy || next == *original),
-                );
+                actions = actions.child(cancel).child(submit(
+                    "database-cell-save",
+                    if self.busy { "Saving…" } else { "Save" },
+                    Tone::Primary,
+                    !self.busy && next != *original,
+                ));
                 div()
                     .flex()
                     .flex_col()
@@ -1399,20 +1415,18 @@ impl DatabaseView {
                     .justify_start()
                     .child(title(t(label).into()))
                     .child(note(target, theme).min_w_0().truncate());
-                actions = actions.child(cancel).child(
-                    submit(
-                        "database-row-submit",
-                        if self.busy {
-                            "Working…"
-                        } else if matches!(form.kind, Kind::Edit(_)) {
-                            "Save changes"
-                        } else {
-                            label
-                        },
-                    )
-                    .primary()
-                    .disabled(self.busy || !form.can_submit(cx)),
-                );
+                actions = actions.child(cancel).child(submit(
+                    "database-row-submit",
+                    if self.busy {
+                        "Working…"
+                    } else if matches!(form.kind, Kind::Edit(_)) {
+                        "Save changes"
+                    } else {
+                        label
+                    },
+                    Tone::Primary,
+                    !self.busy && form.can_submit(cx),
+                ));
                 div()
                     .flex()
                     .flex_col()
@@ -1428,38 +1442,32 @@ impl DatabaseView {
             }
             Dialog::SearchDocument(form) => {
                 heading = heading.child(title(t(form.title()).into()));
-                let submit = submit(
-                    "search-document-submit",
-                    if form.deleting() {
-                        "Delete document"
-                    } else {
-                        "Save"
-                    },
-                )
-                .disabled(self.busy);
-                actions = actions.child(cancel).child(if form.deleting() {
-                    submit.danger()
+                let (label, kind) = if form.deleting() {
+                    ("Delete document", Tone::Danger)
                 } else {
-                    submit.primary()
-                });
+                    ("Save", Tone::Primary)
+                };
+                actions = actions.child(cancel).child(submit(
+                    "search-document-submit",
+                    label,
+                    kind,
+                    !self.busy,
+                ));
                 form.body(self.busy).into_any_element()
             }
             Dialog::MongoDocument(form) => {
                 heading = heading.child(title(t(form.title()).into()));
-                let submit = submit(
-                    "mongo-document-submit",
-                    if form.deleting() {
-                        "Delete document"
-                    } else {
-                        "Save"
-                    },
-                )
-                .disabled(self.busy);
-                actions = actions.child(cancel).child(if form.deleting() {
-                    submit.danger()
+                let (label, kind) = if form.deleting() {
+                    ("Delete document", Tone::Danger)
                 } else {
-                    submit.primary()
-                });
+                    ("Save", Tone::Primary)
+                };
+                actions = actions.child(cancel).child(submit(
+                    "mongo-document-submit",
+                    label,
+                    kind,
+                    !self.busy,
+                ));
                 form.body(self.busy).into_any_element()
             }
             Dialog::Write {
@@ -1482,9 +1490,12 @@ impl DatabaseView {
                         ))
                     });
                 heading = heading.child(title(t("Run data change").into()));
-                actions = actions
-                    .child(cancel)
-                    .child(submit("database-write-submit", "Apply changes").primary());
+                actions = actions.child(cancel).child(submit(
+                    "database-write-submit",
+                    "Apply changes",
+                    Tone::Primary,
+                    !self.busy,
+                ));
                 div()
                     .flex()
                     .flex_col()
@@ -1513,17 +1524,16 @@ impl DatabaseView {
             } => {
                 let table = &target.table;
                 heading = heading.child(title(t("Delete rows").into()));
-                actions = actions.child(cancel).child(
-                    submit(
-                        "database-delete-submit",
-                        if self.busy {
-                            "Working…"
-                        } else {
-                            "Delete rows"
-                        },
-                    )
-                    .danger(),
-                );
+                actions = actions.child(cancel).child(submit(
+                    "database-delete-submit",
+                    if self.busy {
+                        "Working…"
+                    } else {
+                        "Delete rows"
+                    },
+                    Tone::Danger,
+                    !self.busy,
+                ));
                 let question = if rows.len() == 1 {
                     tf("Delete the selected row from {0}?", &[table])
                 } else {
@@ -1542,9 +1552,8 @@ impl DatabaseView {
                     .into_any_element()
             }
         };
-        let surface = div()
+        let surface = dialog_panel(theme)
             .track_focus(&self.dialog_focus)
-            .occlude()
             // Taken before the text area, so no newline is typed first: Enter
             // saves a cell (Shift+Enter breaks the line), ⌘↵ submits a row form.
             .capture_action(cx.listener(|view, action: &Enter, window, cx| {
@@ -1588,18 +1597,7 @@ impl DatabaseView {
                     }
                 }
             }))
-            .flex()
-            .flex_col()
-            .gap(px(16.))
             .w(px(width))
-            .p(px(16.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.frame))
-            .shadow_lg()
-            .text_size(ui_text(12.))
-            .text_color(rgb(theme.text))
             .child(heading)
             .child(body)
             .children(
@@ -1629,7 +1627,7 @@ impl DatabaseView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(rgba(0x0000_0066))
+                        .bg(rgba(0x0000_0080))
                         .on_mouse_down(
                             MouseButton::Left,
                             // A draft is not lost to a stray click.

@@ -635,7 +635,7 @@ impl Render for TraceroutePane {
         let can_trace = running || (!self.busy && !trace_host.trim().is_empty());
         let trace_button = {
             let target = trace_host.clone();
-            ui::boxed_button(
+            ui::filled_button(
                 "trace-toggle",
                 if running { "debug-stop" } else { "play" },
                 trace_label,
@@ -712,7 +712,7 @@ impl Render for TraceroutePane {
                             }),
                         ))
                     })
-                    .child(ui::boxed_button(
+                    .child(ui::filled_button(
                         "trace-history-toggle",
                         if live {
                             "rotate-ccw-clock"

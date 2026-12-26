@@ -1,7 +1,13 @@
 //! Shared UI components. Screens take their controls from here instead of
 //! styling their own, so sizes, shapes, and states stay the same everywhere.
 
+use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
+use gpui_kit::component::{
+    Sizable,
+    input::{Input, InputState},
+    tooltip::Tooltip,
+};
 use rakit_core::theme::Theme;
 
 /// Height of a button, input, or select.
@@ -14,6 +20,83 @@ pub const CONTROL_RADIUS: f32 = 6.;
 pub const CARD_RADIUS: f32 = 10.;
 /// Space between cards and around the window edge.
 pub const GAP: f32 = 6.;
+
+pub fn segmented(theme: Theme) -> Stateful<Div> {
+    div()
+        .id("segmented")
+        .role(Role::TabList)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(CARD_RADIUS))
+        .bg(rgb(theme.control))
+}
+
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Tab)
+        .aria_selected(selected)
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(px(COMPACT_HEIGHT))
+        .px(px(12.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .text_color(rgb(theme.secondary))
+        .when(selected, |tab| {
+            tab.bg(rgb(theme.surface))
+                .border_color(rgb(theme.line))
+                .text_color(rgb(theme.heading))
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .when(!selected, |tab| {
+            tab.hover(move |tab| tab.bg(rgb(theme.raised)))
+        })
+        .focus_visible(move |tab| tab.border_color(rgb(theme.accent)))
+        .child(label.into())
+}
+
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let label = label.into();
+    icon_button_base(id, name, theme)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tooltip(move |window, cx| crate::ui::tooltip(label.clone()).build(window, cx))
+}
+
+pub fn icon_button_base(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(CONTROL_RADIUS))
+        .cursor_pointer()
+        .hover(move |item| item.bg(rgb(theme.raised)))
+        .child(crate::icons::icon(name, 16., theme.secondary))
+}
 
 /// A card on the window frame. GPUI clips to rectangles only, so the corners
 /// are masked with the frame color over whatever the content paints.
@@ -94,6 +177,295 @@ pub trait Enabled: Styled + Sized {
 
 impl Enabled for Stateful<Div> {}
 
+/// An on/off switch. The caller attaches the click handler.
+pub fn toggle(id: impl Into<ElementId>, on: bool, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(32.))
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .px(px(2.))
+        .rounded_full()
+        .bg(rgb(if on {
+            theme.accent
+        } else {
+            theme.control_border
+        }))
+        .when(on, |track| track.justify_end())
+        .cursor_pointer()
+        .role(Role::Switch)
+        .child(
+            div()
+                .size(px(14.))
+                .rounded_full()
+                .bg(rgb(theme.accent_contrast)),
+        )
+}
+
+/// A named group of rows: a quiet label above a borderless card.
+pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .child(
+            div()
+                .mb(px(8.))
+                .text_color(rgb(theme.muted))
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .rounded(px(CARD_RADIUS))
+                .bg(rgb(theme.panel))
+                .children(rows.into_iter().enumerate().map(|(index, row)| {
+                    div()
+                        .when(index > 0, |line| {
+                            line.child(div().mx(px(16.)).h(px(1.)).bg(rgb(theme.line)))
+                        })
+                        .child(row)
+                })),
+        )
+}
+
+/// The single-line text field: a soft fill that becomes one accent border when
+/// focused. Option buttons sit inside it, after the text.
+pub fn text_field(
+    input: &Entity<InputState>,
+    label: impl Into<SharedString>,
+    icon: Option<&'static str>,
+    trailing: Vec<AnyElement>,
+    window: &Window,
+    cx: &App,
+    theme: Theme,
+) -> Div {
+    let focused = input.focus_handle(cx).is_focused(window);
+    text_field_control(
+        Input::new(input).aria_label(label),
+        focused,
+        icon,
+        trailing,
+        theme,
+    )
+}
+
+pub fn text_field_control(
+    input: Input,
+    focused: bool,
+    icon: Option<&'static str>,
+    trailing: Vec<AnyElement>,
+    theme: Theme,
+) -> Div {
+    div()
+        .h(px(CONTROL_HEIGHT))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .pl(px(8.))
+        .pr(px(3.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(if focused { theme.accent } else { theme.control }))
+        .bg(rgb(if focused {
+            theme.terminal.background
+        } else {
+            theme.control
+        }))
+        .text_size(ui_text(12.))
+        .children(icon.map(|name| crate::icons::icon(name, 14., theme.muted)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                // The component's own text is larger than the app's.
+                .child(input.small().appearance(false).text_size(ui_text(12.))),
+        )
+        .children(trailing)
+}
+
+/// A selectable row of a list or tree. Hover is a faint tint and selection a
+/// stronger one, so both stay apart. The caller sets the height and content.
+pub fn list_row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
+    let tint = |color: u32, alpha: u32| rgba((color << 8) | alpha);
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(CONTROL_RADIUS))
+        .cursor_pointer()
+        .map(|row| {
+            if selected {
+                row.bg(tint(theme.heading, 0x22))
+            } else {
+                row.hover(move |row| row.bg(tint(theme.heading, 0x0c)))
+            }
+        })
+}
+
+/// The current value of a setting that opens a list of choices: a soft fill with
+/// the value and a chevron.
+pub fn value_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    open: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(10.))
+        .rounded(px(CONTROL_RADIUS))
+        .cursor_pointer()
+        .role(Role::Button)
+        .bg(rgb(if open { theme.raised } else { theme.control }))
+        .hover(move |button| button.bg(rgb(theme.raised)))
+        .child(div().min_w_0().truncate().child(label.into()))
+        .child(crate::icons::icon("chevron-down", 12., theme.muted))
+}
+
+/// Every hover hint. The component's default text is larger than the app's.
+pub fn tooltip(label: impl Into<SharedString>) -> Tooltip {
+    Tooltip::new(label.into()).text_size(ui_text(11.))
+}
+
+/// The dimmed layer behind a dialog, centering it. It blocks what is below.
+pub fn scrim() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(16.))
+        .bg(rgba(0x0000_0080))
+}
+
+/// Every dialog's panel. The caller sets the width.
+pub fn dialog(theme: Theme) -> Div {
+    div()
+        .relative()
+        .occlude()
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(20.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(rgba((theme.heading << 8) | 0x18))
+        .bg(rgb(theme.surface))
+        .shadow_xl()
+        .text_size(ui_text(12.))
+        .line_height(ui_text(17.))
+        .text_color(rgb(theme.text))
+}
+
+pub fn dialog_title(title: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .text_size(ui_text(14.))
+        .line_height(ui_text(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.heading))
+        .child(title.into())
+}
+
+/// The title row; add the close button as a child.
+pub fn dialog_header(title: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(COMPACT_HEIGHT))
+        .child(dialog_title(title, theme))
+}
+
+/// The close button of a dialog header.
+pub fn dialog_close(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
+    icon_button(id, "x", rakit_core::i18n::t("Close"), theme)
+        .size(px(COMPACT_HEIGHT))
+        .mr(px(-4.))
+        .tab_index(0)
+}
+
+/// The right-aligned buttons at the bottom of a dialog.
+pub fn dialog_footer() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(8.))
+        .mt(px(8.))
+}
+
+/// A labelled control inside a dialog.
+pub fn dialog_field(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(ui_text(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.secondary))
+                .child(label.into()),
+        )
+        .child(control)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Plain,
+    Primary,
+    Danger,
+}
+
+/// A dialog action. Attach the click handler only when `enabled`.
+pub fn dialog_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: Kind,
+    enabled: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    match kind {
+        Kind::Plain => button(id, label, theme),
+        Kind::Primary => primary_button(id, label, theme),
+        Kind::Danger => {
+            let tint = |alpha: u32| rgba((theme.error << 8) | alpha);
+            base(id, label.into())
+                .bg(tint(0x24))
+                .text_color(rgb(theme.error))
+                .font_weight(FontWeight::MEDIUM)
+                .hover(move |button| button.bg(tint(0x3a)))
+        }
+    }
+    .min_w(px(76.))
+    .h(px(30.))
+    .border_1()
+    .border_color(transparent_black())
+    .text_size(ui_text(12.))
+    .tab_index(0)
+    .focus_visible(move |button| button.border_color(rgb(theme.heading)))
+    .enabled(enabled)
+}
+
 /// Width of the grabbable area of a resize handle.
 pub const HANDLE_SIZE: f32 = 5.;
 
@@ -102,10 +474,16 @@ pub const HANDLE_SIZE: f32 = 5.;
 pub enum HandleLine {
     /// Between two areas, with a line that is always visible.
     Middle,
-    /// Over the left edge of a panel that already has a border.
-    Start,
+    /// In the space between two cards, invisible until used.
+    Gap,
     /// Over the right edge of a panel that already has a border.
     End,
+}
+
+/// Put a `HandleLine::Gap` handle between two cards of a row spaced by `GAP`:
+/// it sits centered in the gap and takes no width of its own.
+pub fn between_cards(handle: Stateful<Div>) -> Stateful<Div> {
+    handle.mx(px(-(GAP + HANDLE_SIZE) / 2.))
 }
 
 /// The only resize handle. `axis` is the direction it is dragged. The caller
@@ -128,8 +506,7 @@ pub fn resize_handle(
         .flex()
         .when(!horizontal, |handle| handle.flex_col())
         .map(|handle| match line {
-            HandleLine::Middle => handle.justify_center(),
-            HandleLine::Start => handle.justify_start(),
+            HandleLine::Middle | HandleLine::Gap => handle.justify_center(),
             HandleLine::End => handle.justify_end(),
         })
         .map(|handle| {

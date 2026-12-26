@@ -19,7 +19,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
-const ROW: f32 = 25.;
+const ROW: f32 = 26.;
 const WIDTH: (f32, f32) = (170., 560.);
 
 /// Dragged from the sidebar edge.
@@ -91,19 +91,13 @@ fn status_mark(text: &'static str, size: f32) -> Div {
         .child(text)
 }
 
-fn row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
+fn row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
+    ui::list_row(id, selected, theme)
         .h(px(ROW))
         .mx(px(ui::GAP))
-        .rounded(px(ui::CONTROL_RADIUS))
-        .flex()
-        .items_center()
+        .my(px(1.))
         .gap(px(5.))
         .pr(px(8.))
-        .cursor_pointer()
-        .hover(move |row| row.bg(rgb(theme.raised)))
 }
 
 /// The icon and the fixed tint the original RaKit gives each kind of file.
@@ -167,8 +161,9 @@ pub(crate) fn guides(depth: usize, theme: Theme) -> impl Iterator<Item = Div> {
     (0..depth).map(move |level| {
         div()
             .absolute()
-            .top_0()
-            .bottom_0()
+            // Reaches across the space between rows.
+            .top(px(-1.))
+            .bottom(px(-1.))
             .left(px(13. + level as f32 * 14.))
             .w(px(1.))
             .bg(rgba((theme.muted << 8) | 0x55))
@@ -215,7 +210,7 @@ impl Explorer {
         let click_scope = self.scope.clone();
         let drop_scope = self.scope.clone();
         let menu_scope = self.scope.clone();
-        row(("entry", index), theme)
+        row(("entry", index), selected, theme)
             .relative()
             .children(guides(depth, theme))
             .pl(px(4. + depth as f32 * 14.))
@@ -224,7 +219,6 @@ impl Explorer {
                 hidden_file || entry.symlink || mark == Some(Mark::Ignored),
                 |row| row.opacity(0.7),
             )
-            .when(selected, |row| row.bg(rgb(theme.raised)))
             .text_color(rgb(color))
             .child(
                 div()
@@ -363,53 +357,53 @@ impl Explorer {
         let click_scope = self.scope.clone();
         let menu_scope = self.scope.clone();
         rows.push(
-            row("tree-root", theme)
-                .pl(px(8.))
-                .text_color(rgb(color))
-                .child(
-                    div()
-                        .w(px(10.))
-                        .child(icon("chevron-down", 10., theme.muted)),
-                )
-                .child(icon("folder", 14., theme.muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(changed, |name| name.font_weight(FontWeight::MEDIUM))
-                        .child(name),
-                )
-                .children(changed.then(|| status_mark("•", 16.)))
-                .when(
-                    self.selected.as_ref().is_some_and(|e| e.path == root),
-                    |row| row.bg(rgb(theme.accent_soft)),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if click_scope.load(Ordering::Acquire) {
+            row(
+                "tree-root",
+                self.selected.as_ref().is_some_and(|e| e.path == root),
+                theme,
+            )
+            .pl(px(8.))
+            .text_color(rgb(color))
+            .child(
+                div()
+                    .w(px(10.))
+                    .child(icon("chevron-down", 10., theme.muted)),
+            )
+            .child(icon("folder", 14., theme.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(changed, |name| name.font_weight(FontWeight::MEDIUM))
+                    .child(name),
+            )
+            .children(changed.then(|| status_mark("•", 16.)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if click_scope.load(Ordering::Acquire) {
+                    return;
+                }
+                this.focus.focus(window, cx);
+                this.folder = this.root.clone();
+                if let Some(entry) = this.root_entry() {
+                    this.select(entry, cx);
+                }
+                this.reload_keeping(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if menu_scope.load(Ordering::Acquire) {
                         return;
                     }
                     this.focus.focus(window, cx);
-                    this.folder = this.root.clone();
                     if let Some(entry) = this.root_entry() {
                         this.select(entry, cx);
+                        this.menu = Some(event.position);
                     }
-                    this.reload_keeping(window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        if menu_scope.load(Ordering::Acquire) {
-                            return;
-                        }
-                        this.focus.focus(window, cx);
-                        if let Some(entry) = this.root_entry() {
-                            this.select(entry, cx);
-                            this.menu = Some(event.position);
-                        }
-                    }),
-                )
-                .into_any_element(),
+                }),
+            )
+            .into_any_element(),
         );
         self.tree(&root, 1, &mut rows, theme, cx);
         rows
@@ -438,7 +432,7 @@ impl Explorer {
             let path = hit.path.clone();
             let scope = self.scope.clone();
             rows.push(
-                row(("match", index), theme)
+                row(("match", index), false, theme)
                     .child(
                         div()
                             .flex_none()
@@ -484,8 +478,7 @@ impl Explorer {
             .child(
                 segment("timeline-tab", "rotate-ccw-clock", self.timeline)
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(t("Command Timeline"))
-                            .build(window, cx)
+                        crate::ui::tooltip(t("Command Timeline")).build(window, cx)
                     })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Timeline))),
             )
@@ -594,6 +587,7 @@ impl Explorer {
         cx.stop_propagation();
         if let Some(to) = to {
             if let Some(entry) = rows.get(to).cloned() {
+                self.scroll.scroll_to_item(to);
                 self.select(entry, cx);
             }
             return;
@@ -612,6 +606,7 @@ impl Explorer {
                 if let Some(child) =
                     child.filter(|child| Path::new(&child.path).starts_with(&entry.path))
                 {
+                    self.scroll.scroll_to_item(at.unwrap_or_default() + 1);
                     self.select(child, cx);
                 }
             }
@@ -621,10 +616,10 @@ impl Explorer {
             "left" => {
                 let parent = Path::new(&entry.path)
                     .parent()
-                    .and_then(|parent| rows.iter().find(|row| Path::new(&row.path) == parent))
-                    .cloned();
-                if let Some(parent) = parent {
-                    self.select(parent, cx);
+                    .and_then(|parent| rows.iter().position(|row| Path::new(&row.path) == parent));
+                if let Some(at) = parent {
+                    self.scroll.scroll_to_item(at);
+                    self.select(rows[at].clone(), cx);
                 }
             }
             "enter" | "space" if entry.is_dir && !entry.symlink && !root => {
@@ -800,7 +795,8 @@ impl Explorer {
                     .to_owned();
                 let (click, path) = (entry.clone(), entry.path.clone());
                 let scope = self.scope.clone();
-                row(("found", index), theme)
+                let chosen = self.selected.as_ref().is_some_and(|s| s.path == entry.path);
+                row(("found", index), chosen, theme)
                     .h(px(36.))
                     .px(px(8.))
                     .child(icon(glyph, 14., color))
@@ -841,7 +837,7 @@ impl Explorer {
 }
 
 impl Explorer {
-    fn file_panel(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn file_panel(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let filtering = self.finding && !self.find.read(cx).value().trim().is_empty();
         let rows = if self.searching {
             self.results(theme, cx)
@@ -873,7 +869,11 @@ impl Explorer {
             }
         });
         let toggle = |id: &'static str, label: &'static str, on: bool| {
-            link(id, label, theme).when(on, |item| item.bg(rgb(theme.accent_soft)))
+            link(id, label, theme)
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .when(on, |item| item.bg(rgb(theme.accent_soft)))
         };
         // The chosen entry and what it weighs.
         let footer = self.selected.as_ref().map(|entry| {
@@ -900,57 +900,54 @@ impl Explorer {
                 )
             })
             .when(self.searching, |panel| {
-                panel.child(
-                    div()
-                        .p(px(6.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(Input::new(&self.query).aria_label(t("Global Search")))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(4.))
-                                .child(toggle("search-case", "Aa", self.case_sensitive).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.case_sensitive = !this.case_sensitive;
-                                        this.search(window, cx);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(toggle("search-regex", ".*", self.regex).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.regex = !this.regex;
-                                        this.search(window, cx);
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
-                )
+                let case = toggle("search-case", "Aa", self.case_sensitive)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.case_sensitive = !this.case_sensitive;
+                        this.search(window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element();
+                let regex = toggle("search-regex", ".*", self.regex)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.regex = !this.regex;
+                        this.search(window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element();
+                panel.child(div().px(px(ui::GAP)).pb(px(4.)).child(ui::text_field(
+                    &self.query,
+                    t("Global Search"),
+                    Some("search"),
+                    vec![case, regex],
+                    window,
+                    cx,
+                    theme,
+                )))
             })
             .when(self.finding && !self.searching, |panel| {
+                let close = icon_button("close-find", "x", t("Close search"), theme)
+                    .size(px(20.))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.set_finding(false, window, cx)),
+                    )
+                    .into_any_element();
                 panel.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .p(px(6.))
+                        .px(px(ui::GAP))
+                        .pb(px(4.))
                         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                             cx.stop_propagation();
                             this.set_finding(false, window, cx);
                         }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&self.find).aria_label(t("Find in Explorer"))),
-                        )
-                        .child(
-                            icon_button("close-find", "x", t("Close search"), theme)
-                                .size(px(22.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.set_finding(false, window, cx)
-                                })),
-                        ),
+                        .child(ui::text_field(
+                            &self.find,
+                            t("Find in Explorer"),
+                            Some("search"),
+                            vec![close],
+                            window,
+                            cx,
+                            theme,
+                        )),
                 )
             })
             .child(
@@ -962,6 +959,7 @@ impl Explorer {
                     .flex_col()
                     .py(px(3.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::tree_key))
                     .when_some(root, |tree, root| {
@@ -1008,8 +1006,26 @@ impl Explorer {
     }
 }
 
+impl Explorer {
+    pub(crate) fn width(&self) -> Pixels {
+        px(self.width)
+    }
+
+    /// The handle in the gap after the sidebar card; the workspace places it.
+    pub(crate) fn handle(&self, theme: Theme) -> Stateful<Div> {
+        ui::between_cards(resize_handle(
+            "explorer-resize",
+            Axis::Horizontal,
+            HandleLine::Gap,
+            false,
+            theme,
+        ))
+        .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize))
+    }
+}
+
 impl Render for Explorer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let sidebar = div()
             .relative()
@@ -1018,7 +1034,7 @@ impl Render for Explorer {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme.terminal.background))
+            .bg(Prefs::get(cx).surface_fill(theme.terminal.background))
             .child(self.header(theme, cx))
             .child(if self.timeline {
                 self.timeline_pane.clone().map_or_else(
@@ -1028,25 +1044,11 @@ impl Render for Explorer {
                             .child(t("No commands to show."))
                             .into_any_element()
                     },
-                    |pane| pane.update(cx, |pane, cx| pane.render_timeline(cx)),
+                    |pane| pane.update(cx, |pane, cx| pane.render_timeline(window, cx)),
                 )
             } else {
-                self.file_panel(theme, cx)
-            })
-            .child(
-                resize_handle(
-                    "explorer-resize",
-                    Axis::Horizontal,
-                    HandleLine::End,
-                    false,
-                    theme,
-                )
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize)),
-            );
+                self.file_panel(theme, window, cx)
+            });
         div()
             .flex()
             .flex_none()
@@ -1058,7 +1060,7 @@ impl Render for Explorer {
                 this.width = width.clamp(WIDTH.0, WIDTH.1);
                 cx.notify();
             }))
-            .child(sidebar.slide_from_left("explorer-sidebar"))
+            .child(sidebar)
             .children(self.context_menu(theme, cx))
     }
 }

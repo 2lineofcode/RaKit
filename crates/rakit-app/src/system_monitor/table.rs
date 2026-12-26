@@ -381,8 +381,7 @@ impl Monitor {
                     .id(("monitor-sort", index))
                     .aria_label(rakit_core::i18n::tf("Sort {0}", &[t(COLUMNS[index])]))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                            .build(window, cx)
+                        crate::ui::tooltip(tooltip.clone()).build(window, cx)
                     })
                     .track_focus(&focus)
                     .role(Role::ColumnHeader)

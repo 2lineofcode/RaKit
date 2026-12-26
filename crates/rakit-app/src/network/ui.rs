@@ -1,14 +1,14 @@
-//! Controls measured from RaKit's network tool stylesheets, shared by all five tools.
+//! Layout and controls shared by the network tools.
 
 use super::{HostTool, OpenHost};
-use crate::{icons::icon, prefs::ui_text};
+use crate::{icons::icon, prefs::ui_text, ui as controls};
+use controls::Enabled;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Icon, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputState},
     menu::{DropdownMenu, PopupMenuItem},
-    tooltip::Tooltip,
 };
 use rakit_core::{
     i18n::{Language, language, t, tf, translate},
@@ -52,8 +52,7 @@ pub(super) fn toolbar() -> Div {
         .flex()
         .flex_wrap()
         .items_center()
-        .min_h(px(54.))
-        .gap_x(px(16.))
+        .gap_x(px(12.))
         .gap_y(px(8.))
         .p(px(12.))
 }
@@ -65,11 +64,11 @@ pub(super) fn form() -> Div {
         .items_center()
         .flex_1()
         .min_w(px(250.))
-        .gap(px(6.))
+        .gap(px(8.))
 }
 
 pub(super) fn actions() -> Div {
-    div().flex().items_center().gap(px(6.)).ml_auto()
+    div().flex().items_center().gap(px(8.)).ml_auto()
 }
 
 pub(super) fn results_toolbar() -> Div {
@@ -98,36 +97,22 @@ pub(super) fn title(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::MEDIUM).child(text.into())
 }
 
-fn control(
-    id: impl Into<ElementId>,
+pub(super) fn action(
+    button: Stateful<Div>,
     enabled: bool,
     theme: Theme,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(transparent_black())
-        .text_color(rgb(theme.secondary))
-        .map(|button| {
-            if !enabled {
-                return button.opacity(0.35);
-            }
-            button
-                .cursor_pointer()
-                .tab_index(0)
-                .focus_visible(move |button| button.border_color(rgb(theme.secondary)))
-                .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.heading)))
-                .on_click(handler)
-        })
+    button.enabled(enabled).when(enabled, |button| {
+        button
+            .tab_index(0)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |button| button.border_color(rgb(theme.accent)))
+            .on_click(handler)
+    })
 }
 
-/// A 28px ghost button showing one icon.
 pub(super) fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
@@ -136,15 +121,15 @@ pub(super) fn icon_button(
     theme: Theme,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    control(id, enabled, theme, handler)
-        .size(px(28.))
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .child(icon(name, 17., theme.secondary))
+    action(
+        controls::icon_button(id, name, label, theme),
+        enabled,
+        theme,
+        handler,
+    )
 }
 
-/// The bordered 30px variant used beside inputs.
-pub(super) fn boxed_button(
+pub(super) fn filled_button(
     id: impl Into<ElementId>,
     name: &'static str,
     label: impl Into<SharedString>,
@@ -152,10 +137,7 @@ pub(super) fn boxed_button(
     theme: Theme,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    icon_button(id, name, label, enabled, theme, handler)
-        .size(px(30.))
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.control))
+    icon_button(id, name, label, enabled, theme, handler).bg(rgb(theme.control))
 }
 
 pub(super) fn text_button(
@@ -166,19 +148,15 @@ pub(super) fn text_button(
     theme: Theme,
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    control(id, enabled, theme, handler)
-        .h(px(30.))
-        .px(px(11.))
-        .gap(px(7.))
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.control))
-        .when_some(glyph, |button, name| {
-            button.child(icon(name, 15., theme.secondary))
-        })
-        .child(label.into())
+    let button = controls::button(id, label, theme).when_some(glyph, |button, name| {
+        button
+            .flex_row_reverse()
+            .gap(px(8.))
+            .child(icon(name, 16., theme.secondary))
+    });
+    action(button, enabled, theme, handler)
 }
 
-/// The bordered field around a GPUI Kit input.
 pub(super) fn input_box(
     input: &Entity<InputState>,
     label: &'static str,
@@ -187,28 +165,15 @@ pub(super) fn input_box(
     window: &Window,
     cx: &App,
 ) -> Div {
-    let focused = input.focus_handle(cx).is_focused(window);
-    div()
-        .flex()
-        .items_center()
-        .h(px(30.))
-        .min_w_0()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(if focused {
-            theme.accent
-        } else {
-            theme.control_border
-        }))
-        .bg(rgb(theme.panel))
-        .when(disabled, |field| field.opacity(0.6))
-        .child(
-            Input::new(input)
-                .disabled(disabled)
-                .appearance(false)
-                .small()
-                .aria_label(t(label)),
-        )
+    controls::text_field_control(
+        Input::new(input).disabled(disabled).aria_label(t(label)),
+        !disabled && input.focus_handle(cx).is_focused(window),
+        None,
+        Vec::new(),
+        theme,
+    )
+    .min_w_0()
+    .when(disabled, |field| field.opacity(0.6))
 }
 
 pub(crate) fn search_box(
@@ -218,13 +183,16 @@ pub(crate) fn search_box(
     window: &Window,
     cx: &App,
 ) -> Div {
-    input_box(input, label, false, theme, window, cx)
-        .h(px(28.))
-        .w(px(190.))
-        .pl(px(8.))
-        .gap(px(2.))
-        .flex_row_reverse()
-        .child(icon("search", 13., theme.secondary))
+    controls::text_field(
+        input,
+        t(label),
+        Some("search"),
+        Vec::new(),
+        window,
+        cx,
+        theme,
+    )
+    .w(px(190.))
 }
 
 #[derive(Clone, Copy)]
@@ -257,8 +225,6 @@ pub(super) fn badge(text: impl Into<SharedString>, tone: Tone, theme: Theme) -> 
         .h(px(20.))
         .px(px(7.))
         .rounded_full()
-        .border_1()
-        .border_color(rgb(mix(theme.line, color, 0.35)))
         .bg(rgb(mix(theme.control, color, 0.12)))
         .text_color(rgb(color))
         .text_size(ui_text(10.))
@@ -293,12 +259,9 @@ pub(super) fn table_head(columns: &[(&'static str, Col, bool)], theme: Theme) ->
         .flex_none()
         .flex()
         .items_center()
-        .h(px(30.))
+        .h(px(controls::CONTROL_HEIGHT))
         .pl(px(12.))
-        .bg(rgb(theme.frame))
-        .border_y_1()
-        .border_color(rgb(theme.raised))
-        .text_size(ui_text(11.))
+        .text_size(ui_text(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(theme.secondary))
         .whitespace_nowrap()
@@ -319,15 +282,17 @@ pub(super) fn table_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div>
         .w_full()
         .h(px(44.))
         .pl(px(12.))
-        .border_b_1()
-        .border_color(rgb(theme.frame))
+        .rounded(px(controls::CONTROL_RADIUS))
         .whitespace_nowrap()
-        .hover(move |row| row.bg(rgb(theme.control)))
+        .hover(move |row| row.bg(rgb(theme.raised)))
 }
 
-/// Row actions that appear on hover, as in RaKit's tables.
-pub(super) fn row_actions() -> Div {
+/// Row actions that appear on hover or when reached by keyboard.
+pub(super) fn row_actions() -> Stateful<Div> {
     div()
+        .id("row-actions")
+        .focusable()
+        .in_focus(|actions| actions.opacity(1.))
         .flex()
         .items_center()
         .justify_end()
@@ -402,7 +367,7 @@ pub(super) fn notice(messages: Vec<String>, theme: Theme) -> Option<Div> {
             .max_w(px(360.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(8.))
             .children(messages.into_iter().map(|message| {
                 div()
                     .flex()
@@ -484,52 +449,23 @@ pub(super) fn modal(
 ) -> Stateful<Div> {
     let dismiss = Rc::new(dismiss);
     let (backdrop, button) = (dismiss.clone(), dismiss);
-    div()
+    controls::scrim()
         .id("modal-backdrop")
         .on_click(move |_, window, cx| backdrop(window, cx))
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgba(0x00000066))
-        .occlude()
         .child(
-            div()
-                .relative()
-                .occlude()
-                .w(px(410.))
-                .p(px(25.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(rgb(theme.control_border))
-                .bg(rgb(theme.frame))
-                .shadow_lg()
+            controls::dialog(theme)
+                .id("modal-panel")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .w(px(420.))
                 .child(
-                    div()
-                        .mb(px(14.))
-                        .text_size(ui_text(18.))
-                        .line_height(ui_text(24.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.heading))
-                        .child(heading.into()),
-                )
-                .children(body)
-                .when(close, |card| {
-                    card.child(
-                        icon_button(
-                            "modal-close",
-                            "x",
-                            t("Close"),
-                            true,
-                            theme,
-                            move |_, window, cx| button(window, cx),
+                    controls::dialog_header(heading, theme).when(close, |header| {
+                        header.child(
+                            controls::dialog_close("modal-close", theme)
+                                .on_click(move |_, window, cx| button(window, cx)),
                         )
-                        .absolute()
-                        .top(px(14.))
-                        .right(px(14.)),
-                    )
-                }),
+                    }),
+                )
+                .children(body),
         )
 }
 
@@ -567,7 +503,7 @@ pub(super) fn use_host(
 }
 
 pub(super) fn dialog_actions() -> Div {
-    div().flex().justify_end().gap(px(8.)).mt(px(22.))
+    controls::dialog_footer()
 }
 
 /// The `…` menu: clear the current result, or open the host in another tool.
@@ -637,22 +573,26 @@ pub(crate) fn grouped(value: usize) -> String {
     out
 }
 
-/// The bordered 30px drop-down that stands in for RaKit's `<select>`.
+/// The drop-down that stands in for RaKit's `<select>`.
 pub(super) fn select(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     theme: Theme,
 ) -> Button {
-    Button::new(id).outline().small().h(px(30.)).child(
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(label.into())
-            .child(icon("chevron-down", 12., theme.secondary)),
-    )
+    Button::new(id)
+        .ghost()
+        .small()
+        .h(px(controls::CONTROL_HEIGHT))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(label.into())
+                .child(icon("chevron-down", 12., theme.secondary)),
+        )
 }
 
 /// The muted footnote under a results table.
