@@ -12,11 +12,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Sizable,
-    input::{Escape, Input, Textarea},
-    select::Select,
-};
+use gpui_kit::component::input::{Escape, Input, Textarea};
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::git::{self, Change, DiscardFile};
@@ -857,8 +853,8 @@ impl Render for GitPanel {
             _ => t("Search Git history"),
         };
         let filter = match self.tab {
-            Tab::History => Some((&self.search_field, t("History search field"), 92.)),
-            Tab::Pulls => Some((&self.pull_filter, t("Pull request status"), 85.)),
+            Tab::History => Some(&self.search_field),
+            Tab::Pulls => Some(&self.pull_filter),
             _ => None,
         };
         let refresh = small_button("git-refresh", "refresh", t("Refresh"), theme)
@@ -895,26 +891,10 @@ impl Render for GitPanel {
             .items_center()
             .gap(px(6.))
             .p(px(8.))
-            .when_some(filter, |bar, (state, label, width)| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .w(px(width))
-                        .h(px(ui::CONTROL_HEIGHT))
-                        .child(
-                            Select::new(state)
-                                .accessibility_label(label)
-                                .small()
-                                .h(px(ui::CONTROL_HEIGHT))
-                                .rounded(px(ui::CONTROL_RADIUS))
-                                .text_size(ui_text(12.))
-                                .text_color(rgb(theme.text))
-                                .bg(rgb(theme.control))
-                                .border_color(rgb(theme.control))
-                                .disabled(self.busy),
-                        ),
-                )
-            })
+            .children(filter.map(|filter| {
+                filter.update(cx, |filter, _| filter.disabled = self.busy);
+                filter.clone()
+            }))
             .child(div().flex_1().min_w_0().child(ui::text_field(
                 &self.search,
                 search_label,

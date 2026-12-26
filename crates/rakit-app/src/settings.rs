@@ -1369,51 +1369,26 @@ impl SettingsPanel {
             .enumerate()
             .map(|(index, (option, name))| {
                 let chosen = *option == choice.value;
-                div()
-                    .id(("option", index))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .when(index == menu.highlighted, |row| {
-                        row.bg(rgb(theme.accent))
-                            .text_color(rgb(theme.accent_contrast))
-                    })
-                    .child(div().w(px(12.)).flex_none().children(chosen.then_some("✓")))
-                    .child(name.clone())
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(menu) = &mut this.menu
-                            && menu.highlighted != index
-                        {
-                            menu.highlighted = index;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(id, index, cx)))
+                crate::ui::menu_item(
+                    ("option", index),
+                    name.clone(),
+                    chosen,
+                    index == menu.highlighted,
+                    theme,
+                )
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(menu) = &mut this.menu
+                        && menu.highlighted != index
+                    {
+                        menu.highlighted = index;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(id, index, cx)))
             });
-        let list = div()
-            .id("options")
-            .occlude()
-            .flex()
-            .flex_col()
+        let list = crate::ui::menu(theme)
             .min_w(anchor.size.width)
-            .max_h(px(280.))
-            .overflow_y_scroll()
             .track_scroll(&menu.scroll)
-            .p(px(5.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .shadow_lg()
-            .font_family(".SystemUIFont")
-            .text_size(ui_text(12.))
-            .line_height(ui_text(17.))
-            .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
@@ -2414,6 +2389,7 @@ impl Render for SettingsPanel {
                     this.focus.focus(window, cx);
                 }))
         };
+        let divider = || div().flex_none().mx(px(8.)).h(px(1.)).bg(rgb(theme.line));
         let general = segment("General", "settings", cx);
         let terminal = segment("Terminal", "terminal", cx);
         let network = segment("Network Tools", "globe", cx);
@@ -2515,9 +2491,12 @@ impl Render for SettingsPanel {
                     .px(px(8.))
                     .py(px(4.))
                     .child(general)
+                    .child(divider())
                     .child(terminal)
                     .child(network)
+                    .child(divider())
                     .child(ai)
+                    .child(divider())
                     .child(keyboard),
             )
             .child(div().flex_1())

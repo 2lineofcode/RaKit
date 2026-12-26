@@ -1,7 +1,6 @@
 //! Block shortcuts, bookmarks, output filter, and the Command Timeline.
 
 use super::{Pane, blocks::duration};
-use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::{
     icons::{icon, short_path},
@@ -97,7 +96,7 @@ pub(super) enum Status {
 }
 
 impl Status {
-    const EVERY: [Self; 5] = [
+    pub(super) const EVERY: [Self; 5] = [
         Self::All,
         Self::Failed,
         Self::Success,
@@ -105,7 +104,7 @@ impl Status {
         Self::Unknown,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::All => t("All statuses"),
             Self::Failed => t("Failed"),
@@ -560,34 +559,12 @@ impl Pane {
             })
             .collect::<Vec<_>>();
         let status = self.history.status;
-        let filtered = status != Status::All;
-        let statuses = self.history.status_menu.then(|| {
-            div()
-                .px(px(6.))
-                .pb(px(4.))
-                .children(
-                    Status::EVERY
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, choice)| {
-                            div()
-                                .id(("timeline-status", index))
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .when(choice == status, |row| row.bg(rgb(theme.accent_soft)))
-                                .hover(move |row| row.bg(rgb(theme.raised)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.history.status = choice;
-                                    this.history.status_menu = false;
-                                    this.history.timeline_cursor = None;
-                                    cx.notify();
-                                }))
-                                .child(choice.label())
-                        }),
-                )
-        });
+        let selected = Status::EVERY
+            .iter()
+            .position(|choice| *choice == status)
+            .unwrap_or_default();
+        self.status_filter
+            .update(cx, |filter, _| filter.selected = selected);
         div()
             .flex_1()
             .min_h_0()
@@ -622,14 +599,7 @@ impl Pane {
                 }
             }))
             .child(div().px(px(crate::ui::GAP)).pb(px(4.)).child({
-                let filter = toggle("timeline-filter", t("Filter by status"), filtered, theme)
-                    .size(px(22.))
-                    .child(glyph("filter", filtered, theme))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.history.status_menu = !this.history.status_menu;
-                        cx.notify();
-                    }))
-                    .into_any_element();
+                let filter = self.status_filter.clone().into_any_element();
                 crate::ui::text_field(
                     &self.timeline_query,
                     t("Search commands"),
@@ -640,7 +610,6 @@ impl Pane {
                     theme,
                 )
             }))
-            .children(statuses.map(|list| list.menu_in("timeline-statuses")))
             .child(
                 div()
                     .id("timeline-rows")

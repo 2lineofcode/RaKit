@@ -1,5 +1,6 @@
 mod agent_keys;
 mod ai;
+mod ai_answer;
 pub(crate) use ai::{configured_provider as terminal_ai_provider, runtime as terminal_ai_runtime};
 mod attach;
 mod block_tools;
@@ -16,6 +17,7 @@ mod select;
 mod ssh_startup;
 mod words;
 
+use crate::dropdown::{Dropdown, Picked};
 use crate::motion;
 use crate::prefs::ui_text;
 use crate::{
@@ -23,6 +25,7 @@ use crate::{
     prefs::Prefs,
 };
 pub use block_tools::BlockCommand;
+use block_tools::Status;
 use blocks::BlockList;
 pub(crate) use composer::bind as bind_composer;
 use gpui::{prelude::*, *};
@@ -118,6 +121,8 @@ pub struct Pane {
     /// The placeholder is cleared while a suggestion is drawn over the empty composer.
     placeholder_hidden: bool,
     _timeline_events: Subscription,
+    status_filter: Entity<Dropdown>,
+    _status_events: Subscription,
     nav: Option<history::Nav>,
     last_argument: Option<history::LastArgument>,
     command_history: history::ComposerHistory,
@@ -495,6 +500,15 @@ impl Pane {
             },
         );
         let search_changes = cx.observe(&search, |this, _, cx| this.update_search(cx));
+        let status_filter = cx.new(|cx| {
+            let options = Status::EVERY.iter().map(|status| status.label()).collect();
+            Dropdown::new(options, "Filter by status", 160., cx).icon("filter")
+        });
+        let status_events = cx.subscribe(&status_filter, |this, _, picked: &Picked, cx| {
+            this.history.status = Status::EVERY[picked.0];
+            this.history.timeline_cursor = None;
+            cx.notify();
+        });
         let timeline_query = Self::new_query(t("Search commands"), window, cx);
         let timeline_events = cx.subscribe(&timeline_query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -560,6 +574,8 @@ impl Pane {
             timeline_scroll: ScrollHandle::new(),
             placeholder_hidden: false,
             _timeline_events: timeline_events,
+            status_filter,
+            _status_events: status_events,
             nav: None,
             last_argument: None,
             command_history: history::ComposerHistory::default(),

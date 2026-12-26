@@ -9,12 +9,9 @@ mod send;
 mod view;
 
 use crate::agent_send::Host;
+use crate::dropdown::{self, Dropdown};
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    IndexPath,
-    input::{InputEvent, InputState, TextareaState},
-    select::{SearchableVec, SelectEvent, SelectState},
-};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use rakit_core::i18n::t;
 use rakit_terminal::{
     RemoteTarget,
@@ -44,8 +41,6 @@ const PULL_STATES: [(&str, &str); 4] = [
     ("merged", "Merged"),
     ("all", "All"),
 ];
-type ChoiceState = SelectState<SearchableVec<SharedString>>;
-type ChoiceEvent = SelectEvent<SearchableVec<SharedString>>;
 
 pub use send::SharedReview;
 
@@ -192,8 +187,8 @@ pub struct GitPanel {
     _message: Subscription,
     search: Entity<InputState>,
     _search: Subscription,
-    search_field: Entity<ChoiceState>,
-    pull_filter: Entity<ChoiceState>,
+    search_field: Entity<Dropdown>,
+    pull_filter: Entity<Dropdown>,
     _filters: [Subscription; 2],
     /// The diff on show, side by side; none for a plain file.
     rows: Arc<Option<Vec<diff_rows::Row>>>,
@@ -287,43 +282,23 @@ impl GitPanel {
             _ => {}
         });
         let search_field = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(SEARCH_FIELDS.map(|(_, label)| label.into()).to_vec()),
-                Some(IndexPath::new(0)),
-                window,
-                cx,
-            )
+            let options = SEARCH_FIELDS.map(|(_, label)| label).to_vec();
+            Dropdown::new(options, "History search field", 100., cx)
         });
         let pull_filter = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(PULL_STATES.map(|(_, label)| label.into()).to_vec()),
-                Some(IndexPath::new(0)),
-                window,
-                cx,
-            )
+            let options = PULL_STATES.map(|(_, label)| label).to_vec();
+            Dropdown::new(options, "Pull request status", 96., cx)
         });
         let filters = [
             cx.subscribe_in(
                 &search_field,
                 window,
-                |panel, _, event: &ChoiceEvent, window, cx| {
-                    if let SelectEvent::Confirm(Some(value)) = event
-                        && let Some(&(field, _)) = SEARCH_FIELDS
-                            .iter()
-                            .find(|(_, label)| *label == value.as_str())
-                    {
-                        panel.set_field(field, window, cx);
-                    }
+                |panel, _, picked: &dropdown::Picked, window, cx| {
+                    panel.set_field(SEARCH_FIELDS[picked.0].0, window, cx);
                 },
             ),
-            cx.subscribe(&pull_filter, |panel, _, event: &ChoiceEvent, cx| {
-                if let SelectEvent::Confirm(Some(value)) = event
-                    && let Some(&(state, _)) = PULL_STATES
-                        .iter()
-                        .find(|(_, label)| *label == value.as_str())
-                {
-                    panel.set_pull_state(state, cx);
-                }
+            cx.subscribe(&pull_filter, |panel, _, picked: &dropdown::Picked, cx| {
+                panel.set_pull_state(PULL_STATES[picked.0].0, cx);
             }),
         ];
         let answer = cx.new(|cx| InputState::new(window, cx));

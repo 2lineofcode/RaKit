@@ -2,6 +2,7 @@ mod agent_send;
 mod ai_key;
 mod background;
 mod database;
+mod dropdown;
 mod explorer;
 mod git;
 mod history;

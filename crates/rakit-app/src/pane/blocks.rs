@@ -302,7 +302,6 @@ pub(super) struct BlockList {
     pub(super) filter_fields: HashMap<u64, FilterFields>,
     pub(super) sticky_off: bool,
     pub(super) status: Status,
-    pub(super) status_menu: bool,
     /// The timeline row the arrow keys are on.
     pub(super) timeline_cursor: Option<usize>,
     /// Scrolled up, so new output leaves the view where it is.
@@ -1221,16 +1220,21 @@ impl Pane {
                     }),
                 );
             }
-            item(
-                if folder {
-                    t("Open folder")
-                } else {
-                    t("Open file")
-                },
-                true,
-                false,
-                Box::new(move |_, _, cx| cx.open_with_system(&path)),
-            );
+            if folder && let Some(target) = path.to_str().map(str::to_owned) {
+                item(
+                    t("cd folder"),
+                    self.composer_ready(),
+                    false,
+                    Box::new(move |pane, window, cx| pane.change_directory(&target, window, cx)),
+                );
+            } else {
+                item(
+                    t("Open file"),
+                    true,
+                    false,
+                    Box::new(move |_, _, cx| cx.open_with_system(&path)),
+                );
+            }
             item(
                 t("Show in Finder"),
                 true,
@@ -1731,6 +1735,8 @@ impl Pane {
                     .left(px(INSET))
                     .right(px(INSET))
                     .rounded(px(crate::ui::CARD_RADIUS))
+                    .border_1()
+                    .border_color(rgba((Prefs::get(cx).theme.accent << 8) | 0x33))
                     .bg(card_fill(Prefs::get(cx).theme, false)),
             )
             .child(self.ai_card(index, cx))
