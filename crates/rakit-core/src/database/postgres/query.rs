@@ -137,13 +137,7 @@ fn pg_query_body(sql: &str) -> Result<&str, &'static str> {
     Ok(sql)
 }
 
-pub fn is_write(engine: super::Engine, sql: &str) -> Result<bool, &'static str> {
-    if engine == super::Engine::ClickHouse {
-        return super::clickhouse::is_write(sql);
-    }
-    if engine.mysql_protocol() {
-        return super::mysql::query::is_write(sql);
-    }
+pub fn is_write(_: super::Engine, sql: &str) -> Result<bool, &'static str> {
     let (_, keyword) = single(sql)?;
     Ok(matches!(keyword.as_str(), "insert" | "update" | "delete"))
 }
@@ -193,10 +187,7 @@ fn single(sql: &str) -> Result<(&str, String), &'static str> {
 }
 
 /// Pick the previous statement when the cursor sits between statements.
-pub fn statement_at(engine: super::Engine, sql: &str, cursor: usize) -> &str {
-    if engine.mysql_protocol() || engine == super::Engine::ClickHouse {
-        return super::mysql::query::statement_at(sql, cursor);
-    }
+pub fn statement_at(_: super::Engine, sql: &str, cursor: usize) -> &str {
     let bytes = sql.as_bytes();
     let mut start = pg_skip_trivia(bytes, 0);
     let mut previous = "";
@@ -508,27 +499,6 @@ pub async fn run(
     page: Option<PageRequest>,
     canceled: &AtomicBool,
 ) -> Result<ReadResult, &'static str> {
-    if target.engine == super::Engine::ClickHouse {
-        return super::clickhouse::run(target, password, sql)
-            .await
-            .map(ReadResult::Raw);
-    }
-    if target.engine.mysql_protocol() {
-        return super::mysql::query::run(target, password, sql)
-            .await
-            .map(ReadResult::Raw);
-    }
-    if target.engine == super::Engine::Redshift {
-        let (sql, _) = single(sql)?;
-        let sql = super::redshift::statement(sql, false)?;
-        let start = Instant::now();
-        return with_client(target, Some(password), async |client| {
-            super::redshift::query(client, &sql, start)
-                .await
-                .map(ReadResult::Raw)
-        })
-        .await;
-    }
     let sql = pg_query_body(sql)?;
     if canceled.load(Ordering::Acquire) {
         return Err("Query canceled.");
@@ -536,11 +506,7 @@ pub async fn run(
     with_client(target, Some(password), async |client| {
         let read = async {
         let start = Instant::now();
-        let begin = if target.engine == super::Engine::Postgres {
-            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL standard_conforming_strings = on"
-        } else {
-            "BEGIN READ ONLY; SET LOCAL standard_conforming_strings = on"
-        };
+        let begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL standard_conforming_strings = on";
         client
             .batch_execute(begin)
             .await
@@ -555,7 +521,7 @@ pub async fn run(
         }
 
         let mut projected = None;
-        if target.engine == super::Engine::Postgres && count <= MAX_COLUMNS {
+        if count <= MAX_COLUMNS {
             client
                 .batch_execute("SAVEPOINT rakit_projection")
                 .await
@@ -738,9 +704,6 @@ pub async fn run(
                 info: Vec::new(),
                 fields,
                 postgres_writes: writes,
-                search_documents: None,
-                mongo_fingerprints: Vec::new(),
-                mongo_collection: None,
                 snapshots,
             },
         }))
@@ -1186,51 +1149,16 @@ pub async fn write(
     const CANCELED: &str = "Query canceled.";
     const UNKNOWN: &str =
         "PostgreSQL did not confirm the change. Refresh the data before retrying.";
-    if target.engine == super::Engine::ClickHouse {
-        return super::clickhouse::write(target, password, sql, canceled).await;
-    }
-    if target.engine.mysql_protocol() {
-        return super::mysql::query::write(target, password, sql, canceled).await;
-    }
     if !is_write(target.engine, sql)? {
         return Err("Run one INSERT, UPDATE, or DELETE statement.");
     }
     if canceled.load(Ordering::Acquire) {
         return Err(CANCELED);
     }
-    let redshift_sql = (target.engine == super::Engine::Redshift)
-        .then(|| super::redshift::statement(sql, true))
-        .transpose()?;
     let committing = AtomicBool::new(false);
     let result = with_client(target, Some(password), async |client| {
         let start = Instant::now();
-        if let Some(sql) = &redshift_sql {
-            let statement = client.prepare(sql).await.map_err(write_failed)?;
-            if !statement.params().is_empty() {
-                return Err(PARAMS);
-            }
-            if !statement.columns().is_empty() {
-                return Err("Remove RETURNING before running a write statement.");
-            }
-            if canceled.load(Ordering::Acquire) {
-                return Err(CANCELED);
-            }
-            committing.store(true, Ordering::Relaxed);
-            let result = client.execute(&statement, &[]).await;
-            if result.as_ref().is_err_and(|error| error.code().is_none_or(|code| matches!(code.code(), "08007" | "40003"))) {
-                return Err(UNKNOWN);
-            }
-            committing.store(false, Ordering::Relaxed);
-            return result.map(|rows| Outcome::Changed {
-                rows: usize::try_from(rows).unwrap_or(usize::MAX),
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            }).map_err(write_failed);
-        }
-        let begin = match target.engine {
-            super::Engine::Cockroach | super::Engine::Yugabyte =>
-                "BEGIN ISOLATION LEVEL SERIALIZABLE READ WRITE; SET LOCAL standard_conforming_strings = on",
-            _ => "BEGIN READ WRITE; SET LOCAL standard_conforming_strings = on",
-        };
+        let begin = "BEGIN READ WRITE; SET LOCAL standard_conforming_strings = on";
         client.batch_execute(begin).await.map_err(write_failed)?;
         let statement = client.prepare(sql).await.map_err(write_failed)?;
         if !statement.columns().is_empty() {

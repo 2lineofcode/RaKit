@@ -44,13 +44,11 @@ static POSTGRES_LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
-/// The mark of a connection: SQLite for a file (`None`), the PostgreSQL
-/// elephant for PostgreSQL, and a server for the rest.
-pub fn driver_logo(engine: Option<postgres::Engine>, size: f32, theme: Theme) -> AnyElement {
+/// The mark of a connection: SQLite for a file (`None`) or the PostgreSQL elephant.
+pub fn driver_logo(engine: Option<postgres::Engine>, size: f32) -> AnyElement {
     let image = match engine {
         None => SQLITE_LOGO.clone(),
         Some(postgres::Engine::Postgres) => POSTGRES_LOGO.clone(),
-        Some(_) => return icon("server", size, theme.secondary).into_any_element(),
     };
     img(image).flex_none().size(px(size)).into_any_element()
 }
@@ -679,7 +677,7 @@ impl DatabaseView {
         };
         let remove = Item::new("Remove connection", Command::Remove(profile)).separated();
         let rename = Item::new("Rename", Command::Rename(profile)).disabled(!self.writable);
-        if let Some(target) = &entry.postgres {
+        if entry.postgres.is_some() {
             let open = self.catalogs.get(&profile).is_some_and(Catalog::is_open);
             let mut items = vec![Item::new(
                 if open { "Refresh" } else { "Open connection" },
@@ -691,15 +689,8 @@ impl DatabaseView {
                         .disabled(!self.can_close_connection(profile)),
                 );
                 if matches!(self.catalogs.get(&profile), Some(Catalog::Postgres(_))) {
-                    if !target.engine.key_value()
-                        && !target.engine.search()
-                        && target.engine != postgres::Engine::MongoDB
-                    {
-                        items.push(Item::new("New query", Command::Query(profile)));
-                    }
-                    if target.engine == postgres::Engine::Postgres {
-                        items.push(Item::new("ER Diagram", Command::Diagram(profile, None)));
-                    }
+                    items.push(Item::new("New query", Command::Query(profile)));
+                    items.push(Item::new("ER Diagram", Command::Diagram(profile, None)));
                 }
             }
             items.push(
@@ -739,21 +730,6 @@ impl DatabaseView {
     }
 
     fn relation_items(&self, profile: i64, name: &str) -> Vec<Item> {
-        if self
-            .server_engine(profile)
-            .is_some_and(postgres::Engine::key_value)
-        {
-            return vec![Item::new(
-                "Open Keys",
-                Command::Data(profile, name.to_owned()),
-            )];
-        }
-        if self.server_engine(profile) == Some(postgres::Engine::MongoDB) {
-            return vec![Item::new(
-                "Open documents",
-                Command::Data(profile, name.to_owned()),
-            )];
-        }
         let name = name.to_owned();
         let mut items = vec![
             Item::new("Open data", Command::Data(profile, name.clone())),
@@ -771,12 +747,7 @@ impl DatabaseView {
                 Command::EditTable(profile, name.clone()),
             ));
         }
-        if self
-            .server_engine(profile)
-            .is_none_or(|engine| !engine.search())
-        {
-            items.push(Item::new("Open in SQL editor", Command::Select(profile, name)).separated());
-        }
+        items.push(Item::new("Open in SQL editor", Command::Select(profile, name)).separated());
         items
     }
 
@@ -962,11 +933,12 @@ impl DatabaseView {
         let logo = div()
             .relative()
             .flex_none()
-            .child(driver_logo(
-                profile.postgres.as_ref().map(|target| target.engine),
-                15.,
-                theme,
-            ))
+            // A profile of an engine that is no longer offered has no mark.
+            .child(if available {
+                driver_logo(profile.postgres.as_ref().map(|target| target.engine), 15.)
+            } else {
+                icon("server", 15., theme.secondary).into_any_element()
+            })
             .when(catalog.is_some_and(Catalog::is_open), |logo| {
                 logo.child(
                     div()
@@ -1094,54 +1066,6 @@ impl DatabaseView {
                     needle
                 };
                 let mut children = branch(theme);
-                if profile
-                    .postgres
-                    .as_ref()
-                    .is_some_and(|target| target.engine == postgres::Engine::MongoDB)
-                {
-                    for (title, views) in [("Collections", false), ("Views", true)] {
-                        let schema = Node::Schema(id, title.to_owned());
-                        let toggle = schema.clone();
-                        let open = !needle.is_empty()
-                            || views
-                                == self
-                                    .explorer
-                                    .collapsed_schemas
-                                    .contains(&(id, title.to_owned()));
-                        children = children.child(
-                            self.tree_row(
-                                SharedString::from(format!("database-mongo-group-{id}-{title}")),
-                                schema,
-                                1,
-                                Some(open),
-                                theme,
-                                window,
-                                cx,
-                            )
-                            .child(chevron(open, theme))
-                            .child(label(t(title).to_owned()))
-                            .on_click(cx.listener(
-                                move |view, _, window, cx| view.toggle_node(&toggle, window, cx),
-                            )),
-                        );
-                        if open {
-                            let mut rows = branch(theme);
-                            for relation in catalog.relations.iter().filter(|relation| {
-                                relation.view == views
-                                    && relation.name.to_lowercase().contains(needle)
-                            }) {
-                                rows = rows.child(self.relation(
-                                    id,
-                                    (relation.qualified(), &relation.name, relation.view),
-                                    theme,
-                                    window,
-                                    cx,
-                                ));
-                            }
-                            children = children.child(rows);
-                        }
-                    }
-                } else {
                     for group in catalog
                         .relations
                         .chunk_by(|left, right| left.schema == right.schema)
@@ -1154,35 +1078,6 @@ impl DatabaseView {
                         });
                         let mut relations = relations.peekable();
                         if relations.peek().is_none() {
-                            continue;
-                        }
-                        if profile
-                            .postgres
-                            .as_ref()
-                            .is_some_and(|target| target.engine.key_value())
-                        {
-                            for relation in relations {
-                                let name = relation.qualified();
-                                let open = name.clone();
-                                children = children.child(
-                                    self.tree_row(
-                                        SharedString::from(format!("database-keys-{id}")),
-                                        Node::Relation(id, name),
-                                        1,
-                                        None,
-                                        theme,
-                                        window,
-                                        cx,
-                                    )
-                                    .child(icon("key", 15., theme.muted))
-                                    .child(t("Keys"))
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
-                                            view.open_table(id, open.clone(), window, cx);
-                                        },
-                                    )),
-                                );
-                            }
                             continue;
                         }
                         let schema_name = &group[0].schema;
@@ -1250,7 +1145,7 @@ impl DatabaseView {
                             children = children.child(rows);
                         }
                     }
-                }
+                
                 if needle.is_empty() && self.server_engine(id) == Some(postgres::Engine::Postgres) {
                     children = children.child(self.query_branch(
                         &Source::local(id),
@@ -1704,36 +1599,9 @@ impl DatabaseView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.server_engine(profile) == Some(postgres::Engine::MongoDB) {
-            let open = name.clone();
-            return div().child(
-                self.tree_row(
-                    SharedString::from(format!("database-mongo-{profile}-{name}")),
-                    Node::Relation(profile, name),
-                    2,
-                    None,
-                    theme,
-                    window,
-                    cx,
-                )
-                .child(icon(
-                    if is_view { "eye" } else { "table" },
-                    15.,
-                    theme.muted,
-                ))
-                .child(label(title.to_owned()))
-                .on_click(cx.listener(
-                    move |view, event: &ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            view.open_table(profile, open.clone(), window, cx);
-                        }
-                    },
-                )),
-            );
-        }
         let key = format!("database-relation-{profile}-{name}");
         let group = SharedString::from(key.clone());
-        let depth = if self.server_engine(profile) == Some(postgres::Engine::Postgres) {
+        let depth = if self.server_engine(profile).is_some() {
             3
         } else {
             2
@@ -1850,11 +1718,7 @@ impl DatabaseView {
                     view.command(Command::Data(profile, data_name.clone()), window, cx)
                 })),
             )
-            .when(
-                self.server_engine(profile)
-                    .is_none_or(|engine| !engine.search()),
-                |actions| {
-                    actions.child(
+            .child(
                         action(
                             SharedString::from(format!("{key}-sql")),
                             "file-code",
@@ -1866,9 +1730,7 @@ impl DatabaseView {
                                 view.command(Command::Select(profile, sql_name.clone()), window, cx)
                             },
                         )),
-                    )
-                },
-            );
+                    );
         let mut node = div().flex().flex_col().child(
             div()
                 .relative()

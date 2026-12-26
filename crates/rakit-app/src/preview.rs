@@ -1,8 +1,8 @@
 //! The file preview docked right of the terminals, as in RaKit: rendered Markdown
 //! or an editor with line numbers, and images.
 
-mod visuals;
-pub(crate) use visuals::Preview as Visuals;
+mod images;
+pub(crate) use images::extensions as markdown_extensions;
 
 use crate::agent_send::{self, Host};
 use crate::motion::Motion;
@@ -109,7 +109,6 @@ pub struct FilePreview {
     /// Unsaved edits of files that were left: path to the text they were made on, and theirs.
     drafts: HashMap<String, (String, String)>,
     rendered: bool,
-    visuals: visuals::Preview,
     actual_size: bool,
     expanded: bool,
     share: f32,
@@ -151,13 +150,10 @@ fn language(name: &str) -> &'static str {
         "py" => "python",
         "go" => "go",
         "c" | "h" => "c",
-        "cpp" | "cc" | "hpp" => "cpp",
         "css" => "css",
         "html" | "htm" => "html",
         "java" => "java",
-        "rb" => "ruby",
         "sql" => "sql",
-        "swift" => "swift",
         "diff" | "patch" => "diff",
         _ => "text",
     }
@@ -172,7 +168,6 @@ impl FilePreview {
             hidden: false,
             drafts: HashMap::new(),
             rendered: true,
-            visuals: Default::default(),
             actual_size: false,
             expanded: false,
             share: SHARE,
@@ -1099,7 +1094,7 @@ impl FilePreview {
                 .line_height(relative(1.6))
                 .child(
                     TextView::markdown(("markdown-preview", self.request), text)
-                        .markdown_extensions(self.visuals.extensions(theme))
+                        .markdown_extensions(images::extensions())
                         .selectable(true)
                         .scrollable(true)
                         // As RaKit: only web and mail addresses leave the app.
@@ -1163,13 +1158,6 @@ impl Render for FilePreview {
             return div().into_any_element();
         }
         let theme = Prefs::get(cx).theme;
-        if self.rendered
-            && self.open.as_ref().is_some_and(|open| open.markdown)
-            && let Some(text) = self.text(cx)
-        {
-            self.visuals
-                .prepare(text, theme, cx, |preview| &mut preview.visuals);
-        }
         let Some(open) = &self.open else {
             return div().into_any_element();
         };

@@ -113,7 +113,6 @@ mod tests {
         fs::create_dir_all(data.root()).unwrap();
         let mut target = postgres::Target {
             engine: Default::default(),
-            mongo: None,
             host: "db.test".into(),
             port: 5432,
             database: "shop".into(),

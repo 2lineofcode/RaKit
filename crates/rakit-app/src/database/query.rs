@@ -141,7 +141,6 @@ impl Query {
         sql: String,
         profile: i64,
         relation: Option<String>,
-        search: bool,
         window: &mut Window,
         cx: &mut Context<DatabaseView>,
     ) -> Self {
@@ -153,21 +152,15 @@ impl Query {
         });
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
-                .language(if search { "json" } else { "sql" })
+                .language("sql")
                 .line_number(true)
                 .soft_wrap(true)
-                .searchable(!search)
-                .placeholder(t(if search {
-                    "Write Query DSL…"
-                } else {
-                    "Write SQL…"
-                }))
+                .searchable(true)
+                .placeholder(t("Write SQL…"))
         });
         let last_shortcut = Rc::new(Cell::new(None));
         let template_edits = editor.update(cx, |editor, cx| {
-            if !search {
-                editor.lsp_mut().completion_provider = Some(completion.clone());
-            }
+            editor.lsp_mut().completion_provider = Some(completion.clone());
             editor.set_value(sql, window, cx);
             let templates = completion.templates.clone();
             let last_shortcut = last_shortcut.clone();
@@ -286,12 +279,6 @@ pub(super) fn table_statement(
     offset: u32,
 ) -> String {
     match engine {
-        Some(engine) if engine.mysql_protocol() || engine == postgres::Engine::ClickHouse => {
-            let name = postgres::Relation::from_qualified(name)
-                .map(|relation| relation.sql_name(engine))
-                .unwrap_or_default();
-            qualified_select(&name, size, offset)
-        }
         Some(_) => qualified_select(name, size, offset),
         None => table_select(name, size, offset),
     }
@@ -457,16 +444,11 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.server_engine(profile).is_some_and(|engine| {
-            engine.key_value() || engine.search() || engine == postgres::Engine::MongoDB
-        }) {
-            return;
-        }
         if !self.can_open_tab(cx) {
             return;
         }
         self.next_query_number += 1;
-        let mut query = Query::new(sql, profile, None, false, window, cx);
+        let mut query = Query::new(sql, profile, None, window, cx);
         query.number = self.next_query_number;
         query.editor.focus_handle(cx).focus(window, cx);
         self.push_tab(profile, Content::Query(Box::new(query)), cx);
@@ -483,9 +465,6 @@ impl DatabaseView {
         else {
             return;
         };
-        if engine.is_some_and(postgres::Engine::search) {
-            return;
-        }
         if let Some(projected) = &table.query.projected {
             let editor = table.query.editor.read(cx);
             let draft = editor.value();
@@ -546,8 +525,7 @@ impl DatabaseView {
         let Some(query) = self.query(id) else {
             return false;
         };
-        if self.query_engine(id).is_some_and(postgres::Engine::search)
-            || !query.editor.focus_handle(cx).contains_focused(window, cx)
+        if !query.editor.focus_handle(cx).contains_focused(window, cx)
         {
             return false;
         }
@@ -582,24 +560,6 @@ impl DatabaseView {
             return self.fail(id, "Choose a connection.", cx);
         }
         let editor = query.editor.read(cx);
-        if self.query_engine(id).is_some_and(postgres::Engine::search) {
-            let clause = editor.value().to_string();
-            if let Err(error) = postgres::parse_search_clause(&clause) {
-                return self.fail(id, error, cx);
-            }
-            if let Some(Tab {
-                content: Content::Table(table),
-                ..
-            }) = self.tab(id)
-                && !table.properties
-            {
-                table.search_clause = Some(clause);
-                table.grid.offset = 0;
-                table.grid.reset_rows();
-                self.reload(id, cx);
-            }
-            return;
-        }
         let selected = editor.selected_value();
         let statement = if selected.trim().is_empty() {
             let value = editor.value();
@@ -741,9 +701,7 @@ impl DatabaseView {
 
     pub(super) fn postgres_query_available(&self, profile: i64) -> bool {
         self.postgres_passwords.contains_key(&profile)
-            && self.server_engine(profile).is_some_and(|engine| {
-                !engine.key_value() && !engine.search() && engine != postgres::Engine::MongoDB
-            })
+            && self.server_engine(profile).is_some()
     }
 
     pub(super) fn execute_postgres(
@@ -1122,7 +1080,6 @@ impl DatabaseView {
         let format = match self.query_engine(id) {
             None => sql::format,
             Some(postgres::Engine::Postgres) => sql::format_postgres,
-            _ => return,
         };
         let Some(editor) = self.query(id).map(|query| query.editor.clone()) else {
             return;
@@ -1272,14 +1229,6 @@ impl DatabaseView {
                 theme,
             )
             .on_click(cx.listener(move |view, _, _, cx| {
-                if view.query_engine(id).is_some_and(postgres::Engine::search) {
-                    if let Some(tab) = view.tab(id) {
-                        tab.generation += 1;
-                        tab.load = None;
-                    }
-                    view.finish(id, &running, Err("Query canceled."), cx);
-                    return;
-                }
                 if view
                     .query(id)
                     .is_some_and(|query| query.postgres_run.is_some() && !query.postgres_write)
@@ -1295,11 +1244,7 @@ impl DatabaseView {
                 crate::ui::action_button("database-run", "play", t("Run"), theme.success, theme)
                     .bg(rgb(theme.control))
                     .tooltip({
-                        let hint = if self.query_engine(id).is_some_and(postgres::Engine::search) {
-                            "Run search"
-                        } else {
-                            "Run statement or selection"
-                        };
+                        let hint = "Run statement or selection";
                         move |window, cx| {
                             crate::ui::tooltip(format!("{} ⌘↩", t(hint))).build(window, cx)
                         }
@@ -1389,7 +1334,6 @@ impl DatabaseView {
         if !editor.focus_handle(cx).is_focused(window)
             || editor.is_composing()
             || !editor.is_editable()
-            || self.query_engine(id).is_some_and(postgres::Engine::search)
         {
             return false;
         }
@@ -1440,7 +1384,6 @@ impl DatabaseView {
         if !editor.focus_handle(cx).is_focused(window)
             || editor.is_composing()
             || !editor.is_editable()
-            || self.query_engine(id).is_some_and(postgres::Engine::search)
         {
             return false;
         }
@@ -1524,7 +1467,6 @@ impl DatabaseView {
         if !editor.focus_handle(cx).is_focused(window)
             || editor.is_composing()
             || !editor.is_editable()
-            || self.query_engine(id).is_some_and(postgres::Engine::search)
         {
             return false;
         }
@@ -1595,9 +1537,6 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.query_engine(id).is_some_and(postgres::Engine::search) {
-            return false;
-        }
         let Some(query) = self.query_mut(id) else {
             return false;
         };

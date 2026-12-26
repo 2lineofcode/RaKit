@@ -18,38 +18,10 @@ use std::path::PathBuf;
 
 const STEPS: [&str; 3] = ["Connection type", "Setup & Test", "Review"];
 const CATEGORY: &str = "Relational (SQL)";
-const KEY_VALUE_CATEGORY: &str = "Key-Value Store (NoSQL)";
 
-fn category(driver: usize) -> &'static str {
-    if DRIVERS[driver] == Some(Engine::MongoDB) {
-        "Document Store (NoSQL)"
-    } else if DRIVERS[driver].is_some_and(Engine::search) {
-        "Search Engine"
-    } else if DRIVERS[driver].is_some_and(Engine::key_value) {
-        KEY_VALUE_CATEGORY
-    } else {
-        CATEGORY
-    }
-}
 const DRIVER: &str = "SQLite";
 const SQLITE_CARD: usize = 1;
-const DRIVERS: [Option<Engine>; 15] = [
-    Some(Engine::Postgres),
-    None,
-    Some(Engine::Cockroach),
-    Some(Engine::Yugabyte),
-    Some(Engine::Timescale),
-    Some(Engine::Redshift),
-    Some(Engine::Mysql),
-    Some(Engine::Mariadb),
-    Some(Engine::Tidb),
-    Some(Engine::Redis),
-    Some(Engine::Valkey),
-    Some(Engine::ClickHouse),
-    Some(Engine::Elasticsearch),
-    Some(Engine::OpenSearch),
-    Some(Engine::MongoDB),
-];
+const DRIVERS: [Option<Engine>; 2] = [Some(Engine::Postgres), None];
 
 fn driver_label(index: usize) -> &'static str {
     DRIVERS[index].map_or(DRIVER, Engine::label)
@@ -120,14 +92,11 @@ impl Wizard {
     }
 
     fn matches_driver(&self, driver: usize, cx: &App) -> bool {
-        if !matches!(DRIVERS[driver], None | Some(Engine::Postgres)) {
-            return false;
-        }
         let query = self.search.read(cx).value().trim().to_lowercase();
         driver_label(driver).to_lowercase().contains(&query)
             || DRIVERS[driver].is_some_and(|engine| engine.kind().contains(&query))
-            || category(driver).to_lowercase().contains(&query)
-            || t(category(driver)).to_lowercase().contains(&query)
+            || CATEGORY.to_lowercase().contains(&query)
+            || t(CATEGORY).to_lowercase().contains(&query)
     }
 
     fn label(&self, cx: &App) -> String {
@@ -561,7 +530,7 @@ impl DatabaseView {
                         if !wizard.matches_driver(index, cx) {
                             continue;
                         }
-                        let category = category(index);
+                        let category = CATEGORY;
                         if last_category != Some(category) {
                             last_category = Some(category);
                             list = list.child(
@@ -575,7 +544,7 @@ impl DatabaseView {
                         }
                         let driver = driver_label(index);
                         let picked = picked && index == wizard.driver;
-                        let mark = driver_logo(engine, 22., theme);
+                        let mark = driver_logo(engine, 22.);
                         let detail = if engine.is_some() {
                             "Connect to a server over the network"
                         } else {
@@ -698,7 +667,7 @@ impl DatabaseView {
                 )
             }
             step => {
-                let logo = driver_logo(wizard.engine(), 18., theme);
+                let logo = driver_logo(wizard.engine(), 18.);
                 let heading = div()
                     .flex()
                     .items_center()
@@ -819,17 +788,13 @@ impl DatabaseView {
                                         let address = wizard
                                             .server_target(cx)
                                             .map(|target| {
-                                                if target.engine.search() {
-                                                    format!("{}:{}", target.host, target.port)
-                                                } else {
-                                                    format!(
+                                                format!(
                                                         "{}@{}:{}/{}",
                                                         target.username,
                                                         target.host,
                                                         target.port,
                                                         target.database
                                                     )
-                                                }
                                             })
                                             .unwrap_or_default();
                                         fact(driver_label(wizard.driver), address)

@@ -7,6 +7,7 @@ mod explorer;
 mod git;
 mod history;
 mod icons;
+mod memory;
 mod menu_bar;
 mod motion;
 mod network;
@@ -25,6 +26,7 @@ mod ui;
 mod window_frame;
 mod workspace;
 
+use std::time::Duration;
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
     size,
@@ -97,6 +99,8 @@ fn main() {
             .detach();
             cx.on_app_quit(|_| settings_writer::flush()).detach();
             cx.set_global(History::default());
+            // Startup parses fonts, settings and history that are dropped again.
+            memory::release_after(Duration::from_secs(8), cx);
             let stored =
                 cx.background_spawn(async move { rakit_core::history::load(&history_data) });
             cx.spawn(async move |cx| match stored.await {
@@ -168,6 +172,9 @@ fn main() {
                                 .detach();
                                 cx.observe_window_activation(window, |_, window, cx| {
                                     quake::activation_changed(window, cx);
+                                    if !window.is_window_active() {
+                                        memory::release_after(Duration::from_secs(2), cx);
+                                    }
                                 })
                                 .detach();
                                 Workspace::new(

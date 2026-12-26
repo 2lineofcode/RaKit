@@ -60,6 +60,11 @@ pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
             None => {
                 let svg = motif(&key.0, key.1)?;
                 let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
+                // GPUI keeps the decoded pixels of every image until told otherwise.
+                let previous = cx.try_global::<Cache>().and_then(|cache| cache.0.clone());
+                if let Some((_, previous)) = previous {
+                    previous.remove_asset(cx);
+                }
                 cx.set_global(Cache(Some((key, image.clone()))));
                 image
             }
@@ -303,7 +308,7 @@ fn motif(name: &str, accent: u32) -> Option<String> {
     let color = format!("#{accent:06x}");
     let solid = format!(r#"fill="{color}" stroke="none""#);
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 600 400" fill="none" stroke="{color}" stroke-width="1" opacity="0.42">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="750" height="500" viewBox="0 0 600 400" fill="none" stroke="{color}" stroke-width="1" opacity="0.42">"#
     );
     let out = &mut svg;
     match name {

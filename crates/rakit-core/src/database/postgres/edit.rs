@@ -608,7 +608,6 @@ mod tests {
         let port = std::env::var("RAKIT_TEST_PG").unwrap().parse().unwrap();
         let target = Target {
             engine: Default::default(),
-            mongo: None,
             host: "127.0.0.1".into(),
             port,
             database: "postgres".into(),

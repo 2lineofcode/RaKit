@@ -11,15 +11,12 @@ mod edit;
 mod explorer;
 mod files;
 mod grid;
-mod keys;
 mod menu;
-mod mongo_browser;
 mod passwords;
 mod properties;
 mod query;
 mod result;
 mod schema;
-mod search_documents;
 mod snippets;
 mod tabs;
 mod templates;
@@ -40,7 +37,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::Ordering,
     },
 };
 use zeroize::Zeroizing;
@@ -118,10 +115,7 @@ impl<T> Drop for PostgresJob<T> {
 }
 
 struct Table {
-    keys: Option<Entity<keys::Browser>>,
     postgres_relation: Option<postgres::Relation>,
-    search_clause: Option<String>,
-    mongo: Option<mongo_browser::Browse>,
     name: String,
     page: Option<sqlite::Page>,
     page_offset: u32,
@@ -923,42 +917,12 @@ impl DatabaseView {
                 .or_else(|| postgres::Relation::from_qualified(&name)),
             _ => None,
         };
-        let keys = if self
-            .server_engine(profile)
-            .is_some_and(postgres::Engine::key_value)
-        {
-            let target = self
-                .profiles
-                .iter()
-                .find(|entry| entry.id == profile)
-                .and_then(|entry| entry.postgres.clone());
-            let (Some(target), Some(password)) =
-                (target, self.postgres_passwords.get(&profile).cloned())
-            else {
-                return;
-            };
-            Some(cx.new(|cx| keys::Browser::new(target, password, self.writable, window, cx)))
-        } else {
-            None
-        };
         let engine = self.server_engine(profile);
-        let search = engine.is_some_and(postgres::Engine::search);
-        let sql = if search {
-            "{\n  \"match_all\": {}\n}".to_owned()
-        } else {
-            query::table_statement(engine, &name, 100, 0)
-        };
-        let mut grid = result::Grid::new(window, cx);
-        if engine == Some(postgres::Engine::MongoDB) {
-            grid.size = 20;
-        }
+        let sql = query::table_statement(engine, &name, 100, 0);
+        let grid = result::Grid::new(window, cx);
         let table = Table {
-            keys,
             postgres_relation,
-            search_clause: None,
-            mongo: (engine == Some(postgres::Engine::MongoDB))
-                .then(|| mongo_browser::Browse::new(window, cx)),
-            query: query::Query::new(sql, profile, Some(name.clone()), search, window, cx),
+            query: query::Query::new(sql, profile, Some(name.clone()), window, cx),
             name,
             page: None,
             page_offset: 0,
@@ -974,12 +938,7 @@ impl DatabaseView {
             copied: false,
         };
         let id = self.push_tab(profile, Content::Table(Box::new(table)), cx);
-        if self
-            .server_engine(profile)
-            .is_none_or(|engine| !engine.key_value())
-        {
-            self.reload(id, cx);
-        }
+        self.reload(id, cx);
     }
 
     /// Change what a table tab shows, then read it again.
@@ -1001,12 +960,6 @@ impl DatabaseView {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        if let Content::Table(table) = &tab.content
-            && let Some(keys) = &table.keys
-        {
-            keys.update(cx, |keys, cx| keys.reload(cx));
-            return;
-        }
         let diagram = match &tab.content {
             Content::Diagram(diagram) => Some(diagram.clone()),
             Content::Table(table) if table.show_diagram => table.diagram.clone(),
@@ -1127,35 +1080,12 @@ impl DatabaseView {
                 table.page = None;
             }
         }
-        let search = target.engine.search();
-        let clause = table.search_clause.clone();
-        let mongo = table.mongo.as_ref().map(|browse| browse.applied.clone());
-        if search {
-            table.query.running = (!properties).then(|| Arc::new(AtomicBool::new(false)));
-        }
         tab.error = None;
         let mut job = PostgresJob(runtime.spawn(async move {
             if properties {
                 postgres::structure(&target, &password, &relation)
                     .await
                     .map(Err)
-            } else if let Some(query) = mongo {
-                postgres::mongo_preview(&target, &password, &relation, offset, size, query)
-                    .await
-                    .map(Ok)
-            } else if search {
-                postgres::search_preview(
-                    &target,
-                    &password,
-                    &relation,
-                    offset,
-                    size,
-                    sort.as_ref(),
-                    &filters,
-                    clause.as_deref(),
-                )
-                .await
-                .map(Ok)
             } else {
                 postgres::preview(
                     &target,
@@ -1188,9 +1118,6 @@ impl DatabaseView {
                     && let Content::Table(table) = &mut tab.content
                 {
                     table.structure = None;
-                }
-                if search && let Content::Table(table) = &mut tab.content {
-                    table.query.running = None;
                 }
                 if let (Content::Table(table), Ok(loaded)) = (&mut tab.content, loaded) {
                     match loaded {
@@ -1253,15 +1180,6 @@ impl DatabaseView {
             self.dialog = None;
             self.dialog_error = None;
         }
-        if matches!(&self.dialog, Some(dialog::Dialog::SearchDocument(form)) if form.tab == id)
-            || matches!(&self.dialog, Some(dialog::Dialog::MongoDocument(form)) if form.tab == id)
-        {
-            if self.busy {
-                return;
-            }
-            self.dialog = None;
-            self.dialog_error = None;
-        }
         let tab = self.tabs.remove(index);
         if self.error == Some(TAB_LIMIT) {
             self.error = None;
@@ -1293,12 +1211,9 @@ impl DatabaseView {
             .find(|tab| tab.id == id)
             .map(|tab| tab.profile);
         let related = profile.filter(|profile| self.has_table_diagram(*profile, &table.name));
-        let search = profile
-            .and_then(|profile| self.server_engine(profile))
-            .is_some_and(postgres::Engine::search);
         for (label, properties) in [
-            (if search { "Documents" } else { "Data" }, Some(false)),
-            (if search { "Mapping" } else { "Properties" }, Some(true)),
+            ("Data", Some(false)),
+            ("Properties", Some(true)),
             ("ER", None),
         ] {
             if properties.is_none() && related.is_none() {
@@ -1324,7 +1239,7 @@ impl DatabaseView {
                     })),
             );
         }
-        let data = !table.show_diagram && !table.properties && table.mongo.is_none();
+        let data = !table.show_diagram && !table.properties;
         div()
             .flex()
             .flex_none()
@@ -1348,23 +1263,12 @@ impl DatabaseView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(keys) = &table.keys {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(keys.clone());
-        }
-        let mongo = table.mongo.as_ref();
         let body = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when(mongo.is_none(), |body| {
-                body.child(self.detail_tabs(id, table, theme, cx))
-            });
+            .child(self.detail_tabs(id, table, theme, cx));
         if table.show_diagram
             && let Some(diagram) = &table.diagram
         {
@@ -1394,18 +1298,6 @@ impl DatabaseView {
                 }
             }
         };
-        if let Some(mongo) = mongo {
-            let error = table.page.as_ref().and_then(|_| {
-                self.tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .and_then(|tab| tab.error)
-            });
-            return body
-                .child(self.mongo_controls(id, mongo, theme, cx))
-                .children(error.map(|error| hint(t(error), theme)))
-                .child(results);
-        }
         body.child(self.query_pane(id, theme, cx).child(results))
     }
 

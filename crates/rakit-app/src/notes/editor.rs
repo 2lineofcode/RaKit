@@ -3,7 +3,6 @@
 use super::document::{self, BlockKind, Cut, Document, Edit, Replace, Style};
 use super::rich;
 use super::table;
-use crate::preview::Visuals;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{input::InputState, text::TextView};
 use rakit_core::{i18n::t, theme::Theme};
@@ -105,7 +104,6 @@ pub struct NoteEditor {
     goal: Option<Pixels>,
     selecting: bool,
     reveal: bool,
-    visuals: Visuals,
     pub(super) table: table::Cells,
     /// The note's title, scrolling with its text.
     header: Option<(Entity<InputState>, bool)>,
@@ -147,7 +145,6 @@ impl NoteEditor {
             goal: None,
             selecting: false,
             reveal: false,
-            visuals: Visuals::default(),
             table: table::Cells::default(),
             header: None,
             blink: false,
@@ -321,16 +318,8 @@ impl NoteEditor {
             .map(|block| block.range.clone())
     }
 
-    /// Draw the math and diagrams of the current text.
-    pub(super) fn prepare(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.visuals
-            .prepare(rich::prepare(&self.text), theme, cx, |editor| {
-                &mut editor.visuals
-            });
-    }
-
-    pub(super) fn extensions(&self, theme: Theme) -> gpui_kit::component::text::MarkdownExtensions {
-        self.visuals.extensions(theme).raw_html(true)
+    pub(super) fn extensions(&self) -> gpui_kit::component::text::MarkdownExtensions {
+        crate::preview::markdown_extensions().raw_html(true)
     }
 
     /// Put the cursor at `at` and take the keyboard back.
@@ -1053,7 +1042,7 @@ impl NoteEditor {
             .cursor_text()
             .child(
                 TextView::markdown(("note-widget", index), source)
-                    .markdown_extensions(self.extensions(theme))
+                    .markdown_extensions(self.extensions())
                     .on_link_click(|url, _, _, cx| open_link(url, cx)),
             )
             // A double click opens the source, so links stay clickable.
@@ -1078,7 +1067,6 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) -> Div {
         if self.live {
-            self.prepare(theme, cx);
         }
         let blocks: Vec<document::Block> = if self.live {
             self.document.widgets(&self.selection).cloned().collect()
@@ -1331,7 +1319,6 @@ impl Render for NoteEditor {
         });
         self.table.sync_focus(window, cx);
         self.blink(window, cx);
-        self.prepare(theme, cx);
         // Before the body clears the rows of the last frame.
         let outline = self.outline(theme, cx);
         let body = self.render_body(size, theme, window, cx);

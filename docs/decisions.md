@@ -205,3 +205,12 @@ Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi
 - Risiko yang diterima sama dengan D23: program lain yang berjalan sebagai user yang sama bisa membacanya, dan file bisa ikut backup.
 - Keychain tidak dipakai karena build dev ditandatangani ad-hoc.
 
+
+## D33. Aplikasi dibuat ringan: database hanya SQLite dan PostgreSQL
+
+**26 Desember 2026, dipilih pemilik proyek.** RaKit Native pada dasarnya aplikasi terminal, jadi yang jarang dipakai dibuang.
+
+- Database hanya SQLite dan PostgreSQL. MySQL, MariaDB, TiDB, CockroachDB, YugabyteDB, TimescaleDB, Redshift, ClickHouse, Redis, Valkey, Elasticsearch, OpenSearch, dan MongoDB dihapus. Menggantikan bagian paritas untuk konektor itu.
+- Profil konektor yang dihapus tetap tersimpan di vault, tampil dengan ikon server, dan tidak dibuka.
+- Pratinjau Markdown tidak lagi menggambar Mermaid dan rumus LaTeX; keduanya tampil sebagai teks.
+- Grammar sorotan Swift, C++, dan Ruby dihapus. File itu tampil tanpa warna.

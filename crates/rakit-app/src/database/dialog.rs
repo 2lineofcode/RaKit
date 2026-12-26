@@ -87,8 +87,6 @@ pub enum Dialog {
         _events: Subscription,
     },
     Row(Form),
-    SearchDocument(super::search_documents::Form),
-    MongoDocument(super::mongo_browser::Form),
     Wizard(Wizard),
     Schema(Box<super::schema::Schema>),
     SqlAi(Box<super::ai::SqlAi>),
@@ -370,10 +368,6 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.query_engine(tab) == Some(rakit_core::database::postgres::Engine::MongoDB) {
-            self.open_mongo_detail(tab, row, number, window, cx);
-            return;
-        }
         let Some(view) = self.grid_view(tab, cx) else {
             return;
         };
@@ -838,8 +832,6 @@ impl DatabaseView {
                     (*tab, target.clone(), edit::Change::Delete(rows.clone()));
                 self.apply(tab, target, change, window, cx);
             }
-            Some(Dialog::SearchDocument(_)) => self.submit_document(window, cx),
-            Some(Dialog::MongoDocument(_)) => self.submit_mongo_document(window, cx),
             Some(Dialog::Wizard(_)) => self.wizard_next(window, cx),
             Some(Dialog::QueryFile(_)) => self.submit_file_form(window, cx),
             Some(Dialog::Details { .. } | Dialog::Snippets(_) | Dialog::SqlAi(_)) | None => {}
@@ -1489,36 +1481,6 @@ impl DatabaseView {
                     .child(self.row_fields(form, theme, window, cx))
                     .into_any_element()
             }
-            Dialog::SearchDocument(form) => {
-                heading = heading.child(title(t(form.title()).into()));
-                let (label, kind) = if form.deleting() {
-                    ("Delete document", Tone::Danger)
-                } else {
-                    ("Save", Tone::Primary)
-                };
-                actions = actions.child(cancel).child(submit(
-                    "search-document-submit",
-                    label,
-                    kind,
-                    !self.busy,
-                ));
-                form.body(self.busy).into_any_element()
-            }
-            Dialog::MongoDocument(form) => {
-                heading = heading.child(title(t(form.title()).into()));
-                let (label, kind) = if form.deleting() {
-                    ("Delete document", Tone::Danger)
-                } else {
-                    ("Save", Tone::Primary)
-                };
-                actions = actions.child(cancel).child(submit(
-                    "mongo-document-submit",
-                    label,
-                    kind,
-                    !self.busy,
-                ));
-                form.body(self.busy).into_any_element()
-            }
             Dialog::Write {
                 tab,
                 path,
@@ -1608,9 +1570,7 @@ impl DatabaseView {
             .capture_action(cx.listener(|view, action: &Enter, window, cx| {
                 let submits = match view.dialog {
                     Some(Dialog::Cell { .. }) => !action.shift,
-                    Some(Dialog::Row(_) | Dialog::SearchDocument(_) | Dialog::MongoDocument(_)) => {
-                        action.secondary
-                    }
+                    Some(Dialog::Row(_)) => action.secondary,
                     _ => false,
                 };
                 if submits {

@@ -1957,6 +1957,8 @@ impl Workspace {
             let mut sessions = self.sessions.borrow_mut();
             for id in ids {
                 self.views.remove(id);
+                // A closed pane's grid and blocks are large.
+                crate::memory::release_after(std::time::Duration::from_secs(1), cx);
                 if let Some(worker) = sessions.active.remove(id) {
                     worker.stop();
                     sessions

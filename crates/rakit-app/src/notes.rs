@@ -1171,9 +1171,8 @@ impl NotesView {
                 rich::prepare(&body)
             };
             let id = self.selected.unwrap_or_default() as usize;
-            let extensions = self.editor.update(cx, |editor, cx| {
-                editor.prepare(theme, cx);
-                editor.extensions(theme)
+            let extensions = self.editor.update(cx, |editor, _| {
+                editor.extensions()
             });
             let style = TextViewStyle::default().heading_font_size(move |level, _| {
                 let heading = match level {

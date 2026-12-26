@@ -70,8 +70,8 @@ pub struct Pane {
     _git: Task<()>,
     /// The hidden half of a cursor blink.
     blinked: bool,
-    /// Blink phases since the caret last moved.
-    blinks: u8,
+    /// The caret cell being blinked, while this pane has the keyboard.
+    blink_at: Option<(usize, usize)>,
     _blink: Task<()>,
     scroll_remainder: f32,
     /// The cell of the last pointer report, so movement inside it is not repeated.
@@ -537,8 +537,8 @@ impl Pane {
             git_summary: None,
             _git: Task::ready(()),
             blinked: false,
-            blinks: 0,
-            _blink: Self::blink(window, cx),
+            blink_at: None,
+            _blink: Task::ready(()),
             scroll_remainder: 0.,
             pointer_cell: (0, 0),
             marked: String::new(),
@@ -604,28 +604,34 @@ impl Pane {
         }
     }
 
+    /// Restart the output caret's blink after focus or the caret moved. It ends
+    /// after five cycles, so an idle or hidden pane keeps no timer.
+    fn arm_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.is_window_active()
+            && self.focus.is_focused(window)
+            && Prefs::get(cx).settings.cursor_blink;
+        let key = focused.then_some(self.caret_cell);
+        if key == self.blink_at {
+            return;
+        }
+        self.blink_at = key;
+        self.blinked = false;
+        self._blink = match key {
+            Some(_) => Self::blink(window, cx),
+            None => Task::ready(()),
+        };
+    }
+
     fn blink(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
-            let mut last = (0, 0);
-            loop {
+            // An even count, so it ends with the caret shown.
+            for _ in 0..10 {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
-                let updated = this.update_in(cx, |pane, window, cx| {
-                    let active = window.is_window_active() && pane.focus.is_focused(window);
-                    if !active || pane.caret_cell != last {
-                        last = pane.caret_cell;
-                        pane.blinks = 0;
-                    }
-                    let hide = !pane.blinked
-                        && pane.blinks < 10
-                        && Prefs::get(cx).settings.cursor_blink
-                        && active;
-                    pane.blinks = pane.blinks.saturating_add(1).min(10);
-                    if hide != pane.blinked {
-                        pane.blinked = hide;
-                        cx.notify();
-                    }
+                let updated = this.update(cx, |pane, cx| {
+                    pane.blinked = !pane.blinked;
+                    cx.notify();
                 });
                 if updated.is_err() {
                     return;
@@ -874,9 +880,16 @@ impl Pane {
             self.live_since = Some(std::time::Instant::now());
             // Redraws the elapsed time and collapses a quiet command's composer.
             cx.spawn(async move |pane, cx| {
+                let started = std::time::Instant::now();
                 loop {
+                    // Quick at first, to step the composer aside on time.
+                    let wait = if started.elapsed() < QUICK * 2 {
+                        100
+                    } else {
+                        500
+                    };
                     cx.background_executor()
-                        .timer(Duration::from_millis(100))
+                        .timer(Duration::from_millis(wait))
                         .await;
                     let running = pane.update(cx, |pane, cx| {
                         cx.notify();
@@ -1157,6 +1170,7 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.arm_blink(window, cx);
         let pane = cx.entity();
         let prefs = Prefs::get(cx);
         let theme = prefs.theme;

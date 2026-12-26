@@ -381,7 +381,7 @@ pub fn render(
         .as_ref()
         .filter(|active| active.start == start)
         .map(|active| (active.row, active.column, active.input.clone()));
-    let extensions = editor.extensions(theme);
+    let extensions = editor.extensions();
     let width = table.rows[0].len();
     let cell = editor
         .table

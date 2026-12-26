@@ -72,9 +72,6 @@ pub struct Page {
     /// The columns of an editable table; empty for a view.
     pub fields: Vec<edit::Field>,
     pub postgres_writes: Option<super::postgres::edit::Writes>,
-    pub search_documents: Option<super::postgres::SearchDocuments>,
-    pub mongo_fingerprints: Vec<Option<String>>,
-    pub mongo_collection: Option<uuid::Uuid>,
     /// Parallel to `rows`. `None` marks a row that cannot be changed safely.
     pub snapshots: Vec<Option<edit::Row>>,
 }
@@ -608,9 +605,6 @@ fn read_page(
             total,
             fields: full_fields.0,
             postgres_writes: None,
-            search_documents: None,
-            mongo_fingerprints: Vec::new(),
-            mongo_collection: None,
             snapshots,
         },
         full_fields.1,

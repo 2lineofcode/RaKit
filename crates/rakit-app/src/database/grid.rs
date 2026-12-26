@@ -437,9 +437,6 @@ impl DatabaseView {
                         }
                     })),
             );
-        let search_index = self.query_engine(id).is_some_and(|engine| {
-            engine.search() || engine == rakit_core::database::postgres::Engine::MongoDB
-        });
         for (index, column) in columns.iter().enumerate() {
             // A query result names columns by position, as labels may repeat.
             let key = if !view.column_by_index {
@@ -455,7 +452,7 @@ impl DatabaseView {
                 .map(|sort| sort.descending);
             let filtered = grid.filters.iter().any(|filter| filter.column == key);
             // Padding and border; then the two buttons and their gaps.
-            let buttons = if search_index { 0. } else { 44. };
+            let buttons = 44.;
             let title = Heading {
                 index,
                 name: column.clone().into(),
@@ -592,7 +589,7 @@ impl DatabaseView {
                     .border_color(line)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title)
-                    .when(!search_index, |head| head.child(sort).child(filter))
+                    .child(sort).child(filter)
                     .child(handle),
             );
         }

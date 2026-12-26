@@ -746,12 +746,6 @@ impl DatabaseView {
                         }
                     })),
             );
-        if let Some(actions) = self
-            .document_actions(id, view, cx)
-            .or_else(|| self.mongo_document_actions(id, view, cx))
-        {
-            bar = bar.child(actions);
-        }
         if self.can_add_row(view) {
             bar = bar.child(
                 action("database-add-row", "plus", "Add row", theme.text).on_click(cx.listener(
@@ -911,9 +905,7 @@ impl DatabaseView {
             .justify_end()
             .items_center()
             .gap(px(6.));
-        let fixed_size =
-            self.query_engine(id) == Some(rakit_core::database::postgres::Engine::MongoDB);
-        if !fixed_size && (!embedded || view.page.is_some()) {
+        if !embedded || view.page.is_some() {
             actions = actions.child(
                 div()
                     .debug_selector(|| "database-page-size-group".into())

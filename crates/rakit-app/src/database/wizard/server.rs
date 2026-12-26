@@ -24,8 +24,6 @@ pub(super) struct Server {
     password: Entity<InputState>,
     url: Entity<InputState>,
     ca: Entity<TextareaState>,
-    mongo: Option<postgres::MongoSettings>,
-    auth_database: Entity<InputState>,
     tls: bool,
     remember: bool,
     advanced: bool,
@@ -41,7 +39,6 @@ impl Server {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let url = cx.new(|cx| InputState::new(window, cx).masked(true));
         let ca = cx.new(|cx| TextareaState::new(window, cx));
-        let auth_database = cx.new(|cx| InputState::new(window, cx).placeholder("admin"));
         let on_change =
             |view: &mut DatabaseView, event: &InputEvent, cx: &mut Context<DatabaseView>| {
                 if matches!(event, InputEvent::Change) {
@@ -54,7 +51,6 @@ impl Server {
             &database,
             &username,
             &password,
-            &auth_database,
         ]
         .into_iter()
         .map(|field| cx.subscribe(field, move |view, _, event, cx| on_change(view, event, cx)))
@@ -78,8 +74,6 @@ impl Server {
             password,
             url,
             ca,
-            mongo: None,
-            auth_database,
             tls: true,
             remember: true,
             advanced: false,
@@ -102,13 +96,6 @@ impl Server {
             field.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         self.tls = target.tls;
-        self.mongo.clone_from(&target.mongo);
-        if let Some(options) = &self.mongo {
-            self.advanced = true;
-            self.auth_database.update(cx, |input, cx| {
-                input.set_value(options.auth_source.clone(), window, cx)
-            });
-        }
         if let Some(pem) = &target.ca_pem {
             self.advanced = true;
             self.ca
@@ -128,49 +115,18 @@ impl Server {
         const ADDRESS: &str = "Enter a valid PostgreSQL host, port, database, and username.";
         let port = self.port.read(cx).value();
         let pem = self.ca.read(cx).value();
-        let mongo = (engine == postgres::Engine::MongoDB).then(|| {
-            let mut options = self.mongo.clone().unwrap_or_default();
-            let auth = self.auth_database.read(cx).value();
-            options.auth_source = if auth.trim().is_empty() && !options.srv {
-                "admin".into()
-            } else {
-                auth.trim().to_owned()
-            };
-            options
-        });
         let target = postgres::Target {
             engine,
-            mongo,
             host: self.host.read(cx).value().trim().to_owned(),
             port: if port.trim().is_empty() {
-                if engine == postgres::Engine::ClickHouse && self.tls {
-                    8443
-                } else {
-                    engine.port()
-                }
+                engine.port()
             } else {
                 port.trim().parse().map_err(|_| ADDRESS)?
             },
-            database: {
-                let value = self.database.read(cx).value();
-                if engine == postgres::Engine::Elasticsearch {
-                    String::new()
-                } else if engine.key_value() && value.trim().is_empty() {
-                    "0".into()
-                } else {
-                    value.trim().to_owned()
-                }
-            },
-            username: if engine == postgres::Engine::Elasticsearch {
-                String::new()
-            } else {
-                self.username.read(cx).value().trim().to_owned()
-            },
-            tls: self.tls || engine.requires_tls(),
-            ca_pem: (engine != postgres::Engine::MongoDB
-                && (self.tls || engine.requires_tls())
-                && !pem.trim().is_empty())
-            .then(|| pem.trim().to_owned()),
+            database: self.database.read(cx).value().trim().to_owned(),
+            username: self.username.read(cx).value().trim().to_owned(),
+            tls: self.tls,
+            ca_pem: (self.tls && !pem.trim().is_empty()).then(|| pem.trim().to_owned()),
         };
         if !target.valid_address() {
             return Err(ADDRESS);
@@ -194,12 +150,6 @@ impl DatabaseView {
     /// the connection does not close it with the draft.
     fn keep_table_drafts(&mut self, profile: i64, cx: &mut Context<Self>) {
         let engine = self.server_engine(profile);
-        // Search, document, and key-value tables have no query tab.
-        if engine.is_some_and(|engine| {
-            engine.key_value() || engine.search() || engine == postgres::Engine::MongoDB
-        }) {
-            return;
-        }
         for mut tab in std::mem::take(&mut self.tabs) {
             tab.content = match tab.content {
                 Content::Table(table)
@@ -245,24 +195,17 @@ impl DatabaseView {
         }
         let imported = postgres::Target::from_url(&url, engine);
         match imported {
-            Ok((mut target, password)) => {
-                if engine == postgres::Engine::OpenSearch {
-                    target.username = fields.username.read(cx).value().to_string();
-                    target.database = fields.database.read(cx).value().to_string();
-                }
+            Ok((target, password)) => {
                 fields.populate(&target, window, cx);
-                if engine == postgres::Engine::Postgres
-                    && wizard.name.read(cx).value().trim().is_empty()
+                if wizard.name.read(cx).value().trim().is_empty()
                 {
                     wizard.name.update(cx, |name, cx| {
                         name.set_value(target.database.clone(), window, cx)
                     });
                 }
-                if !engine.search() {
-                    fields.password.update(cx, |input, cx| {
-                        input.set_value(password.as_str(), window, cx)
-                    });
-                }
+                fields.password.update(cx, |input, cx| {
+                    input.set_value(password.as_str(), window, cx)
+                });
                 fields
                     .url
                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -414,11 +357,7 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Div {
         let fields = &wizard.server;
-        let engine = wizard.engine();
-        let search = engine.is_some_and(postgres::Engine::search);
-        let opensearch = engine == Some(postgres::Engine::OpenSearch);
-        let forced = engine.is_some_and(postgres::Engine::requires_tls);
-        let tls = fields.tls || forced;
+        let tls = fields.tls;
         let input = |text: &'static str, state: &Entity<InputState>, cx: &App| {
             self.wizard_field(text, state, window, cx, theme).flex_1()
         };
@@ -437,35 +376,14 @@ impl DatabaseView {
                             .flex_none(),
                     ),
             )
-            .when(!search, |form| {
-                form.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(input(
-                            if engine.is_some_and(postgres::Engine::key_value) {
-                                "Database number"
-                            } else {
-                                "Database"
-                            },
-                            &fields.database,
-                            cx,
-                        ))
-                        .child(input("Username", &fields.username, cx)),
-                )
-            })
-            .when(opensearch, |form| {
-                form.child(input("Username", &fields.username, cx))
-            })
-            .child(input(
-                if engine == Some(postgres::Engine::Elasticsearch) {
-                    "API key"
-                } else {
-                    "Password"
-                },
-                &fields.password,
-                cx,
-            ));
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(input("Database", &fields.database, cx))
+                    .child(input("Username", &fields.username, cx)),
+            )
+            .child(input("Password", &fields.password, cx));
         form = form.child(
             ui::checkbox(
                 "database-wizard-remember",
@@ -481,7 +399,7 @@ impl DatabaseView {
                 cx.notify();
             })),
         );
-        let locked = self.busy || forced;
+        let locked = self.busy;
         form = form.child(
             div()
                 .flex()
@@ -530,12 +448,6 @@ impl DatabaseView {
                 })),
         );
         if fields.advanced {
-            if opensearch {
-                form = form.child(input("Index pattern", &fields.database, cx));
-            }
-            if engine == Some(postgres::Engine::MongoDB) {
-                form = form.child(input("Authentication database", &fields.auth_database, cx));
-            }
             let empty = self.busy || fields.url.read(cx).value().trim().is_empty();
             form = form.child(
                 div()
@@ -559,7 +471,7 @@ impl DatabaseView {
                         }),
                     ),
             );
-            if fields.tls && engine != Some(postgres::Engine::MongoDB) {
+            if fields.tls {
                 let focused = fields.ca.focus_handle(cx).is_focused(window);
                 form = form.child(ui::dialog_field(
                     t("CA certificate (PEM)"),

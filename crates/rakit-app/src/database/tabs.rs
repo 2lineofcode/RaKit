@@ -112,7 +112,6 @@ impl DatabaseView {
         for tab in &self.tabs {
             let id = tab.id;
             let (glyph, label) = match &tab.content {
-                Content::Table(table) if table.keys.is_some() => ("key", t("Keys").to_owned()),
                 Content::Table(table) => ("table", table.name.clone()),
                 Content::Query(query) => (
                     "code",
@@ -347,8 +346,7 @@ impl DatabaseView {
                         .bg(rgb(theme.control))
                         .child(super::explorer::driver_logo(
                             profile.postgres.as_ref().map(|target| target.engine),
-                            18.,
-                            theme,
+                            18.
                         )),
                 )
                 .child(

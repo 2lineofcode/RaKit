@@ -19,9 +19,44 @@ opt-level = 2
 opt-level = 2
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+# Small by default; the terminal and drawing paths keep full speed.
+opt-level = "s"
+
+[profile.release.package.rakit-terminal]
+opt-level = 3
+
+[profile.release.package.alacritty_terminal]
+opt-level = 3
+
+[profile.release.package.vte]
+opt-level = 3
+
+[profile.release.package.gpui]
+opt-level = 3
+
+[profile.release.package.gpui_platform_macos]
+opt-level = 3
+
+[profile.release.package.gpui_platform_apple]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.resvg]
+opt-level = 3
+
+[profile.release.package.usvg]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
 
 [patch.crates-io]
 accesskit_macos = { path = "vendor/accesskit_macos" }

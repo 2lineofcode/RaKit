@@ -143,15 +143,7 @@ fn database_item(profile: database::Profile) -> Option<Item> {
         format!("SQLite · {}", path.display())
     } else {
         let target = profile.postgres.as_ref()?;
-        if target.engine.search() {
-            format!(
-                "{} · {}:{}",
-                target.engine.label(),
-                target.host,
-                target.port
-            )
-        } else {
-            format!(
+        format!(
                 "{} · {}@{}:{}/{}",
                 target.engine.label(),
                 target.username,
@@ -159,7 +151,6 @@ fn database_item(profile: database::Profile) -> Option<Item> {
                 target.port,
                 target.database
             )
-        }
     };
     Some(Item {
         category: Some(t("Database")),

@@ -24,6 +24,8 @@ use std::{
 const WIDTH: f64 = 360.;
 const UNITS: &[&str] = &["KB/s", "MB/s", "GB/s", "TB/s"];
 const REFRESH: Duration = Duration::from_millis(500);
+/// With the popup closed only the title changes, once per probe.
+const TITLE_REFRESH: Duration = Duration::from_secs(1);
 
 pub struct MenuBarState {
     main: AnyWindowHandle,
@@ -293,8 +295,10 @@ pub fn start(
                 }
             }
             scope = expanded;
-            let delay = if pane.is_some() || (status.is_some() && selected.is_some()) {
+            let delay = if pane.is_some() {
                 Some(REFRESH)
+            } else if status.is_some() && selected.is_some() {
+                Some(TITLE_REFRESH)
             } else {
                 speed
             };

@@ -39,33 +39,13 @@ fn profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         .then(|| target["path"].as_str().map(PathBuf::from))
         .flatten();
     let postgres = if let Some(engine) = postgres::Engine::from_kind(&kind) {
-        let mut mongo = None;
         if let Some(object) = target.as_object_mut() {
             object.remove("kind");
-            if engine == postgres::Engine::MongoDB {
-                let options = [
-                    "authSource",
-                    "srv",
-                    "appName",
-                    "replicaSet",
-                    "directConnection",
-                ]
-                .into_iter()
-                .filter_map(|key| object.remove(key).map(|value| (key.to_owned(), value)))
-                .collect();
-                mongo = serde_json::from_value(serde_json::Value::Object(options)).ok();
-            }
-            if engine == postgres::Engine::OpenSearch
-                && let Some(pattern) = object.remove("indexPattern")
-            {
-                object.insert("database".to_owned(), pattern);
-            }
         }
         serde_json::from_value::<postgres::Target>(target)
             .ok()
             .map(|mut target| {
                 target.engine = engine;
-                target.mongo = mongo;
                 target
             })
             .filter(postgres::Target::valid_address)
@@ -121,32 +101,9 @@ pub fn save_postgres(
     target.certificate()?;
     let retargeted = previous.is_some_and(|previous| previous.postgres.as_ref() != Some(target));
     let kind = target.engine.kind();
-    let engine = target.engine;
-    let mongo = target
-        .mongo
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|_| SAVE)?;
     let mut target = serde_json::to_value(target).map_err(|_| SAVE)?;
     let object = target.as_object_mut().ok_or(SAVE)?;
     object.insert("kind".into(), kind.into());
-    if let Some(serde_json::Value::Object(options)) = mongo {
-        object.extend(options);
-    }
-    if engine.mysql_protocol() {
-        object.remove("tls");
-    }
-    if engine.search() {
-        let pattern = object.remove("database");
-        if engine == postgres::Engine::Elasticsearch {
-            object.remove("username");
-        } else if let Some(pattern) =
-            pattern.filter(|value| value.as_str().is_some_and(|pattern| !pattern.is_empty()))
-        {
-            object.insert("indexPattern".into(), pattern);
-        }
-    }
     let mut connection = writable(data)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -351,7 +308,6 @@ mod tests {
         let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
         let mut target = postgres::Target {
             engine: Default::default(),
-            mongo: None,
             host: "db.test".into(),
             port: 5432,
             database: "shop".into(),
