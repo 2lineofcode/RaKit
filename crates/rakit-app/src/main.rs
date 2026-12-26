@@ -85,6 +85,7 @@ fn main() {
             gpui_kit::init(cx);
             pane::bind_composer(cx);
             notes::bind(cx);
+            system_monitor::bind(cx);
             cx.set_global(Prefs::new(settings));
             cx.on_app_quit(|cx| {
                 let codex = Prefs::get(cx).codex.clone();

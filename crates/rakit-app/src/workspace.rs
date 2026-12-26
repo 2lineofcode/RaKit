@@ -1574,7 +1574,7 @@ impl Workspace {
         if let Some((monitor, _)) = &self.monitor {
             monitor.update(cx, |monitor, cx| {
                 monitor.set_visible(true, window, cx);
-                monitor.return_focus.focus(window, cx);
+                monitor.focus_page(window, cx);
             });
         }
         cx.notify();

@@ -1,3 +1,5 @@
+use crate::{motion::Motion, ui::Kind};
+
 use super::{
     metrics::{memory, number},
     table::Menu,
@@ -595,7 +597,8 @@ impl Monitor {
                             .text_size(ui_text(12.))
                             .text_color(rgb(theme.text))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(body),
+                            .child(body)
+                            .menu_in("monitor-popover-in"),
                     ),
             ),
         )
@@ -701,14 +704,19 @@ impl Monitor {
         };
         let viewport = window.viewport_size();
         let picture = self.images.get(&p.identity).map_or_else(
-            || icon("window", 19., theme.accent).into_any_element(),
-            |image| img(image.clone()).size(px(19.)).into_any_element(),
+            || icon("window", 22., theme.accent).into_any_element(),
+            |image| img(image.clone()).size(px(26.)).into_any_element(),
         );
-        let dialog_width = px(640.).min((viewport.width - px(40.)).max(px(0.)));
-        let content_width = (f32::from(dialog_width) - 42.).max(0.);
-        let stat_width = grid_cell_width((content_width - 26.).max(0.), 86., stats.len());
-        let field_width = grid_cell_width(content_width, 120., fields.len());
+        let dialog_width = px(600.).min((viewport.width - px(40.)).max(px(0.)));
         let dismiss = cx.listener(|this, _, window, cx| this.dismiss(window, cx));
+        let alive = p.can_signal && !exited;
+        let can_reveal = !exited && !dialog.busy && details.is_some_and(|d| d.executable.is_some());
+        let state = if exited {
+            t("Exited").to_string()
+        } else {
+            super::table::cell_value(p, 5)
+        };
+        let [_, tiles @ ..] = stats;
         let card =
             crate::ui::dialog(theme)
                 .id("monitor-process-dialog")
@@ -721,19 +729,42 @@ impl Monitor {
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .items_center()
-                        .gap(px(8.))
-                        .child(picture)
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(40.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(crate::ui::CARD_RADIUS))
+                                .bg(rgb(theme.control))
+                                .child(picture),
+                        )
                         .child(
                             div()
                                 .flex_1()
-                                .truncate()
-                                .text_size(ui_text(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(p.name.clone()),
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(ui_text(15.))
+                                        .line_height(ui_text(20.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.heading))
+                                        .child(p.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ui_text(11.))
+                                        .text_color(rgb(theme.muted))
+                                        .child(format!("PID {}  ·  {state}", p.pid)),
+                                ),
                         )
                         .child(
-                            button("monitor-close-details", "x", "Close", theme)
+                            crate::ui::dialog_close("monitor-close-details", theme)
                                 .track_focus(&dialog.focus)
                                 .on_click(dismiss),
                         ),
@@ -745,23 +776,36 @@ impl Monitor {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .gap(px(14.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(12.))
-                                .p(px(12.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(rgb(theme.control_border))
-                                .children(stats.into_iter().map(|(key, value)| {
-                                    div().flex_none().w(px(stat_width)).child(
-                                        detail_field(key, value, theme, false)
-                                            .font_weight(FontWeight::SEMIBOLD),
+                        .gap(px(12.))
+                        .child(div().flex().flex_none().gap(px(8.)).children(
+                            tiles.into_iter().map(|(key, value)| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .rounded(px(crate::ui::CARD_RADIUS))
+                                    .bg(rgb(theme.panel))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(ui_text(10.5))
+                                            .text_color(rgb(theme.muted))
+                                            .child(t(key)),
                                     )
-                                })),
-                        )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(ui_text(16.))
+                                            .line_height(ui_text(22.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme.heading))
+                                            .child(value),
+                                    )
+                            }),
+                        ))
                         .children(status.map(|status| {
                             div().text_color(rgb(theme.muted)).child(status.to_string())
                         }))
@@ -769,24 +813,59 @@ impl Monitor {
                             body.child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
-                                    .gap(px(12.))
-                                    .py(px(14.))
-                                    .border_b_1()
-                                    .border_color(rgb(theme.control_border))
-                                    .children(fields.into_iter().map(|(key, value)| {
-                                        div()
-                                            .flex_none()
-                                            .w(px(field_width))
-                                            .child(detail_field(key, value, theme, false))
-                                    })),
+                                    .flex_none()
+                                    .flex_col()
+                                    .px(px(12.))
+                                    .rounded(px(crate::ui::CARD_RADIUS))
+                                    .bg(rgb(theme.panel))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .children(fields.into_iter().enumerate().map(
+                                        |(index, (key, value))| {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(16.))
+                                                .py(px(6.))
+                                                .when(index > 0, |row| {
+                                                    row.border_t_1().border_color(rgb(theme.line))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_color(rgb(theme.muted))
+                                                        .child(t(key)),
+                                                )
+                                                .child(div().min_w_0().truncate().child(value))
+                                        },
+                                    )),
                             )
                         })
-                        .children(
-                            paths
-                                .into_iter()
-                                .map(|(key, value)| detail_field(key, value, theme, false)),
-                        ),
+                        .children(paths.into_iter().map(|(key, value)| {
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(ui_text(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.secondary))
+                                        .child(t(key)),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(6.))
+                                        .rounded(px(crate::ui::CONTROL_RADIUS))
+                                        .bg(rgb(theme.control))
+                                        .font_family("Menlo")
+                                        .text_size(ui_text(11.))
+                                        .child(value),
+                                )
+                        })),
                 )
                 .children(dialog.message.as_ref().map(|message| {
                     div()
@@ -794,55 +873,65 @@ impl Monitor {
                         .child(rakit_core::i18n::translate(message))
                 }))
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.))
+                    crate::ui::dialog_footer()
+                        .flex_none()
+                        .justify_between()
+                        .mt(px(0.))
                         .child(
-                            control("monitor-copy-summary", "Copy summary", true, theme).on_click(
-                                cx.listener(move |this, _, _, cx| this.copy(summary.clone(), cx)),
-                            ),
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    crate::ui::dialog_button(
+                                        "monitor-copy-summary",
+                                        t("Copy summary"),
+                                        Kind::Plain,
+                                        true,
+                                        theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| this.copy(summary.clone(), cx),
+                                    )),
+                                )
+                                .child(
+                                    crate::ui::dialog_button(
+                                        "monitor-reveal",
+                                        t("Show in Finder"),
+                                        Kind::Plain,
+                                        can_reveal,
+                                        theme,
+                                    )
+                                    .when(can_reveal, |el| {
+                                        el.on_click(cx.listener(|this, _, _, cx| this.finder(cx)))
+                                    }),
+                                ),
                         )
                         .child(
-                            control(
-                                "monitor-reveal",
-                                "Show in Finder",
-                                !exited
-                                    && !dialog.busy
-                                    && details.is_some_and(|d| d.executable.is_some()),
-                                theme,
-                            )
-                            .when(
-                                !exited
-                                    && !dialog.busy
-                                    && details.is_some_and(|d| d.executable.is_some()),
-                                |el| el.on_click(cx.listener(|this, _, _, cx| this.finder(cx))),
+                            div().flex().gap(px(8.)).children(
+                                [Action::Terminate, Action::ForceQuit]
+                                    .into_iter()
+                                    .map(|action| {
+                                        let p = p.clone();
+                                        crate::ui::dialog_button(
+                                            action_label(action),
+                                            t(action_label(action)),
+                                            Kind::Danger,
+                                            alive,
+                                            theme,
+                                        )
+                                        .when(
+                                            alive,
+                                            |el| {
+                                                el.on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.confirm(p.clone(), action, window, cx);
+                                                    },
+                                                ))
+                                            },
+                                        )
+                                    }),
                             ),
-                        )
-                        .children([Action::Terminate, Action::ForceQuit].into_iter().map(
-                            |action| {
-                                let p = p.clone();
-                                control(
-                                    action_label(action),
-                                    action_label(action),
-                                    p.can_signal && !exited,
-                                    theme,
-                                )
-                                .text_color(rgb(if p.can_signal && !exited {
-                                    theme.error
-                                } else {
-                                    theme.muted
-                                }))
-                                .when(
-                                    p.can_signal && !exited,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm(p.clone(), action, window, cx);
-                                        }))
-                                    },
-                                )
-                            },
-                        )),
+                        ),
                 );
         deferred(
             anchored().position(point(px(0.), px(0.))).child(
@@ -858,7 +947,7 @@ impl Monitor {
                     .text_color(rgb(theme.text))
                     .text_size(ui_text(12.))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
-                    .child(card),
+                    .child(card.dialog_in("monitor-process-dialog-in")),
             ),
         )
         .with_priority(4)
@@ -870,30 +959,6 @@ fn action_label(action: Action) -> &'static str {
         Action::Terminate => "Terminate",
         Action::ForceQuit => "Force Quit",
     }
-}
-
-fn control(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    enabled: bool,
-    theme: Theme,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .when(enabled, |el| el.tab_index(0))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .px(px(8.))
-        .py(px(4.))
-        .bg(rgb(theme.control))
-        .child(t(label))
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(move |el| el.bg(rgb(theme.raised)))
-        })
-        .when(!enabled, |el| el.text_color(rgb(theme.muted)))
 }
 
 fn menu_item(
@@ -922,25 +987,6 @@ fn menu_item(
                 .hover(move |el| el.bg(rgb(theme.raised)))
         })
         .when(!enabled, |el| el.text_color(rgb(theme.muted)))
-}
-
-fn detail_field(label: &'static str, value: String, theme: Theme, emphasize: bool) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .min_w_0()
-        .child(
-            div()
-                .text_color(rgb(theme.muted))
-                .text_size(ui_text(11.))
-                .child(t(label)),
-        )
-        .child(
-            div()
-                .when(emphasize, |el| el.font_weight(FontWeight::SEMIBOLD))
-                .child(gpui_kit::component::label::Label::new(value).selectable(true)),
-        )
 }
 
 fn detail_bytes(value: Option<u64>) -> String {
@@ -977,12 +1023,6 @@ fn timestamp(seconds: u64) -> String {
     }
 }
 
-fn grid_cell_width(width: f32, minimum: f32, count: usize) -> f32 {
-    let gap = 12.;
-    let columns = (((width + gap) / (minimum + gap)) as usize).clamp(1, count.max(1));
-    (width - gap * (columns - 1) as f32) / columns as f32
-}
-
 fn next_menu_item(items: &[usize], focused: Option<usize>, forward: bool) -> Option<usize> {
     let last = items.len().checked_sub(1)?;
     let next = match (focused, forward) {
@@ -996,15 +1036,7 @@ fn next_menu_item(items: &[usize], focused: Option<usize>, forward: bool) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{grid_cell_width, next_menu_item};
-
-    #[test]
-    fn detail_grid_wraps_cells_at_legacy_minimum_width() {
-        assert_eq!(grid_cell_width(478., 86., 5), 86.);
-        assert_eq!(grid_cell_width(200., 120., 7), 200.);
-        assert_eq!(grid_cell_width(252., 120., 7), 120.);
-        assert_eq!(grid_cell_width(0., 120., 0), 0.);
-    }
+    use super::next_menu_item;
 
     #[test]
     fn keyboard_menu_wraps_and_ignores_disabled_items() {

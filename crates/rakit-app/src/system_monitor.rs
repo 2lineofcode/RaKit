@@ -25,8 +25,9 @@ use std::{
 pub struct Close;
 impl EventEmitter<Close> for Monitor {}
 
-const DEFAULT_COLUMNS: [u16; 6] = [160, 77, 77, 108, 59, 84];
-const MIN_COLUMNS: [u16; 6] = [104, 56, 56, 72, 40, 66];
+const DEFAULT_COLUMNS: [u16; 6] = [160, 112, 112, 108, 68, 84];
+/// Narrow enough to fit a small window, wide enough to show a whole value.
+const MIN_COLUMNS: [u16; 6] = [160, 112, 108, 72, 68, 80];
 
 struct ProcessDialog {
     process: Process,
@@ -38,9 +39,10 @@ struct ProcessDialog {
 }
 
 pub struct Monitor {
+    /// Held by the toolbar button that opens the page.
+    pub(super) return_focus: FocusHandle,
     data: DataDir,
     focus: FocusHandle,
-    pub(super) return_focus: FocusHandle,
     search: Entity<InputState>,
     _search_events: Subscription,
     _visibility_events: Subscription,
@@ -81,6 +83,9 @@ pub struct Monitor {
     dialog: Option<ProcessDialog>,
     stop: Option<details::StopRequest>,
     resize: Option<table::Resize>,
+    /// Set once a column is resized here; saved widths are fitted until then.
+    resized: bool,
+    kpi_slot: crate::motion::Reveal,
 }
 
 impl Monitor {
@@ -99,7 +104,6 @@ impl Monitor {
         let mut monitor = Self {
             data,
             focus: cx.focus_handle(),
-            return_focus: cx.focus_handle().tab_stop(true),
             search,
             _search_events: search_events,
             _visibility_events: visibility_events,
@@ -143,6 +147,9 @@ impl Monitor {
             dialog: None,
             stop: None,
             resize: None,
+            resized: false,
+            return_focus: cx.focus_handle().tab_stop(true),
+            kpi_slot: Default::default(),
         };
         monitor.load_layout(cx);
         monitor
@@ -150,6 +157,11 @@ impl Monitor {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.search.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Focus the page itself, so its shortcuts work before anything is clicked.
+    pub fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -434,6 +446,16 @@ impl Monitor {
         cx.notify();
     }
 
+    fn toggle_kpi(&mut self, cx: &mut Context<Self>) {
+        if !self.layout_ready {
+            return;
+        }
+        self.visibility.show_kpi = !self.visibility.show_kpi;
+        self.kpi_detail = None;
+        self.persist(Some(WidthChange::Visibility(self.visibility)), cx);
+        cx.notify();
+    }
+
     fn kpi_width(&self, width: f32) -> f32 {
         let max = (width - 437.).clamp(0., 360.);
         self.widths
@@ -441,6 +463,14 @@ impl Monitor {
             .map_or(width * 0.21, f32::from)
             .clamp(160_f32.min(max), max)
     }
+}
+
+const CONTEXT: &str = "SystemMonitor";
+
+actions!(system_monitor, [ToggleSidebar]);
+
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some(CONTEXT))]);
 }
 
 impl Render for Monitor {
@@ -462,82 +492,109 @@ impl Render for Monitor {
         };
         let system = self.snapshot.as_ref().map(|s| &s.system);
         let device = [
-            ("chip", system.and_then(|s| s.chip).map(str::to_owned)),
-            (
-                "apple",
-                system
-                    .and_then(|s| s.macos_version)
-                    .map(|v| format!("macOS {v}")),
-            ),
-            (
-                "clock",
-                system
-                    .and_then(|s| s.uptime_seconds)
-                    .map(|seconds| rakit_core::i18n::tf("Up {0}", &[&metrics::uptime(seconds)])),
-            ),
+            system.and_then(|s| s.chip).map(str::to_owned),
+            system
+                .and_then(|s| s.macos_version)
+                .map(|v| format!("macOS {v}")),
+            system
+                .and_then(|s| s.uptime_seconds)
+                .map(|seconds| rakit_core::i18n::tf("Up {0}", &[&metrics::uptime(seconds)])),
         ];
+        let summary: Vec<String> = device.into_iter().flatten().collect();
         let header = div()
             .flex()
+            .flex_none()
             .items_center()
-            .justify_between()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_x(px(8.))
-                    .gap_y(px(4.))
-                    .child(
-                        button(
-                            "monitor-sidebar",
-                            if self.visibility.show_kpi {
-                                "layout-sidebar-left"
-                            } else {
-                                "layout-sidebar-left-off"
-                            },
-                            if self.visibility.show_kpi {
-                                "Hide KPI panel"
-                            } else {
-                                "Show KPI panel"
-                            },
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.layout_ready {
-                                return;
-                            }
-                            this.visibility.show_kpi = !this.visibility.show_kpi;
-                            this.kpi_detail = None;
-                            this.persist(Some(WidthChange::Visibility(this.visibility)), cx);
-                            cx.notify();
-                        })),
-                    )
-                    .children(device.into_iter().filter_map(|(glyph, label)| {
-                        Some(
-                            chip(label?, theme.secondary, theme.control, theme)
-                                .gap(px(4.))
-                                .child(icon(glyph, 14., theme.secondary)),
-                        )
-                    })),
+                bare_button(
+                    "monitor-sidebar",
+                    if self.visibility.show_kpi {
+                        "layout-sidebar-left"
+                    } else {
+                        "layout-sidebar-left-off"
+                    },
+                    theme,
+                )
+                .tooltip({
+                    let label = if self.visibility.show_kpi {
+                        "Hide KPI panel"
+                    } else {
+                        "Show KPI panel"
+                    };
+                    move |window, cx| {
+                        crate::ui::tooltip(format!("{} (⌘B)", t(label))).build(window, cx)
+                    }
+                })
+                .aria_keyshortcuts("Meta+B")
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_kpi(cx))),
             )
             .child(
-                chip(t(status), status_color, theme.panel, theme)
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(ui_text(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.heading))
+                            .child(t("System Monitor")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .mt(px(3.))
+                            .overflow_hidden()
+                            .children(summary.into_iter().map(|item| {
+                                div()
+                                    .flex_none()
+                                    .px(px(7.))
+                                    .rounded_full()
+                                    .bg(rgb(theme.control))
+                                    .text_size(ui_text(10.5))
+                                    .text_color(rgb(theme.secondary))
+                                    .child(item)
+                            })),
+                    ),
+            )
+            .child(
+                div()
                     .flex_none()
-                    .when(status != "Live data", |chip| {
-                        chip.bg(rgb(theme.panel).blend(rgb(theme.warning).opacity(0.08)))
-                            .border_color(rgb(theme.line).blend(rgb(theme.warning).opacity(0.35)))
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .bg(rgba((status_color << 8) | 0x1c))
+                    .text_size(ui_text(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(status_color))
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(status_color)))
+                    .child(t(status)),
             );
+        // The saved choice is taken as is; only later toggles move.
+        let kpi_present = if self.layout_ready {
+            self.kpi_slot.set(self.visibility.show_kpi);
+            self.kpi_slot.present()
+        } else {
+            self.visibility.show_kpi
+        };
+        let sidebar = kpi_present.then(|| {
+            let panel = div()
+                .flex()
+                .min_h_0()
+                .child(self.metrics(kpi_width, theme, cx))
+                .child(self.kpi_divider(width, theme, cx));
+            self.kpi_slot.wrap(panel, px(kpi_width + 5.), 0.)
+        });
         let body = div()
             .flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(self.visibility.show_kpi, |body| {
-                body.child(self.metrics(kpi_width, theme, cx))
-                    .child(self.kpi_divider(width, theme, cx))
-            })
+            .children(sidebar)
             .child(
                 self.table(
                     (width
@@ -554,6 +611,8 @@ impl Render for Monitor {
             );
         div()
             .id("system-monitor")
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_kpi(cx)))
             .track_focus(&self.focus)
             .size_full()
             .min_h_0()
@@ -561,12 +620,17 @@ impl Render for Monitor {
             .relative()
             .flex()
             .justify_center()
-            .bg(rgb(theme.surface))
+            .bg(rgb(theme.terminal.background))
             .text_size(ui_text(12.))
             .text_color(rgb(theme.text))
             .font_family(".SystemUIFont")
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.resize_move(event.position.x, cx)
+                // The release can get lost, so a move without the button ends the drag.
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.resize_move(event.position.x, cx)
+                } else {
+                    this.resize_end(cx)
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -588,7 +652,7 @@ impl Render for Monitor {
                     .gap(px(12.))
                     .px(px(16.))
                     .pt(px(16.))
-                    .pb(px(24.))
+                    .pb(px(16.))
                     .child(header)
                     .child(body),
             )
@@ -596,39 +660,18 @@ impl Render for Monitor {
     }
 }
 
-fn chip(label: impl Into<SharedString>, color: u32, background: u32, theme: Theme) -> Div {
-    div()
-        .flex()
-        .flex_row_reverse()
-        .items_center()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(background))
-        .text_color(rgb(color))
-        .child(label.into())
-}
-
-fn button(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: &'static str,
-    theme: Theme,
-) -> Stateful<Div> {
+/// A button whose caller sets its own name and hint.
+fn bare_button(id: impl Into<ElementId>, glyph: &'static str, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
-        .size(px(24.))
-        .rounded(px(4.))
+        .size(px(crate::ui::CONTROL_HEIGHT))
+        .rounded(px(crate::ui::CONTROL_RADIUS))
         .cursor_pointer()
         .tab_index(0)
         .role(Role::Button)
-        .aria_label(t(label))
         .hover(move |el| el.bg(rgb(theme.raised)))
-        .tooltip(move |window, cx| crate::ui::tooltip(t(label)).build(window, cx))
         .child(icon(glyph, 16., theme.secondary))
 }

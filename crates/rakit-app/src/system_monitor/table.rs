@@ -26,7 +26,184 @@ pub(super) enum Resize {
         widths: [u16; 6],
         left: usize,
         right: usize,
+        /// How far the table stuck out of its card when the drag began.
+        overflow: u32,
     },
+}
+
+/// The name column stays at least this wide while the others can still give way.
+const NAME_COLUMN: u16 = 200;
+
+/// Make the shown columns fill `width` exactly. Saved widths may come from a
+/// much wider window, where they would push every number off the screen.
+fn fit_columns(mut widths: [u16; 6], visible: [bool; 6], width: f32) -> [u16; 6] {
+    let width = width.max(0.) as u32;
+    for (column, floor) in widths.iter_mut().zip(MIN_COLUMNS) {
+        *column = (*column).max(floor);
+    }
+    let total = |widths: &[u16; 6]| {
+        (0..6)
+            .filter(|&i| visible[i])
+            .map(|i| u32::from(widths[i]))
+            .sum::<u32>()
+    };
+    let give = |column: &mut u16, floor: u16, over: u32| {
+        let spare = u32::from(column.saturating_sub(floor)).min(over);
+        *column -= spare as u16;
+    };
+    // The name gives way first, then the numbers, then the name again.
+    let over = total(&widths).saturating_sub(width);
+    give(&mut widths[0], NAME_COLUMN, over);
+    let over = total(&widths).saturating_sub(width);
+    if over > 0 {
+        let spare: u32 = (1..6)
+            .filter(|&i| visible[i])
+            .map(|i| u32::from(widths[i].saturating_sub(MIN_COLUMNS[i])))
+            .sum();
+        for i in (1..6).filter(|&i| visible[i]) {
+            let own = u32::from(widths[i].saturating_sub(MIN_COLUMNS[i]));
+            let part = (over * own).div_ceil(spare.max(1));
+            give(&mut widths[i], MIN_COLUMNS[i], part);
+        }
+    }
+    let over = total(&widths).saturating_sub(width);
+    give(&mut widths[0], MIN_COLUMNS[0], over);
+    let room = width.saturating_sub(total(&widths));
+    widths[0] = widths[0].saturating_add(room.min(u32::from(u16::MAX)) as u16);
+    widths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIN_COLUMNS, fit_columns};
+    use crate::{prefs::Prefs, system_monitor::Monitor};
+    use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
+    use rakit_core::{DataDir, settings::Settings};
+
+    #[gpui::test]
+    fn dragging_a_divider_moves_that_boundary(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| Monitor::new(data, window, cx));
+        view.update(cx, |view, _| view.visibility.show_kpi = false);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // Let the sidebar finish sliding away; it is timed by the wall clock.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        // A small window, where every column starts at or near its narrowest.
+        for (window_width, column, step) in [
+            (734., 0, 120.),
+            (734., 0, -120.),
+            (734., 0, 60.),
+            (734., 0, -60.),
+            (734., 1, 60.),
+            (734., 2, 50.),
+            (1200., 4, 40.),
+            (1200., 3, -30.),
+        ] {
+            cx.simulate_resize(size(px(window_width), px(530.)));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let selector: &'static str =
+                Box::leak(format!("monitor-divider-{column}").into_boxed_str());
+            let from = cx.debug_bounds(selector).expect("divider").center();
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            for part in 1..=10 {
+                let wanted = step * part as f32 / 10.;
+                let to = point(from.x + px(wanted), from.y);
+                cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                let now = cx.debug_bounds(selector).expect("divider").center();
+                let moved = f32::from(now.x - from.x);
+                let widths = view.read_with(cx, |view, _| view.widths.columns);
+                assert!(
+                    (moved - wanted).abs() <= 1.,
+                    "column {column} at {window_width}: wanted {wanted}, moved {moved}, {widths:?}"
+                );
+            }
+            let end = point(from.x + px(step), from.y);
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            // Undoing a drag leaves no column pushed out of view.
+            if (window_width, column, step) == (734., 0, -120.) {
+                let total: u32 = view.read_with(cx, |view, _| {
+                    view.widths
+                        .columns
+                        .expect("resized")
+                        .map(u32::from)
+                        .iter()
+                        .sum()
+                });
+                assert!(total <= 734, "still overflowing: {total}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_lost_release_does_not_leave_the_divider_stuck(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| Monitor::new(data, window, cx));
+        cx.simulate_resize(size(px(1200.), px(530.)));
+        cx.run_until_parked();
+        let from = cx
+            .debug_bounds("monitor-divider-0")
+            .expect("divider")
+            .center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        // No mouse up: the next move arrives with no button held.
+        let away = point(from.x + px(90.), from.y);
+        cx.simulate_mouse_move(away, None, Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.resize.is_none());
+            assert!(view.widths.columns.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_b_toggles_the_sidebar(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::system_monitor::bind(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| Monitor::new(data, window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.layout_ready = true;
+            view.focus_page(window, cx);
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        for shown in [false, true] {
+            cx.simulate_keystrokes("cmd-b");
+            view.read_with(cx, |view, _| assert_eq!(view.visibility.show_kpi, shown));
+        }
+    }
+
+    #[test]
+    fn saved_widths_never_push_columns_off_screen() {
+        let shown = [true; 6];
+        for width in [640., 700., 900., 1400.] {
+            let fitted = fit_columns([1600, 77, 77, 108, 59, 84], shown, width);
+            let total: u32 = fitted.iter().map(|&w| u32::from(w)).sum();
+            assert!(total.abs_diff(width as u32) <= 5, "{width}: {total}");
+            assert!(fitted.iter().zip(MIN_COLUMNS).all(|(&w, min)| w >= min));
+        }
+    }
 }
 
 impl Monitor {
@@ -58,16 +235,18 @@ impl Monitor {
     }
 
     fn column_widths(&self, width: f32) -> [u16; 6] {
-        let mut widths = self.widths.columns.unwrap_or(DEFAULT_COLUMNS);
-        let total: u16 = widths
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.column_visible(*i))
-            .map(|(_, width)| *width)
-            .fold(0, u16::saturating_add);
-        if width > f32::from(total) {
-            widths[0] = widths[0].saturating_add((width - f32::from(total)) as u16);
+        let widths = self.widths.columns.unwrap_or(DEFAULT_COLUMNS);
+        let visible = std::array::from_fn(|i| self.column_visible(i));
+        if !self.resized {
+            return fit_columns(widths, visible, width);
         }
+        // Widths set by hand stay, even when the table has to scroll for them.
+        let mut widths: [u16; 6] = std::array::from_fn(|i| widths[i].max(MIN_COLUMNS[i]));
+        let total: f32 = (0..6)
+            .filter(|&i| visible[i])
+            .map(|i| f32::from(widths[i]))
+            .sum();
+        widths[0] = widths[0].saturating_add((width - total).max(0.) as u16);
         widths
     }
 
@@ -75,12 +254,44 @@ impl Monitor {
         index == 0 || !self.visibility.hidden_columns[index - 1]
     }
 
-    fn resize_columns(&mut self, mut widths: [u16; 6], left: usize, right: usize, delta: f32) {
-        let lower = (f32::from(MIN_COLUMNS[left]) - f32::from(widths[left])).min(0.);
-        let upper = (f32::from(widths[right]) - f32::from(MIN_COLUMNS[right])).max(0.);
-        let delta = delta.round().clamp(lower, upper);
-        widths[left] = (f32::from(widths[left]) + delta) as u16;
-        widths[right] = (f32::from(widths[right]) - delta) as u16;
+    /// Move the boundary after column `left`. Columns on the way give up their
+    /// spare room. Past that, dragging right widens the table instead of stopping.
+    fn resize_columns(
+        &mut self,
+        mut widths: [u16; 6],
+        left: usize,
+        right: usize,
+        overflow: u32,
+        delta: f32,
+    ) {
+        let delta = delta.round() as i32;
+        let givers: Vec<usize> = if delta > 0 {
+            (right..6).filter(|&i| self.column_visible(i)).collect()
+        } else {
+            (0..=left)
+                .rev()
+                .filter(|&i| self.column_visible(i))
+                .collect()
+        };
+        let mut wanted = delta.unsigned_abs();
+        let mut taken = 0;
+        for i in givers {
+            let part = u32::from(widths[i].saturating_sub(MIN_COLUMNS[i])).min(wanted);
+            widths[i] -= part as u16;
+            wanted -= part;
+            taken += part;
+        }
+        let grows = if delta > 0 { left } else { right };
+        let gained = if delta > 0 {
+            delta.unsigned_abs()
+        } else {
+            // Bring columns that were pushed out of view back before widening.
+            taken.saturating_sub(overflow)
+        };
+        widths[grows] = widths[grows]
+            .saturating_add(gained.min(16384) as u16)
+            .min(16384);
+        self.resized = true;
         self.widths.columns = Some(widths);
     }
 
@@ -103,7 +314,8 @@ impl Monitor {
                 widths,
                 left,
                 right,
-            }) => self.resize_columns(widths, left, right, x - origin),
+                overflow,
+            }) => self.resize_columns(widths, left, right, overflow, x - origin),
             None => return,
         }
         cx.notify();
@@ -138,7 +350,7 @@ impl Monitor {
         resize_handle(
             "monitor-kpi-divider",
             Axis::Horizontal,
-            HandleLine::Middle,
+            HandleLine::Gap,
             false,
             theme,
         )
@@ -240,6 +452,7 @@ impl Monitor {
         widths[right] = (i32::from(widths[right]) + i32::from(widths[left]) - i32::from(target))
             .clamp(i32::from(MIN_COLUMNS[right]), 16384) as u16;
         widths[left] = target;
+        self.resized = true;
         self.widths.columns = Some(widths);
         self.save_columns(cx);
         cx.notify();
@@ -250,6 +463,7 @@ impl Monitor {
         widths: [u16; 6],
         left: usize,
         right: usize,
+        overflow: u32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -258,10 +472,11 @@ impl Monitor {
             ("monitor-column-divider", left),
             Axis::Horizontal,
             HandleLine::End,
-            false,
+            matches!(self.resize, Some(Resize::Columns { left: moving, .. }) if moving == left),
             theme,
         )
         .track_focus(&focus)
+        .debug_selector(move || format!("monitor-divider-{left}"))
         .aria_label(t(COLUMNS[left]))
         .absolute()
         .right_0()
@@ -280,6 +495,7 @@ impl Monitor {
                         widths,
                         left,
                         right,
+                        overflow,
                     });
                 }
             }),
@@ -292,6 +508,7 @@ impl Monitor {
                         widths,
                         left,
                         right,
+                        overflow,
                         if event.keystroke.key == "left" {
                             -10.
                         } else {
@@ -349,13 +566,13 @@ impl Monitor {
             .filter(|&i| self.column_visible(i))
             .collect();
         let content_width = columns.iter().map(|&i| f32::from(widths[i])).sum::<f32>();
+        let overflow = (content_width - (width - 2.)).max(0.) as u32;
         let header = div()
             .flex()
             .flex_none()
             .w(px(content_width))
-            .h(px(25.))
-            .bg(rgb(theme.control))
-            .border_t_1()
+            .h(px(28.))
+            .border_b_1()
             .border_color(rgb(theme.line))
             .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
@@ -380,9 +597,6 @@ impl Monitor {
                     })
                     .id(("monitor-sort", index))
                     .aria_label(rakit_core::i18n::tf("Sort {0}", &[t(COLUMNS[index])]))
-                    .tooltip(move |window, cx| {
-                        crate::ui::tooltip(tooltip.clone()).build(window, cx)
-                    })
                     .track_focus(&focus)
                     .role(Role::ColumnHeader)
                     .aria_keyshortcuts("Shift+F10")
@@ -394,9 +608,6 @@ impl Monitor {
                     .w(px(f32::from(widths[index])))
                     .px(px(12.))
                     .gap(px(4.))
-                    .when(next.is_some(), |el| {
-                        el.border_r_1().border_color(rgb(theme.line))
-                    })
                     .hover(move |el| el.bg(rgb(theme.raised)))
                     .cursor_pointer()
                     .focus_visible(move |el| el.bg(rgb(theme.accent_soft)))
@@ -431,8 +642,12 @@ impl Monitor {
                     }))
                     .child(
                         div()
+                            .id(("monitor-sort-label", index))
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
+                            .tooltip(move |window, cx| {
+                                crate::ui::tooltip(tooltip.clone()).build(window, cx)
+                            })
                             .child(t(COLUMNS[index])),
                     )
                     .when(selected, |el| {
@@ -447,7 +662,7 @@ impl Monitor {
                         ))
                     })
                     .when_some(next, |el, next| {
-                        el.child(self.column_divider(widths, index, next, theme, cx))
+                        el.child(self.column_divider(widths, index, next, overflow, theme, cx))
                     })
             }));
         let body = if tree.rows.is_empty() {
@@ -483,15 +698,16 @@ impl Monitor {
                                 .id(("monitor-process", i))
                                 .flex()
                                 .items_center()
-                                .h(px(32.))
+                                .h(px(34.))
                                 .w(px(content_width))
-                                .border_t_1()
-                                .border_color(rgb(theme.line));
+                                .border_b_1()
+                                .border_color(rgba((theme.line << 8) | 0x80));
                             match tree.rows[i] {
                                 Row::Group { group, count, open } => row
                                     .gap(px(3.))
                                     .px(px(12.))
-                                    .bg(rgb(theme.control))
+                                    .text_size(ui_text(11.))
+                                    .text_color(rgb(theme.muted))
                                     .when(!searching, |el| {
                                         el.child(
                                             disclosure(
@@ -553,11 +769,13 @@ impl Monitor {
                                         ))
                                         .aria_selected(is_selected)
                                         .aria_keyshortcuts("Shift+F10")
-                                        .when(is_pinned, |el| el.bg(rgb(theme.accent_soft)))
+                                        .when(is_pinned, |el| {
+                                            el.bg(rgba((theme.accent << 8) | 0x10))
+                                        })
                                         .when(exited, |el| el.bg(rgba((theme.error << 8) | 41)))
                                         .when(is_selected, |el| el.bg(rgb(theme.accent_soft)))
                                         .focus_visible(move |el| el.bg(rgb(theme.raised)))
-                                        .hover(move |el| el.bg(rgb(theme.raised)))
+                                        .hover(move |el| el.bg(rgba((theme.heading << 8) | 0x0c)))
                                         .on_click(move |event, window, cx| {
                                             if event.modifiers().control {
                                                 return;
@@ -629,187 +847,181 @@ impl Monitor {
                                                 cx.stop_propagation();
                                             });
                                         })
-                                        .children(columns.iter().enumerate().map(
-                                            |(position, &column)| {
-                                                let cell = div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .h_full()
-                                                    .min_w_0()
-                                                    .flex_none()
-                                                    .w(px(f32::from(widths[column])))
-                                                    .px(px(12.))
-                                                    .when(position + 1 < columns.len(), |el| {
-                                                        el.border_r_1()
-                                                            .border_color(rgb(theme.line))
-                                                    });
-                                                if column == 0 {
-                                                    let icon_element = images.get(&id).map_or_else(
-                                                        || {
-                                                            icon("window", 16., theme.muted)
-                                                                .into_any_element()
-                                                        },
-                                                        |image| {
-                                                            img(image.clone())
-                                                                .size(px(16.))
-                                                                .flex_none()
-                                                                .into_any_element()
-                                                        },
-                                                    );
-                                                    let toggle = weak.clone();
-                                                    let toggle_id = toggle_id.clone();
-                                                    let anchor = layout_anchor.clone();
-                                                    return cell
-                                                        .on_children_prepainted(
-                                                            move |children, _, _| {
-                                                                if let Some(name) = children.first()
-                                                                {
-                                                                    anchor.set(
-                                                                        name.bottom_left()
-                                                                            + point(px(0.), px(4.)),
-                                                                    );
-                                                                }
-                                                            },
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .min_w_0()
-                                                                .w_full()
-                                                                .items_center()
-                                                                .gap(px(4.))
-                                                                .pl(px((depth as f32 * 16.).min(
-                                                                    f32::from(widths[0]) * 0.4,
-                                                                )))
-                                                                .child(if branch && !searching {
-                                                                    disclosure(
-                                                                        ("monitor-branch", i),
-                                                                        &process.name,
-                                                                        open,
-                                                                        theme,
-                                                                    )
-                                                                    .on_click(move |_, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                        let _ = toggle.update(
-                                                                            cx,
-                                                                            |this, cx| {
-                                                                                this.toggle(
-                                                                                    &toggle_id, cx,
-                                                                                )
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .into_any_element()
-                                                                } else {
-                                                                    div()
-                                                                        .w(px(20.))
-                                                                        .flex_none()
-                                                                        .into_any_element()
-                                                                })
-                                                                .child(
-                                                                    div()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .min_w_0()
-                                                                        .gap(px(8.))
-                                                                        .child(icon_element)
-                                                                        .child(
-                                                                            div()
-                                                                                .truncate()
-                                                                                .text_color(rgb(
-                                                                                    if exited {
-                                                                                        theme.error
-                                                                                    } else {
-                                                                                        theme.text
-                                                                                    },
-                                                                                ))
-                                                                                .child(
-                                                                                    process
-                                                                                        .name
-                                                                                        .clone(),
-                                                                                ),
-                                                                        )
-                                                                        .when(is_pinned, |el| {
-                                                                            el.child(icon(
-                                                                                "pin",
-                                                                                13.,
-                                                                                theme.accent,
-                                                                            ))
-                                                                        }),
-                                                                ),
-                                                        );
-                                                }
-                                                let usage = match column {
-                                                    1 => process
-                                                        .memory_bytes
-                                                        .zip(ram)
-                                                        .map(|(a, b)| a as f64 * 100. / b as f64)
-                                                        .and_then(|v| tone(v, 5., 15., theme)),
-                                                    2 => process
-                                                        .cpu
-                                                        .and_then(|v| tone(v, 10., 50., theme)),
-                                                    3 => process
-                                                        .energy_impact
-                                                        .and_then(|v| tone(v, 10., 30., theme)),
-                                                    _ => None,
-                                                };
-                                                cell.when(column != 5, |el| el.justify_end())
-                                                    .text_color(rgb(if exited {
-                                                        theme.error
-                                                    } else {
-                                                        theme.secondary
-                                                    }))
-                                                    .when_some(
-                                                        usage.filter(|_| !exited),
-                                                        |el, color| {
-                                                            el.bg(rgba((color << 8) | 46))
-                                                                .text_color(rgb(theme.text))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                        },
-                                                    )
-                                                    .when(
-                                                        column == 5
-                                                            && process.status
-                                                                == Some(Status::Running),
-                                                        |el| el.font_weight(FontWeight::BOLD),
-                                                    )
-                                                    .when_some(
-                                                        process.cpu.filter(|_| column == 2),
-                                                        |el, value| {
-                                                            el.gap(px(8.)).child(
-                                                                div()
-                                                                    .w(px(36.))
-                                                                    .max_w(relative(0.42))
-                                                                    .h(px(4.))
-                                                                    .rounded(px(2.))
-                                                                    .bg(rgb(theme.control))
-                                                                    .when(exited, |meter| {
-                                                                        meter.opacity(0.4)
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .h_full()
-                                                                            .w(relative(
-                                                                                (value as f32
-                                                                                    / 100.)
-                                                                                    .clamp(0., 1.),
-                                                                            ))
-                                                                            .rounded(px(2.))
-                                                                            .bg(rgb(usage
-                                                                                .unwrap_or(
-                                                                                    theme.accent,
-                                                                                ))),
-                                                                    ),
-                                                            )
+                                        .children(columns.iter().map(|&column| {
+                                            let cell = div()
+                                                .flex()
+                                                .items_center()
+                                                .h_full()
+                                                .min_w_0()
+                                                .flex_none()
+                                                .w(px(f32::from(widths[column])))
+                                                .px(px(12.));
+                                            if column == 0 {
+                                                let icon_element = images.get(&id).map_or_else(
+                                                    || {
+                                                        icon("window", 16., theme.muted)
+                                                            .into_any_element()
+                                                    },
+                                                    |image| {
+                                                        img(image.clone())
+                                                            .size(px(16.))
+                                                            .flex_none()
+                                                            .into_any_element()
+                                                    },
+                                                );
+                                                let toggle = weak.clone();
+                                                let toggle_id = toggle_id.clone();
+                                                let anchor = layout_anchor.clone();
+                                                return cell
+                                                    .on_children_prepainted(
+                                                        move |children, _, _| {
+                                                            if let Some(name) = children.first() {
+                                                                anchor.set(
+                                                                    name.bottom_left()
+                                                                        + point(px(0.), px(4.)),
+                                                                );
+                                                            }
                                                         },
                                                     )
                                                     .child(
                                                         div()
-                                                            .truncate()
-                                                            .child(cell_value(process, column)),
-                                                    )
-                                            },
-                                        ))
+                                                            .flex()
+                                                            .min_w_0()
+                                                            .w_full()
+                                                            .items_center()
+                                                            .gap(px(4.))
+                                                            .pl(px((depth as f32 * 16.)
+                                                                .min(f32::from(widths[0]) * 0.4)))
+                                                            .child(if branch && !searching {
+                                                                disclosure(
+                                                                    ("monitor-branch", i),
+                                                                    &process.name,
+                                                                    open,
+                                                                    theme,
+                                                                )
+                                                                .on_click(move |_, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    let _ = toggle.update(
+                                                                        cx,
+                                                                        |this, cx| {
+                                                                            this.toggle(
+                                                                                &toggle_id, cx,
+                                                                            )
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .into_any_element()
+                                                            } else {
+                                                                div()
+                                                                    .w(px(20.))
+                                                                    .flex_none()
+                                                                    .into_any_element()
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .min_w_0()
+                                                                    .gap(px(8.))
+                                                                    .child(icon_element)
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_color(rgb(
+                                                                                if exited {
+                                                                                    theme.error
+                                                                                } else {
+                                                                                    theme.text
+                                                                                },
+                                                                            ))
+                                                                            .child(
+                                                                                process
+                                                                                    .name
+                                                                                    .clone(),
+                                                                            ),
+                                                                    )
+                                                                    .when(is_pinned, |el| {
+                                                                        el.child(icon(
+                                                                            "pin",
+                                                                            13.,
+                                                                            theme.accent,
+                                                                        ))
+                                                                    }),
+                                                            ),
+                                                    );
+                                            }
+                                            let usage = match column {
+                                                1 => process
+                                                    .memory_bytes
+                                                    .zip(ram)
+                                                    .map(|(a, b)| a as f64 * 100. / b as f64)
+                                                    .and_then(|v| tone(v, 5., 15., theme)),
+                                                2 => process
+                                                    .cpu
+                                                    .and_then(|v| tone(v, 10., 50., theme)),
+                                                3 => process
+                                                    .energy_impact
+                                                    .and_then(|v| tone(v, 10., 30., theme)),
+                                                _ => None,
+                                            };
+                                            cell.when(column != 5, |el| el.justify_end())
+                                                .text_color(rgb(if exited {
+                                                    theme.error
+                                                } else {
+                                                    theme.secondary
+                                                }))
+                                                .when(
+                                                    column == 5
+                                                        && process.status == Some(Status::Running),
+                                                    |el| el.font_weight(FontWeight::BOLD),
+                                                )
+                                                .when_some(
+                                                    process.cpu.filter(|_| column == 2),
+                                                    |el, value| {
+                                                        el.gap(px(8.)).child(
+                                                            div()
+                                                                .w(px(36.))
+                                                                .max_w(relative(0.42))
+                                                                .h(px(4.))
+                                                                .rounded(px(2.))
+                                                                .bg(rgb(theme.control))
+                                                                .when(exited, |meter| {
+                                                                    meter.opacity(0.4)
+                                                                })
+                                                                .child(
+                                                                    div()
+                                                                        .h_full()
+                                                                        .w(relative(
+                                                                            (value as f32 / 100.)
+                                                                                .clamp(0., 1.),
+                                                                        ))
+                                                                        .rounded(px(2.))
+                                                                        .bg(rgb(usage.unwrap_or(
+                                                                            theme.accent,
+                                                                        ))),
+                                                                ),
+                                                        )
+                                                    },
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        // Heavy use stands out on the value itself.
+                                                        .when_some(
+                                                            usage.filter(|_| !exited),
+                                                            |el, color| {
+                                                                el.px(px(7.))
+                                                                    .rounded_full()
+                                                                    .bg(rgba((color << 8) | 0x2e))
+                                                                    .text_color(rgb(theme.heading))
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                            },
+                                                        )
+                                                        .child(cell_value(process, column)),
+                                                )
+                                        }))
                                 }
                             }
                         })
@@ -828,7 +1040,7 @@ impl Monitor {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .rounded(px(8.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .overflow_hidden()
             .border_1()
             .border_color(rgb(theme.line))
@@ -840,27 +1052,28 @@ impl Monitor {
                     .justify_between()
                     .gap(px(8.))
                     .px(px(12.))
-                    .py(px(8.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(icon("list", 16., theme.accent))
                             .child(
                                 div()
+                                    .text_size(ui_text(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.heading))
                                     .child(t("Processes")),
                             )
                             .when(self.has_process_sample, |el| {
                                 el.child(
                                     div()
                                         .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
                                         .bg(rgb(theme.control))
                                         .min_w(px(20.))
-                                        .px(px(4.))
+                                        .px(px(7.))
                                         .text_center()
                                         .text_size(ui_text(10.))
                                         .text_color(rgb(theme.muted))
@@ -870,8 +1083,7 @@ impl Monitor {
                     )
                     .child(
                         ui::search_box(&self.search, "Search processes", theme, window, cx)
-                            .w(px(210.))
-                            .bg(rgb(theme.panel)),
+                            .w(px(240.)),
                     ),
             )
             .child(
@@ -948,7 +1160,7 @@ fn disclosure(id: impl Into<ElementId>, name: &str, open: bool, theme: Theme) ->
         ))
 }
 
-fn cell_value(p: &Process, column: usize) -> String {
+pub(super) fn cell_value(p: &Process, column: usize) -> String {
     match column {
         0 => p.name.clone(),
         1 => memory(p.memory_bytes),

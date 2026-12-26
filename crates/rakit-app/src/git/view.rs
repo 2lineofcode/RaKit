@@ -1227,7 +1227,12 @@ impl Render for GitPanel {
             .bg(rgba(0x0000_0044))
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(move |panel, event: &MouseMoveEvent, _, cx| {
-                if let Some((branch, offset, _)) = panel.resizing {
+                // A release outside the panel never arrives as a mouse up here.
+                if !event.dragging() {
+                    if panel.resizing.take().is_some() {
+                        cx.notify();
+                    }
+                } else if let Some((branch, offset, _)) = panel.resizing {
                     let size = event.position.x - left - offset;
                     if branch {
                         panel.branch_commits_width = Some(pane_width(

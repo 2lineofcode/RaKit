@@ -287,7 +287,10 @@ impl Monitor {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .rounded(px(crate::ui::CARD_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
             .overflow_y_scroll()
             .track_scroll(&self.kpi_scroll)
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Reorder>, _, cx| {
@@ -333,13 +336,11 @@ impl Monitor {
                     .flex_col()
                     .flex_none()
                     .gap(px(3.))
-                    .h(px(102.))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .border_1()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
                     .border_color(rgb(theme.line))
-                    .bg(rgb(theme.panel))
+                    .hover(move |el| el.bg(rgba((theme.heading << 8) | 0x08)))
                     .drag_over::<Reorder>({
                         let order = self.order;
                         move |el, drag, _, _| match order.iter().position(|&item| item == drag.0) {
@@ -360,163 +361,196 @@ impl Monitor {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(icon(r.glyph, 15., r.tone))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .size(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(crate::ui::CONTROL_RADIUS))
+                                    .bg(rgba((r.tone << 8) | 0x1f))
+                                    .child(icon(r.glyph, 13., r.tone))
+                                    // The grip takes the icon's place on hover or focus.
+                                    .child(
+                                        bare_button(
+                                            ("metric-grip", metric_index),
+                                            "gripper",
+                                            theme,
+                                        )
+                                        .aria_label(rakit_core::i18n::tf(
+                                            "Reorder {0}. Drag or use Alt+Arrow Up/Down.",
+                                            &[t(r.label)],
+                                        ))
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .bg(rgb(theme.raised))
+                                        .tooltip(|window, cx| {
+                                            crate::ui::tooltip(t("Drag to reorder · Alt+↑/↓"))
+                                                .build(window, cx)
+                                        })
+                                        // Shown while its card is hovered or it has focus.
+                                        .invisible()
+                                        .group_hover("monitor-card", |el| el.visible())
+                                        .focus_visible(|el| el.visible())
+                                        .track_focus(&focus)
+                                        .focus_visible(move |el| el.bg(rgb(theme.accent_soft)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                focus.focus(window, cx);
+                                                if this.kpi_detail.take().is_some() {
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                        .on_key_down(cx.listener(
+                                            move |this, event: &KeyDownEvent, _, cx| {
+                                                let key = event.keystroke.key.as_str();
+                                                if !event.is_held
+                                                    && event.keystroke.modifiers.alt
+                                                    && matches!(key, "up" | "down")
+                                                {
+                                                    let target = if key == "up" {
+                                                        index.saturating_sub(1)
+                                                    } else {
+                                                        (index + 1).min(7)
+                                                    };
+                                                    this.reorder(metric, target, cx);
+                                                    cx.stop_propagation();
+                                                }
+                                            },
+                                        ))
+                                        .when(
+                                            self.layout_ready,
+                                            |el| {
+                                                el.on_drag(Reorder(metric), |drag, _, _, cx| {
+                                                    cx.new(|_| *drag)
+                                                })
+                                            },
+                                        ),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(ui_text(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.secondary))
                                     .child(t(r.label)),
                             )
                             .child(
                                 div()
-                                    .on_children_prepainted(move |children, _, _| {
-                                        if let Some(bounds) = children.first() {
-                                            layout_position
-                                                .set(bounds.bottom_left() + point(px(-5.), px(2.)));
-                                        }
+                                    .flex()
+                                    .flex_none()
+                                    .items_baseline()
+                                    .gap(px(3.))
+                                    .when(metric == Metric::Network && value_exists, |el| {
+                                        el.child(icon("arrow-down", 11., r.tone))
                                     })
-                                    .id(("metric-details", metric_index))
-                                    .tab_index(0)
-                                    .role(Role::Button)
-                                    .aria_label(format!("{} · {}", t(r.label), r.tag))
-                                    .cursor_pointer()
-                                    .px(px(4.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .bg(rgb(theme.control))
-                                    .text_color(rgb(theme.muted))
-                                    .text_size(ui_text(10.))
-                                    .hover(move |el| {
-                                        el.bg(rgb(theme.raised)).text_color(rgb(theme.text))
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            this.close_menu(window, cx);
-                                            this.kpi_detail = if this
-                                                .kpi_detail
-                                                .is_some_and(|(m, _)| m == metric)
-                                            {
-                                                None
-                                            } else {
-                                                Some((metric, badge_position.get()))
-                                            };
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(r.tag),
-                            )
-                            .child(
-                                button(
-                                    ("metric-grip", metric_index),
-                                    "gripper",
-                                    "Drag to reorder · Alt+↑/↓",
-                                    theme,
-                                )
-                                .aria_label(rakit_core::i18n::tf(
-                                    "Reorder {0}. Drag or use Alt+Arrow Up/Down.",
-                                    &[t(r.label)],
-                                ))
-                                .size(px(16.))
-                                .track_focus(&focus)
-                                .focus_visible(move |el| el.bg(rgb(theme.accent_soft)))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        focus.focus(window, cx);
-                                        if this.kpi_detail.take().is_some() {
-                                            cx.notify();
-                                        }
+                                    .child(
+                                        div()
+                                            .text_size(ui_text(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme.heading))
+                                            .child(r.value),
+                                    )
+                                    .when(value_exists, |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(ui_text(10.))
+                                                .text_color(rgb(theme.muted))
+                                                .child(r.unit),
+                                        )
                                     }),
-                                )
-                                .on_key_down(cx.listener(
-                                    move |this, event: &KeyDownEvent, _, cx| {
-                                        let key = event.keystroke.key.as_str();
-                                        if !event.is_held
-                                            && event.keystroke.modifiers.alt
-                                            && matches!(key, "up" | "down")
-                                        {
-                                            let target = if key == "up" {
-                                                index.saturating_sub(1)
-                                            } else {
-                                                (index + 1).min(7)
-                                            };
-                                            this.reorder(metric, target, cx);
-                                            cx.stop_propagation();
-                                        }
-                                    },
-                                ))
-                                .when(self.layout_ready, |el| {
-                                    el.on_drag(Reorder(metric), |drag, _, _, cx| cx.new(|_| *drag))
-                                }),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_end()
-                            .gap(px(4.))
-                            .when(metric == Metric::Network && value_exists, |el| {
-                                el.child(icon("arrow-down", 17., r.tone))
-                            })
+                            .justify_between()
+                            .gap(px(8.))
+                            .pl(px(30.))
                             .child(
-                                div()
-                                    .text_size(ui_text(25.6))
-                                    .line_height(ui_text(28.))
-                                    .text_color(rgb(theme.heading))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(r.value),
+                                div().flex().flex_1().min_w_0().child(
+                                    div()
+                                        .on_children_prepainted(move |children, _, _| {
+                                            if let Some(bounds) = children.first() {
+                                                layout_position.set(
+                                                    bounds.bottom_left() + point(px(-5.), px(2.)),
+                                                );
+                                            }
+                                        })
+                                        .id(("metric-details", metric_index))
+                                        .tab_index(0)
+                                        .role(Role::Button)
+                                        .aria_label(format!("{} · {}", t(r.label), r.tag))
+                                        .cursor_pointer()
+                                        .max_w_full()
+                                        .truncate()
+                                        .rounded(px(4.))
+                                        .text_color(rgb(theme.muted))
+                                        .text_size(ui_text(11.))
+                                        .hover(move |el| el.text_color(rgb(theme.accent)))
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                this.close_menu(window, cx);
+                                                this.kpi_detail = if this
+                                                    .kpi_detail
+                                                    .is_some_and(|(m, _)| m == metric)
+                                                {
+                                                    None
+                                                } else {
+                                                    Some((metric, badge_position.get()))
+                                                };
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(r.tag),
+                                ),
                             )
-                            .when(value_exists, |el| {
+                            .when(!r.bars.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .pb(px(2.))
-                                        .text_size(ui_text(11.5))
-                                        .text_color(rgb(theme.muted))
-                                        .child(r.unit),
+                                        .flex()
+                                        .flex_none()
+                                        .items_end()
+                                        .gap(px(1.))
+                                        .w(px(56.))
+                                        .h(px(14.))
+                                        .children(r.bars.iter().enumerate().map(|(i, v)| {
+                                            div()
+                                                .flex_1()
+                                                .h(px(((*v as f32 / 100.) * 14.).clamp(1., 14.)))
+                                                .bg(if i + 1 == r.bars.len() {
+                                                    rgb(r.tone)
+                                                } else {
+                                                    rgba((r.tone << 8) | 0x55)
+                                                })
+                                        })),
                                 )
                             }),
                     )
-                    .child(div().flex_1())
                     .when_some(r.level, |el, level| {
                         el.child(
                             div()
-                                .h(px(5.))
-                                .mb(px(4.))
-                                .rounded(px(3.))
+                                .ml(px(30.))
+                                .mt(px(2.))
+                                .h(px(3.))
+                                .rounded_full()
                                 .bg(rgb(theme.control))
                                 .child(
                                     div()
                                         .h_full()
                                         .w(relative((level as f32 / 100.).clamp(0., 1.)))
-                                        .rounded(px(3.))
+                                        .rounded_full()
                                         .bg(rgb(r.tone)),
                                 ),
-                        )
-                    })
-                    .when(!r.bars.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_end()
-                                .gap(px(2.))
-                                .h(px(16.))
-                                .border_b_1()
-                                .border_color(rgb(theme.line))
-                                .children(r.bars.iter().enumerate().map(|(i, v)| {
-                                    div()
-                                        .flex_1()
-                                        .h(px(((*v as f32 / 100.) * 15.).clamp(1., 15.)))
-                                        .rounded_t(px(2.))
-                                        .bg(if i + 1 == r.bars.len() {
-                                            rgb(r.tone)
-                                        } else {
-                                            rgba((r.tone << 8) | 153)
-                                        })
-                                })),
                         )
                     })
             }))
