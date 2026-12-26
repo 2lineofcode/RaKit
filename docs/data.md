@@ -7,7 +7,7 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 | Data | RaKit lama | RaKit Native |
 | --- | --- | --- |
 | Root profil normal | `~/Documents/RaKit` | `~/Documents/RaKit` |
-| SQLite | `rakit.sqlite3` di root | Sama |
+| SQLite | `rakit.sqlite3` di root | Sama, lewat SQLite bawaan macOS |
 | Settings, shortcut | `settings.json`, `keybindings.json` | Sama |
 | Notes | `notes/` di root | Sama |
 | Bundle ID | `dev.rakit.desktop` | `dev.rakit.native.dev` |

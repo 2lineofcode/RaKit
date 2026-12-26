@@ -1236,8 +1236,65 @@ impl Render for FilePreview {
 
 #[cfg(test)]
 mod tests {
-    use super::{FilePreview, FoldRange, enclosing_fold, selected_lines};
+    use super::{
+        Editor, EditorState, FilePreview, FoldRange, enclosing_fold, language, selected_lines,
+    };
+    use gpui::{
+        AppContext, Context, Entity, HeadlessAppContext, IntoElement, Render, Window, px, size,
+    };
     use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn editor_paints_syntax_colors() {
+        struct Code(Entity<EditorState>);
+
+        impl Render for Code {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Editor::new(&self.0)
+            }
+        }
+
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            Arc::new(crate::icons::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(gpui_kit::init);
+        for (language, code) in [
+            (
+                "sql",
+                "SELECT 'café', 42, 3.5 FROM items WHERE id = ?; -- note",
+            ),
+            (language("query.sql"), "SELECT $$café$$::text, $1; -- note"),
+            (
+                language("file.tsx"),
+                "const node = <div>{42}</div>; // note",
+            ),
+            (language("file.sh"), "if true; then\n  echo 'hello'\nfi"),
+            (language("file.rs"), "fn main() {\n    let x = 42;\n}"),
+        ] {
+            let mut capture = |syntax| {
+                let handle = cx
+                    .open_window(size(px(440.0), px(96.0)), |window, cx| {
+                        let editor = cx.new(|cx| {
+                            EditorState::new(window, cx)
+                                .language(syntax)
+                                .default_value(code)
+                        });
+                        cx.new(|_| Code(editor))
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(handle.into()).unwrap()
+            };
+            assert_ne!(
+                capture(language),
+                capture("text"),
+                "missing highlighting for {language}"
+            );
+        }
+    }
 
     #[test]
     fn folds_the_inner_block_and_keeps_the_next_visible_row_outside_it() {

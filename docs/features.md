@@ -151,7 +151,7 @@ Selisih dari RaKit lama:
 
 Wizard Add Database Connection hanya menampilkan SQLite dan PostgreSQL.
 
-Editor Database dan pratinjau file `.sql` memakai grammar Tree-sitter Sequel 0.3.11 untuk menjaga ukuran binary. Grammar ini menangani pewarnaan editor. Eksekusi, pemilihan pernyataan, format, dan saran SQL tetap memakai jalurnya masing-masing.
+Editor Database, pratinjau file, dan blok kode Markdown memakai Syntect untuk menjaga ukuran binary. Di pratinjau file, pelipatan mengikuti blok kurung kurawal. Eksekusi, pemilihan pernyataan, format, dan saran SQL tetap memakai jalurnya masing-masing.
 
 
 | Fitur | Acuan | Status |
