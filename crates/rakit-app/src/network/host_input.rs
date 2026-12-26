@@ -1,6 +1,7 @@
 //! RaKit's host field with autocomplete from the shared host history.
 
 use super::ui;
+use crate::motion::Motion;
 use crate::{
     icons::icon,
     prefs::{Prefs, ui_text},
@@ -253,7 +254,8 @@ impl Render for HostInput {
                                 .invisible()
                                 .group_hover("suggestion", |button| button.visible()),
                             )
-                        })),
+                        }))
+                        .menu_in("host-suggestions-in"),
                 ))
             })
     }

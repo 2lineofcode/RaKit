@@ -264,9 +264,19 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, theme: Theme) -> Stateful<Div>
         .role(Role::Switch)
         .child(
             div()
+                .relative()
                 .size(px(14.))
                 .rounded_full()
-                .bg(rgb(theme.accent_contrast)),
+                .bg(rgb(theme.accent_contrast))
+                // A new id on each change replays the slide from the other side.
+                .with_animation(
+                    ("knob", usize::from(on)),
+                    crate::motion::timing(160),
+                    move |knob, delta| {
+                        let from = if on { -14. } else { 14. };
+                        knob.left(px(from * (1. - delta)))
+                    },
+                ),
         )
 }
 

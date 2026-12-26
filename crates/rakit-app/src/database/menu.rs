@@ -1,6 +1,7 @@
 //! The context menu, styled as RaKit's `TerminalMenu`.
 
 use super::{Command, DatabaseView};
+use crate::motion::Motion;
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
 use rakit_core::{i18n::t, theme::Theme};
@@ -184,7 +185,7 @@ impl DatabaseView {
                 anchored()
                     .position(menu.position)
                     .snap_to_window_with_margin(px(4.))
-                    .child(surface),
+                    .child(surface.menu_in("database-menu")),
             )
             .with_priority(2)
             .into_any_element(),

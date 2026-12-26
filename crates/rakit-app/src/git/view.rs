@@ -1458,7 +1458,7 @@ impl Render for GitPanel {
             .child(tab_bar)
             .children(toolbar)
             .when(prompt.is_none(), |dialog| dialog.children(status))
-            .child(content);
+            .child(content.drop_in(("git-page", self.tab.index())));
         div()
             .absolute()
             .inset_0()

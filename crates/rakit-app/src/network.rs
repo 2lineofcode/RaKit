@@ -6,6 +6,7 @@ mod port_scan;
 mod traceroute;
 pub(super) mod ui;
 
+use crate::motion::Motion;
 use crate::{prefs::Prefs, workspace::ClosePane};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
@@ -302,6 +303,14 @@ impl Render for NetworkTools {
             .text_color(rgb(theme.text))
             .child(crate::ui::page_tabs(tabs, theme))
             .child(header)
-            .child(div().flex().flex_1().min_h_0().min_w_0().child(pane))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(pane)
+                    .drop_in(("network-page", self.tab)),
+            )
     }
 }

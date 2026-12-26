@@ -9,6 +9,7 @@ use super::{
     wizard::Wizard,
 };
 use crate::icons::{icon, icon_button};
+use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::ui::{
     self, Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_title,
@@ -1705,7 +1706,8 @@ impl DatabaseView {
                         )
                         .child(
                             surface
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .dialog_in("database-dialog"),
                         ),
                 ),
             )

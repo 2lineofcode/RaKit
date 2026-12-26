@@ -1049,7 +1049,12 @@ impl Render for TunnelsView {
                 .px(px(16.))
                 .pb(px(12.))
                 .overflow_y_scroll()
-                .children(cards)
+                .children(cards.into_iter().enumerate().map(|(index, card)| {
+                    div()
+                        .flex_none()
+                        .child(card)
+                        .row_in(("tunnel-card-in", index), index)
+                }))
                 .into_any_element()
         } else if self.load_error.is_some() {
             div().flex_1().into_any_element()
