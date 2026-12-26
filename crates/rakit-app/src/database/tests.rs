@@ -230,6 +230,17 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
     let editor = view.read_with(cx, |view, _| {
         view.query(view.active.unwrap()).unwrap().editor.clone()
     });
+    cx.simulate_keystrokes("ctrl-space");
+    settle(cx);
+    assert!(editor.read_with(cx, |editor, _| {
+        editor
+            .completion_menu_state()
+            .items
+            .iter()
+            .any(|item| item.label == "SELECT")
+    }));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     cx.simulate_input("selg");
     settle(cx);
     assert!(editor.read_with(cx, |editor, _| {

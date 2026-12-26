@@ -38,6 +38,7 @@ pub(super) fn ends_statement(sql: &str, postgres: bool) -> bool {
         .is_none_or(|token| token == ";")
 }
 
+#[derive(Clone)]
 pub(super) struct Provider {
     pub(super) profile: Cell<i64>,
     pub(super) relation: Option<String>,
@@ -178,6 +179,30 @@ impl CompletionProvider for Provider {
         offset: usize,
         _: CompletionContext,
         _: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<CompletionResponse>> {
+        let request = self.clone();
+        let rope = rope.clone();
+        // An editor action can request completions while DatabaseView is leased.
+        cx.spawn(async move |cx| {
+            let task = cx.update(|cx| request.collect(&rope, offset, cx));
+            task.await
+        })
+    }
+
+    fn is_completion_trigger(&self, _: usize, text: &str, _: &mut App) -> bool {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.'))
+    }
+}
+
+impl Provider {
+    fn collect(
+        &self,
+        rope: &Rope,
+        offset: usize,
         cx: &mut App,
     ) -> Task<anyhow::Result<CompletionResponse>> {
         let text = rope.to_string();
@@ -487,13 +512,6 @@ impl CompletionProvider for Provider {
             }
             Ok(CompletionResponse::Array(items))
         })
-    }
-
-    fn is_completion_trigger(&self, _: usize, text: &str, _: &mut App) -> bool {
-        !text.is_empty()
-            && text
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.'))
     }
 }
 
