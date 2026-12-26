@@ -8,7 +8,10 @@ use super::tunnels::TunnelsView;
 use super::{MAX_PANES, Workspace};
 use crate::network::{HostTool, OpenHost};
 use crate::prefs::ui_text;
-use crate::ui::{Kind, dialog_button, dialog_field, text_field};
+use crate::ui::{
+    CARD_RADIUS, CONTROL_RADIUS, Kind, dialog_button, dialog_field, page_tab, page_tabs,
+    primary_button, text_field,
+};
 pub(super) use crate::ui::{
     dialog_close, dialog_footer as actions, dialog_header as dialog_heading, scrim as backdrop,
 };
@@ -20,10 +23,9 @@ use crate::{
 use crate::{pane::Pane, ssh_keychain::Keychain};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
+    input::{Escape, InputEvent, InputState, MoveDown, MoveUp},
     menu::DropdownMenu,
 };
 use rakit_core::i18n::{t, tf};
@@ -887,74 +889,35 @@ impl Vault {
     }
 
     fn render_tabs(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        div()
-            .relative()
-            .flex_none()
-            .flex()
-            .items_end()
-            .gap(px(4.))
-            .h(px(38.))
-            .px(px(12.))
-            .bg(rgb(theme.frame))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(rgb(theme.line)),
-            )
-            .children(TABS.iter().enumerate().map(|(index, &(tab, label))| {
-                let selected = tab == self.tab;
-                div()
-                    .id(("ssh-tab", index))
-                    .track_focus(&self.tab_focus[index].clone().tab_stop(selected))
-                    .relative()
-                    .h(px(33.))
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .rounded_t(px(7.))
-                    .border_1()
-                    .border_b_0()
-                    .border_color(transparent_black())
-                    .cursor_pointer()
-                    .text_size(ui_text(11.))
-                    .map(|item| {
-                        if selected {
-                            item.border_color(rgb(theme.line))
-                                .bg(rgb(theme.surface))
-                                .text_color(rgb(theme.accent))
-                        } else {
-                            item.text_color(rgb(theme.muted)).hover(move |item| {
-                                item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
-                            })
-                        }
-                    })
-                    .focus_visible(move |item| item.border_color(rgb(theme.accent)))
-                    .child(t(label))
-                    .on_click(
-                        cx.listener(move |vault, _, window, cx| {
-                            vault.select_tab(index, window, cx)
-                        }),
-                    )
-                    .on_key_down(cx.listener(move |vault, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.modifiers.modified() {
-                            return;
-                        }
-                        let count = TABS.len();
-                        let next = match event.keystroke.key.as_str() {
-                            "left" => (index + count - 1) % count,
-                            "right" => (index + 1) % count,
-                            "home" => 0,
-                            "end" => count - 1,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        vault.select_tab(next, window, cx);
-                    }))
-            }))
+        let tabs = TABS.iter().enumerate().map(|(index, &(tab, label))| {
+            let selected = tab == self.tab;
+            let glyph = match tab {
+                Tab::Hosts => "server",
+                Tab::Sftp => "files",
+                Tab::Tunnels => "plug",
+            };
+            page_tab(("ssh-tab", index), glyph, t(label), selected, theme)
+                .track_focus(&self.tab_focus[index].clone().tab_stop(selected))
+                .on_click(
+                    cx.listener(move |vault, _, window, cx| vault.select_tab(index, window, cx)),
+                )
+                .on_key_down(cx.listener(move |vault, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let count = TABS.len();
+                    let next = match event.keystroke.key.as_str() {
+                        "left" => (index + count - 1) % count,
+                        "right" => (index + 1) % count,
+                        "home" => 0,
+                        "end" => count - 1,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    vault.select_tab(next, window, cx);
+                }))
+        });
+        page_tabs(tabs, theme)
     }
 
     fn render_hosts(
@@ -979,17 +942,23 @@ impl Vault {
         if !self.hosts.is_empty() {
             parts.push(
                 toolbar()
-                    .child(search_box(&self.search, t("Search SSH hosts"), theme))
+                    .child(search_box(
+                        &self.search,
+                        t("Search SSH hosts"),
+                        window,
+                        cx,
+                        theme,
+                    ))
+                    .child(count_badge(
+                        tf("{0} hosts", &[&rows.len().to_string()]),
+                        theme,
+                    ))
+                    .child(div().flex_1())
                     .when(can_add, |bar| {
                         bar.child(add_button("new-ssh-host", t("New host"), theme).on_click(
                             cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
                         ))
                     })
-                    .child(div().flex_1())
-                    .child(count_badge(
-                        tf("{0} hosts", &[&rows.len().to_string()]),
-                        theme,
-                    ))
                     .into_any_element(),
             );
         }
@@ -1060,18 +1029,37 @@ impl Vault {
             let edit = host.clone();
             let remove = host.clone();
             let ring = move |item: StyleRefinement| item.border_color(rgb(theme.accent));
+            let group = SharedString::from(format!("ssh-host-{id}"));
+            // Row actions stay quiet until the row is hovered or has focus.
+            let quiet = |actions: Div| {
+                let group = group.clone();
+                actions.when(!focused, |actions| {
+                    actions
+                        .invisible()
+                        .group_hover(group, |actions| actions.visible())
+                })
+            };
+            let initial = host_initial(&host);
             div()
                 .id(("ssh-host", id as usize))
+                .group(group.clone())
                 .flex_none()
-                .min_h(px(44.))
+                .w_full()
+                .max_w(px(PAGE_WIDTH))
+                .mx_auto()
+                .mb(px(8.))
+                .min_h(px(58.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .px(px(12.))
-                .py(px(4.))
-                .border_b_1()
+                .pl(px(10.))
+                .pr(px(10.))
+                .py(px(8.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
                 .border_color(rgb(theme.line))
-                .hover(move |row| row.bg(rgb(theme.raised)))
+                .bg(rgb(theme.panel))
+                .hover(move |row| row.border_color(rgba((theme.accent << 8) | 0x80)))
                 .when(focused, |row| row.bg(rgb(theme.raised)))
                 .when(sortable, |row| {
                     row.drag_over::<DragHost>(move |row, drag, _, _| {
@@ -1091,22 +1079,24 @@ impl Vault {
                 })
                 .when(self.writable, |row| {
                     row.child(
-                        icon_button(
-                            ("ssh-grip", id as usize),
-                            "gripper",
-                            t("Drag to reorder · Alt+↑/↓"),
-                            theme,
-                        )
-                        .w(px(16.))
-                        .h(px(26.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .focus_visible(ring)
-                        .track_focus(&handle(GRIP))
-                        .when(sortable, |grip| {
-                            grip.cursor_grab()
-                                .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        }),
+                        quiet(div()).child(
+                            icon_button(
+                                ("ssh-grip", id as usize),
+                                "gripper",
+                                t("Drag to reorder · Alt+↑/↓"),
+                                theme,
+                            )
+                            .w(px(16.))
+                            .h(px(26.))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus_visible(ring)
+                            .track_focus(&handle(GRIP))
+                            .when(sortable, |grip| {
+                                grip.cursor_grab()
+                                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            }),
+                        ),
                     )
                 })
                 .child(
@@ -1117,32 +1107,25 @@ impl Vault {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .rounded(px(4.))
+                        .gap(px(12.))
+                        .rounded(px(CONTROL_RADIUS))
                         .border_1()
                         .border_color(transparent_black())
                         .focus_visible(ring)
                         .cursor_pointer()
-                        .child(
-                            div()
-                                .size(px(22.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("server", 16., theme.muted)),
-                        )
+                        .child(host_tile(initial, theme))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .line_height(px(15.))
-                                .gap(px(3.))
+                                .line_height(ui_text(17.))
+                                .gap(px(2.))
                                 .child(
                                     div()
                                         .truncate()
+                                        .text_size(ui_text(13.))
                                         .text_color(rgb(theme.heading))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(host.label.clone()),
@@ -1151,70 +1134,87 @@ impl Vault {
                                     div()
                                         .truncate()
                                         .text_size(ui_text(11.))
+                                        .font_family("Menlo")
                                         .text_color(rgb(theme.muted))
                                         .child(address),
                                 ),
                         )
-                        .child(icon("arrow-right", 14., theme.muted))
+                        .child(quiet(div()).child(icon("arrow-right", 14., theme.accent)))
                         .on_click(
                             cx.listener(move |vault, _, window, cx| vault.connect(id, window, cx)),
                         ),
                 )
-                .child({
-                    let address = host.address.clone();
-                    Button::new(("ssh-host-tools", id as usize))
-                        .ghost()
-                        .w(px(26.))
-                        .h(px(26.))
-                        .p_0()
-                        .child(icon("ellipsis", 15., theme.secondary))
-                        .track_focus(&handle(TOOLS))
-                        .tab_stop(tab_stop)
-                        .accessibility_label(t("Open in another tool"))
-                        .tooltip(t("Open in another tool"))
-                        .dropdown_menu(move |menu, _, _| {
-                            [
-                                (HostTool::Ping, "Ping"),
-                                (HostTool::Traceroute, "Traceroute"),
-                                (HostTool::PortScan, "Port Scan"),
-                            ]
-                            .into_iter()
-                            .fold(menu, |menu, (tool, label)| {
-                                menu.menu(t(label), Box::new(OpenHost(tool, address.clone())))
-                            })
+                .child(quiet(div().flex().flex_none().gap(px(2.))).map(|actions| {
+                    actions
+                        .child({
+                            let address = host.address.clone();
+                            Button::new(("ssh-host-tools", id as usize))
+                                .ghost()
+                                .w(px(26.))
+                                .h(px(26.))
+                                .p_0()
+                                .child(icon("ellipsis", 15., theme.secondary))
+                                .track_focus(&handle(TOOLS))
+                                .tab_stop(tab_stop)
+                                .accessibility_label(t("Open in another tool"))
+                                .tooltip(t("Open in another tool"))
+                                .dropdown_menu(move |menu, _, _| {
+                                    [
+                                        (HostTool::Ping, "Ping"),
+                                        (HostTool::Traceroute, "Traceroute"),
+                                        (HostTool::PortScan, "Port Scan"),
+                                    ]
+                                    .into_iter()
+                                    .fold(
+                                        menu,
+                                        |menu, (tool, label)| {
+                                            menu.menu(
+                                                t(label),
+                                                Box::new(OpenHost(tool, address.clone())),
+                                            )
+                                        },
+                                    )
+                                })
                         })
-                })
-                .when(self.writable, |row| {
-                    row.child(
-                        icon_button(("ssh-edit", id as usize), "pencil", t("Edit host"), theme)
-                            .size(px(26.))
-                            .border_1()
-                            .border_color(transparent_black())
-                            .focus_visible(ring)
-                            .track_focus(&handle(EDIT))
-                            .on_click(cx.listener(move |vault, _, window, cx| {
-                                vault.start_edit(Some(&edit), window, cx)
-                            })),
-                    )
-                    .child(
-                        icon_button(
-                            ("ssh-remove", id as usize),
-                            "trash",
-                            t("Remove host"),
-                            theme,
-                        )
-                        .size(px(26.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .focus_visible(ring)
-                        .track_focus(&handle(REMOVE))
-                        .on_click(cx.listener(
-                            move |vault, _, window, cx| {
-                                vault.ask_remove(remove.clone(), window, cx)
-                            },
-                        )),
-                    )
-                })
+                        .when(self.writable, |row| {
+                            row.child(
+                                icon_button(
+                                    ("ssh-edit", id as usize),
+                                    "pencil",
+                                    t("Edit host"),
+                                    theme,
+                                )
+                                .size(px(26.))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .focus_visible(ring)
+                                .track_focus(&handle(EDIT))
+                                .on_click(cx.listener(
+                                    move |vault, _, window, cx| {
+                                        vault.start_edit(Some(&edit), window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button(
+                                    ("ssh-remove", id as usize),
+                                    "trash",
+                                    t("Remove host"),
+                                    theme,
+                                )
+                                .size(px(26.))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .focus_visible(ring)
+                                .track_focus(&handle(REMOVE))
+                                .on_click(cx.listener(
+                                    move |vault, _, window, cx| {
+                                        vault.ask_remove(remove.clone(), window, cx)
+                                    },
+                                )),
+                            )
+                        })
+                }))
         });
         parts.push(
             div()
@@ -1223,9 +1223,8 @@ impl Vault {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .px(px(16.))
                 .pb(px(12.))
-                .border_t_1()
-                .border_color(rgb(theme.line))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .on_key_down(cx.listener(Self::list_key))
@@ -1351,63 +1350,58 @@ pub(super) fn button(
     dialog_button(id, label, kind, true, theme)
 }
 
-/// The toolbar above a list: search, add button, and a count on the right.
+/// The widest a list page grows before it centers.
+pub(super) const PAGE_WIDTH: f32 = 880.;
+
+/// The toolbar above a list: search, a count, and the add button on the right.
 pub(super) fn toolbar() -> Div {
     div()
         .flex_none()
+        .w_full()
+        .max_w(px(PAGE_WIDTH + 32.))
+        .mx_auto()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .min_h(px(54.))
-        .p(px(12.))
+        .gap(px(8.))
+        .px(px(16.))
+        .py(px(12.))
 }
 
-pub(super) fn search_box(input: &Entity<InputState>, label: &'static str, theme: Theme) -> Div {
-    div()
-        .w(px(286.))
-        .h(px(30.))
-        .flex()
-        .items_center()
-        .pl(px(8.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.panel))
-        .text_size(ui_text(11.))
-        .child(icon("search", 13., theme.secondary))
-        .child(
-            div().flex_1().child(
-                Input::new(input)
-                    .small()
-                    .appearance(false)
-                    .aria_label(label),
-            ),
-        )
+pub(super) fn search_box(
+    input: &Entity<InputState>,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+    theme: Theme,
+) -> Div {
+    div().flex_1().max_w(px(340.)).child(text_field(
+        input,
+        label,
+        Some("search"),
+        Vec::new(),
+        window,
+        cx,
+        theme,
+    ))
 }
 
 pub(super) fn add_button(id: &'static str, label: &'static str, theme: Theme) -> Stateful<Div> {
-    icon_button(id, "plus", label, theme)
+    primary_button(id, label, theme)
         .tab_index(0)
-        .size(px(30.))
-        .border_1()
-        .border_color(rgb(theme.control_border))
-        .bg(rgb(theme.control))
+        .flex_row_reverse()
+        .gap(px(6.))
+        .child(icon("plus", 14., theme.accent_contrast))
 }
 
 pub(super) fn count_badge(text: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .flex_none()
-        .h(px(20.))
-        .px(px(7.))
-        .flex()
-        .items_center()
+        .px(px(8.))
+        .py(px(2.))
         .rounded_full()
-        .border_1()
-        .border_color(rgb(theme.line))
         .bg(rgb(theme.control))
-        .text_size(ui_text(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(theme.accent))
+        .text_size(ui_text(11.))
+        .text_color(rgb(theme.muted))
         .child(text.into())
 }
 
@@ -1455,9 +1449,9 @@ pub(super) fn empty_state(glyph: &'static str, title: &'static str, theme: Theme
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(12.))
-                .bg(rgb(theme.accent_soft))
-                .child(icon(glyph, 26., theme.accent)),
+                .rounded(px(14.))
+                .bg(rgb(theme.control))
+                .child(icon(glyph, 24., theme.secondary)),
         )
         .child(
             div()
@@ -1466,6 +1460,29 @@ pub(super) fn empty_state(glyph: &'static str, title: &'static str, theme: Theme
                 .text_color(rgb(theme.heading))
                 .child(title),
         )
+}
+
+/// The square before a host's name: its initial, or an icon for the local side.
+pub(super) fn host_tile(mark: impl IntoElement, theme: Theme) -> Div {
+    div()
+        .size(px(36.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(CARD_RADIUS))
+        .bg(rgba((theme.accent << 8) | 0x1f))
+        .text_size(ui_text(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.accent))
+        .child(mark)
+}
+
+pub(super) fn host_initial(host: &Host) -> String {
+    host.label
+        .chars()
+        .find(|character| character.is_alphanumeric())
+        .map_or_else(|| "?".into(), |first| first.to_uppercase().collect())
 }
 
 pub(crate) fn endpoint(host: &Host) -> String {
@@ -1567,7 +1584,7 @@ impl Render for Vault {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(theme.surface))
+            .bg(rgb(theme.terminal.background))
             .text_color(rgb(theme.text))
             .text_size(ui_text(12.))
             .track_focus(&self.focus)

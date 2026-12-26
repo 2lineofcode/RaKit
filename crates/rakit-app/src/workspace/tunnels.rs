@@ -4,8 +4,8 @@
 //! Emit [`ConnectInTerminal`] to open a saved host in a terminal tab.
 
 use super::ssh::{
-    ConnectInTerminal, actions, add_button, backdrop, button, count_badge, dialog, dialog_heading,
-    field, note, search_box, toolbar,
+    ConnectInTerminal, PAGE_WIDTH, actions, add_button, backdrop, button, count_badge, dialog,
+    dialog_heading, field, note, search_box, toolbar,
 };
 use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::{
@@ -589,13 +589,19 @@ impl TunnelsView {
         div()
             .id(("ssh-tunnel", key))
             .flex_none()
-            .min_h(px(44.))
+            .w_full()
+            .max_w(px(PAGE_WIDTH))
+            .mx_auto()
+            .mb(px(8.))
+            .min_h(px(58.))
             .flex()
             .items_center()
-            .py(px(7.))
-            .border_b_1()
+            .py(px(8.))
+            .rounded(px(crate::ui::CARD_RADIUS))
+            .border_1()
             .border_color(rgb(theme.line))
-            .hover(move |row| row.bg(rgb(theme.raised)))
+            .bg(rgb(theme.panel))
+            .hover(move |row| row.border_color(rgba((theme.accent << 8) | 0x80)))
             .when(sortable, |row| {
                 row.drag_over::<DragTunnel>(move |row, drag, _, _| {
                     let source = order.iter().position(|other| *other == drag.id);
@@ -981,7 +987,13 @@ impl Render for TunnelsView {
 
         let toolbar =
             toolbar()
-                .child(search_box(&self.search, t("Search tunnels"), theme))
+                .child(search_box(
+                    &self.search,
+                    t("Search tunnels"),
+                    window,
+                    cx,
+                    theme,
+                ))
                 .child(
                     add_button("new-tunnel", t("New tunnel"), theme)
                         .tab_stop(can_add)
@@ -1029,6 +1041,8 @@ impl Render for TunnelsView {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .px(px(16.))
+                .pb(px(12.))
                 .overflow_y_scroll()
                 .children(cards)
                 .into_any_element()
@@ -1057,11 +1071,12 @@ impl Render for TunnelsView {
         let heading = Some({
             div()
                 .flex_none()
+                .w_full()
+                .max_w(px(PAGE_WIDTH))
+                .mx_auto()
                 .flex()
                 .items_center()
-                .h(px(30.))
-                .border_y_1()
-                .border_color(rgb(theme.line))
+                .h(px(24.))
                 .text_size(ui_text(11.))
                 .text_color(rgb(theme.muted))
                 .child(div().w(relative(0.22)).px(px(10.)).child(t("Tunnel")))

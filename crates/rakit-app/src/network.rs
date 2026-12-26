@@ -237,27 +237,7 @@ impl NetworkTools {
         let theme = Prefs::get(cx).theme;
         let (name, glyph, _) = TABS[index];
         let chosen = self.tab == index;
-        // The segment holds its label; reversed, the icon leads it.
-        crate::ui::segment(("network-tab", index), t(name), chosen, theme)
-            // A faint fill shows where the other tabs end.
-            .when(!chosen, |tab| tab.bg(rgba((theme.heading << 8) | 0x0c)))
-            .h(px(crate::ui::CONTROL_HEIGHT))
-            // The chosen tab's light fill needs a firm edge, or it reads smaller.
-            .when(chosen, |tab| {
-                tab.border_color(rgba((theme.heading << 8) | 0x38))
-                    .shadow_sm()
-            })
-            .flex_row_reverse()
-            .gap(px(6.))
-            .child(crate::icons::icon(
-                glyph,
-                14.,
-                if chosen {
-                    theme.accent
-                } else {
-                    theme.secondary
-                },
-            ))
+        crate::ui::page_tab(("network-tab", index), glyph, t(name), chosen, theme)
             .track_focus(&self.tab_focus[index])
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select(index, window, cx);
@@ -281,25 +261,6 @@ impl NetworkTools {
     }
 }
 
-impl NetworkTools {
-    /// The tool tabs, which the workspace shows in the title bar.
-    pub fn tabs(&mut self, cx: &mut Context<Self>) -> Div {
-        let items: Vec<_> = (0..TABS.len())
-            .map(|index| self.nav_item(index, cx))
-            .collect();
-        div()
-            .flex_none()
-            .font_family(".SystemUIFont")
-            .text_size(crate::prefs::ui_text(12.))
-            // Outside the page, so Escape needs its own way to close it.
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(Close)))
-            .on_action(cx.listener(|_, _: &ClosePane, _, cx| cx.emit(Close)))
-            .flex()
-            .gap(px(4.))
-            .children(items)
-    }
-}
-
 impl Render for NetworkTools {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
@@ -317,6 +278,9 @@ impl Render for NetworkTools {
             .py(px(12.))
             .text_color(rgb(theme.muted))
             .child(t(about));
+        let tabs: Vec<_> = (0..TABS.len())
+            .map(|index| self.nav_item(index, cx))
+            .collect();
         div()
             .id("network-tools")
             .track_focus(&self.focus)
@@ -336,6 +300,7 @@ impl Render for NetworkTools {
             .font_family(".SystemUIFont")
             .text_size(crate::prefs::ui_text(12.))
             .text_color(rgb(theme.text))
+            .child(crate::ui::page_tabs(tabs, theme))
             .child(header)
             .child(div().flex().flex_1().min_h_0().min_w_0().child(pane))
     }

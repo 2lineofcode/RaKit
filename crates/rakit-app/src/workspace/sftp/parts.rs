@@ -5,13 +5,14 @@ use super::{Action, LEFT, Modal, RIGHT, SftpView};
 use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
-use crate::ui::{HandleLine, resize_handle};
+use crate::ui::{HandleLine, list_row, resize_handle, text_field};
 use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::workspace::ssh::{
     ConnectInTerminal, actions, backdrop, button, dialog, dialog_heading, endpoint, field,
+    host_initial, host_tile,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{checkbox::Checkbox, input::Input};
+use gpui_kit::component::checkbox::Checkbox;
 use rakit_core::{
     i18n::{t, tf},
     theme::Theme,
@@ -325,7 +326,7 @@ impl SftpView {
         let mut confirm = None;
         let body = match modal {
             Modal::Hosts { panel, search, .. } => {
-                self.render_picker(body, *panel, search, theme, cx)
+                self.render_picker(body, *panel, search, window, theme, cx)
             }
             Modal::Transfer { preview, replace } => {
                 let allowed = preview.conflicts == 0 || *replace;
@@ -413,46 +414,73 @@ impl SftpView {
         body: Div,
         panel: usize,
         search: &Entity<gpui_kit::component::input::InputState>,
+        window: &Window,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
         let query = search.read(cx).value().to_lowercase();
-        let row = || {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .border_b_1()
-                .border_color(rgb(theme.line))
+        // The same rows as the Host page, without their card borders.
+        let row = |id: ElementId, mark: AnyElement, name: String, detail: String| {
+            list_row(id, false, theme)
+                .tab_index(0)
+                .focus_visible(move |row| row.bg(rgb(theme.raised)))
+                .h(px(52.))
+                .gap(px(12.))
+                .px(px(8.))
+                .child(host_tile(mark, theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(ui_text(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.heading))
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(ui_text(11.))
+                                .font_family("Menlo")
+                                .text_color(rgb(theme.muted))
+                                .child(detail),
+                        ),
+                )
         };
-        let choice = |id: ElementId| {
-            small_button(id, "", theme)
-                .flex_1()
-                .min_w_0()
-                .min_h(px(40.))
-                .flex()
-                .items_center()
-                .gap(px(9.))
+        // A second way in, shown while its row is hovered.
+        let other = |group: SharedString, button: Stateful<Div>| {
+            button
+                .tab_index(0)
+                .invisible()
+                .group_hover(group, |button| button.visible())
+                .focus_visible(|button| button.visible())
         };
         let local = (panel == LEFT).then(|| {
-            row()
-                .child(
-                    choice("sftp-local-home".into())
-                        .child(icon("vm", 18., theme.muted))
-                        .child(t("Local"))
-                        .on_click(cx.listener(|view, _, _, cx| view.open_local(false, cx))),
+            let group = SharedString::from("sftp-local");
+            row(
+                "sftp-local-home".into(),
+                icon("vm", 18., theme.accent).into_any_element(),
+                t("Local").to_owned(),
+                "~".to_owned(),
+            )
+            .group(group.clone())
+            .child(other(
+                group,
+                icon_button(
+                    "sftp-local-folder",
+                    "folder-open",
+                    t("Select local folder"),
+                    theme,
                 )
-                .child(
-                    icon_button(
-                        "sftp-local-folder",
-                        "folder",
-                        t("Select local folder"),
-                        theme,
-                    )
-                    .tab_index(0)
-                    .on_click(cx.listener(|view, _, _, cx| view.open_local(true, cx))),
-                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.open_local(true, cx);
+                })),
+            ))
+            .on_click(cx.listener(|view, _, _, cx| view.open_local(false, cx)))
         });
         let hosts = self
             .hosts
@@ -465,71 +493,66 @@ impl SftpView {
             })
             .map(|host| {
                 let id = host.id;
-                row()
-                    .child(
-                        choice(("sftp-host", id as usize).into())
-                            .child(icon("server", 18., theme.muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().truncate().child(host.label.clone()))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_color(rgb(theme.muted))
-                                            .child(endpoint(host)),
-                                    ),
-                            )
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.connect(panel, id, cx)),
-                            ),
+                let group = SharedString::from(format!("sftp-host-{id}"));
+                row(
+                    ("sftp-host", id as usize).into(),
+                    host_initial(host).into_any_element(),
+                    host.label.clone(),
+                    endpoint(host),
+                )
+                .group(group.clone())
+                .child(other(
+                    group,
+                    icon_button(
+                        ("sftp-terminal", id as usize),
+                        "terminal",
+                        t("Connect in Terminal"),
+                        theme,
                     )
-                    .child(
-                        icon_button(
-                            ("sftp-terminal", id as usize),
-                            "arrow-right",
-                            t("Connect in Terminal"),
-                            theme,
-                        )
-                        .tab_index(0)
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                view.close_modal(window, cx);
-                                cx.emit(ConnectInTerminal(id));
-                            },
-                        )),
-                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.close_modal(window, cx);
+                        cx.emit(ConnectInTerminal(id));
+                    })),
+                ))
+                .on_click(cx.listener(move |view, _, _, cx| view.connect(panel, id, cx)))
             });
-        body.child(Input::new(search).aria_label(t("Search SSH hosts")))
-            .child(
-                div()
-                    .id("sftp-host-list")
-                    .max_h(px(240.))
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .children(local)
-                    .children(hosts)
-                    .when(self.hosts.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .p(px(8.))
-                                .text_color(rgb(theme.muted))
-                                .child(t("Add an SSH host first")),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(theme.muted))
-                    .child(t(
-                        "Use Terminal for host verification and interactive sign-in.",
-                    )),
-            )
+        body.child(text_field(
+            search,
+            t("Search SSH hosts"),
+            Some("search"),
+            Vec::new(),
+            window,
+            cx,
+            theme,
+        ))
+        .child(
+            div()
+                .id("sftp-host-list")
+                .max_h(px(280.))
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(local)
+                .children(hosts)
+                .when(self.hosts.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .p(px(8.))
+                            .text_color(rgb(theme.muted))
+                            .child(t("Add an SSH host first")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_size(ui_text(11.))
+                .text_color(rgb(theme.muted))
+                .child(t(
+                    "Use Terminal for host verification and interactive sign-in.",
+                )),
+        )
     }
 }

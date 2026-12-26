@@ -67,6 +67,38 @@ pub fn segment(
         .child(label.into())
 }
 
+/// One tab of a page's main sections: an icon and a name.
+pub fn page_tab(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    // The segment holds its label; reversed, the icon leads it.
+    segment(id, label, selected, theme)
+        .h(px(CONTROL_HEIGHT))
+        .flex_row_reverse()
+        .gap(px(6.))
+        .child(crate::icons::icon(
+            glyph,
+            14.,
+            if selected { theme.accent } else { theme.muted },
+        ))
+}
+
+/// The row that holds a page's [`page_tab`]s, above everything else on it.
+pub fn page_tabs(tabs: impl IntoIterator<Item = impl IntoElement>, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .px(px(16.))
+        .py(px(10.))
+        .border_b_1()
+        .border_color(rgb(theme.line))
+        .child(segmented(theme).children(tabs))
+}
+
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
