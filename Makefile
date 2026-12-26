@@ -44,8 +44,9 @@ build: macos
 	scripts/bundle-native target/release/rakit-app "$$APP_BUNDLE"
 	/usr/bin/codesign --verify --deep --strict "$$APP_BUNDLE"
 
+# ULMO images with APFS fail to mount on the development Mac.
 bundle-macos: build
-	/usr/bin/hdiutil create -quiet -volname 'RaKit Native' -srcfolder "$$APP_BUNDLE" -ov -format UDZO "$$DMG"
+	/usr/bin/hdiutil create -quiet -fs HFS+ -volname 'RaKit Native' -srcfolder "$$APP_BUNDLE" -ov -format ULMO "$$DMG"
 	@printf 'Disk image: %s\n' "$$DMG"
 
 install: build
@@ -58,6 +59,11 @@ install: build
 	fi; \
 	mkdir -p "$$INSTALL_DIR"; \
 	/usr/bin/rsync -aE --delete "$$APP_BUNDLE/" "$$destination/"; \
+	compressed=$$(mktemp "$$destination/Contents/MacOS/.rakit-app.XXXXXX"); \
+	trap 'rm -f -- "$$compressed"' EXIT; \
+	/usr/bin/ditto --hfsCompression "$$APP_BUNDLE/Contents/MacOS/rakit-app" "$$compressed"; \
+	mv -f "$$compressed" "$$destination/Contents/MacOS/rakit-app"; \
+	/usr/bin/codesign --verify --deep --strict "$$destination"; \
 	printf 'Terpasang: %s\n' "$$destination"
 
 check: macos

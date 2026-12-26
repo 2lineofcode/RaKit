@@ -19,6 +19,7 @@ mod preview;
 mod quake;
 mod settings;
 mod settings_writer;
+mod sql_highlight;
 mod ssh_keychain;
 mod store;
 mod system_monitor;
@@ -88,6 +89,7 @@ fn main() {
                     .accessibilityDisplayShouldReduceMotion(),
             );
             gpui_kit::init(cx);
+            sql_highlight::init();
             pane::bind_composer(cx);
             notes::bind(cx);
             system_monitor::bind(cx);
