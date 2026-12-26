@@ -2362,24 +2362,15 @@ impl Render for SettingsPanel {
         let searching = !query.is_empty() && !shortcuts;
         let segment = |name: &'static str, glyph: &'static str, cx: &mut Context<Self>| {
             let chosen = self.destination == name;
-            div()
-                .id(name)
+            crate::ui::list_row(name, chosen, theme)
                 .h(px(crate::ui::CONTROL_HEIGHT))
-                .flex()
-                .items_center()
                 .gap(px(8.))
                 .px(px(8.))
-                .rounded(px(crate::ui::CONTROL_RADIUS))
-                .cursor_pointer()
-                .map(|item| {
-                    if chosen {
-                        item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
-                    } else {
-                        item.text_color(rgb(theme.secondary)).hover(move |item| {
-                            item.bg(rgb(theme.raised)).text_color(rgb(theme.heading))
-                        })
-                    }
-                })
+                .text_color(rgb(if chosen {
+                    theme.heading
+                } else {
+                    theme.secondary
+                }))
                 .child(icon(glyph, 15., theme.secondary))
                 .child(t(name))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2389,7 +2380,6 @@ impl Render for SettingsPanel {
                     this.focus.focus(window, cx);
                 }))
         };
-        let divider = || div().flex_none().mx(px(8.)).h(px(1.)).bg(rgb(theme.line));
         let general = segment("General", "settings", cx);
         let terminal = segment("Terminal", "terminal", cx);
         let network = segment("Network Tools", "globe", cx);
@@ -2485,23 +2475,23 @@ impl Render for SettingsPanel {
             )
             .child(
                 div()
+                    .id("settings-categories")
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .py(px(4.))
+                    .gap(px(8.))
+                    .p(px(8.))
                     .child(general)
-                    .child(divider())
                     .child(terminal)
                     .child(network)
-                    .child(divider())
                     .child(ai)
-                    .child(divider())
                     .child(keyboard),
             )
             .child(div().flex_1())
             .child(
                 div()
+                    .flex_none()
                     .px(px(17.))
                     .pt(px(10.))
                     .pb(px(12.))

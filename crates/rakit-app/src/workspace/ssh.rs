@@ -228,6 +228,7 @@ impl Workspace {
             let (changes, worker) = pane
                 .replace_ssh(target, window, cx)
                 .map_err(|_| "Unable to restart SSH.")?;
+            pane.ssh_identity = Some((host.label.clone(), endpoint(&host)));
             sessions.active.insert(id, worker);
             Ok((host, changes))
         });

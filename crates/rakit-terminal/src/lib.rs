@@ -23,7 +23,7 @@ pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
 
 use alacritty_terminal::{
     event::{Event, EventListener},
-    grid::{Dimensions, Scroll},
+    grid::{Dimensions, GridCell, Scroll},
     index::{Boundary, Column, Direction, Line, Point, Side},
     selection::{Selection, SelectionType},
     term::{
@@ -257,6 +257,9 @@ impl Terminal {
         )
     }
 
+    /// Status of a restored SSH pane before its first connection attempt.
+    pub const SSH_DISCONNECTED: &str = "SSH disconnected.";
+
     pub fn disconnected_ssh(size: Size) -> io::Result<(Self, Receiver<()>, Worker)> {
         Self::start_process(
             size,
@@ -339,7 +342,7 @@ impl Terminal {
             poller: Poller::new()?,
             replies,
             clipboard,
-            status: Mutex::new(disconnected.then_some("SSH disconnected.")),
+            status: Mutex::new(disconnected.then_some(Self::SSH_DISCONNECTED)),
             shell_context: Mutex::new(context),
             id: uuid::Uuid::new_v4(),
             remote_sockets: Mutex::new(None),
@@ -441,6 +444,12 @@ impl Terminal {
             .unwrap()
             .mode()
             .contains(TermMode::ALT_SCREEN)
+    }
+
+    pub fn screen_is_blank(&self) -> bool {
+        let term = self.shared.grid.lock().unwrap();
+        let grid = term.grid();
+        grid.display_offset() == 0 && grid.display_iter().all(|cell| cell.is_empty())
     }
 
     /// Drop screen and scrollback, keeping the cursor line and terminal modes.

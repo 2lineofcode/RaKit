@@ -54,6 +54,7 @@ pub struct Pane {
     pub focus: FocusHandle,
     terminal: Terminal,
     pub reconnecting: bool,
+    pub(crate) ssh_identity: Option<(String, String)>,
     size: Size,
     cell: Pixels,
     line: Pixels,
@@ -520,6 +521,7 @@ impl Pane {
             focus: cx.focus_handle(),
             terminal,
             reconnecting: false,
+            ssh_identity: None,
             size,
             cell: px(8.),
             line: Prefs::get(cx).line_height(),
@@ -969,6 +971,102 @@ impl Pane {
         }
         cx.stop_propagation();
     }
+
+    fn empty_shortcuts(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        use crate::workspace::{OpenPalette, OpenSettings, ToggleExplorer};
+
+        let actions: [(_, _, Box<dyn Action>); 3] = [
+            ("Command Palette", "list-selection", Box::new(OpenPalette)),
+            ("Toggle Explorer", "folder-open", Box::new(ToggleExplorer)),
+            ("Settings", "settings", Box::new(OpenSettings)),
+        ];
+        let row = |name: &'static str, glyph: &'static str, shortcut: Option<String>| {
+            crate::ui::list_row(name, false, theme)
+                .role(Role::Button)
+                .aria_label(t(name))
+                .tab_index(0)
+                .focus_visible(move |row| row.bg(rgb(theme.raised)))
+                .h(px(crate::ui::CONTROL_HEIGHT))
+                .gap(px(12.))
+                .px(px(8.))
+                .child(icon(glyph, 16., theme.secondary))
+                .child(div().flex_1().min_w_0().truncate().child(t(name)))
+                .children(shortcut.map(|shortcut| {
+                    div()
+                        .flex_none()
+                        .rounded(px(crate::ui::CONTROL_RADIUS))
+                        .bg(rgb(theme.control))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .text_size(ui_text(12.))
+                        .child(shortcut)
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let rows = actions.into_iter().map(|(name, glyph, action)| {
+            let shortcut = window
+                .highest_precedence_binding_for_action(action.as_ref())
+                .map(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|key| key.display(OperatingSystem::Mac).to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            row(name, glyph, shortcut).on_click(cx.listener(move |pane, _, window, cx| {
+                pane.input_focus(cx).focus(window, cx);
+                window.dispatch_action(action.boxed_clone(), cx);
+            }))
+        });
+        let ask = self.composer_ready().then(|| {
+            row("Ask AI", "sparkles", Some("??".to_owned())).on_click(cx.listener(
+                |pane, _, window, cx| {
+                    if !pane.composer_ready() {
+                        return;
+                    }
+                    if pane.composer.read(cx).value().starts_with("?? ") {
+                        pane.composer_focus(cx).focus(window, cx);
+                    } else {
+                        pane.composer
+                            .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+                        pane.compose("?? ", window, cx);
+                    }
+                },
+            ))
+        });
+        div()
+            .id("terminal-shortcuts")
+            .absolute()
+            .inset_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .min_h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(280.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .text_size(ui_text(13.))
+                            .text_color(rgb(theme.secondary))
+                            .children(rows)
+                            .children(ask),
+                    ),
+            )
+    }
 }
 
 impl Render for Pane {
@@ -1030,9 +1128,10 @@ impl Render for Pane {
         }
         let attachment_error = self.attachment_error.clone();
         let composer_error = self.composer_error.map(t);
-        let message = self
-            .terminal
-            .status()
+        let status = self.terminal.status();
+        let ssh_failure = status.filter(|_| self.terminal.is_ssh());
+        let ssh_empty = ssh_failure == Some(Terminal::SSH_DISCONNECTED);
+        let message = status
             .map(t)
             .or(composer_error)
             .or(attachment_error.as_deref())
@@ -1064,10 +1163,13 @@ impl Render for Pane {
         let live_rows = (self.live() && self.live_rows > 0).then_some(self.live_rows);
         let below = live_rows.map(|rows| line_height * rows as f32 + LIVE_BOTTOM);
         // A full-screen program takes the space at once, as in RaKit.
-        let composer_visible = !self.shell_mode && !composer_hidden;
+        let composer_visible = !self.shell_mode && !composer_hidden && ssh_failure.is_none();
+        if ssh_failure.is_some() && self.composer.focus_handle(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
         self.composer_slot.set(
             composer_visible,
-            !self.shell_mode && !self.terminal.alternate_screen(),
+            !self.shell_mode && !self.terminal.alternate_screen() && ssh_failure.is_none(),
         );
         // As in RaKit, a suggestion for an empty draft takes the placeholder's place.
         let hidden = self.composer.read(cx).value().is_empty()
@@ -1085,6 +1187,16 @@ impl Render for Pane {
         // With no live grid under it, the block list takes the whole area. The
         // grid is left unpainted then, so the list needs no opaque backdrop.
         let covered = blocks.is_some() && below.is_none();
+        let show_background = !self.terminal.alternate_screen() && self.detected_agent().is_none();
+        let show_shortcuts = show_background
+            && status.is_none()
+            && message.is_none()
+            && shell.ssh_startup.is_none()
+            && !shell.busy
+            && !self.find_open
+            && self.history.blocks.is_empty()
+            && self.history.asks.is_empty()
+            && (covered || self.terminal.screen_is_blank());
         div()
             .size_full()
             .flex()
@@ -1111,8 +1223,13 @@ impl Render for Pane {
                     .bg(surface)
                     // Full-screen programs and CLI agents draw their own screen; keep it clean.
                     .children(
-                        (!self.terminal.alternate_screen() && self.detected_agent().is_none())
-                            .then(|| crate::background::layer(!self.history.blocks.is_empty(), cx))
+                        (show_background && !ssh_empty)
+                            .then(|| {
+                                crate::background::layer(
+                                    show_shortcuts || !self.history.blocks.is_empty(),
+                                    cx,
+                                )
+                            })
                             .flatten(),
                     )
                     .on_scroll(cx.listener(|this, event, _, cx| this.scroll_wheel(event, cx)))
@@ -1380,37 +1497,19 @@ impl Render for Pane {
                         .size_full(),
                     )
                     .children(blocks)
-                    .children(ssh_overlay),
+                    .children(show_shortcuts.then(|| self.empty_shortcuts(theme, window, cx)))
+                    .children(ssh_overlay)
+                    .children(
+                        ssh_failure
+                            .filter(|_| ssh_empty)
+                            .map(|status| self.render_ssh_recovery(status, true, theme, cx)),
+                    ),
             )
             .children(ssh_status)
             .children(
-                (self.terminal.is_ssh() && self.terminal.status().is_some()).then(|| {
-                    let label = if self.reconnecting {
-                        "Reconnecting…"
-                    } else {
-                        t("Reconnect")
-                    };
-                    div()
-                        .px(px(14.))
-                        .py(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(self.terminal.status().map(t).unwrap_or_default()),
-                        )
-                        .child(
-                            gpui_kit::component::button::Button::new("ssh-reconnect")
-                                .label(label)
-                                .on_click(cx.listener(|pane, _, _, cx| {
-                                    if !pane.reconnecting {
-                                        cx.emit(ReconnectSsh);
-                                    }
-                                })),
-                        )
-                }),
+                ssh_failure
+                    .filter(|_| !ssh_empty)
+                    .map(|status| self.render_ssh_recovery(status, false, theme, cx)),
             )
             .children(self.render_history(window, cx))
             .children(self.render_picker(cx))

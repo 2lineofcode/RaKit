@@ -1,7 +1,8 @@
-//! Connection progress from shell markers. PTY output takes priority over the overlay.
+//! SSH startup progress and reconnect controls. PTY output takes priority over overlays.
 
-use super::Pane;
+use super::{Pane, ReconnectSsh};
 use crate::prefs::ui_text;
+use crate::ui::{self, Enabled};
 use crate::{icons::icon, motion::Motion};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{Disableable, Sizable, button::Button};
@@ -49,6 +50,114 @@ pub(super) struct StartupDisplay {
 }
 
 impl Pane {
+    pub(super) fn render_ssh_recovery(
+        &self,
+        status: &'static str,
+        empty: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let action = if self.reconnecting {
+            t("Reconnecting…")
+        } else {
+            t("Reconnect")
+        };
+        let reconnect = ui::primary_button("ssh-reconnect", action, theme)
+            .text_size(ui_text(13.))
+            .enabled(!self.reconnecting)
+            .when(!self.reconnecting, |button| {
+                button
+                    .tab_index(0)
+                    .focus_visible(move |button| {
+                        button
+                            .bg(rgb(theme.accent_contrast))
+                            .text_color(rgb(theme.accent))
+                    })
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        if !pane.reconnecting {
+                            pane.focus.focus(window, cx);
+                            cx.emit(ReconnectSsh);
+                        }
+                    }))
+            });
+        let content = div().flex().items_center().gap(px(12.));
+        if empty {
+            let identity = self.ssh_identity.as_ref();
+            content
+                .absolute()
+                .inset_0()
+                .flex_col()
+                .justify_center()
+                .px(px(16.))
+                .text_center()
+                .child(
+                    div()
+                        .size(px(40.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(theme.control))
+                        .child(icon("plug", 20., theme.secondary)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(ui_text(18.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.heading))
+                                .child(identity.map_or(t(status), |(name, _)| name).to_owned()),
+                        )
+                        .children(identity.map(|(_, address)| {
+                            div()
+                                .truncate()
+                                .text_size(ui_text(12.))
+                                .text_color(rgb(theme.secondary))
+                                .child(address.clone())
+                        }))
+                        .children(identity.map(|_| {
+                            div()
+                                .text_size(ui_text(13.))
+                                .text_color(rgb(theme.muted))
+                                .child(t(status))
+                        })),
+                )
+                .child(reconnect)
+        } else {
+            content
+                .flex_none()
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.terminal.background))
+                .text_size(ui_text(12.))
+                .text_color(rgb(theme.secondary))
+                .child(icon("plug", 16., theme.secondary))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .children(self.ssh_identity.as_ref().map(|(name, _)| {
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.heading))
+                                .child(name.clone())
+                        }))
+                        .child(t(status)),
+                )
+                .child(reconnect)
+        }
+    }
+
     pub(super) fn render_ssh_startup(
         &mut self,
         progress: Option<SshStartup>,

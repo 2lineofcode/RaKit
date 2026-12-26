@@ -897,7 +897,13 @@ impl Workspace {
         };
         self.error = None;
         Prefs::get(cx).configure(&terminal);
-        let pane = cx.new(|cx| Pane::new(terminal, FIRST_SIZE, window, cx));
+        let pane = cx.new(|cx| {
+            let mut pane = Pane::new(terminal, FIRST_SIZE, window, cx);
+            pane.ssh_identity = ssh
+                .as_ref()
+                .map(|host| (host.label.clone(), ssh::endpoint(host)));
+            pane
+        });
         let id = pane.entity_id();
         let focus = pane.read(cx).focus.clone();
         let focus = cx.on_focus_in(&focus, window, move |workspace, window, cx| {

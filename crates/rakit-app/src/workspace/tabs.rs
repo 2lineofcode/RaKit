@@ -1146,17 +1146,17 @@ impl Workspace {
                     ..entry(t("Notes"), |this, window, cx| this.open_notes(window, cx))
                 },
                 Entry {
-                    shortcut: "⌥4".into(),
-                    icon: Some("database"),
-                    ..entry(t("Database workspace"), |this, window, cx| {
-                        this.open_database(window, cx)
-                    })
-                },
-                Entry {
                     shortcut: "⌥3".into(),
                     icon: Some("menu-ssh"),
                     ..entry(t("SSH workspace"), |this, window, cx| {
                         this.open_ssh(window, cx)
+                    })
+                },
+                Entry {
+                    shortcut: "⌥4".into(),
+                    icon: Some("database"),
+                    ..entry(t("Database workspace"), |this, window, cx| {
+                        this.open_database(window, cx)
                     })
                 },
                 Entry {

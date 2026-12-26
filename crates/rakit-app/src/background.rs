@@ -34,7 +34,7 @@ struct Cache(Option<((String, u32), Arc<Image>)>);
 
 impl Global for Cache {}
 
-/// The layer painted behind terminal output; `subtle` once there is output to read.
+/// The layer behind the terminal, using the configured opacity when content is shown.
 pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
     let prefs = Prefs::get(cx);
     let settings = &prefs.settings;
