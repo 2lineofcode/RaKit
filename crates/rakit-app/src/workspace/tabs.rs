@@ -1050,8 +1050,14 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_start()
-            // Full screen has no traffic lights to clear.
-            .pl(px(if window.is_fullscreen() { 0. } else { 82. }))
+            // Full screen and Quake have no traffic lights to clear.
+            .pl(px(
+                if window.is_fullscreen() || crate::quake::is_presented(window) {
+                    0.
+                } else {
+                    82.
+                },
+            ))
             .pr(px(8.))
             .bg(rgb(theme.frame))
             .child(

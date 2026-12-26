@@ -94,7 +94,7 @@ Output terminal, secret, dan prompt agent tidak pernah masuk log atau disk. Path
 
 | Kebutuhan | Cara |
 | --- | --- |
-| Quake | `WindowKind::PopUp` (NSPanel non-activating); IME-nya perlu diuji, lihat risiko di [riset](research.md) |
+| Quake | jendela utama ditukar ke `GPUIPanel` non-activating saat tampil (D27); IME-nya perlu diuji, lihat risiko di [riset](research.md) |
 | Hotkey global | Adapter macOS dengan `global-hotkey` |
 | Menu bar | `NSStatusItem` dan menu klik kanan di `rakit-platform`; popup GPUI dirender dari snapshot `rakit-network` |
 | Blur, menu native, notifikasi | API GPUI |

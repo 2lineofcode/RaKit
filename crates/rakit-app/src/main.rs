@@ -157,6 +157,10 @@ fn main() {
                                     window_frame::remember(window, &frames, cx);
                                 })
                                 .detach();
+                                cx.observe_window_activation(window, |_, window, cx| {
+                                    quake::activation_changed(window, cx);
+                                })
+                                .detach();
                                 Workspace::new(
                                     sessions,
                                     frame_data,

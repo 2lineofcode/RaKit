@@ -172,3 +172,7 @@ Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-rend
 ## D26. Warna tema komunitas mengikuti RaKit lama
 
 **25 Desember 2026, atas permintaan pemilik proyek.** Warna tema komunitas di seluruh aplikasi, bukan hanya popup menu bar, diturunkan dengan rumus `preset` di `themes.ts` RaKit lama, termasuk penyesuaian kontras teks dan aksen. Untuk warna, ini menggantikan acuan Winc di [desain](design.md); susunan dan kontrol tidak berubah. Peran `card` ditambahkan untuk blok yang di RaKit lama memakai `--card`.
+
+## D27. Quake mengubah jendela utama menjadi panel selama tampil
+
+Seperti RaKit lama, Quake harus berupa NSPanel non-activating agar tetap di atas Space lain dan app fullscreen. GPUI tidak bisa memindahkan workspace antar jendela, jadi class jendela utama ditukar ke `GPUIPanel` saat tampil dan dikembalikan saat ditutup. Ini bergantung pada internal GPUI (ivar dan method kedua class identik) serta selector privat `_setPreventsActivation:`. Periksa ulang setiap upgrade GPUI.

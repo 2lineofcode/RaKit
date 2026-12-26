@@ -1,15 +1,21 @@
 //! Quake mode: a global hotkey that drops the window from the top of the screen.
 //!
-//! shortcut: Quake activates the normal window and may switch Spaces.
-//! Use a non-activating panel when GPUI supports transferring the workspace and IME.
+//! Like RaKit, Quake is a non-activating panel so it stays over other Spaces and
+//! full screen apps. GPUI cannot move a workspace between windows, so the normal
+//! window turns into GPUI's own panel class while presented, then turns back.
 
 use crate::prefs::Prefs;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use gpui::{App, Global, Window};
-use objc2::{MainThreadMarker, msg_send, rc::Retained};
+use objc2::{
+    MainThreadMarker, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, NSObjectProtocol},
+    sel,
+};
 use objc2_app_kit::{
     NSAnimationContext, NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
+    NSWindowButton, NSWindowCollectionBehavior, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use rakit_core::i18n::t;
@@ -18,8 +24,17 @@ use std::time::Duration;
 
 const ANIMATION: Duration = Duration::from_millis(200);
 
+enum Message {
+    Toggle(u32),
+    /// The window lost keyboard focus.
+    Blur,
+    /// Settings changed while the window may be presented.
+    Refresh,
+}
+
 struct Quake {
     manager: GlobalHotKeyManager,
+    sender: async_channel::Sender<Message>,
     registered: Option<HotKey>,
     /// RaKit's own profile enables Quake by default; isolated profiles do not,
     /// so a development build never takes the daily app's hotkey unasked.
@@ -35,6 +50,9 @@ struct Saved {
     level: NSWindowLevel,
     alpha: f64,
     behavior: NSWindowCollectionBehavior,
+    class: &'static AnyClass,
+    style: NSWindowStyleMask,
+    hides_on_deactivate: bool,
 }
 
 pub(crate) fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
@@ -56,15 +74,17 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
         eprintln!("Quake mode is unavailable.");
         return;
     };
-    let (sender, receiver) = async_channel::bounded(1);
+    let (sender, receiver) = async_channel::bounded(4);
+    let hotkeys = sender.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state == HotKeyState::Released {
             // A toggle already waiting is enough.
-            let _ = sender.try_send(event.id());
+            let _ = hotkeys.try_send(Message::Toggle(event.id()));
         }
     }));
     cx.set_global(Quake {
         manager,
+        sender,
         registered: None,
         default_enabled,
     });
@@ -73,19 +93,48 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         let mut saved: Option<Saved> = None;
-        while let Ok(id) = receiver.recv().await {
-            let Some((size, animation)) = cx.update(|cx| {
-                if cx.global::<Quake>().registered.map(|key| key.id()) != Some(id) {
-                    return None;
-                }
+        let mut presented_size = (0, 0);
+        while let Ok(message) = receiver.recv().await {
+            let (registered, size, animation) = cx.update(|cx| {
                 let settings = &Prefs::get(cx).settings;
-                Some((
+                (
+                    cx.global::<Quake>().registered.map(|key| key.id()),
                     (settings.quake_width, settings.quake_height),
                     settings.quake_animation.clone(),
-                ))
-            }) else {
-                continue;
-            };
+                )
+            });
+            match message {
+                Message::Toggle(id) if registered == Some(id) => {}
+                Message::Toggle(_) => continue,
+                Message::Blur => {
+                    // A notice can be stale, and focus moving to a dialog or popup of
+                    // RaKit itself keeps Quake open.
+                    let app_key = MainThreadMarker::new()
+                        .and_then(|main| NSApplication::sharedApplication(main).keyWindow());
+                    if saved.is_none() || !native.isVisible() || app_key.is_some() {
+                        continue;
+                    }
+                }
+                Message::Refresh => {
+                    if registered.is_none() {
+                        // Without a hotkey the panel could never be dismissed.
+                        if let Some(previous) = saved.take() {
+                            restore(&native, &previous);
+                        }
+                    } else if saved.is_some()
+                        && size != presented_size
+                        && native.isVisible()
+                        && let Some(screen) = native.screen()
+                    {
+                        presented_size = size;
+                        native.setFrame_display(
+                            quake_frame(screen.visibleFrame(), native.minSize(), size),
+                            true,
+                        );
+                    }
+                    continue;
+                }
+            }
             // AppKit resizes call back into GPUI, so no app state is borrowed here.
             if native.attachedSheet().is_some()
                 || native.styleMask().contains(NSWindowStyleMask::FullScreen)
@@ -110,13 +159,9 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
                 if let Some(main) = MainThreadMarker::new() {
                     NSApplication::sharedApplication(main).hide(None);
                 }
-                native.setLevel(previous.level);
-                native.setCollectionBehavior(previous.behavior);
-                native.setFrame_display(previous.frame, false);
-                native.setAlphaValue(previous.alpha);
-                native.setMinSize(previous.min_size);
+                restore(&native, &previous);
             } else if present(&native, &mut saved, size, animation) {
-                cx.update(|cx| cx.activate(true));
+                presented_size = size;
                 if animation != "off" {
                     cx.background_executor().timer(ANIMATION).await;
                     if let Some(previous) = &saved {
@@ -127,6 +172,96 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Hide a presented Quake window once focus leaves it.
+pub fn activation_changed(window: &Window, cx: &App) {
+    if !window.is_window_active()
+        && is_presented(window)
+        && let Some(quake) = cx.try_global::<Quake>()
+    {
+        // A full queue already holds a toggle or refresh from the user.
+        let _ = quake.sender.try_send(Message::Blur);
+    }
+}
+
+/// Give the window back the frame and level it had before being presented.
+fn restore(window: &NSWindow, previous: &Saved) {
+    set_panel(window, previous.class, previous.style);
+    window.setHidesOnDeactivate(previous.hides_on_deactivate);
+    hide_window_buttons(window, false);
+    window.setLevel(previous.level);
+    window.setCollectionBehavior(previous.behavior);
+    window.setFrame_display(previous.frame, false);
+    window.setAlphaValue(previous.alpha);
+    window.setMinSize(previous.min_size);
+}
+
+/// Swap between the window's own class and GPUI's panel class.
+fn set_panel(window: &NSWindow, class: &AnyClass, style: NSWindowStyleMask) {
+    let responder = window.firstResponder();
+    let object: &AnyObject = window;
+    // SAFETY: GPUI declares GPUIWindow and GPUIPanel with the same single ivar and
+    // methods, and NSPanel adds no storage to NSWindow.
+    unsafe { AnyObject::set_class(object, class) };
+    window.setStyleMask(style);
+    // AppKit only tells the window server about this flag at init (FB16484811).
+    if window.respondsToSelector(sel!(_setPreventsActivation:)) {
+        let prevents = style.contains(NSWindowStyleMask::NonactivatingPanel);
+        // SAFETY: the selector exists and takes one BOOL.
+        let _: () = unsafe { msg_send![window, _setPreventsActivation: prevents] };
+    }
+    window.makeFirstResponder(responder.as_deref());
+}
+
+/// The Quake window is dismissed by its hotkey, so it has no traffic lights.
+fn hide_window_buttons(window: &NSWindow, hidden: bool) {
+    for kind in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        if let Some(button) = window.standardWindowButton(kind) {
+            button.setHidden(hidden);
+        }
+    }
+}
+
+/// The hotkeys RaKit accepts: a fixed set of modifiers and one key.
+fn hotkey(value: &str) -> Option<HotKey> {
+    if value.len() > 32 {
+        return None;
+    }
+    let (modifiers, key) = value.rsplit_once('+')?;
+    let supported = matches!(
+        modifiers,
+        "Ctrl+Alt" | "Ctrl+Alt+Shift" | "Ctrl+Super" | "Super+Shift"
+    ) && (key == "Backquote"
+        || matches!(key.as_bytes(), [b'A'..=b'Z' | b'0'..=b'9'])
+        || key.strip_prefix('F').is_some_and(|number| {
+            number
+                .parse::<u8>()
+                .is_ok_and(|n| (1..=12).contains(&n) && n.to_string() == number)
+        }));
+    supported.then(|| value.parse().ok()).flatten()
+}
+
+/// Centered at the top of `visible`, never below the window's minimum size
+/// nor beyond the screen.
+fn quake_frame(visible: NSRect, minimum: NSSize, (width, height): (u64, u64)) -> NSRect {
+    let width = (visible.size.width * width as f64 / 100.)
+        .max(minimum.width)
+        .min(visible.size.width);
+    let height = (visible.size.height * height as f64 / 100.)
+        .max(minimum.height)
+        .min(visible.size.height);
+    NSRect::new(
+        NSPoint::new(
+            visible.origin.x + (visible.size.width - width) / 2.,
+            visible.origin.y + visible.size.height - height,
+        ),
+        NSSize::new(width, height),
+    )
 }
 
 /// Register the configured hotkey, replacing the previous one.
@@ -140,15 +275,20 @@ pub fn apply(cx: &mut App) -> Option<&'static str> {
     let quake = cx.global_mut::<Quake>();
     let next = enabled
         .unwrap_or(quake.default_enabled)
-        .then(|| shortcut.parse::<HotKey>().ok())
+        .then(|| hotkey(&shortcut))
         .flatten();
     if next == quake.registered {
+        // A full queue already holds a message that reads the current settings.
+        let _ = quake.sender.try_send(Message::Refresh);
         return None;
     }
     if let Some(previous) = quake.registered.take() {
         let _ = quake.manager.unregister(previous);
     }
-    let next = next?;
+    let Some(next) = next else {
+        let _ = quake.sender.try_send(Message::Refresh);
+        return None;
+    };
     if quake.manager.register(next).is_err() {
         return Some(t(
             "Quake hotkey is unavailable. Choose a different shortcut.",
@@ -162,7 +302,7 @@ pub fn apply(cx: &mut App) -> Option<&'static str> {
 fn present(
     window: &NSWindow,
     saved: &mut Option<Saved>,
-    (width, height): (u64, u64),
+    size: (u64, u64),
     animation: &str,
 ) -> bool {
     let Some(main_thread) = MainThreadMarker::new() else {
@@ -182,26 +322,34 @@ fn present(
     let Some(screen) = screen else {
         return false;
     };
-    let area = screen.visibleFrame();
-    let size = NSSize::new(
-        area.size.width * width as f64 / 100.,
-        area.size.height * height as f64 / 100.,
-    );
-    let target = NSRect::new(
-        NSPoint::new(
-            area.origin.x + (area.size.width - size.width) / 2.,
-            area.origin.y + area.size.height - size.height,
-        ),
-        size,
-    );
+    let Some(panel) = AnyClass::get(c"GPUIPanel") else {
+        return false;
+    };
+    // A repeated presentation keeps the normal window's minimum, not a collapsed one.
+    let minimum = saved
+        .as_ref()
+        .map_or_else(|| window.minSize(), |previous| previous.min_size);
+    let target = quake_frame(screen.visibleFrame(), minimum, size);
     saved.get_or_insert_with(|| Saved {
         frame: window.frame(),
         min_size: window.minSize(),
         level: window.level(),
         alpha: window.alphaValue(),
         behavior: window.collectionBehavior(),
+        class: AnyObject::class(window),
+        style: window.styleMask(),
+        hides_on_deactivate: window.hidesOnDeactivate(),
     });
+    // A window already on a Space only joins the others once ordered in again.
+    window.orderOut(None);
+    set_panel(
+        window,
+        panel,
+        window.styleMask() | NSWindowStyleMask::NonactivatingPanel,
+    );
+    window.setHidesOnDeactivate(false);
     window.setLevel(NSStatusWindowLevel);
+    hide_window_buttons(window, true);
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -214,7 +362,10 @@ fn present(
     }
     window.setFrame_display(initial, false);
     window.setAlphaValue(if fades { 0. } else { alpha });
-    window.makeKeyAndOrderFront(None);
+    // Showing the panel keeps the frontmost app and its Space active.
+    NSApplication::sharedApplication(main_thread).unhideWithoutActivation();
+    window.orderFrontRegardless();
+    window.makeKeyWindow();
     if animation != "off" {
         animate(window, target, fades.then_some(alpha));
     }
@@ -268,6 +419,48 @@ mod tests {
         assert_eq!(
             genie,
             NSRect::new(NSPoint::new(285., 430.), NSSize::new(450., 90.))
+        );
+    }
+
+    #[test]
+    fn hotkey_requires_supported_modifiers_and_one_supported_key() {
+        for value in [
+            "Ctrl+Alt+Backquote",
+            "Ctrl+Alt+Shift+F12",
+            "Ctrl+Super+0",
+            "Ctrl+Super+Q",
+            "Super+Shift+X",
+        ] {
+            assert!(hotkey(value).is_some(), "{value}");
+        }
+        for value in [
+            "A",
+            "Ctrl+Alt+Escape",
+            "Ctrl+A",
+            "Ctrl+Super+F01",
+            "Ctrl+Alt+Shift+A+B",
+            "Ctrl+Alt+F13",
+        ] {
+            assert!(hotkey(value).is_none(), "{value}");
+        }
+    }
+
+    #[test]
+    fn frame_centers_at_top_and_clamps_to_minimum_and_screen_bounds() {
+        let visible = NSRect::new(NSPoint::new(-1920., 32.), NSSize::new(1920., 800.));
+        let minimum = NSSize::new(640., 420.);
+        assert_eq!(
+            quake_frame(visible, minimum, (100, 50)),
+            NSRect::new(NSPoint::new(-1920., 412.), NSSize::new(1920., 420.))
+        );
+        assert_eq!(
+            quake_frame(visible, minimum, (75, 60)),
+            NSRect::new(NSPoint::new(-1680., 352.), NSSize::new(1440., 480.))
+        );
+        assert_eq!(quake_frame(visible, minimum, (1, 1)).size, minimum);
+        assert_eq!(
+            quake_frame(visible, NSSize::new(2000., 900.), (100, 100)),
+            visible
         );
     }
 }
