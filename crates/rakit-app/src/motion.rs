@@ -1,8 +1,12 @@
 //! Slide-in animations with RaKit's timings. GPUI shows the end state at once
-//! when Reduce Motion is on. Only position moves, never opacity.
+//! when Reduce Motion is on. Only position moves, never opacity,
+//! except for the menu bar popup, which floats over other apps.
 
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Duration};
+
+/// How long the menu bar popup takes to leave.
+pub const TRAY_CLOSE: Duration = Duration::from_millis(130);
 
 pub fn timing(millis: u64) -> Animation {
     Animation::new(Duration::from_millis(millis)).with_easing(ease_out_quint())
@@ -22,6 +26,20 @@ pub trait Motion: Styled + IntoElement + Sized + 'static {
         self.with_animation(id, timing(140), |element, delta| {
             element.mt(px(-10. * (1. - delta)))
         })
+    }
+
+    /// The menu bar popup drops out of the menu bar and lifts back into it.
+    fn tray_motion(self, closing: bool) -> AnimationElement<Self> {
+        if closing {
+            let animation = Animation::new(TRAY_CLOSE).with_easing(|t| t * t);
+            self.with_animation("tray-out", animation, |element, delta| {
+                element.mt(px(-16. * delta)).opacity(1. - delta)
+            })
+        } else {
+            self.with_animation("tray-in", timing(220), |element, delta| {
+                element.mt(px(-20. * (1. - delta))).opacity(delta)
+            })
+        }
     }
 
     /// Panels resting on the bottom edge slide up.

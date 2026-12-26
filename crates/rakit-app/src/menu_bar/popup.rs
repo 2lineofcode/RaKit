@@ -39,6 +39,7 @@ pub struct Popup {
     gpu_history: Vec<f64>,
     gpu_reading: Option<f64>,
     details: Option<&'static str>,
+    closing: bool,
     _activation: Subscription,
 }
 
@@ -52,12 +53,12 @@ impl Popup {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let activation = cx.observe_window_activation(window, |this, window, _| {
-            if !window.is_window_active() {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && !this.closing {
                 let _ = this
                     .sender
                     .try_send(Event::Blurred(std::time::Instant::now()));
-                window.remove_window();
+                this.close(window, cx);
             }
         });
         Self {
@@ -74,6 +75,7 @@ impl Popup {
             gpu_history: Vec::new(),
             gpu_reading: None,
             details: None,
+            closing: false,
             _activation: activation,
         }
     }
@@ -117,8 +119,23 @@ impl Popup {
         if self.details.take().is_some() {
             cx.notify();
         } else {
-            window.remove_window();
+            self.close(window, cx);
         }
+    }
+
+    /// Play the closing motion, then remove the window.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.closing, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::motion::TRAY_CLOSE)
+                .await;
+            let _ = this.update_in(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
+        cx.notify();
     }
 
     fn detail<const N: usize>(
@@ -170,7 +187,7 @@ impl Popup {
                 theme.secondary,
             ))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)));
-        let mut section = card(theme).gap_0().child(title);
+        let mut section = div().flex().flex_col().px(px(10.)).py(px(8.)).child(title);
         if !expanded {
             return section;
         }
@@ -307,13 +324,13 @@ impl Render for Popup {
             .hover(move |style| style.bg(rgb(theme.raised)))
             .child(icon("x", 13., theme.secondary))
             .tooltip(|window, cx| crate::ui::tooltip(t("Close")).build(window, cx))
-            .on_click(|_, window, _| window.remove_window());
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let header = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .mb(px(8.))
-            .child(img("app-icon.png").size(px(24.)).rounded(px(7.)))
+            .child(img("app-icon.png").size(px(28.)).rounded(px(8.)))
             .child(
                 div()
                     .flex_1()
@@ -327,19 +344,17 @@ impl Render for Popup {
             .flex()
             .flex_wrap()
             .gap(px(4.))
-            .mb(px(8.))
+            .mb(px(10.))
             .font_weight(FontWeight::MEDIUM)
             .children(chips.into_iter().flatten().map(|label| {
                 div()
-                    .px(px(5.))
+                    .px(px(7.))
                     .py(px(2.))
                     .max_w_full()
                     .truncate()
                     .text_size(ui_text(10.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .bg(rgb(theme.card))
+                    .rounded_full()
+                    .bg(rgb(theme.control))
                     .child(label)
             }));
         let kpi_header = |label: &'static str, glyph: &'static str, badge: Popover| {
@@ -416,24 +431,28 @@ impl Render for Popup {
                             theme,
                             cx,
                         );
+                        // Eight fixed slots, so a few samples still read as a chart.
+                        let empty = 8_usize.saturating_sub(history.len());
+                        let bars = std::iter::repeat_n(None, empty)
+                            .chain(history.iter().rev().take(8).rev().map(|v| Some(*v)));
                         card(theme)
                             .flex_1()
-                            .px(px(6.))
                             .child(kpi_header(label, glyph, detail))
                             .child(value(
                                 usage.map_or_else(|| "—".into(), |usage| fixed(usage, is_id)),
                                 usage.map(|_| "%".into()),
-                                0.,
-                                19.,
+                                1.,
+                                20.,
                                 theme,
                             ))
-                            .child(div().flex().items_end().gap(px(2.)).h(px(15.)).children(
-                                history.iter().map(|usage| {
-                                    div()
-                                        .flex_1()
-                                        .h(px((usage.clamp(4., 100.) * 0.15) as f32))
-                                        .rounded(px(2.))
-                                        .bg(rgb(theme.accent))
+                            .child(div().flex().items_end().gap(px(2.)).h(px(16.)).children(
+                                bars.map(|usage| {
+                                    let height = usage
+                                        .map_or(2., |v| (v.clamp(0., 100.) * 0.16).max(2.) as f32);
+                                    div().flex_1().h(px(height)).rounded(px(1.5)).bg(rgba(
+                                        (theme.accent << 8)
+                                            | if usage.is_some() { 0xcc } else { 0x26 },
+                                    ))
                                 }),
                             ))
                     }),
@@ -441,7 +460,6 @@ impl Render for Popup {
             .child(
                 card(theme)
                     .flex_1()
-                    .px(px(6.))
                     .child(kpi_header(
                         "RAM",
                         "server",
@@ -461,8 +479,8 @@ impl Render for Popup {
                     .child(value(
                         used.map_or_else(|| "—".into(), gib),
                         used.and(total).map(|total| format!(" / {} GB", gib(total))),
-                        0.,
-                        19.,
+                        1.,
+                        20.,
                         theme,
                     ))
                     // WebKit draws RaKit's <meter> itself, so it keeps the system green.
@@ -470,10 +488,10 @@ impl Render for Popup {
                         card.child(
                             div()
                                 .mt_auto()
-                                .mb(px(4.))
-                                .h(px(4.))
+                                .mb(px(5.))
+                                .h(px(5.))
                                 .rounded_full()
-                                .bg(rgb(if theme.dark { 0x343434 } else { 0xdcdcdc }))
+                                .bg(rgb(theme.control))
                                 .child(
                                     div()
                                         .h_full()
@@ -533,25 +551,37 @@ impl Render for Popup {
             .aria_label(t("Open RaKit"))
             .tab_stop(true)
             .cursor_pointer()
-            .w_full()
             .flex()
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .py(px(7.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.card))
-            .text_color(rgb(theme.text))
+            .py(px(6.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
             .font_weight(FontWeight::MEDIUM)
-            .hover(move |style| style.bg(rgb(theme.raised)))
-            .child(icon("link-external", 13., theme.accent))
+            .hover(move |style| style.bg(rgb(theme.raised)).text_color(rgb(theme.heading)))
+            .child(icon("link-external", 13., theme.secondary))
             .child(t("Open RaKit"))
             .on_click(move |_, _, _| {
                 let _ = sender.try_send(Event::Open);
             });
-
+        // The sections read as one list in a single card.
+        let sections = (0..5)
+            .filter(|index| self.enabled[*index])
+            .enumerate()
+            .map(|(position, index)| {
+                self.section(index, theme, is_id, cx)
+                    .when(position > 0, |section| {
+                        section.border_t_1().border_color(rgb(theme.line))
+                    })
+            })
+            .collect::<Vec<_>>();
+        let sections = (!sections.is_empty()).then(|| {
+            card(theme)
+                .p_0()
+                .gap_0()
+                .overflow_hidden()
+                .children(sections)
+        });
         div()
             .on_children_prepainted(|bounds, window, _| {
                 if let Some(bounds) = bounds.first() {
@@ -582,7 +612,7 @@ impl Render for Popup {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .p(px(10.))
+                    .p(px(12.))
                     .rounded(px(14.))
                     .bg(rgb(theme.panel))
                     .child(header)
@@ -591,17 +621,13 @@ impl Render for Popup {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(px(8.))
                             .child(top)
                             .child(network)
-                            .children(
-                                (0..5)
-                                    .filter(|index| self.enabled[*index])
-                                    .map(|index| self.section(index, theme, is_id, cx)),
-                            )
+                            .children(sections)
                             .child(open),
                     )
-                    .menu_in("tray-slide"),
+                    .tray_motion(self.closing),
             )
     }
 }
@@ -619,9 +645,7 @@ fn details<const N: usize>(
         .h(px(18.))
         .min_w_0()
         .px(px(3.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(theme.line))
+        .rounded_full()
         .bg(rgb(theme.control))
         .child(match badge {
             Some((glyph, color)) => icon(glyph, 10., color).into_any_element(),
@@ -672,11 +696,11 @@ fn card(theme: Theme) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(5.))
+        .gap(px(6.))
         .min_w_0()
-        .px(px(8.))
-        .py(px(7.))
-        .rounded(px(9.))
+        .px(px(9.))
+        .py(px(8.))
+        .rounded(px(crate::ui::CARD_RADIUS))
         .bg(rgb(theme.card))
         .border_1()
         .border_color(rgb(theme.line))

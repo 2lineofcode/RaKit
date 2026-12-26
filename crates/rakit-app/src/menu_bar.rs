@@ -319,7 +319,7 @@ pub fn start(
 
 fn close_popup(pane: &mut Option<WindowHandle<Popup>>, cx: &gpui::AsyncApp) -> bool {
     pane.take().is_some_and(|pane| {
-        cx.update(|cx| pane.update(cx, |_, window, _| window.remove_window()))
+        cx.update(|cx| pane.update(cx, |popup, window, cx| popup.close(window, cx)))
             .is_ok()
     })
 }
