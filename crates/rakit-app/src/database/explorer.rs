@@ -6,10 +6,7 @@ use super::{Catalog, Command, DatabaseView, menu::Item};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Sizable,
-    input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp},
-};
+use gpui_kit::component::input::{Enter, InputEvent, InputState, MoveDown, MoveUp};
 use rakit_core::{
     database::query_files::Source,
     notes::{Item as FileEntry, Kind as FileKind},
@@ -821,11 +818,15 @@ impl DatabaseView {
                     .mx(px(6.))
                     .mt(px(5.))
                     .mb(px(2.))
-                    .child(Input::new(&search.input).small().prefix(icon(
-                        "search",
-                        13.,
-                        theme.secondary,
-                    )))
+                    .child(crate::ui::text_field(
+                        &search.input,
+                        t("Filter database objects"),
+                        Some("search"),
+                        Vec::new(),
+                        window,
+                        cx,
+                        theme,
+                    ))
                     .capture_action(cx.listener(|view, _: &MoveDown, window, cx| {
                         cx.stop_propagation();
                         view.enter_tree(false, window, cx);
@@ -1066,86 +1067,86 @@ impl DatabaseView {
                     needle
                 };
                 let mut children = branch(theme);
-                    for group in catalog
-                        .relations
-                        .chunk_by(|left, right| left.schema == right.schema)
-                    {
-                        let relations = group.iter().filter(|relation| {
-                            needle.is_empty()
-                                || format!("{}.{}", relation.schema, relation.name)
-                                    .to_lowercase()
-                                    .contains(needle)
-                        });
-                        let mut relations = relations.peekable();
-                        if relations.peek().is_none() {
-                            continue;
-                        }
-                        let schema_name = &group[0].schema;
-                        let schema = if schema_name.is_empty() {
-                            "Indexes".to_owned()
-                        } else {
-                            schema_name.clone()
-                        };
-                        let schema_node = Node::Schema(id, schema.clone());
-                        let toggle = schema_node.clone();
-                        let open = !needle.is_empty()
-                            || !self
-                                .explorer
-                                .collapsed_schemas
-                                .contains(&(id, schema.clone()));
-                        children = children.child(
-                            self.tree_row(
-                                SharedString::from(format!("database-schema-{id}-{schema}")),
-                                schema_node,
-                                1,
-                                Some(open),
-                                theme,
-                                window,
-                                cx,
-                            )
-                            .child(chevron(open, theme))
-                            .child(icon("folder", 15., theme.muted))
-                            .child(label(schema.clone()))
-                            .on_click(cx.listener(
-                                move |view, _, window, cx| {
-                                    view.toggle_node(&toggle, window, cx);
-                                },
-                            )),
-                        );
-                        if open {
-                            let mut rows = branch(theme);
-                            if self.server_engine(id) == Some(postgres::Engine::Postgres) {
-                                for kind in [Kind::Tables, Kind::Views] {
-                                    rows = rows.children(self.group(
-                                        (id, Some(schema.clone()), kind),
-                                        group.iter().map(|relation| {
-                                            (
-                                                relation.qualified(),
-                                                relation.name.as_str(),
-                                                relation.view,
-                                            )
-                                        }),
-                                        needle,
-                                        theme,
-                                        window,
-                                        cx,
-                                    ));
-                                }
-                            } else {
-                                for relation in relations {
-                                    rows = rows.child(self.relation(
-                                        id,
-                                        (relation.qualified(), &relation.name, relation.view),
-                                        theme,
-                                        window,
-                                        cx,
-                                    ));
-                                }
-                            }
-                            children = children.child(rows);
-                        }
+                for group in catalog
+                    .relations
+                    .chunk_by(|left, right| left.schema == right.schema)
+                {
+                    let relations = group.iter().filter(|relation| {
+                        needle.is_empty()
+                            || format!("{}.{}", relation.schema, relation.name)
+                                .to_lowercase()
+                                .contains(needle)
+                    });
+                    let mut relations = relations.peekable();
+                    if relations.peek().is_none() {
+                        continue;
                     }
-                
+                    let schema_name = &group[0].schema;
+                    let schema = if schema_name.is_empty() {
+                        "Indexes".to_owned()
+                    } else {
+                        schema_name.clone()
+                    };
+                    let schema_node = Node::Schema(id, schema.clone());
+                    let toggle = schema_node.clone();
+                    let open = !needle.is_empty()
+                        || !self
+                            .explorer
+                            .collapsed_schemas
+                            .contains(&(id, schema.clone()));
+                    children = children.child(
+                        self.tree_row(
+                            SharedString::from(format!("database-schema-{id}-{schema}")),
+                            schema_node,
+                            1,
+                            Some(open),
+                            theme,
+                            window,
+                            cx,
+                        )
+                        .child(chevron(open, theme))
+                        .child(icon("folder", 15., theme.muted))
+                        .child(label(schema.clone()))
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.toggle_node(&toggle, window, cx);
+                            },
+                        )),
+                    );
+                    if open {
+                        let mut rows = branch(theme);
+                        if self.server_engine(id) == Some(postgres::Engine::Postgres) {
+                            for kind in [Kind::Tables, Kind::Views] {
+                                rows = rows.children(self.group(
+                                    (id, Some(schema.clone()), kind),
+                                    group.iter().map(|relation| {
+                                        (
+                                            relation.qualified(),
+                                            relation.name.as_str(),
+                                            relation.view,
+                                        )
+                                    }),
+                                    needle,
+                                    theme,
+                                    window,
+                                    cx,
+                                ));
+                            }
+                        } else {
+                            for relation in relations {
+                                rows = rows.child(self.relation(
+                                    id,
+                                    (relation.qualified(), &relation.name, relation.view),
+                                    theme,
+                                    window,
+                                    cx,
+                                ));
+                            }
+                        }
+                        children = children.child(rows);
+                    }
+                }
+
                 if needle.is_empty() && self.server_engine(id) == Some(postgres::Engine::Postgres) {
                     children = children.child(self.query_branch(
                         &Source::local(id),
@@ -1569,14 +1570,21 @@ impl DatabaseView {
         }
         let mut children = branch(theme);
         if let Some(filter) = filter {
-            children =
-                children.child(div().mx(px(6.)).mt(px(5.)).mb(px(2.)).child(
-                    Input::new(&filter.input).small().prefix(icon(
-                        "list-filter",
-                        13.,
-                        theme.secondary,
-                    )),
-                ));
+            children = children.child(div().mx(px(6.)).mt(px(5.)).mb(px(2.)).child(
+                crate::ui::text_field(
+                    &filter.input,
+                    t(if view_kind {
+                        "Filter views"
+                    } else {
+                        "Filter tables"
+                    }),
+                    Some("list-filter"),
+                    Vec::new(),
+                    window,
+                    cx,
+                    theme,
+                ),
+            ));
         }
         if matches.is_empty() {
             children = children.child(empty(
@@ -1719,18 +1727,16 @@ impl DatabaseView {
                 })),
             )
             .child(
-                        action(
-                            SharedString::from(format!("{key}-sql")),
-                            "file-code",
-                            t("Open in SQL editor").to_owned(),
-                            theme,
-                        )
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                view.command(Command::Select(profile, sql_name.clone()), window, cx)
-                            },
-                        )),
-                    );
+                action(
+                    SharedString::from(format!("{key}-sql")),
+                    "file-code",
+                    t("Open in SQL editor").to_owned(),
+                    theme,
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.command(Command::Select(profile, sql_name.clone()), window, cx)
+                })),
+            );
         let mut node = div().flex().flex_col().child(
             div()
                 .relative()

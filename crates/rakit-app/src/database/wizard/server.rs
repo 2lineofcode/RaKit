@@ -6,7 +6,6 @@ use crate::icons::icon;
 use crate::prefs::ui_text;
 use crate::ui::{self, Enabled as _, Kind};
 use gpui::{prelude::*, *};
-use gpui_kit::component::Disableable;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use rakit_core::{
     database::{self, postgres},
@@ -45,16 +44,10 @@ impl Server {
                     view.wizard_changed(cx);
                 }
             };
-        let mut changes: Vec<_> = [
-            &host,
-            &port,
-            &database,
-            &username,
-            &password,
-        ]
-        .into_iter()
-        .map(|field| cx.subscribe(field, move |view, _, event, cx| on_change(view, event, cx)))
-        .collect();
+        let mut changes: Vec<_> = [&host, &port, &database, &username, &password]
+            .into_iter()
+            .map(|field| cx.subscribe(field, move |view, _, event, cx| on_change(view, event, cx)))
+            .collect();
         changes.push(cx.subscribe(&ca, move |view, _, event, cx| on_change(view, event, cx)));
         changes.push(
             cx.subscribe_in(&url, window, |view, _, event, window, cx| match event {
@@ -197,8 +190,7 @@ impl DatabaseView {
         match imported {
             Ok((target, password)) => {
                 fields.populate(&target, window, cx);
-                if wizard.name.read(cx).value().trim().is_empty()
-                {
+                if wizard.name.read(cx).value().trim().is_empty() {
                     wizard.name.update(cx, |name, cx| {
                         name.set_value(target.database.clone(), window, cx)
                     });
@@ -384,43 +376,38 @@ impl DatabaseView {
                     .child(input("Username", &fields.username, cx)),
             )
             .child(input("Password", &fields.password, cx));
-        form = form.child(
-            ui::checkbox(
-                "database-wizard-remember",
-                t("Remember password"),
-                fields.remember,
-                theme,
-            )
-            .disabled(self.busy)
-            .on_click(cx.listener(|view, checked: &bool, _, cx| {
-                if let Some(wizard) = view.wizard() {
-                    wizard.server.remember = *checked;
-                }
-                cx.notify();
-            })),
-        );
         let locked = self.busy;
-        form = form.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().flex_1().child(t("TLS")))
-                .child(
-                    ui::toggle("database-postgres-tls", tls, theme)
-                        .aria_label(t("TLS"))
-                        .tab_index(0)
-                        .enabled(!locked)
-                        .when(!locked, |toggle| {
-                            toggle.on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(wizard) = view.wizard() {
-                                    wizard.server.tls = !wizard.server.tls;
-                                }
-                                view.wizard_changed(cx);
-                            }))
-                        }),
-                ),
-        );
+        form = form
+            .child(ui::toggle_row(
+                t("Remember password"),
+                ui::toggle("database-wizard-remember", fields.remember, theme)
+                    .tab_index(0)
+                    .tab_stop(!locked)
+                    .enabled(!locked)
+                    .when(!locked, |toggle| {
+                        toggle.on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(wizard) = view.wizard() {
+                                wizard.server.remember = !wizard.server.remember;
+                            }
+                            cx.notify();
+                        }))
+                    }),
+            ))
+            .child(ui::toggle_row(
+                t("TLS"),
+                ui::toggle("database-postgres-tls", tls, theme)
+                    .tab_index(0)
+                    .tab_stop(!locked)
+                    .enabled(!locked)
+                    .when(!locked, |toggle| {
+                        toggle.on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(wizard) = view.wizard() {
+                                wizard.server.tls = !wizard.server.tls;
+                            }
+                            view.wizard_changed(cx);
+                        }))
+                    }),
+            ));
         form = form.child(
             ui::list_row("database-postgres-advanced", false, theme)
                 .role(Role::Button)

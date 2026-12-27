@@ -1331,7 +1331,7 @@ impl Palette {
     }
 
     /// The save and fill forms, headed like RaKit's dialogs.
-    fn form(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn form(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let theme = Prefs::get(cx).theme;
         let action = |id: &'static str, label: &'static str, kind: ui::Kind, enabled: bool| {
             ui::dialog_button(id, t(label), kind, enabled, theme)
@@ -1419,15 +1419,17 @@ impl Palette {
                 ))
                 .child(field(
                     t("Name").into(),
-                    Input::new(&editor.name)
-                        .aria_label(t("Name"))
+                    ui::text_field(&editor.name, t("Name"), None, Vec::new(), window, cx, theme)
                         .into_any_element(),
                 ))
                 .child(field(
                     t("Command").into(),
-                    Textarea::new(&editor.command)
-                        .aria_label(t("Command"))
-                        .into_any_element(),
+                    ui::text_area_control(
+                        Textarea::new(&editor.command).aria_label(t("Command")),
+                        editor.command.focus_handle(cx).is_focused(window),
+                        theme,
+                    )
+                    .into_any_element(),
                 ))
                 .child(
                     div()
@@ -1467,9 +1469,16 @@ impl Palette {
                             .child(format!("{{{{{}}}}}", argument.name))
                             .child(field(
                                 t("Default value").into(),
-                                Input::new(&value)
-                                    .aria_label(tf("Default for {0}", &[&argument.name]))
-                                    .into_any_element(),
+                                ui::text_field(
+                                    &value,
+                                    tf("Default for {0}", &[&argument.name]),
+                                    None,
+                                    Vec::new(),
+                                    window,
+                                    cx,
+                                    theme,
+                                )
+                                .into_any_element(),
                             ))
                             .child(
                                 check(
@@ -1538,9 +1547,16 @@ impl Palette {
                             };
                             field(
                                 label,
-                                Input::new(input)
-                                    .aria_label(argument.name.clone())
-                                    .into_any_element(),
+                                ui::text_field(
+                                    input,
+                                    argument.name.clone(),
+                                    None,
+                                    Vec::new(),
+                                    window,
+                                    cx,
+                                    theme,
+                                )
+                                .into_any_element(),
                             )
                         },
                     ))
@@ -1700,7 +1716,7 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let viewport = window.viewport_size();
-        let form = self.form(cx);
+        let form = self.form(window, cx);
         let editing = form.is_some();
         let body = form.unwrap_or_else(|| self.list(cx));
         let (width, height) = if editing {

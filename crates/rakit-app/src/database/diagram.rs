@@ -9,10 +9,7 @@ use crate::{
     prefs::{Prefs, ui_text},
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::{
-    Sizable,
-    input::{Input, InputEvent, InputState},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use layout::{Card, HEADER, ROW, Route, WIDTH, XY};
 use rakit_core::{
     database::{export, postgres, sqlite::diagram},
@@ -632,7 +629,7 @@ impl Diagram {
 }
 
 impl Render for Diagram {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.moving = None;
         }
@@ -673,12 +670,15 @@ impl Render for Diagram {
                     .flex_1()
                     .min_w(px(56.))
                     .max_w(px(235.))
-                    .child(
-                        Input::new(&self.search)
-                            .aria_label(t("Find table…"))
-                            .small()
-                            .prefix(icon("search", 13., theme.secondary)),
-                    ),
+                    .child(crate::ui::text_field(
+                        &self.search,
+                        t("Find table…"),
+                        Some("search"),
+                        Vec::new(),
+                        window,
+                        cx,
+                        theme,
+                    )),
             )
             .when(!search.is_empty(), |bar| {
                 bar.child(

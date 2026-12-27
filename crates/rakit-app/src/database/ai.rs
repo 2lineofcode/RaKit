@@ -87,6 +87,13 @@ impl Drop for SqlAi {
 }
 
 impl SqlAi {
+    pub(super) fn engine_label(&self) -> &'static str {
+        match &self.source {
+            Source::Sqlite(_) => "SQLite",
+            Source::Postgres(target) => target.engine.label(),
+        }
+    }
+
     fn input(&self) -> &Entity<TextareaState> {
         match self.action {
             Action::Draft => &self.draft,

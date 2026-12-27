@@ -12,7 +12,8 @@ use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::ui::{
-    self, Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer, dialog_title,
+    self, Enabled as _, Kind as Tone, dialog as dialog_panel, dialog_button, dialog_footer,
+    dialog_title,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -1058,6 +1059,7 @@ impl DatabaseView {
             Dialog::SqlAi(dialog) => {
                 width = f32::from(window.viewport_size().width - px(28.)).clamp(280., 520.);
                 let target = self.label(dialog.profile).unwrap_or_default();
+                let engine = dialog.engine_label();
                 heading = heading
                     .child(
                         div()
@@ -1077,14 +1079,9 @@ impl DatabaseView {
                             .bg(rgb(theme.control))
                             .text_size(ui_text(11.))
                             .text_color(rgb(theme.muted))
-                            .child(format!("{target} · SQLite")),
-                    )
-                    .child(
-                        icon_button("database-sql-ai-close", "x", t("Close"), theme).on_click(
-                            cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
-                        ),
+                            .child(format!("{target} · {engine}")),
                     );
-                actions = actions.child(self.ai_actions(dialog, theme, cx));
+                actions = self.ai_actions(dialog, theme, cx);
                 self.ai_body(
                     dialog,
                     theme,
@@ -1174,25 +1171,23 @@ impl DatabaseView {
                     .child(ui::form_field(
                         "Password", input, self.busy, window, cx, theme,
                     ))
-                    .child(
-                        ui::checkbox(
-                            "database-remember-password",
-                            t("Remember password"),
-                            *remember,
-                            theme,
-                        )
-                        .disabled(self.busy)
-                        .on_click(cx.listener(
-                            |view, checked: &bool, _, cx| {
-                                if let Some(Dialog::PostgresPassword { remember, .. }) =
-                                    &mut view.dialog
-                                {
-                                    *remember = *checked;
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    )
+                    .child(ui::toggle_row(
+                        t("Remember password"),
+                        ui::toggle("database-remember-password", *remember, theme)
+                            .tab_index(0)
+                            .tab_stop(!self.busy)
+                            .enabled(!self.busy)
+                            .when(!self.busy, |toggle| {
+                                toggle.on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some(Dialog::PostgresPassword { remember, .. }) =
+                                        &mut view.dialog
+                                    {
+                                        *remember = !*remember;
+                                        cx.notify();
+                                    }
+                                }))
+                            }),
+                    ))
                     .into_any_element()
             }
             Dialog::Remove { label, .. } => {

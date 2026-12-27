@@ -1028,7 +1028,7 @@ impl Vault {
                 })
             };
             parts.push(
-                empty_state("server", title, theme)
+                crate::ui::empty_state("server", title, theme)
                     .children(action)
                     .into_any_element(),
             );
@@ -1427,37 +1427,6 @@ pub(super) fn field(
 ) -> Div {
     let control = text_field(input, label, None, Vec::new(), window, cx, theme).h(px(32.));
     dialog_field(label, control, theme)
-}
-
-/// An icon and title aligned to the list edge; add actions as children.
-pub(super) fn empty_state(glyph: &'static str, title: &'static str, theme: Theme) -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(10.))
-        .px(px(16.))
-        .pt(px(24.))
-        .child(
-            div()
-                .size(px(48.))
-                .mb(px(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(14.))
-                .bg(rgb(theme.control))
-                .child(icon(glyph, 24., theme.secondary)),
-        )
-        .child(
-            div()
-                .text_size(ui_text(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.heading))
-                .child(title),
-        )
 }
 
 /// The square before a host's name: its initial, or an icon for the local side.

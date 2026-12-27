@@ -10,7 +10,7 @@ use crate::{
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Escape, Input};
+use gpui_kit::component::input::Escape;
 use rakit_core::i18n::{t, tf};
 use rakit_core::theme::Theme;
 use rakit_terminal::explorer::Entry;
@@ -902,11 +902,15 @@ impl Explorer {
             .flex()
             .flex_col()
             .when(self.naming.is_some(), |panel| {
-                panel.child(
-                    div()
-                        .p(px(6.))
-                        .child(Input::new(&self.name).aria_label("File name")),
-                )
+                panel.child(div().p(px(6.)).child(crate::ui::text_field(
+                    &self.name,
+                    t("File name"),
+                    None,
+                    Vec::new(),
+                    window,
+                    cx,
+                    theme,
+                )))
             })
             .when(self.searching, |panel| {
                 let case = toggle("search-case", "Aa", self.case_sensitive)

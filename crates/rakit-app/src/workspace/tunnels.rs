@@ -5,7 +5,7 @@
 
 use super::ssh::{
     ConnectInTerminal, actions, add_button, backdrop, button, count_badge, dialog, dialog_heading,
-    empty_state, field, host_tile, note, search_box, toolbar,
+    field, host_tile, note, search_box, toolbar,
 };
 use crate::ui::{Kind, dialog_button, dialog_close};
 use crate::{
@@ -1065,7 +1065,7 @@ impl Render for TunnelsView {
             } else {
                 "No saved tunnels"
             };
-            empty_state("plug", t(title), theme)
+            crate::ui::empty_state("plug", t(title), theme)
                 .children(empty_action)
                 .into_any_element()
         };

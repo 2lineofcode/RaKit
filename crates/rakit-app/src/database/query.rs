@@ -1651,12 +1651,14 @@ impl DatabaseView {
             .font_family("Menlo")
             .text_size(ui_text(12.))
             .h(px(preferred))
-            .child(
+            .child(crate::ui::scale_rem(
+                // GPUI Kit uses 0.875 rem for its completion rows.
+                12. / 14.,
                 Editor::new(&editor)
                     .appearance(false)
                     .bordered(false)
                     .h(relative(1.)),
-            )
+            ))
             .when(embedded && query.height.is_none(), |input| {
                 input.on_children_prepainted(move |_, window, cx| {
                     let measured = measure_editor.read(cx).content_height_f64() as f32;

@@ -60,6 +60,107 @@ pub fn grid_card(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
         .hover(move |card| card.border_color(rgba((theme.accent << 8) | 0x80)))
 }
 
+/// An icon and title centered in the available space; add actions as children.
+pub fn empty_state(glyph: &'static str, title: &'static str, theme: Theme) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .gap(px(10.))
+        .px(px(16.))
+        .py(px(24.))
+        .child(
+            div()
+                .size(px(48.))
+                .mb(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(14.))
+                .bg(rgb(theme.control))
+                .child(crate::icons::icon(glyph, 24., theme.secondary)),
+        )
+        .child(
+            div()
+                .text_size(ui_text(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.heading))
+                .child(title),
+        )
+}
+
+/// Scale rem-based library chrome within this element, including deferred popovers.
+pub fn scale_rem(scale: f32, child: impl IntoElement) -> impl IntoElement {
+    RemScope {
+        scale,
+        child: child.into_any_element(),
+    }
+}
+
+struct RemScope {
+    scale: f32,
+    child: AnyElement,
+}
+
+impl Element for RemScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = window.with_rem_size(Some(window.rem_size() * self.scale), |window| {
+            self.child.request_layout(window, cx)
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(window.rem_size() * self.scale), |window| {
+            self.child.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(window.rem_size() * self.scale), |window| {
+            self.child.paint(window, cx)
+        });
+    }
+}
+
 pub fn segmented(theme: Theme) -> Stateful<Div> {
     div()
         .id("segmented")
@@ -289,7 +390,10 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, theme: Theme) -> Stateful<Div>
         .h(px(18.))
         .flex()
         .items_center()
-        .px(px(2.))
+        .px(px(1.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |track| track.border_color(rgb(theme.heading)))
         .rounded_full()
         .bg(rgb(if on {
             theme.accent
@@ -299,6 +403,7 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, theme: Theme) -> Stateful<Div>
         .when(on, |track| track.justify_end())
         .cursor_pointer()
         .role(Role::Switch)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .child(
             div()
                 .relative()
@@ -315,6 +420,16 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, theme: Theme) -> Stateful<Div>
                     },
                 ),
         )
+}
+
+/// A labeled switch for forms. Attach the action to the switch before rendering.
+pub fn toggle_row(label: &'static str, switch: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().flex_1().child(label))
+        .child(switch.aria_label(label))
 }
 
 pub fn checkbox(id: impl Into<ElementId>, label: &'static str, on: bool, theme: Theme) -> Checkbox {
@@ -900,4 +1015,36 @@ pub fn resize_handle(
                     }
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{div, scale_rem};
+    use gpui::{Context, Render, TestAppContext, Window, deferred, prelude::*, px, rems};
+
+    struct RemTest;
+
+    impl Render for RemTest {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            window.set_rem_size(px(16.));
+            div()
+                .child(scale_rem(
+                    0.75,
+                    deferred(
+                        div()
+                            .size(rems(1.))
+                            .debug_selector(|| "scaled-popup".into()),
+                    ),
+                ))
+                .child(div().size(rems(1.)).debug_selector(|| "unscaled".into()))
+        }
+    }
+
+    #[gpui::test]
+    fn rem_scale_reaches_popovers_without_affecting_siblings(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| RemTest);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("scaled-popup").unwrap().size.width, px(12.));
+        assert_eq!(cx.debug_bounds("unscaled").unwrap().size.width, px(16.));
+    }
 }

@@ -1074,7 +1074,12 @@ impl Pane {
         chips
     }
 
-    pub(super) fn render_ai(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_ai(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         self.ai.review.as_ref()?;
         let button = |id: &'static str, glyph, label, on| chip(id, glyph, label, on, theme);
         Some(
@@ -1112,7 +1117,11 @@ impl Pane {
                                 .text_color(rgb(theme.secondary))
                                 .child(t("Review terminal context before sending")),
                         )
-                        .child(Textarea::new(&editor).aria_label(t("Terminal context")))
+                        .child(crate::ui::text_area_control(
+                            Textarea::new(&editor).aria_label(t("Terminal context")),
+                            editor.focus_handle(cx).is_focused(window),
+                            theme,
+                        ))
                         .child(div().flex().child(
                             button("send-ai", "arrow-up", t("Send to AI"), true).on_click(
                                 cx.listener(move |pane, _, window, cx| {

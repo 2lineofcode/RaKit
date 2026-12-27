@@ -1371,7 +1371,15 @@ impl NotesView {
                             t("Rename")
                         },
                     ))
-                    .child(Input::new(input))
+                    .child(crate::ui::text_field(
+                        input,
+                        t("Name"),
+                        None,
+                        Vec::new(),
+                        window,
+                        cx,
+                        theme,
+                    ))
                     .children(error)
                     .child(buttons.child(cancel).child(
                         action("notes-save-name", "Save", Tone::Primary, true).on_click(

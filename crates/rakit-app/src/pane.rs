@@ -1692,7 +1692,7 @@ impl Render for Pane {
                 self.composer_slot.wrap(composer)
             }))
             .children(self.block_menu(cx))
-            .children(self.render_ai(theme, cx))
+            .children(self.render_ai(theme, window, cx))
             .children(self.render_agent_bar(self.live_place(&shell), theme, cx))
             .children(message.filter(|_| self.shell_mode).map(|message| {
                 div()
