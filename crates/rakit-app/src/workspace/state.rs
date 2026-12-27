@@ -61,8 +61,40 @@ pub(crate) struct Sftp {
     pub descending: [bool; 2],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Anchor {
+    #[default]
+    Root,
+    Terminal(u32),
+    File(u32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Side {
+    Left,
+    #[default]
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Dock {
+    pub id: u32,
+    pub at: Anchor,
+    pub side: Side,
+    pub focused: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Preview {
+    #[serde(default)]
+    pub dock: Dock,
+    #[serde(default)]
+    pub files: Vec<(String, String, bool)>,
+    #[serde(default)]
+    pub peers: Vec<Preview>,
     pub root: String,
     pub path: String,
     pub hidden: bool,
@@ -176,6 +208,27 @@ pub(crate) fn save(data: &DataDir, state: &State) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::store::LayoutStore;
+
+    #[test]
+    fn legacy_preview_defaults_to_one_right_hand_pane() {
+        let old = r#"{"previews":{"4":{"root":"/tmp","path":"/tmp/a","hidden":false,"expanded":false,"rendered":true,"actual_size":false,"share":0.37}}}"#;
+        let mut state: State = serde_json::from_str(old).unwrap();
+        let preview = state.previews.get_mut(&4).unwrap();
+        assert_eq!(preview.dock, Dock::default());
+        assert_eq!(preview.share, 0.37);
+        assert!(preview.peers.is_empty() && preview.files.is_empty());
+        let mut second = preview.clone();
+        second.dock = Dock {
+            id: 1,
+            at: Anchor::File(0),
+            side: Side::Down,
+            focused: true,
+        };
+        second.path = "/tmp/b".into();
+        preview.peers.push(second);
+        let json = serde_json::to_vec(&state).unwrap();
+        assert_eq!(serde_json::from_slice::<State>(&json).unwrap(), state);
+    }
 
     #[test]
     fn writer_flushes_the_latest_native_view_state_without_replacing_legacy_layout() {

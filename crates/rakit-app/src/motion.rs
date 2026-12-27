@@ -70,13 +70,6 @@ pub trait Motion: Styled + IntoElement + Sized + 'static {
             element.mr(px(-320. * (1. - delta)))
         })
     }
-
-    /// An in-flow dock on the right.
-    fn slide_from_right(self, id: &'static str) -> AnimationElement<Self> {
-        self.with_animation(id, timing(180), |element, delta| {
-            element.relative().left(px(48. * (1. - delta)))
-        })
-    }
 }
 
 impl<E: Styled + IntoElement + 'static> Motion for E {}

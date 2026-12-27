@@ -429,7 +429,7 @@ struct Tab {
 struct View {
     id: u32,
     pane: Entity<Pane>,
-    preview: Entity<crate::preview::FilePreview>,
+    preview: Entity<crate::preview::PreviewGroup>,
     _preview: [Subscription; 2],
     ssh: Option<rakit_core::ssh::Host>,
     /// The server folder to return to if a reconnect fails once.
@@ -528,7 +528,9 @@ pub struct Workspace {
     menu: Option<tabs::Menu>,
     pane_drag: Option<panes::PaneDrag>,
     /// The divider being dragged: split node and its share before the drag.
-    divider: Option<(u32, f32)>,
+    divider: Option<(panes::DividerId, f32)>,
+    file_drag: bool,
+    file_zone: Option<(state::Anchor, Option<state::Side>)>,
     tab_scroll: ScrollHandle,
     tab_focus: FocusHandle,
     tab_drag: Option<u32>,
@@ -682,6 +684,8 @@ impl Workspace {
             menu: None,
             pane_drag: None,
             divider: None,
+            file_drag: false,
+            file_zone: None,
             tab_scroll: ScrollHandle::new(),
             tab_focus: cx.focus_handle(),
             tab_drag: None,
@@ -957,7 +961,7 @@ impl Workspace {
             settings.open = false;
         }
         next.previews = self.views.values().filter_map(|view| {
-            view.preview.read(cx).saved_view().map(|preview| (view.id, preview))
+            view.preview.read(cx).saved_view(cx).map(|preview| (view.id, preview))
         }).collect();
         next.directories.retain(|id, _| self.views.values().any(|view| view.id == *id));
         for view in self.views.values().filter(|view| view.ssh.is_none()) {
@@ -1110,7 +1114,7 @@ impl Workspace {
         sessions.active.insert(id, worker);
         let node = self.next_id;
         self.next_id += 1;
-        let preview = cx.new(crate::preview::FilePreview::new);
+        let preview = cx.new(crate::preview::PreviewGroup::new);
         let preview_changed = cx.observe(&preview, |this, preview, cx| {
             this.persist_ui(cx);
             if this.explorer.read(cx).preview == preview {
@@ -1314,11 +1318,11 @@ impl Workspace {
             if let Some(view) = view.filter(|view| view.preview != explorer.preview) {
                 explorer
                     .preview
-                    .update(cx, |preview, _| preview.set_active(false));
+                    .update(cx, |preview, cx| preview.set_active(false, cx));
                 explorer.preview = view.preview.clone();
                 explorer
                     .preview
-                    .update(cx, |preview, _| preview.set_active(true));
+                    .update(cx, |preview, cx| preview.set_active(true, cx));
             }
             if explorer.timeline {
                 cx.notify();
@@ -1326,7 +1330,7 @@ impl Workspace {
         });
         let pane = view.map(|view| view.pane.read(cx));
         let show =
-            self.explorer_visible || self.explorer.read(cx).preview.read(cx).path().is_some();
+            self.explorer_visible || self.explorer.read(cx).preview.read(cx).path(cx).is_some();
         if let Some(pane) = pane.filter(|pane| pane.in_ssh()) {
             let target = if show { pane.remote_tools() } else { None };
             let saved = self
@@ -1681,7 +1685,7 @@ impl Workspace {
         } else if let Some(view) = self.views.get(&id) {
             let preview = view.preview.read(cx);
             let focus = preview
-                .covers_terminal()
+                .covers_terminal(cx)
                 .then(|| preview.input_focus(cx))
                 .flatten()
                 .unwrap_or_else(|| view.pane.read(cx).input_focus(cx));
@@ -2155,7 +2159,7 @@ impl Workspace {
         } else {
             self.explorer.update(cx, |explorer, cx| {
                 explorer.timeline_pane = None;
-                explorer.preview = cx.new(crate::preview::FilePreview::new);
+                explorer.preview = cx.new(crate::preview::PreviewGroup::new);
             });
             self.persist();
             cx.notify();
@@ -2169,6 +2173,8 @@ impl Render for Workspace {
         if !cx.has_active_drag() {
             self.pane_drag = None;
             self.divider = None;
+            self.file_drag = false;
+            self.file_zone = None;
             self.tab_drag = None;
             self.tab_autoscroll = None;
         }
@@ -2193,7 +2199,7 @@ impl Render for Workspace {
         if let Some(git) = &self.git {
             git.update(cx, |git, _| git.agent = agent.clone());
         }
-        preview.update(cx, |preview, _| preview.agent = agent);
+        preview.update(cx, |preview, cx| preview.set_agent(agent, cx));
         let panel = self.panel(cx).unwrap_or_else(|| {
             div()
                 .flex_1()
@@ -2240,6 +2246,13 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .bg(Prefs::get(cx).frame_fill(theme.frame))
+            .on_drag_move(cx.listener(
+                |this, _: &DragMoveEvent<crate::preview::DraggedFileTab>, _, cx| {
+                    this.file_drag = true;
+                    this.file_zone = None;
+                    cx.notify();
+                },
+            ))
             // Before the panes and tabs report where a dragged pane is.
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<panes::DragPane>, _, cx| {
@@ -2522,7 +2535,7 @@ impl Render for Workspace {
                     let explorer_handle = self
                         .explorer_visible
                         .then(|| self.explorer.read(cx).handle(theme));
-                    let preview_handle = preview.update(cx, |preview, cx| preview.handle(cx));
+
                     content
                         .children(vertical.then(|| ui::card(self.tab_rail(cx), frame).flex_none()))
                         .children(self.explorer_slot.present().then(|| {
@@ -2531,36 +2544,16 @@ impl Render for Workspace {
                             self.explorer_slot.wrap(card, width, ui::GAP)
                         }))
                         .children(explorer_handle)
-                        // An expanded preview covers the terminals.
-                        .children((!preview.read(cx).covers_terminal()).then(|| {
-                            let area = div()
+                        .child(
+                            div()
                                 .relative()
                                 .flex()
                                 .flex_1()
                                 .min_w_0()
                                 .min_h_0()
                                 .child(panel)
-                                .children(shield);
-                            // Split panes are cards already.
-                            if self.split_shown() {
-                                area
-                            } else {
-                                ui::card(area, frame).flex_1()
-                            }
-                        }))
-                        .children(preview_handle)
-                        .children(preview.read(cx).docked().then(|| {
-                            let covers = preview.read(cx).covers_terminal();
-                            let share = preview.read(cx).share();
-                            // A percentage only resolves on the row's own child.
-                            ui::card(preview.clone(), frame).map(|card| {
-                                if covers {
-                                    card.flex_1()
-                                } else {
-                                    card.w(relative(share)).flex_none()
-                                }
-                            })
-                        }))
+                                .children(shield),
+                        )
                 } else {
                     let page = div()
                         .flex()

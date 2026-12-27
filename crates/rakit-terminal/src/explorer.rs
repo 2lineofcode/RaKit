@@ -35,7 +35,7 @@ pub struct Preview {
     pub truncated: bool,
 }
 
-pub(crate) fn validate(cwd: &str, path: &str) -> Result<(), String> {
+pub fn validate(cwd: &str, path: &str) -> Result<(), String> {
     for value in [cwd, path] {
         if value.len() > 8192
             || !Path::new(value).is_absolute()

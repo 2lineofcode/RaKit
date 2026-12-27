@@ -1,7 +1,9 @@
 //! Split panes: the layout tree, dividers, pane headers and dragging panes around.
 
+use super::state::{Anchor, Side};
 use super::{Axis, Layout, MAX_PER_TAB, Tab, Workspace};
 use crate::prefs::ui_text;
+use crate::preview::DraggedFileTab;
 use crate::ui;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
@@ -16,7 +18,7 @@ pub(super) struct DragPane(pub EntityId);
 
 #[derive(Clone, Copy)]
 pub(super) struct DragDivider {
-    node: u32,
+    node: DividerId,
 }
 
 /// A divider drag shows no label.
@@ -28,12 +30,10 @@ impl Render for Blank {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Side {
-    Left,
-    Right,
-    Up,
-    Down,
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DividerId {
+    Terminal(u32),
+    File(EntityId, Axis),
 }
 
 impl Side {
@@ -344,19 +344,19 @@ impl Workspace {
     /// Escape during a drag puts everything back.
     pub(super) fn cancel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !cx.has_active_drag()
-            || self.pane_drag.is_none() && self.divider.is_none() && self.tab_drag.is_none()
+            || !self.file_drag
+                && self.pane_drag.is_none()
+                && self.divider.is_none()
+                && self.tab_drag.is_none()
         {
             return false;
         }
         self.pane_drag = None;
         self.tab_drag = None;
-        if let Some((node, ratio)) = self.divider.take()
-            && let Some(current) = self
-                .tabs
-                .get_mut(self.active_tab)
-                .and_then(|tab| tab.layout.ratio_mut(node))
-        {
-            *current = ratio;
+        self.file_drag = false;
+        self.file_zone = None;
+        if let Some((node, ratio)) = self.divider.take() {
+            self.resize_split(node, ratio, cx);
         }
         cx.stop_active_drag(window);
         cx.notify();
@@ -522,21 +522,215 @@ impl Workspace {
             drag.filter(|drag| drag.origin == tab.id)
                 .map_or_else(|| tab.layout.clone(), |drag| drag.layout.clone())
         };
-        Some(self.render_layout(&layout, cx))
+        let group = self.explorer.read(cx).preview.clone();
+        let frame = Prefs::get(cx).frame_fill(Prefs::get(cx).theme.frame);
+        let expanded = group
+            .read(cx)
+            .visible(cx)
+            .find(|s| s.pane.read(cx).expanded)
+            .map(|s| (s.dock.id, s.pane.clone()));
+        let panel = if let Some((id, pane)) = expanded {
+            let card = ui::card(pane, frame).flex_1().into_any_element();
+            self.file_target(Anchor::File(id), card, cx)
+        } else {
+            let terminals = self.render_layout(&layout, cx);
+            self.docks(Anchor::Root, terminals, cx)
+        };
+        Some(self.file_target(Anchor::Root, panel, cx))
     }
 
-    /// Whether the shown panes are cards of their own.
-    pub(super) fn split_shown(&self) -> bool {
-        self.tabs
-            .get(self.active_tab)
-            .is_some_and(|tab| tab.layout.panes().len() > 1)
+    fn docks(&self, at: Anchor, mut content: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let group = self.explorer.read(cx).preview.clone();
+        let tab = &self.tabs[self.active_tab];
+        let mut slots: Vec<_> = group
+            .read(cx)
+            .visible(cx)
+            .filter(|slot| {
+                let anchor = match slot.dock.at {
+                    Anchor::Terminal(id)
+                        if tab.maximized
+                            || !tab
+                                .layout
+                                .panes()
+                                .iter()
+                                .any(|pane| self.views[pane].id == id) =>
+                    {
+                        Anchor::Root
+                    }
+                    Anchor::File(id) if !group.read(cx).visible(cx).any(|s| s.dock.id == id) => {
+                        Anchor::Root
+                    }
+                    anchor => anchor,
+                };
+                anchor == at
+            })
+            .map(|s| (s.dock, s.pane.clone()))
+            .collect();
+        // Outer-edge drops wrap the entire workspace. Leaf drops sit nearest their target.
+        if at != Anchor::Root {
+            slots.reverse();
+        }
+        for (dock, pane) in slots {
+            let id = pane.entity_id();
+            let target = Anchor::File(dock.id);
+            let frame = Prefs::get(cx).frame_fill(Prefs::get(cx).theme.frame);
+            let card = ui::card(pane.clone(), frame).flex_1().into_any_element();
+            let card = self.file_target(target, card, cx);
+            let card = self.docks(target, card, cx);
+            let axis = dock.side.axis();
+            let share = pane.read(cx).share;
+            let (first, second, ratio) = if dock.side.before() {
+                (card, content, share)
+            } else {
+                (content, card, 1. - share)
+            };
+            content = self.render_split(axis, DividerId::File(id, axis), ratio, first, second, cx);
+        }
+        content
+    }
+
+    fn file_target(&self, at: Anchor, content: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let group = self.explorer.read(cx).preview.clone();
+        let pane = group
+            .read(cx)
+            .slots
+            .iter()
+            .find(|s| Anchor::File(s.dock.id) == at)
+            .map(|s| s.pane.entity_id());
+        let accent = Prefs::get(cx).theme.accent;
+        let zone = self
+            .file_zone
+            .filter(|(target, _)| *target == at)
+            .map(|(_, side)| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .map(|d| match side {
+                        Some(Side::Left) => d.right(relative(0.5)),
+                        Some(Side::Right) => d.left(relative(0.5)),
+                        Some(Side::Up) => d.bottom(relative(0.5)),
+                        Some(Side::Down) => d.top(relative(0.5)),
+                        None => d,
+                    })
+                    .rounded(px(ui::CARD_RADIUS))
+                    .border_2()
+                    .border_color(rgb(accent))
+                    .bg(rgba((accent << 8) | 0x35))
+            });
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .debug_selector(move || format!("dock-{at:?}"))
+            .when_some(pane, |d, id| {
+                d.capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    let group = this.explorer.read(cx).preview.clone();
+                    group.update(cx, |g, cx| g.activate(id, cx));
+                }))
+            })
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedFileTab>, _, cx| {
+                    let pos = event.event.position;
+                    if !event.bounds.contains(&pos)
+                        || matches!(this.file_zone, Some((Anchor::Root, _)))
+                    {
+                        return;
+                    }
+                    let drag = event.drag(cx);
+                    let offset = pos - event.bounds.origin;
+                    let size = event.bounds.size;
+                    let side = if at == Anchor::Root {
+                        let edge = px(16.);
+                        if offset.y < edge && !drag.whole {
+                            return;
+                        }
+                        if offset.x < edge {
+                            Some(Side::Left)
+                        } else if size.width - offset.x < edge {
+                            Some(Side::Right)
+                        } else if offset.y < edge {
+                            Some(Side::Up)
+                        } else if size.height - offset.y < edge {
+                            Some(Side::Down)
+                        } else {
+                            return;
+                        }
+                    } else if pane.is_some() && offset.y < px(40.) && !drag.whole {
+                        None
+                    } else {
+                        drop_side(offset.x / size.width, offset.y / size.height)
+                    };
+                    if side.is_none() && (pane.is_none() || drag.whole) {
+                        return;
+                    }
+                    if pane == Some(drag.owner) && drag.whole {
+                        return;
+                    }
+                    this.file_zone = Some((at, side));
+                }),
+            )
+            .child(content)
+            .children(zone)
+            .when(at == Anchor::Root && self.file_drag, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor_grabbing()
+                        .on_drop(cx.listener(move |this, drag: &DraggedFileTab, window, cx| {
+                            this.file_drag = false;
+                            if let Some((at, side)) = this.file_zone.take() {
+                                group.update(cx, |g, cx| g.drop_file(drag, at, side, window, cx));
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn resize_split(&mut self, node: DividerId, ratio: f32, cx: &mut Context<Self>) {
+        match node {
+            DividerId::Terminal(node) => {
+                if let Some(r) = self
+                    .tabs
+                    .get_mut(self.active_tab)
+                    .and_then(|tab| tab.layout.ratio_mut(node))
+                {
+                    *r = ratio;
+                }
+            }
+            DividerId::File(id, _) => {
+                let group = self.explorer.read(cx).preview.clone();
+                if let Some(slot) = group
+                    .read(cx)
+                    .slots
+                    .iter()
+                    .find(|s| s.pane.entity_id() == id)
+                {
+                    let share = if slot.dock.side.before() {
+                        ratio
+                    } else {
+                        1. - ratio
+                    };
+                    slot.pane.clone().update(cx, |pane, _| pane.share = share);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// While something is dragged the terminals must not see the pointer.
     pub(super) fn drag_shield(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let divider = self.divider.and_then(|(node, _)| {
             let mut layout = self.tabs.get(self.active_tab)?.layout.clone();
-            layout.axis_of(node)
+            match node {
+                DividerId::Terminal(id) => layout.axis_of(id),
+                DividerId::File(_, axis) => Some(axis),
+            }
         });
         if self.pane_drag.is_none() && divider.is_none() || !cx.has_active_drag() {
             return None;
@@ -561,11 +755,30 @@ impl Workspace {
 
     fn render_layout(&self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
         let (axis, node, ratio, first, second) = match layout {
-            Layout::Pane(id) => return self.pane_frame(*id, cx),
+            Layout::Pane(id) => {
+                let at = Anchor::Terminal(self.views[id].id);
+                let pane = self.pane_frame(*id, cx);
+                let pane = self.file_target(at, pane, cx);
+                return self.docks(at, pane, cx);
+            }
             Layout::Split(axis, node, ratio, first, second) => {
                 (*axis, *node, *ratio, first, second)
             }
         };
+        let first = self.render_layout(first, cx);
+        let second = self.render_layout(second, cx);
+        self.render_split(axis, DividerId::Terminal(node), ratio, first, second, cx)
+    }
+
+    fn render_split(
+        &self,
+        axis: Axis,
+        node: DividerId,
+        ratio: f32,
+        first: AnyElement,
+        second: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Prefs::get(cx).theme;
         let horizontal = matches!(axis, Axis::Horizontal);
         let part = |share: f32, child: AnyElement| {
@@ -580,8 +793,6 @@ impl Workspace {
             part.style().flex_grow = Some(share);
             part
         };
-        let first = self.render_layout(first, cx);
-        let second = self.render_layout(second, cx);
         let dragging = self.divider.is_some_and(|(id, _)| id == node);
         let axis = if horizontal {
             gpui::Axis::Horizontal
@@ -589,7 +800,10 @@ impl Workspace {
             gpui::Axis::Vertical
         };
         let divider = resize_handle(
-            ("divider", node as usize),
+            match node {
+                DividerId::Terminal(id) => ElementId::from(("divider", id as usize)),
+                DividerId::File(id, _) => ElementId::from(("preview-divider", id)),
+            },
             axis,
             HandleLine::Gap,
             dragging,
@@ -610,6 +824,24 @@ impl Workspace {
             }
         })
         .on_drag(DragDivider { node }, |_, _, _, cx| cx.new(|_| Blank))
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if let DividerId::File(id, _) = node
+                && event.click_count() == 2
+            {
+                let group = this.explorer.read(cx).preview.clone();
+                if let Some(slot) = group
+                    .read(cx)
+                    .slots
+                    .iter()
+                    .find(|s| s.pane.entity_id() == id)
+                {
+                    slot.pane.clone().update(cx, |pane, cx| {
+                        pane.share = crate::preview::SHARE;
+                        cx.notify();
+                    });
+                }
+            }
+        }))
         .tab_stop(true)
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
             let key = &event.keystroke;
@@ -624,14 +856,7 @@ impl Workspace {
                 _ => return,
             };
             cx.stop_propagation();
-            if let Some(ratio) = this
-                .tabs
-                .get_mut(this.active_tab)
-                .and_then(|tab| tab.layout.ratio_mut(node))
-            {
-                *ratio = (*ratio + delta).clamp(0.2, 0.8);
-                cx.notify();
-            }
+            this.resize_split(node, (ratio + delta).clamp(0.2, 0.8), cx);
         }));
         div()
             .relative()
@@ -652,18 +877,13 @@ impl Workspace {
                     } else {
                         offset.y / event.bounds.size.height
                     };
-                    let Some(ratio) = this
-                        .tabs
-                        .get_mut(this.active_tab)
-                        .and_then(|tab| tab.layout.ratio_mut(node))
-                    else {
+                    if !share.is_finite() {
                         return;
-                    };
-                    if this.divider.is_none_or(|(id, _)| id != node) {
-                        this.divider = Some((node, *ratio));
                     }
-                    *ratio = share.clamp(0.2, 0.8);
-                    cx.notify();
+                    if this.divider.is_none_or(|(id, _)| id != node) {
+                        this.divider = Some((node, ratio));
+                    }
+                    this.resize_split(node, share.clamp(0.2, 0.8), cx);
                 }),
             )
             .child(part(ratio, first))
@@ -868,12 +1088,8 @@ impl Workspace {
                     .bg(rgb((mix(16) << 16) | (mix(8) << 8) | mix(0)))
             }))
             .children(zone);
-        if split {
-            let window = Prefs::get(cx).frame_fill(theme.frame);
-            ui::card(frame, window).flex_1().into_any_element()
-        } else {
-            frame.into_any_element()
-        }
+        let window = Prefs::get(cx).frame_fill(theme.frame);
+        ui::card(frame, window).flex_1().into_any_element()
     }
 }
 
@@ -990,5 +1206,213 @@ mod tests {
         assert_eq!(drop_side(0.9, 0.4), Some(Side::Right));
         assert_eq!(drop_side(0.5, 0.1), Some(Side::Up));
         assert_eq!(drop_side(0.4, 0.9), Some(Side::Down));
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::{Anchor, Prefs, Side};
+    use crate::preview::PreviewGroup;
+    use crate::{
+        history::History,
+        workspace::{Sessions, Workspace},
+    };
+    use gpui::{
+        AppContext, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
+        point, px, size,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, cancel: bool) {
+        let button = MouseButton::Left;
+        cx.simulate_mouse_move(from, None, Modifiers::default());
+        cx.simulate_mouse_down(from, button, Modifiers::default());
+        for step in 1..=5 {
+            cx.simulate_mouse_move(
+                from + (to - from) * (step as f32 / 5.),
+                button,
+                Modifiers::default(),
+            );
+            settle(cx);
+        }
+        if cancel {
+            cx.simulate_keystrokes("escape");
+        }
+        cx.simulate_mouse_up(to, button, Modifiers::default());
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn drag_split_move_cancel_merge_and_restore(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let data = rakit_core::DataDir::new(&root, Some(&root)).unwrap();
+        let paths = ["first.txt", "second.txt"].map(|name| {
+            let p = root.join(name);
+            std::fs::write(&p, name).unwrap();
+            p.to_str().unwrap().to_owned()
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+            cx.set_global(History::default());
+        });
+        cx.executor().allow_parking();
+        let sessions = Rc::new(RefCell::new(Sessions::default()));
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(
+                sessions.clone(),
+                data.clone(),
+                None,
+                vec![],
+                Default::default(),
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(1250.), px(700.)));
+        settle(cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.split(super::Axis::Horizontal, window, cx))
+        });
+        settle(cx);
+        let group = workspace.read_with(cx, |ws, cx| ws.explorer.read(cx).preview.clone());
+        let explorer = workspace.read_with(cx, |ws, _| ws.explorer.clone());
+        cx.update(|window, cx| {
+            explorer.update(cx, |e, cx| {
+                e.set_root(Some(root.to_str().unwrap().into()), window, cx);
+                for path in &paths {
+                    e.open_file(path.clone(), window, cx);
+                }
+            })
+        });
+        settle(cx);
+        for expanded in [true, false] {
+            let position = cx.debug_bounds("preview-grip").unwrap().center();
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 2,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 2,
+                ..Default::default()
+            });
+            settle(cx);
+            assert_eq!(group.read_with(cx, |g, cx| g.covers_terminal(cx)), expanded);
+        }
+        let card = cx.debug_bounds("dock-File(0)").unwrap();
+        let handle = point(card.left() - px(3.), card.center().y);
+        drag(cx, handle, handle + point(px(-60.), px(0.)), false);
+        assert!(cx.debug_bounds("dock-File(0)").unwrap().size.width > card.size.width + px(40.));
+        cx.simulate_click(card.center(), Modifiers::default());
+        settle(cx);
+        cx.simulate_input("unsaved edit");
+        settle(cx);
+        assert!(group.read_with(cx, |g, cx| g.has_drafts(cx)));
+        let first = cx.debug_bounds("preview-tab-0").unwrap().center();
+        let second = cx.debug_bounds("preview-tab-1").unwrap().center();
+        drag(cx, first, second, false);
+        assert_eq!(
+            group.read_with(cx, |g, cx| g.saved_view(cx).unwrap().files[0].1.clone()),
+            paths[1]
+        );
+        let first = cx.debug_bounds("preview-tab-0").unwrap().center();
+        let card = cx.debug_bounds("dock-File(0)").unwrap();
+        let bottom = point(card.center().x, card.bottom() - px(50.));
+        drag(cx, first, bottom, false);
+        group.read_with(cx, |g, _| assert_eq!(g.slots.len(), 2));
+        let small = cx.debug_bounds("dock-File(1)").unwrap();
+        assert!(small.top() > card.center().y);
+        let handle = point(small.center().x, small.top() - px(3.));
+        drag(cx, handle, handle + point(px(0.), px(-45.)), false);
+        assert!(cx.debug_bounds("dock-File(1)").unwrap().size.height > small.size.height + px(30.));
+        let saved = group.read_with(cx, |g, cx| g.saved_view(cx).unwrap());
+        assert_eq!(saved.peers[0].dock.side, Side::Down);
+        assert!(
+            !serde_json::to_string(&saved)
+                .unwrap()
+                .contains("unsaved edit")
+        );
+        assert!(group.read_with(cx, |g, cx| g.has_edits_under(None, &paths[1], cx)));
+        let snapshot = crate::workspace::state::State {
+            previews: [(1, saved.clone())].into(),
+            ..Default::default()
+        };
+        crate::workspace::state::save(&data, &snapshot).unwrap();
+        let loaded = crate::workspace::state::load(&data)
+            .previews
+            .remove(&1)
+            .unwrap();
+        cx.update(|window, cx| {
+            let restored = cx.new(PreviewGroup::new);
+            restored.update(cx, |g, cx| g.restore_view(loaded, window, cx));
+            assert_eq!(restored.read(cx).saved_view(cx), Some(saved.clone()));
+        });
+        let area = cx.debug_bounds("dock-Root").unwrap();
+        let left = point(area.left() + px(8.), area.center().y);
+        let grip = cx.debug_bounds("preview-grip").unwrap().center();
+        drag(cx, grip, left, true);
+        let after_cancel = group.read_with(cx, |g, cx| g.saved_view(cx).unwrap());
+        assert_eq!(after_cancel.dock.at, saved.dock.at);
+        assert_eq!(after_cancel.peers[0].dock.at, saved.peers[0].dock.at);
+        let grip = cx.debug_bounds("preview-grip").unwrap().center();
+        drag(cx, grip, left, false);
+        group.read_with(cx, |g, _| {
+            assert!(
+                g.slots
+                    .iter()
+                    .any(|s| s.dock.at == Anchor::Root && s.dock.side == Side::Left)
+            )
+        });
+        let tab = cx.debug_bounds("preview-tab-0").unwrap().center();
+        let target = if cx.debug_bounds("dock-File(0)").unwrap().contains(&tab) {
+            "dock-File(1)"
+        } else {
+            "dock-File(0)"
+        };
+        let to = cx.debug_bounds(target).unwrap().center();
+        drag(cx, tab, to, false);
+        group.read_with(cx, |g, cx| {
+            assert_eq!(g.slots.len(), 1);
+            assert!(g.has_edits_under(None, &paths[1], cx));
+            assert_eq!(g.saved_view(cx).unwrap().files.len(), 2);
+        });
+        let grip = cx.debug_bounds("preview-grip").unwrap().center();
+        let terminal = workspace.read_with(cx, |ws, _| ws.views[&ws.tabs[0].layout.panes()[0]].id);
+        let rect = cx
+            .debug_bounds(format!("dock-Terminal({terminal})").leak())
+            .unwrap();
+        let between = point(rect.right() - px(30.), rect.center().y);
+        drag(cx, grip, between, false);
+        group.read_with(cx, |g, _| {
+            assert_eq!(g.slots[0].dock.at, Anchor::Terminal(terminal));
+            assert_eq!(g.slots[0].dock.side, Side::Right);
+        });
+        cx.update(|window, cx| {
+            group.update(cx, |g, cx| {
+                g.open(root.to_str().unwrap().into(), paths[1].clone(), window, cx)
+            })
+        });
+        settle(cx);
+        cx.dispatch_action(crate::workspace::SaveCommand);
+        settle(cx);
+        assert!(
+            std::fs::read_to_string(&paths[1])
+                .unwrap()
+                .contains("unsaved edit")
+        );
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "first.txt");
+        assert!(!group.read_with(cx, |g, cx| g.has_drafts(cx)));
+        cx.update(|_, cx| sessions.borrow_mut().shutdown(cx).detach());
     }
 }

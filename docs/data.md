@@ -36,6 +36,8 @@ File kredensial berizin `0600` dan berisi teks biasa, jadi bisa ikut sinkronisas
 
 `native-workspace-state.json` berada di root profil dan menyimpan halaman terakhir, direktori kerja terminal lokal, serta posisi tampilan Notes, Database, SSH, Network Tools, Git, Settings, dan pratinjau file lokal. Layout tab dan split terminal disimpan di SQLite. State ditulis secara atomik oleh worker layout.
 
+Untuk setiap terminal, pratinjau lokal menyimpan posisi dan ukuran pane, urutan tab, jalur file, mode Markdown, dan tab yang dipilih. Profil lama yang hanya menyimpan satu file tetap dibuka sebagai satu pane di kanan. File SSH dan isi draf tidak disimpan dalam state tampilan.
+
 Pemulihan membuka kembali rujukan ke file kueri yang sudah disimpan. Tab kueri baru dapat dibuka kembali dalam keadaan kosong. Riwayat undo, isi terminal, isian sensitif, draf editor yang belum disimpan, proses, koneksi, transfer, dan kueri yang sedang berjalan tidak dimulai ulang.
 
 ## Hal yang perlu diperhatikan saat dev

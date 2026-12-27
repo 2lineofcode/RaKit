@@ -2,7 +2,7 @@
 
 pub(crate) mod view;
 
-use crate::{prefs::Prefs, preview::FilePreview};
+use crate::{prefs::Prefs, preview::PreviewGroup};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
 use rakit_core::i18n::t;
@@ -85,7 +85,7 @@ pub struct Explorer {
     /// The tree's scroll position, moved to follow the keyboard.
     scroll: ScrollHandle,
     /// The file preview; the workspace places it right of the terminals.
-    pub preview: Entity<FilePreview>,
+    pub preview: Entity<PreviewGroup>,
     name: Entity<InputState>,
     naming: Option<Naming>,
     /// The entry being renamed, with its identity from when Rename was picked.
@@ -157,7 +157,7 @@ impl Explorer {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("name, or folder/"));
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
         let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search files…")));
-        let preview = cx.new(FilePreview::new);
+        let preview = cx.new(PreviewGroup::new);
         let events = [
             cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.find_files(cx),
@@ -489,7 +489,7 @@ impl Explorer {
         match listed {
             Ok(directory) => {
                 // A file opened before its folder was read is selected now.
-                let shown = self.restore_selection.clone().or_else(|| self.preview.read(cx).path());
+                let shown = self.restore_selection.clone().or_else(|| self.preview.read(cx).path(cx));
                 let entry = shown.filter(|_| self.selected.is_none()).and_then(|shown| {
                     directory
                         .entries
@@ -589,7 +589,7 @@ impl Explorer {
             if let Some(target) = self
                 .remote
                 .clone()
-                .filter(|target| preview.matches_remote(target))
+                .filter(|target| preview.matches_remote(target, cx))
             {
                 preview.update_remote(target, window, cx);
             } else {

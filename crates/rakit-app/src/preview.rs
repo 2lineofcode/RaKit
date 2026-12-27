@@ -1,13 +1,13 @@
-//! The file preview docked right of the terminals, as in RaKit: rendered Markdown
-//! or an editor with line numbers, and images.
+//! Movable file panes with tabbed editors, rendered Markdown and images.
 
+mod group;
 mod images;
+pub(crate) use group::PreviewGroup;
 pub(crate) use images::extensions as markdown_extensions;
 
 use crate::agent_send::{self, Host};
-use crate::motion::Motion;
 use crate::prefs::ui_text;
-use crate::ui::{HandleLine, resize_handle};
+
 use crate::{
     dropdown::{Dropdown, Picked},
     explorer::view::file_icon,
@@ -33,9 +33,9 @@ use std::{
     time::Duration,
 };
 
-/// Width of the dock as a share of the row, and its limits.
-const SHARE: f32 = 0.45;
-const SHARES: (f32, f32) = (0.25, 0.75);
+/// Fraction of the parent split occupied by the file pane.
+pub(crate) const SHARE: f32 = 0.45;
+const SHARES: (f32, f32) = (0.2, 0.8);
 fn image_format(extension: &str) -> Option<ImageFormat> {
     Some(match extension.to_ascii_lowercase().as_str() {
         "png" => ImageFormat::Png,
@@ -50,20 +50,12 @@ fn image_format(extension: &str) -> Option<ImageFormat> {
 }
 const CHANGED: &str = "File changed on disk. Reopen the preview before saving.";
 
+#[derive(Clone)]
 pub enum Event {
     TabSelected(String),
     Saved,
     /// A selection for the CLI agent's input.
     SendToAgent(Host, String),
-}
-
-/// The handle on the left edge, while it is dragged.
-struct Divider;
-
-impl Render for Divider {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }
 
 #[derive(Clone)]
@@ -104,8 +96,9 @@ struct Open {
 }
 
 #[derive(Clone)]
-struct DraggedFileTab {
-    owner: EntityId,
+pub(crate) struct DraggedFileTab {
+    pub owner: EntityId,
+    pub whole: bool,
     key: String,
     label: String,
     icon: (&'static str, u32),
@@ -143,16 +136,17 @@ pub struct FilePreview {
     tab_scroll: ScrollHandle,
     tab_menu: Option<Entity<Dropdown>>,
     open: Option<Open>,
-    restored: Option<crate::workspace::state::Preview>,
+    restoring: bool,
+    editor_watch: Option<Subscription>,
     editor: Option<Entity<EditorState>>,
     active: bool,
-    hidden: bool,
+    primary: bool,
     /// Unsaved edits of files that were left: path to the text they were made on, and theirs.
     drafts: HashMap<String, (String, String)>,
     rendered: bool,
     actual_size: bool,
-    expanded: bool,
-    share: f32,
+    pub(crate) expanded: bool,
+    pub(crate) share: f32,
     saving: HashSet<String>,
     error: Option<String>,
     focus: FocusHandle,
@@ -207,10 +201,11 @@ impl FilePreview {
             tab_scroll: ScrollHandle::new(),
             tab_menu: None,
             open: None,
-            restored: None,
+            restoring: false,
+            editor_watch: None,
             editor: None,
             active: false,
-            hidden: false,
+            primary: true,
             drafts: HashMap::new(),
             rendered: true,
             actual_size: false,
@@ -227,17 +222,26 @@ impl FilePreview {
     }
 
     pub(crate) fn saved_view(&self) -> Option<crate::workspace::state::Preview> {
-        if let Some(saved) = &self.restored {
-            return Some(saved.clone());
-        }
         let open = self.open.as_ref()?;
         let Source::Local(root) = &open.source else {
             return None;
         };
         Some(crate::workspace::state::Preview {
+            dock: Default::default(),
+            peers: Vec::new(),
+            files: self
+                .tabs
+                .iter()
+                .filter_map(|tab| {
+                    let Source::Local(root) = &tab.source else {
+                        return None;
+                    };
+                    Some((root.clone(), tab.path.clone(), tab.rendered))
+                })
+                .collect(),
             root: root.clone(),
             path: open.path.clone(),
-            hidden: self.hidden,
+            hidden: false,
             expanded: self.expanded,
             rendered: self.rendered,
             actual_size: self.actual_size,
@@ -251,30 +255,26 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !std::path::Path::new(&saved.root).is_absolute() {
-            return;
+        for (root, path, rendered) in &saved.files {
+            self.tabs.push(FileTab {
+                source: Source::Local(root.clone()),
+                path: path.clone(),
+                key: path.clone(),
+                editor: None,
+                save_error: None,
+                rendered: *rendered,
+            });
         }
         let focus = window.focused(cx);
-        self.open(saved.root.clone(), saved.path.clone(), window, cx);
-        self.restored = Some(saved);
-        if self.open.as_ref().is_some_and(|open| open.image) {
-            self.apply_restored();
-        }
+        self.open(saved.root, saved.path, window, cx);
+        self.restoring = true;
+        self.rendered = saved.rendered;
+        self.actual_size = saved.actual_size;
+        self.expanded = saved.expanded;
+        self.share = saved.share.clamp(SHARES.0, SHARES.1);
         if let Some(focus) = focus {
             focus.focus(window, cx);
         }
-    }
-
-    fn apply_restored(&mut self) -> bool {
-        let Some(saved) = self.restored.take() else {
-            return false;
-        };
-        self.hidden = saved.hidden;
-        self.expanded = saved.expanded;
-        self.rendered = saved.rendered;
-        self.actual_size = saved.actual_size;
-        self.share = saved.share.clamp(SHARES.0, SHARES.1);
-        true
     }
 
     /// The file on show.
@@ -292,52 +292,6 @@ impl FilePreview {
         self.open
             .as_ref()
             .is_some_and(|open| self.text(cx).is_some_and(|text| text != open.original))
-    }
-
-    /// The handle in the gap before the docked card; the workspace places it.
-    pub(crate) fn handle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        (self.docked() && !self.expanded).then(|| {
-            let theme = Prefs::get(cx).theme;
-            crate::ui::between_cards(resize_handle(
-                "preview-resize",
-                Axis::Horizontal,
-                HandleLine::Gap,
-                false,
-                theme,
-            ))
-            .on_drag(Divider, |_, _, _, cx| cx.new(|_| Divider))
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.share = SHARE;
-                    cx.notify();
-                }
-            }))
-        })
-    }
-
-    /// Width of the docked preview as a share of the row.
-    pub fn share(&self) -> f32 {
-        self.share
-    }
-
-    /// Keep unsaved edits before another file takes the dock.
-    /// Whether the dock takes a place in the window.
-    pub fn docked(&self) -> bool {
-        !self.hidden && self.open.is_some()
-    }
-
-    pub fn covers_terminal(&self) -> bool {
-        self.expanded && !self.hidden && self.open.is_some()
-    }
-
-    pub fn toggle_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.open.is_none() {
-            return false;
-        }
-        self.hidden = !self.hidden;
-        self.focus_body(window, cx);
-        cx.notify();
-        !self.hidden
     }
 
     pub fn has_drafts(&self, cx: &App) -> bool {
@@ -393,6 +347,7 @@ impl FilePreview {
             self.tabs[index].source = source.clone();
         }
         self.tab_scroll.scroll_to_item(index);
+        self.editor_watch = None;
         self.editor = None;
         self.error = None;
         self.actual_size = false;
@@ -431,6 +386,13 @@ impl FilePreview {
         true
     }
 
+    fn tab_at(&self, point: Point<Pixels>) -> Option<String> {
+        self.tabs.iter().enumerate().find_map(|(i, tab)| {
+            let bounds = self.tab_scroll.bounds_for_item(i)? + self.tab_scroll.offset();
+            bounds.contains(&point).then(|| tab.key.clone())
+        })
+    }
+
     fn move_tab(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         let position = |key: &str| self.tabs.iter().position(|tab| tab.key == key);
         if let (Some(from), Some(to)) = (position(from), position(to))
@@ -462,8 +424,7 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restored = None;
-        self.hidden = false;
+        self.restoring = false;
         cx.notify();
         if self.open.as_ref().is_some_and(|open| {
             matches!(&open.source, Source::Local(current) if current == &root)
@@ -497,7 +458,7 @@ impl FilePreview {
                     Ok(read) => this.show(Source::Local(root), path, read, window, cx),
                     Err(error) => {
                         this.error = Some(error);
-                        this.apply_restored();
+                        this.restoring = false;
                         cx.notify();
                     }
                 }
@@ -555,9 +516,7 @@ impl FilePreview {
             let path = open.path.clone();
             self.cancel_remote_read();
             self.open = None;
-            let hidden = self.hidden;
             self.open_remote(target, path, window, cx);
-            self.hidden = hidden;
         } else {
             open.source = Source::Remote(target);
         }
@@ -570,8 +529,7 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restored = None;
-        self.hidden = false;
+        self.restoring = false;
         cx.notify();
         if self.open.as_ref().is_some_and(|open| {
             open.path == path
@@ -703,13 +661,19 @@ impl FilePreview {
         let mut tab = self.tabs.iter_mut().find(|tab| tab.key == key);
         let save_error = tab.as_mut().and_then(|tab| tab.save_error.take());
         self.error = self.error.take().or(save_error);
-        self.rendered = tab.as_ref().is_none_or(|tab| tab.rendered);
+        if !self.restoring {
+            self.rendered = tab.as_ref().is_none_or(|tab| tab.rendered);
+        }
         self.editor = tab
             .and_then(|tab| tab.editor.take())
             .filter(|editor| editor.read(cx).value().to_string() == text);
         if self.editor.is_none() {
             self.show_editor(&path, text, window, cx);
         }
+        self.editor_watch = self
+            .editor
+            .as_ref()
+            .map(|editor| cx.observe(editor, |_, _, cx| cx.notify()));
         let watch = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -731,7 +695,7 @@ impl FilePreview {
             markdown: language == "markdown",
             _watch: watch,
         });
-        if !self.apply_restored() {
+        if !std::mem::take(&mut self.restoring) {
             self.focus_body(window, cx);
         }
         cx.notify();
@@ -753,12 +717,11 @@ impl FilePreview {
                 .soft_wrap(false)
         });
         editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         self.editor = Some(editor);
     }
 
     pub fn input_focus(&self, cx: &App) -> Option<FocusHandle> {
-        (self.active && !self.hidden).then(|| match (&self.editor, &self.open) {
+        (self.active && self.primary).then(|| match (&self.editor, &self.open) {
             (Some(editor), Some(open)) if !(open.markdown && self.rendered) => {
                 editor.focus_handle(cx)
             }
@@ -778,7 +741,6 @@ impl FilePreview {
             return;
         };
         if !self.active
-            || self.hidden
             || self.saving.contains(&open.source.key(&open.path))
             || self.refresh_pending
             || open.image
@@ -1003,11 +965,12 @@ impl FilePreview {
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
-        self.restored = None;
+        self.restoring = false;
         self.release_picture(cx);
         self.cancel_remote_read();
         self.request += 1;
         self.open = None;
+        self.editor_watch = None;
         self.editor = None;
         self.expanded = false;
         self.error = None;
@@ -1066,7 +1029,7 @@ impl FilePreview {
         cx.notify();
     }
 
-    fn header(&self, open: &Open, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn header(&self, open: &Open, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = open.source.key(&open.path);
         let dirty = self.dirty(cx);
         let saving = self.saving.contains(&active);
@@ -1075,6 +1038,15 @@ impl FilePreview {
             *names.entry(file_name(&tab.path)).or_insert(0usize) += 1;
         }
         let mut items = Vec::new();
+        let title = file_name(&open.path);
+        let grip = DraggedFileTab {
+            owner: cx.entity_id(),
+            whole: true,
+            key: active.clone(),
+            icon: file_icon(&title, theme),
+            label: title,
+            dirty,
+        };
         let mut strip = div()
             .id("preview-tabs")
             .role(Role::TabList)
@@ -1147,29 +1119,26 @@ impl FilePreview {
                 cx.stop_propagation();
                 this.request_close(key.clone(), path.clone(), window, cx);
             }));
-            let target = tab.key.clone();
+
             let drag = DraggedFileTab {
+                whole: false,
                 owner,
-                key: target.clone(),
+                key: tab.key.clone(),
                 label: label.clone(),
                 icon,
                 dirty: changed,
             };
             strip = strip.child(
                 ui::document_tab(index, label, icon, selected, changed, close, theme)
+                    .debug_selector(move || format!("preview-tab-{index}"))
                     .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<DraggedFileTab>(move |tab, drag, _, _| {
-                        if drag.owner == owner {
+                        if !drag.whole {
                             tab.border_color(rgb(theme.accent))
                         } else {
                             tab
                         }
                     })
-                    .on_drop(cx.listener(move |this, drag: &DraggedFileTab, _, cx| {
-                        if drag.owner == owner {
-                            this.move_tab(&drag.key, &target, cx);
-                        }
-                    }))
                     .aria_label(hint.clone())
                     .tooltip(move |window, cx| ui::tooltip(hint.clone()).build(window, cx))
                     .on_click(
@@ -1190,12 +1159,24 @@ impl FilePreview {
         div()
             .flex_none()
             .h(px(40.))
+            .id("preview-header")
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.toggle_expanded(cx);
+                }
+            }))
             .flex()
             .items_center()
             .gap(px(4.))
             .px(px(6.))
             .border_b_1()
             .border_color(rgb(theme.line))
+            .child(
+                icon_button("move-preview", "gripper", t("Move pane"), theme)
+                    .debug_selector(|| "preview-grip".into())
+                    .cursor_grab()
+                    .on_drag(grip, |drag, _, _, cx| cx.new(|_| drag.clone())),
+            )
             .child(strip)
             .children(self.tab_menu.clone())
             .when(!open.editable && self.editor.is_some(), |bar| {
@@ -1272,7 +1253,10 @@ impl FilePreview {
                     theme,
                 )
                 .size(px(26.))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_expanded(cx)
+                })),
             )
     }
 
@@ -1493,9 +1477,6 @@ fn enclosing_fold(folds: &[FoldRange], line: usize) -> Option<usize> {
 
 impl Render for FilePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.hidden {
-            return div().into_any_element();
-        }
         let theme = Prefs::get(cx).theme;
         let Some(open) = &self.open else {
             return div().into_any_element();
@@ -1529,13 +1510,6 @@ impl Render for FilePreview {
             .text_color(rgb(theme.text))
             .text_size(ui_text(12.))
             .track_focus(&self.focus)
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Divider>, _, cx| {
-                let width = event.bounds.size.width;
-                let row = width / this.share;
-                let wanted = event.bounds.right() - event.event.position.x;
-                this.share = (wanted / row).clamp(SHARES.0, SHARES.1);
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &SaveCommand, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, _, cx| this.toggle_expanded(cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| this.close(window, cx)))
@@ -1581,7 +1555,6 @@ impl Render for FilePreview {
                     .child(error)
             }))
             .child(body)
-            .slide_from_right("preview-dock")
             .into_any_element()
     }
 }
