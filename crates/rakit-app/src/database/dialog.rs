@@ -1559,6 +1559,7 @@ impl DatabaseView {
             }
         };
         let surface = dialog_panel(theme)
+            .debug_selector(|| "database-dialog".into())
             .track_focus(&self.dialog_focus)
             // Taken before the text area, so no newline is typed first: Enter
             // saves a cell (Shift+Enter breaks the line), ⌘↵ submits a row form.
@@ -1649,15 +1650,7 @@ impl DatabaseView {
                         .bg(rgba(0x0000_0080))
                         .on_mouse_down(
                             MouseButton::Left,
-                            // A draft is not lost to a stray click.
-                            cx.listener(|view, _, window, cx| {
-                                if !matches!(
-                                    view.dialog,
-                                    Some(Dialog::Cell { .. } | Dialog::Row(_))
-                                ) {
-                                    view.close_dialog(window, cx)
-                                }
-                            }),
+                            cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
                         )
                         .child(
                             surface

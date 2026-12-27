@@ -1890,7 +1890,7 @@ mod tests {
         database::{Command, DatabaseView, dialog::Dialog},
         prefs::Prefs,
     };
-    use gpui::{AppContext, TestAppContext, VisualTestContext};
+    use gpui::{AppContext, Modifiers, TestAppContext, VisualTestContext, point, px};
     use rakit_core::{DataDir, database, settings::Settings};
 
     fn settle(cx: &mut VisualTestContext) {
@@ -1958,6 +1958,15 @@ mod tests {
             }),
             (2, Some("13".to_owned()))
         );
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.command(Command::EditCell(id, 0, 1), window, cx));
+        });
+        settle(cx);
+        let dialog = cx.debug_bounds("database-dialog").unwrap();
+        cx.simulate_click(dialog.center(), Modifiers::default());
+        assert!(view.read_with(cx, |view, _| matches!(view.dialog, Some(Dialog::Cell { .. }))));
+        cx.simulate_click(point(px(4.), px(4.)), Modifiers::default());
+        assert!(view.read_with(cx, |view, _| view.dialog.is_none()));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.command(Command::EditCell(id, 0, 1), window, cx);

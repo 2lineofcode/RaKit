@@ -106,7 +106,7 @@ Komponen hanya memakai peran `Theme`, sehingga semua tema RaKit tetap berlaku ([
 | Baris setelan | Judul 13, deskripsi 12 redup di bawahnya, kontrol di kanan | pemisah 1 pt menjorok 16 |
 | Kelompok setelan | Label redup di atas, kartu `panel` radius 10 | |
 | Menu dan popup | `surface`, border `line`, radius 10, bayangan lembut, menempel pada pemicunya | item hover `raised` |
-| Dialog | Lebar 420, padding 16; aksi di kanan bawah, Batal lalu aksi utama | Escape menutup |
+| Dialog | Lebar 420, padding 16; aksi di kanan bawah, Batal lalu aksi utama | Escape dan klik area redup menjalankan aksi Batal |
 | Resize handle | Berada di celah; tidak terlihat saat diam | hover, drag, fokus: garis `accent` 2 pt |
 | Status bar | Teks 12 sekunder: path di kiri, status dan toggle di kanan | item hover `raised` |
 | Keadaan kosong | Ikon, satu kalimat, maksimal tiga aksi dengan shortcut | |
