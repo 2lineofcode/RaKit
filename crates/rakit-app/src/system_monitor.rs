@@ -329,6 +329,16 @@ impl Monitor {
         self.snapshot = Some(snapshot);
     }
 
+    pub(crate) fn saved_sort(&self) -> (usize, bool) {
+        self.sort
+    }
+
+    pub(crate) fn restore_sort(&mut self, sort: Option<(usize, bool)>) {
+        if let Some(sort) = sort.filter(|(column, _)| *column <= self.sort_focus.len()) {
+            self.sort = sort;
+        }
+    }
+
     fn apply_visibility(&mut self, visibility: Visibility) {
         self.visibility = visibility;
         if self.sort.0 > 0 && visibility.hidden_columns[self.sort.0 - 1] {

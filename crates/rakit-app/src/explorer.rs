@@ -76,6 +76,8 @@ pub struct Explorer {
     /// Listings of the root and every folder that was opened.
     listings: HashMap<String, Directory>,
     expanded: HashSet<String>,
+    restore_tree: Option<crate::workspace::state::Explorer>,
+    restore_selection: Option<String>,
     /// Changed files, and the folders that contain them.
     marks: HashMap<String, Mark>,
     menu: Option<Point<Pixels>>,
@@ -202,6 +204,8 @@ impl Explorer {
             folder: None,
             listings: HashMap::new(),
             expanded: HashSet::new(),
+            restore_tree: None,
+            restore_selection: None,
             marks: HashMap::new(),
             menu: None,
             selected: None,
@@ -485,7 +489,7 @@ impl Explorer {
         match listed {
             Ok(directory) => {
                 // A file opened before its folder was read is selected now.
-                let shown = self.preview.read(cx).path();
+                let shown = self.restore_selection.clone().or_else(|| self.preview.read(cx).path());
                 let entry = shown.filter(|_| self.selected.is_none()).and_then(|shown| {
                     directory
                         .entries
@@ -495,6 +499,7 @@ impl Explorer {
                 });
                 self.listings.insert(path, directory);
                 if let Some(entry) = entry {
+                    self.restore_selection = None;
                     self.select(entry, cx);
                 }
             }
@@ -512,6 +517,26 @@ impl Explorer {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn restore_tree(&mut self, state: Option<crate::workspace::state::Explorer>) {
+        self.restore_tree = state;
+    }
+
+    pub(crate) fn saved_tree(&self) -> Option<crate::workspace::state::Explorer> {
+        if let Some(pending) = &self.restore_tree {
+            return Some(pending.clone());
+        }
+        let root = self.root.as_ref().filter(|_| !self.ssh_context)?;
+        let mut expanded: Vec<_> = self.expanded.iter().cloned().collect();
+        expanded.sort();
+        expanded.truncate(32);
+        Some(crate::workspace::state::Explorer {
+            root: root.clone(),
+            expanded,
+            selected: self.selected.as_ref().map(|entry| entry.path.clone())
+                .or_else(|| self.restore_selection.clone()),
+        })
     }
 
     pub fn set_root(&mut self, root: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -590,6 +615,7 @@ impl Explorer {
         self.folder = root.clone();
         self.listings.clear();
         self.expanded.clear();
+        self.restore_selection = None;
         self.marks.clear();
         self.selected = None;
         self.size = None;
@@ -602,8 +628,16 @@ impl Explorer {
         self.error = None;
         self.loading = false;
         if let Some(path) = root {
-            self.list(path, window, cx);
-            self.refresh_marks(cx);
+            if !self.ssh_context
+                && let Some(saved) = self.restore_tree.take().filter(|saved| saved.root == path)
+            {
+                self.expanded.extend(saved.expanded.into_iter().take(32));
+                self.restore_selection = saved.selected;
+                self.reload_keeping(window, cx);
+            } else {
+                self.list(path, window, cx);
+                self.refresh_marks(cx);
+            }
         }
         cx.notify();
     }

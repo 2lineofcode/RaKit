@@ -314,7 +314,19 @@ impl Workspace {
         }
         let workspace = cx.entity().downgrade();
         let focus = self.ssh_focus.clone();
-        let vault = cx.new(|cx| Vault::new(workspace, self.data_dir.clone(), focus, window, cx));
+        let (tab, host) = (self.ui_state.ssh_tab, self.ui_state.ssh_host);
+        let sftp = self.ui_state.sftp.clone();
+        let vault = cx.new(|cx| {
+            let mut vault = Vault::new(workspace, self.data_dir.clone(), focus, window, cx);
+            vault.tab = TABS.get(tab).map_or(Tab::Hosts, |(tab, _)| *tab);
+            vault.current = host;
+            if let Some(sftp) = sftp {
+                vault.sftp.update(cx, |view, _| view.restore_view(sftp));
+            }
+            vault
+        });
+        cx.observe(&vault, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+        cx.observe(&vault.read(cx).sftp.clone(), |workspace, _, cx| workspace.persist_ui(cx)).detach();
         self.ssh = Some(vault.clone());
         vault
     }
@@ -397,6 +409,15 @@ impl Workspace {
 }
 
 impl Vault {
+    pub(super) fn saved_sftp(&self, cx: &App) -> super::state::Sftp {
+        self.sftp.read(cx).saved_view()
+    }
+
+    pub(super) fn saved_view(&self) -> (usize, Option<i64>) {
+        (TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or_default(), self.current)
+    }
+
+
     pub(super) fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let sftp = self.sftp.update(cx, SftpView::shutdown);
         let tunnels = self.tunnels.update(cx, TunnelsView::shutdown);
@@ -1632,6 +1653,38 @@ mod phase3_headless {
     }
 
     #[gpui::test]
+    fn startup_opens_the_saved_page_and_tab(cx: &mut TestAppContext) {
+        use crate::workspace::state::{self, Page, State};
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        state::save(&data, &State {
+            page: Page::Ssh,
+            ssh_tab: 2,
+            explorer: true,
+            ..State::default()
+        }).unwrap();
+        let saved = state::load(&data);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+            cx.set_global(History::default());
+        });
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(
+                Rc::new(RefCell::new(Sessions::default())), data, None, Vec::new(),
+                saved, None, window, cx,
+            )
+        });
+        settle(cx);
+        view.read_with(cx, |view, cx| {
+            assert!(view.ssh_page.is_some());
+            assert!(view.explorer_visible);
+            assert!(view.ssh.as_ref().unwrap().read(cx).tab == Tab::Tunnels);
+        });
+    }
+
+    #[gpui::test]
     fn ssh_workspace_shortcut_and_tab_navigation(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let data = DataDir::new(root.path(), Some(root.path())).unwrap();
@@ -1647,7 +1700,7 @@ mod phase3_headless {
         let sessions = Rc::new(RefCell::new(Sessions::default()));
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            Workspace::new(sessions.clone(), data, None, Vec::new(), None, window, cx)
+            Workspace::new(sessions.clone(), data, None, Vec::new(), Default::default(), None, window, cx)
         });
         settle(cx);
         cx.simulate_keystrokes("alt-3");

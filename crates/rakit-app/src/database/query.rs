@@ -1900,6 +1900,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn startup_restores_database_tab_order_and_active_table(cx: &mut TestAppContext) {
+        use crate::workspace::state::{Database, DatabaseContent, DatabaseTab};
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        let path = root.path().join("items.sqlite");
+        rusqlite::Connection::open(&path).unwrap()
+            .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY)").unwrap();
+        let profile = database::save_sqlite(&data, None, &path, Some("Items")).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = DatabaseView::new(&data, cx);
+            view.restore_view(Some(Database {
+                width: Some(280.),
+                tabs: vec![
+                    DatabaseTab { profile, content: DatabaseContent::Query, table: None, diagram: None },
+                    DatabaseTab {
+                        profile,
+                        content: DatabaseContent::Table { name: "items".into(), properties: true, diagram: false },
+                        table: None, diagram: None,
+                    },
+                ],
+                active: Some(1),
+                ..Default::default()
+            }));
+            view
+        });
+        cx.executor().allow_parking();
+        settle(cx);
+        view.read_with(cx, |view, cx| {
+            let saved = view.saved_view(cx).unwrap();
+            assert_eq!(saved.width, Some(280.));
+            assert_eq!(saved.active, Some(1));
+            assert_eq!(saved.tabs[0].content, DatabaseContent::Query);
+            assert!(matches!(&saved.tabs[1].content,
+                DatabaseContent::Table { name, properties: true, .. } if name == "items"));
+        });
+    }
+
+    #[gpui::test]
     fn pages_and_edits_the_projected_query_source(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("rows.db");

@@ -824,6 +824,14 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    pub(crate) fn saved_view(&self) -> crate::workspace::state::Settings {
+        crate::workspace::state::Settings {
+            open: !self.picker_only,
+            destination: self.destination.into(),
+            tab: self.tab.into(),
+        }
+    }
+
     /// Go to one destination and tab, and to a row when one is named.
     pub fn show(
         &mut self,

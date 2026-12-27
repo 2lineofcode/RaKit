@@ -140,11 +140,11 @@ fn main() {
                     } else {
                         Vec::new()
                     };
-                    (window_frame::load(&data), hosts, migration)
+                    (window_frame::load(&data), hosts, migration, workspace::state::load(&data))
                 })
             };
             cx.spawn(async move |cx| {
-                let (frame, restored_hosts, migration) = load_initial.await;
+                let (frame, restored_hosts, migration, ui_state) = load_initial.await;
                 let notice = notice.or(migration);
                 let (display_id, bounds) = cx.update(|cx| {
                     frame
@@ -188,6 +188,7 @@ fn main() {
                                     frame_data,
                                     restored,
                                     restored_hosts,
+                                    ui_state,
                                     notice,
                                     window,
                                     cx,

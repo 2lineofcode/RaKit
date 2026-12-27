@@ -166,6 +166,7 @@ pub(super) struct SftpView {
     /// The left panel shows a second server instead of a local folder.
     left_remote: bool,
     initialized: bool,
+    saved_local: Option<PathBuf>,
     /// One pick or connect at a time.
     connecting: bool,
     connect_cancel: Option<(usize, Arc<AtomicBool>)>,
@@ -235,6 +236,7 @@ impl SftpView {
             panels,
             left_remote: false,
             initialized: false,
+            saved_local: None,
             connecting: false,
             connect_cancel: None,
             busy: false,
@@ -259,6 +261,38 @@ impl SftpView {
     }
 
     /// Called after the vault loads or changes.
+    pub(super) fn saved_view(&self) -> super::state::Sftp {
+        super::state::Sftp {
+            local: self.panels[LEFT]
+                .directory
+                .as_ref()
+                .filter(|dir| !dir.remote)
+                .map(|dir| PathBuf::from(&dir.path))
+                .or_else(|| self.saved_local.clone()),
+            left_remote: self.left_remote,
+            ratio: self.ratio,
+            queue_open: self.queue_open,
+            hidden: std::array::from_fn(|i| self.panels[i].hidden),
+            sort: std::array::from_fn(|i| self.panels[i].sort as u8),
+            descending: std::array::from_fn(|i| self.panels[i].descending),
+        }
+    }
+
+    pub(super) fn restore_view(&mut self, saved: super::state::Sftp) {
+        self.saved_local = saved.local.filter(|path| path.is_absolute());
+        self.left_remote = saved.left_remote;
+        self.ratio = saved.ratio.clamp(30., 70.);
+        self.queue_open = saved.queue_open;
+        for (i, panel) in self.panels.iter_mut().enumerate() {
+            panel.hidden = saved.hidden[i];
+            panel.sort = [Sort::Name, Sort::Size, Sort::Modified]
+                .get(saved.sort[i] as usize)
+                .copied()
+                .unwrap_or(Sort::Name);
+            panel.descending = saved.descending[i];
+        }
+    }
+
     pub(super) fn set_hosts(&mut self, hosts: &[Host], cx: &mut Context<Self>) {
         self.hosts = hosts.to_vec();
         cx.notify();
@@ -380,6 +414,11 @@ impl SftpView {
         directory: Option<Directory>,
         cx: &mut Context<Self>,
     ) {
+        if index == LEFT
+            && let Some(local) = directory.as_ref().filter(|dir| !dir.remote)
+        {
+            self.saved_local = Some(PathBuf::from(&local.path));
+        }
         let panel = &mut self.panels[index];
         let old = panel.directory.as_ref().map(|d| (&d.token, &d.path));
         let new = directory.as_ref().map(|d| (&d.token, &d.path));
@@ -537,6 +576,7 @@ impl SftpView {
         panel.loading = true;
         panel.epoch += 1;
         let epoch = panel.epoch;
+        let saved = self.saved_local.clone();
         let picked = pick.then(|| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: false,
@@ -559,7 +599,10 @@ impl SftpView {
                         if pick {
                             service.open_local(&folder)
                         } else {
-                            service.local_home(&folder)
+                            saved
+                                .as_deref()
+                                .and_then(|path| service.open_local(path).ok())
+                                .map_or_else(|| service.local_home(&folder), Ok)
                         }
                     })
                     .await,
@@ -1361,7 +1404,9 @@ impl Render for SftpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.visible && self.window_visible && !self.initialized {
             self.initialized = true;
-            cx.defer_in(window, |view, _, cx| view.open_local(false, cx));
+            if !self.left_remote {
+                cx.defer_in(window, |view, _, cx| view.open_local(false, cx));
+            }
         }
         if self.visible
             && self.window_visible

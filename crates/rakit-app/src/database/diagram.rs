@@ -128,9 +128,10 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(source) = self.diagram_source(profile) else {
+        let source = self.diagram_source(profile);
+        if source.is_none() && self.server_engine(profile) != Some(postgres::Engine::Postgres) {
             return;
-        };
+        }
         if let Some(name) = relation {
             self.open_table(profile, name.clone(), window, cx);
             let Some(id) = self.active else { return };
@@ -148,8 +149,14 @@ impl DatabaseView {
             table.er_focus.focus(window, cx);
             tab.error = None;
             if table.diagram.is_none() {
-                table.diagram =
-                    Some(cx.new(|cx| Diagram::new(owner, profile, Some(name), source, window, cx)));
+                let diagram =
+                    cx.new(|cx| Diagram::new(owner, profile, Some(name), source, window, cx));
+                cx.observe(&diagram, |_, _, cx| cx.notify()).detach();
+                if let Some(tab) = self.tab(id)
+                    && let Content::Table(table) = &mut tab.content
+                {
+                    table.diagram = Some(diagram);
+                }
             }
             cx.notify();
         } else if let Some(tab) = self
@@ -163,6 +170,7 @@ impl DatabaseView {
         } else if self.can_open_tab(cx) {
             let owner = cx.weak_entity();
             let view = cx.new(|cx| Diagram::new(owner, profile, None, source, window, cx));
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
             self.push_tab(profile, Content::Diagram(view), cx);
             self.focus_tab_strip(window, cx);
         }
@@ -174,7 +182,7 @@ impl Diagram {
         owner: WeakEntity<DatabaseView>,
         profile: i64,
         relation: Option<String>,
-        source: Source,
+        source: Option<Source>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -211,8 +219,39 @@ impl Diagram {
             zoom: 1.,
             fitted: false,
         };
-        diagram.load(source, cx);
+        if let Some(source) = source {
+            diagram.load(source, cx);
+        } else {
+            diagram.error = Some("Open the PostgreSQL connection to see the diagram.");
+        }
         diagram
+    }
+
+    pub(super) fn saved_view(&self) -> crate::workspace::state::Diagram {
+        let mut positions: std::collections::BTreeMap<_, _> = self
+            .positions
+            .iter()
+            .map(|(name, xy)| (name.clone(), *xy))
+            .collect();
+        while positions.len() > 64 {
+            positions.pop_last();
+        }
+        crate::workspace::state::Diagram {
+            zoom: self.zoom,
+            pan: self.pan,
+            selected: self.selected.clone(),
+            expanded: self.expanded.clone(),
+            positions,
+        }
+    }
+
+    pub(super) fn restore_view(&mut self, saved: crate::workspace::state::Diagram) {
+        self.zoom = saved.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.pan = saved.pan;
+        self.selected = saved.selected;
+        self.expanded = saved.expanded;
+        self.positions = saved.positions.into_iter().take(64).collect();
+        self.fitted = true;
     }
 
     pub(super) fn load(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -643,10 +682,12 @@ impl Render for Diagram {
         let (width, height) = layout.size;
         let (w, h) = self.frame_size();
         let zoom = self.zoom;
-        self.pan.0 = self.pan.0.clamp(0., (width * zoom - w).max(0.));
-        self.pan.1 = self.pan.1.clamp(0., (height * zoom - h).max(0.));
-        let pan = self.pan;
         let populated = !layout.cards.is_empty();
+        if populated {
+            self.pan.0 = self.pan.0.clamp(0., (width * zoom - w).max(0.));
+            self.pan.1 = self.pan.1.clamp(0., (height * zoom - h).max(0.));
+        }
+        let pan = self.pan;
         let search = self.search.read(cx).value().trim().to_lowercase();
         let matches = |name: &str| !search.is_empty() && name.to_lowercase().contains(&search);
         let count = layout

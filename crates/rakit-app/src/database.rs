@@ -156,6 +156,8 @@ pub struct DatabaseView {
     focus: FocusHandle,
     profiles: Vec<Profile>,
     profiles_loaded: bool,
+    pending_view: Option<crate::workspace::state::Database>,
+    restoring_view: bool,
     catalogs: HashMap<i64, Catalog>,
     catalog_tasks: HashMap<i64, Task<()>>,
     catalog_refresh_errors: HashMap<i64, &'static str>,
@@ -190,6 +192,8 @@ impl DatabaseView {
             focus: cx.focus_handle(),
             profiles: Vec::new(),
             profiles_loaded: false,
+            pending_view: None,
+            restoring_view: false,
             catalogs: HashMap::new(),
             catalog_tasks: HashMap::new(),
             catalog_refresh_errors: HashMap::new(),
@@ -255,6 +259,49 @@ impl DatabaseView {
     }
 
     /// Reload the saved profiles, then open `open` if it was just added.
+    pub(crate) fn restore_view(&mut self, state: Option<crate::workspace::state::Database>) {
+        self.pending_view = state;
+    }
+
+    pub(crate) fn saved_view(&self, cx: &App) -> Option<crate::workspace::state::Database> {
+        use crate::workspace::state::{Database, DatabaseContent, DatabaseTab};
+        if !self.profiles_loaded || self.pending_view.is_some() || self.restoring_view {
+            return None;
+        }
+        let tabs = self.tabs.iter().map(|tab| {
+            let content = match &tab.content {
+                Content::Table(table) => DatabaseContent::Table {
+                    name: table.name.clone(), properties: table.properties, diagram: table.show_diagram,
+                },
+                Content::Query(query) => query.file.as_ref().map_or(DatabaseContent::Query, |file| {
+                    DatabaseContent::File {
+                        owner: file.source.owner, link: file.source.link.clone(), id: file.note.id,
+                    }
+                }),
+                Content::Diagram(_) => DatabaseContent::Diagram,
+            };
+            let (table, diagram) = match &tab.content {
+                Content::Table(table) => (
+                    Some(crate::workspace::state::Table {
+                        section: properties::SECTIONS.iter().position(|(section, ..)| *section == table.section).unwrap_or(1),
+                        size: table.grid.size,
+                        offset: table.grid.offset,
+                    }),
+                    table.diagram.as_ref().map(|diagram| diagram.read(cx).saved_view()),
+                ),
+                Content::Diagram(diagram) => (None, Some(diagram.read(cx).saved_view())),
+                Content::Query(_) => (None, None),
+            };
+            DatabaseTab { profile: tab.profile, content, table, diagram }
+        }).collect();
+        Some(Database {
+            width: self.explorer.width,
+            collapsed: self.collapsed.iter().copied().take(256).collect(),
+            tabs,
+            active: self.tabs.iter().position(|tab| Some(tab.id) == self.active),
+        })
+    }
+
     fn load_profiles(&mut self, open: Option<i64>, cx: &mut Context<Self>) {
         self.load_profiles_with_password(open, None, cx);
     }
@@ -915,6 +962,7 @@ impl DatabaseView {
                 .find(|relation| relation.qualified() == name)
                 .cloned()
                 .or_else(|| postgres::Relation::from_qualified(&name)),
+            _ if self.server_engine(profile).is_some() => postgres::Relation::from_qualified(&name),
             _ => None,
         };
         let engine = self.server_engine(profile);
@@ -1350,6 +1398,9 @@ impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let frame = Prefs::get(cx).frame_fill(theme.frame);
+        if self.profiles_loaded && let Some(saved) = self.pending_view.take() {
+            self.resume_view(saved, window, cx);
+        }
         self.reprompt_rejected_password(window, cx);
         self.sync_sql(window, cx);
         self.sync_page_size(window, cx);

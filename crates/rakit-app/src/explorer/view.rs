@@ -1020,6 +1020,10 @@ impl Explorer {
 }
 
 impl Explorer {
+    pub(crate) fn restore_width(&mut self, width: f32) {
+        self.width = width.clamp(160., 420.);
+    }
+
     pub(crate) fn width(&self) -> Pixels {
         px(self.width)
     }

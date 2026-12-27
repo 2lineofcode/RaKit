@@ -301,6 +301,10 @@ impl NoteEditor {
         }
     }
 
+    pub(super) fn restore_cursor(&mut self, cursor: usize, cx: &mut Context<Self>) {
+        self.go(self.floor(cursor.min(self.text.len())), false, cx);
+    }
+
     fn go(&mut self, at: usize, extend: bool, cx: &mut Context<Self>) {
         let at = self.past_table(at);
         if extend {

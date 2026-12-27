@@ -109,6 +109,10 @@ impl NetworkTools {
         }
     }
 
+    pub(crate) fn saved_tab(&self) -> usize {
+        self.tab
+    }
+
     pub fn show_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         if tab < TABS.len() {
             self.select(tab, window, cx);

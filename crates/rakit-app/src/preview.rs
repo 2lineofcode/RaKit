@@ -103,6 +103,7 @@ struct Open {
 
 pub struct FilePreview {
     open: Option<Open>,
+    restored: Option<crate::workspace::state::Preview>,
     editor: Option<Entity<EditorState>>,
     active: bool,
     hidden: bool,
@@ -163,6 +164,7 @@ impl FilePreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             open: None,
+            restored: None,
             editor: None,
             active: false,
             hidden: false,
@@ -179,6 +181,53 @@ impl FilePreview {
             refresh_pending: false,
             agent: None,
         }
+    }
+
+    pub(crate) fn saved_view(&self) -> Option<crate::workspace::state::Preview> {
+        if let Some(saved) = &self.restored {
+            return Some(saved.clone());
+        }
+        let open = self.open.as_ref()?;
+        let Source::Local(root) = &open.source else {
+            return None;
+        };
+        Some(crate::workspace::state::Preview {
+            root: root.clone(), path: open.path.clone(), hidden: self.hidden,
+            expanded: self.expanded, rendered: self.rendered, actual_size: self.actual_size,
+            share: self.share,
+        })
+    }
+
+    pub(crate) fn restore_view(
+        &mut self,
+        saved: crate::workspace::state::Preview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::path::Path::new(&saved.root).is_absolute() {
+            return;
+        }
+        let focus = window.focused(cx);
+        self.open(saved.root.clone(), saved.path.clone(), window, cx);
+        self.restored = Some(saved);
+        if self.open.is_some() {
+            self.apply_restored();
+        }
+        if let Some(focus) = focus {
+            focus.focus(window, cx);
+        }
+    }
+
+    fn apply_restored(&mut self) -> bool {
+        let Some(saved) = self.restored.take() else {
+            return false;
+        };
+        self.hidden = saved.hidden;
+        self.expanded = saved.expanded;
+        self.rendered = saved.rendered;
+        self.actual_size = saved.actual_size;
+        self.share = saved.share.clamp(SHARES.0, SHARES.1);
+        true
     }
 
     /// The file on show.
@@ -269,6 +318,7 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.restored = None;
         self.hidden = false;
         cx.notify();
         if self.open.as_ref().is_some_and(|open| {
@@ -326,6 +376,7 @@ impl FilePreview {
                             markdown: false,
                             _watch: Task::ready(()),
                         });
+                        this.apply_restored();
                         cx.notify();
                     }
                 }
@@ -390,6 +441,7 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.restored = None;
         self.hidden = false;
         cx.notify();
         if self.open.as_ref().is_some_and(|open| {
@@ -553,7 +605,9 @@ impl FilePreview {
             _watch: watch,
         });
         self.rendered = true;
-        self.focus_body(window, cx);
+        if !self.apply_restored() {
+            self.focus_body(window, cx);
+        }
         cx.notify();
     }
 
@@ -761,6 +815,7 @@ impl FilePreview {
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
+        self.restored = None;
         self.release_picture(cx);
         self.cancel_remote_read();
         self.request += 1;

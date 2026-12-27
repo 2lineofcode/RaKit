@@ -551,6 +551,14 @@ impl DatabaseView {
         self.postgres_passwords.insert(profile, password);
         self.collapsed.retain(|&id| id != profile);
         self.install_catalog(profile, catalog, cx);
+        let tables: Vec<_> = self.tabs.iter()
+            .filter(|tab| tab.profile == profile
+                && matches!(&tab.content, super::Content::Table(table) if !table.show_diagram && table.page.is_none()))
+            .map(|tab| tab.id)
+            .collect();
+        for tab in tables {
+            self.reload(tab, cx);
+        }
         true
     }
 

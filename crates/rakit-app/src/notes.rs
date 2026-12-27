@@ -114,6 +114,7 @@ pub struct NotesView {
     revision: String,
     loaded: bool,
     selected: Option<i64>,
+    restore_note: Option<(i64, usize)>,
     saved_titles: HashMap<i64, String>,
     pending: Vec<Note>,
     operation: Option<Operation>,
@@ -189,6 +190,7 @@ impl NotesView {
             revision: String::new(),
             loaded: false,
             selected: None,
+            restore_note: None,
             saved_titles: HashMap::new(),
             pending: Vec::new(),
             operation: None,
@@ -313,6 +315,29 @@ impl NotesView {
 
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    pub(crate) fn restore_view(&mut self, saved: crate::workspace::state::Notes, cx: &mut Context<Self>) {
+        self.restore_note = saved.note.map(|note| (note, saved.cursor));
+        self.sidebar = saved.sidebar;
+        self.width = saved.width.clamp(160., SIDEBAR_MAX);
+        self.reading = saved.reading;
+        self.live = saved.live;
+        self.explorer.expanded = saved.expanded.into_iter().take(256).collect();
+        self.editor.update(cx, |editor, cx| editor.set_live(saved.live, cx));
+    }
+
+    pub(crate) fn saved_view(&self, cx: &App) -> crate::workspace::state::Notes {
+        let mut expanded: Vec<_> = self.explorer.expanded.iter().copied().collect();
+        expanded.sort_unstable();
+        expanded.truncate(256);
+        let (note, cursor) = self.restore_note
+            .map(|(id, cursor)| (Some(id), cursor))
+            .unwrap_or_else(|| (self.selected, self.editor.read(cx).selection().end));
+        crate::workspace::state::Notes {
+            note, cursor, sidebar: self.sidebar, width: self.width,
+            reading: self.reading, live: self.live, expanded,
+        }
     }
 
     fn clean(&self) -> bool {
@@ -448,8 +473,13 @@ impl NotesView {
             }
             None => {
                 self.selected = None;
-                let first = self.notes.first().map(|note| note.id);
-                self.open(first, window, cx);
+                let saved = self.restore_note.take()
+                    .filter(|(id, _)| self.notes.iter().any(|note| note.id == *id));
+                let selected = saved.map(|(id, _)| id).or_else(|| self.notes.first().map(|note| note.id));
+                self.open(selected, window, cx);
+                if let Some((_, cursor)) = saved {
+                    self.editor.update(cx, |editor, cx| editor.restore_cursor(cursor, cx));
+                }
             }
         }
         cx.notify();

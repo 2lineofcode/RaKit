@@ -54,3 +54,9 @@ Penggantian aplikasi di akhir roadmap memerlukan paritas fitur, cadangan otomati
 | `rakit.sqlite3` (`ssh_tunnels`) | Profil RaKit hanya dibaca; Port Forwarding menulis hanya bila `RAKIT_DATA_DIR` diisi |
 
 Penulisan layout ke profil RaKit diaktifkan setelah kompatibilitas dua arah diuji pada tahap validasi. Layout dengan host SSH tetap memakai format v1. Pane dipulihkan dalam keadaan terputus dan host dibaca ulang saat Reconnect. Layout yang gagal dipulihkan tidak ditimpa.
+
+## Pemulihan tampilan Native
+
+`native-workspace-state.json` berada di root profil dan menyimpan halaman terakhir, direktori kerja terminal lokal, serta posisi tampilan Notes, Database, SSH, Network Tools, Git, Settings, dan pratinjau file lokal. Layout tab dan split terminal tetap memakai format SQLite lama. State ditulis secara atomik oleh worker layout, tanpa mengubah format lama.
+
+Pemulihan membuka kembali rujukan ke file kueri yang sudah disimpan. Tab kueri baru dapat dibuka kembali dalam keadaan kosong. Riwayat undo, isi terminal, isian sensitif, draf editor yang belum disimpan, proses, koneksi, transfer, dan kueri yang sedang berjalan tidak dimulai ulang.

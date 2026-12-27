@@ -436,6 +436,21 @@ impl GitPanel {
         }
     }
 
+    pub(crate) fn saved_view(&self) -> crate::workspace::state::Git {
+        crate::workspace::state::Git {
+            open: true,
+            tab: self.tab.index(),
+            tree: self.tree,
+            widths: self.widths.map(|width| width.map(f32::from)),
+        }
+    }
+
+    pub(crate) fn restore_view(&mut self, saved: &crate::workspace::state::Git) {
+        self.tab = Tab::ALL.get(saved.tab).map_or(Tab::Changes, |(tab, _)| *tab);
+        self.tree = saved.tree;
+        self.widths = saved.widths.map(|width| width.map(|width| px(width.clamp(160., 1000.))));
+    }
+
     pub fn set_target(&mut self, target: Target, cx: &mut Context<Self>) {
         self.set_session_target(SessionTarget::Local(target), cx);
     }

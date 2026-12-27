@@ -3,6 +3,7 @@ mod panes;
 mod send;
 mod sftp;
 mod ssh;
+pub(crate) mod state;
 mod tabs;
 mod tunnels;
 
@@ -522,6 +523,7 @@ pub struct Workspace {
     ssh_focus: FocusHandle,
     next_id: u32,
     saved: String,
+    ui_state: state::State,
     /// The tab context menu or the app menu.
     menu: Option<tabs::Menu>,
     pane_drag: Option<panes::PaneDrag>,
@@ -555,6 +557,7 @@ impl Workspace {
         data: DataDir,
         restored: Option<layout::Workspace>,
         restored_hosts: Vec<rakit_core::ssh::Host>,
+        ui_state: state::State,
         notice: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -568,7 +571,11 @@ impl Workspace {
             }
             cx.refresh_windows();
         });
-        let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let explorer = cx.new(|cx| {
+            let mut explorer = Explorer::new(window, cx);
+            explorer.restore_tree(ui_state.explorer_tree.clone());
+            explorer
+        });
         let inserted = cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
             let path = match event {
                 crate::explorer::Event::Insert(path, remote) => (path, remote),
@@ -655,7 +662,7 @@ impl Workspace {
             error: None,
             explorer,
             _explorer: inserted,
-            explorer_visible: false,
+            explorer_visible: ui_state.explorer,
             explorer_slot: Default::default(),
             born_tab: None,
             closed_tab: None,
@@ -671,6 +678,7 @@ impl Workspace {
             ssh_focus: cx.focus_handle(),
             next_id: 1,
             saved: String::new(),
+            ui_state,
             menu: None,
             pane_drag: None,
             divider: None,
@@ -696,6 +704,30 @@ impl Workspace {
         if workspace.tabs.is_empty() {
             workspace.new_tab(window, cx);
         }
+        if let Some(width) = workspace.ui_state.explorer_width {
+            workspace.explorer.update(cx, |explorer, _| explorer.restore_width(width));
+        }
+        workspace.network.0.update(cx, |tools, cx| {
+            tools.show_tab(workspace.ui_state.network_tab, window, cx);
+        });
+        match workspace.ui_state.page {
+            state::Page::Terminal => {}
+            state::Page::Notes => workspace.open_notes(window, cx),
+            state::Page::Database => workspace.open_database(window, cx),
+            state::Page::Network => workspace.open_network(window, cx),
+            state::Page::Ssh => workspace.open_ssh(window, cx),
+            state::Page::Monitor => workspace.open_monitor(window, cx),
+        }
+        if workspace.ui_state.git.as_ref().is_some_and(|git| git.open)
+            && workspace.ui_state.page == state::Page::Terminal
+        {
+            workspace.toggle_git(window, cx);
+        }
+        if workspace.ui_state.settings.as_ref().is_some_and(|settings| settings.open) {
+            workspace.open_settings(window, cx);
+        }
+        cx.observe(&workspace.network.0, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+        cx.observe(&workspace.explorer, |workspace, _, cx| workspace.persist_ui(cx)).detach();
         workspace.error = workspace.error.or(notice);
         workspace
     }
@@ -774,13 +806,19 @@ impl Workspace {
                 let pane = if let Some(host) = ssh_hosts.get(id) {
                     self.spawn_session_inner(None, Some(host.clone()), true, window, cx)
                 } else {
-                    self.spawn_pane(None, window, cx)
+                    let cwd = self.ui_state.directories.get(id).cloned();
+                    self.spawn_pane(cwd.clone(), window, cx)
+                        .or_else(|| cwd.and_then(|_| self.spawn_pane(None, window, cx)))
                 };
                 let Some(pane) = pane else {
                     self.layout_write_enabled = false;
                     return None;
                 };
-                self.views.get_mut(&pane)?.id = *id;
+                let view = self.views.get_mut(&pane)?;
+                view.id = *id;
+                if let Some(preview) = self.ui_state.previews.get(id).cloned() {
+                    view.preview.update(cx, |preview_view, cx| preview_view.restore_view(preview, window, cx));
+                }
                 self.next_id = self.next_id.max(*id + 1);
                 panes.insert(*id, pane);
                 Some(Layout::Pane(pane))
@@ -869,6 +907,74 @@ impl Workspace {
         }
     }
 
+    fn persist_ui(&mut self, cx: &App) {
+        if !self.layout_write_enabled || self.sessions.borrow().store.is_none() {
+            return;
+        }
+        let mut next = self.ui_state.clone();
+        next.page = if self.notes_visible {
+            state::Page::Notes
+        } else if self.database_visible {
+            state::Page::Database
+        } else if self.network_visible {
+            state::Page::Network
+        } else if self.monitor_visible {
+            state::Page::Monitor
+        } else if self.ssh_page.is_some() {
+            state::Page::Ssh
+        } else {
+            state::Page::Terminal
+        };
+        next.explorer = self.explorer_visible;
+        next.explorer_width = Some(f32::from(self.explorer.read(cx).width()));
+        if let Some(tree) = self.explorer.read(cx).saved_tree() {
+            next.explorer_tree = Some(tree);
+        }
+        if let Some((monitor, _)) = &self.monitor {
+            next.monitor_sort = Some(monitor.read(cx).saved_sort());
+        }
+        next.network_tab = self.network.0.read(cx).saved_tab();
+        if let Some(ssh) = &self.ssh {
+            (next.ssh_tab, next.ssh_host) = ssh.read(cx).saved_view();
+            next.sftp = Some(ssh.read(cx).saved_sftp(cx));
+        }
+        if let Some((notes, _)) = &self.notes {
+            next.notes = Some(notes.read(cx).saved_view(cx));
+        }
+        if let Some(database) = &self.database
+            && let Some(saved) = database.read(cx).saved_view(cx)
+        {
+            next.database = Some(saved);
+        }
+        if let Some(git) = &self.git {
+            next.git = Some(git.read(cx).saved_view());
+        } else if let Some(git) = &mut next.git {
+            git.open = false;
+        }
+        if let Some((settings, _)) = &self.settings {
+            next.settings = Some(settings.read(cx).saved_view());
+        } else if let Some(settings) = &mut next.settings {
+            settings.open = false;
+        }
+        next.previews = self.views.values().filter_map(|view| {
+            view.preview.read(cx).saved_view().map(|preview| (view.id, preview))
+        }).collect();
+        next.directories.retain(|id, _| self.views.values().any(|view| view.id == *id));
+        for view in self.views.values().filter(|view| view.ssh.is_none()) {
+            let shell = view.pane.read(cx).shell_context();
+            let cwd = if shell.remote { shell.local_cwd } else { shell.cwd.or(shell.local_cwd) };
+            if let Some(cwd) = cwd.map(PathBuf::from).filter(|cwd| cwd.is_absolute()) {
+                next.directories.insert(view.id, cwd);
+            }
+        }
+        if self.ui_state != next {
+            self.ui_state = next.clone();
+            if let Some(store) = &self.sessions.borrow().store {
+                store.save_ui(next);
+            }
+        }
+    }
+
     fn spawn_pane(
         &mut self,
         cwd: Option<PathBuf>,
@@ -947,6 +1053,9 @@ impl Workspace {
                 .is_some_and(|tab| !tab.layout.panes().contains(&id));
             let shell = pane.read(cx).shell_context();
             let previous = std::mem::replace(&mut prompt_revision, shell.prompt_revision);
+            if previous != shell.prompt_revision {
+                workspace.persist_ui(cx);
+            }
             // An agent that reported during the command already announced its own end.
             let reported = previous != shell.prompt_revision && {
                 let counts = [shell.agent.blocked, shell.agent.done, shell.agent.failed];
@@ -1003,6 +1112,7 @@ impl Workspace {
         self.next_id += 1;
         let preview = cx.new(crate::preview::FilePreview::new);
         let preview_changed = cx.observe(&preview, |this, preview, cx| {
+            this.persist_ui(cx);
             if this.explorer.read(cx).preview == preview {
                 this.explorer.update(cx, |_, cx| cx.notify());
                 cx.notify();
@@ -1111,7 +1221,13 @@ impl Workspace {
             None => {
                 let panel = cx.new(|cx| GitPanel::new(window, cx));
                 let review = self.git_review.clone();
-                panel.update(cx, |panel, _| panel.review = review);
+                panel.update(cx, |panel, _| {
+                    panel.review = review;
+                    if let Some(saved) = &self.ui_state.git {
+                        panel.restore_view(saved);
+                    }
+                });
+                cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx)).detach();
                 cx.subscribe_in(
                     &panel,
                     window,
@@ -1279,6 +1395,10 @@ impl Workspace {
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
+        if let Some(saved) = &self.ui_state.settings {
+            panel.update(cx, |panel, cx| panel.show(&saved.destination, &saved.tab, None, cx));
+        }
+        cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx)).detach();
         let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
             settings::Event::Changed => this.apply_settings(window, cx),
             settings::Event::Close => {
@@ -1365,7 +1485,16 @@ impl Workspace {
         let data = &self.data_dir;
         let database = self
             .database
-            .get_or_insert_with(|| cx.new(|cx| crate::database::DatabaseView::new(data, cx)));
+            .get_or_insert_with(|| {
+                let saved = self.ui_state.database.clone();
+                let database = cx.new(|cx| {
+                    let mut view = crate::database::DatabaseView::new(data, cx);
+                    view.restore_view(saved);
+                    view
+                });
+                cx.observe(&database, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+                database
+            });
         database.read(cx).focus_handle().clone().focus(window, cx);
         self.database_visible = true;
         cx.notify();
@@ -1407,7 +1536,15 @@ impl Workspace {
             Some((notes, _)) => notes.clone(),
             None => {
                 let data = self.data_dir.clone();
-                let notes = cx.new(|cx| crate::notes::NotesView::new(&data, window, cx));
+                let saved = self.ui_state.notes.clone();
+                let notes = cx.new(|cx| {
+                    let mut view = crate::notes::NotesView::new(&data, window, cx);
+                    if let Some(saved) = saved {
+                        view.restore_view(saved, cx);
+                    }
+                    view
+                });
+                cx.observe(&notes, |workspace, _, cx| workspace.persist_ui(cx)).detach();
                 let events =
                     cx.subscribe_in(&notes, window, |this, _, event, window, cx| match event {
                         crate::notes::Event::Saved => {
@@ -1601,7 +1738,13 @@ impl Workspace {
         self.hide_ssh(window, cx);
         if self.monitor.is_none() {
             let data = self.data_dir.clone();
-            let monitor = cx.new(|cx| crate::system_monitor::Monitor::new(data, window, cx));
+            let sort = self.ui_state.monitor_sort;
+            let monitor = cx.new(|cx| {
+                let mut view = crate::system_monitor::Monitor::new(data, window, cx);
+                view.restore_sort(sort);
+                view
+            });
+            cx.observe(&monitor, |workspace, _, cx| workspace.persist_ui(cx)).detach();
             let events = cx.subscribe_in(
                 &monitor,
                 window,
@@ -1845,6 +1988,8 @@ impl Workspace {
     }
 
     fn finish_quit(&mut self, cx: &mut Context<Self>) {
+        self.persist();
+        self.persist_ui(cx);
         self.closing = true;
         let sessions = self.sessions.borrow_mut().shutdown(cx);
         let ssh = self
@@ -2025,6 +2170,7 @@ impl Render for Workspace {
         // A dragged divider is written once, when it is released.
         if self.divider.is_none() {
             self.persist();
+            self.persist_ui(cx);
         }
         let revealed = (self.active_tab, self.tabs.len());
         if self.revealed != revealed {
