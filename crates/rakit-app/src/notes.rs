@@ -18,7 +18,7 @@ use crate::motion::Motion;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{
     Enabled, GAP, Kind as Tone, between_cards, button, card, dialog as dialog_panel, dialog_button,
-    dialog_footer, dialog_header, primary_button, scrim, segment, segmented,
+    dialog_footer, dialog_header, icon_segment, primary_button, scrim, segmented,
 };
 use editor::{NoteEditor, Session};
 use gpui::{prelude::*, *};
@@ -91,7 +91,6 @@ type Operation = Box<dyn FnOnce(&mut Vault) -> Result<Outcome, String> + Send>;
 
 enum Dialog {
     Delete(Vec<Item>),
-    Reload,
     Name {
         /// `None` creates a folder.
         item: Option<Item>,
@@ -222,7 +221,7 @@ impl NotesView {
             focus: cx.focus_handle(),
             _events: events,
         };
-        view.load(false, window, cx);
+        view.load(window, cx);
         view
     }
 
@@ -351,14 +350,7 @@ impl NotesView {
             .find(|note| Some(note.id) == self.selected)
     }
 
-    fn load(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if discard {
-            self.pending.clear();
-            self.failed = false;
-            self.loaded = false;
-            self.sessions.clear();
-            self.selected = None;
-        }
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         let vault = self.vault.clone();
         let data = self.data.clone();
@@ -1025,7 +1017,6 @@ impl NotesView {
     }
 
     fn header(&mut self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let busy = self.busy();
         let failed_load = !self.loaded && self.error.is_some();
         let new_note = self.tooltip("New note", "notes:new");
         let reading_hint = self.tooltip("Reading view", "notes:preview");
@@ -1036,26 +1027,26 @@ impl NotesView {
             icon_button(id, name, label, theme)
         };
         let modes = [
-            ("notes-mode-preview", "Preview", false, true),
-            ("notes-mode-source", "Source", false, false),
-            ("notes-mode-read", "Read", true, self.live),
+            ("notes-mode-preview", "eye", "Preview", false, true),
+            ("notes-mode-source", "code", "Source", false, false),
+            ("notes-mode-read", "book", "Read", true, self.live),
         ];
-        let modes = segmented(theme)
-            .flex_none()
-            .flex_nowrap()
-            .children(modes.map(|(id, label, reading, live)| {
-                let selected = self.reading == reading && (reading || self.live == live);
-                segment(id, t(label), selected, theme)
-                    .when(reading, |tab| {
-                        let hint = reading_hint.clone();
-                        tab.tooltip(move |window, cx| {
-                            crate::ui::tooltip(hint.clone()).build(window, cx)
-                        })
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.set_mode(reading, live, window, cx)
-                    }))
-            }));
+        let modes =
+            segmented(theme)
+                .flex_none()
+                .flex_nowrap()
+                .children(modes.map(|(id, glyph, label, reading, live)| {
+                    let selected = self.reading == reading && (reading || self.live == live);
+                    let label = t(label);
+                    let hint = if reading {
+                        reading_hint.clone().into()
+                    } else {
+                        SharedString::from(label)
+                    };
+                    icon_segment(id, glyph, label, hint, selected, theme).on_click(cx.listener(
+                        move |view, _, window, cx| view.set_mode(reading, live, window, cx),
+                    ))
+                }));
         div()
             .flex()
             .flex_none()
@@ -1099,7 +1090,7 @@ impl NotesView {
             .when(failed_load, |bar| {
                 bar.child(
                     button("notes-load-retry", t("Retry"), theme)
-                        .on_click(cx.listener(|view, _, window, cx| view.load(false, window, cx))),
+                        .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
                 )
             })
             .when(note, |bar| bar.child(modes))
@@ -1109,25 +1100,6 @@ impl NotesView {
                         .on_click(cx.listener(|view, _, window, cx| view.open_ai(window, cx))),
                 )
             })
-            .child(
-                shut(
-                    "notes-reload",
-                    "refresh",
-                    t("Reload notes from disk").into(),
-                )
-                .when(busy, |button| button.opacity(0.4))
-                .on_click(cx.listener(|view, _, window, cx| {
-                    if view.busy() {
-                        return;
-                    }
-                    if view.clean() {
-                        view.load(false, window, cx);
-                    } else {
-                        view.dialog = Some(Dialog::Reload);
-                        cx.notify();
-                    }
-                })),
-            )
             .when(note, |bar| {
                 bar.child(
                     shut("notes-delete", "trash", t("Delete note").into()).on_click(cx.listener(
@@ -1337,27 +1309,6 @@ impl NotesView {
                     )
                     .into_any_element()
             }
-            Dialog::Reload => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(heading("refresh", t("Reload notes from disk?")))
-                .child(t("Unsaved drafts will be lost."))
-                .child(
-                    buttons.child(cancel).child(
-                        action(
-                            "notes-confirm-reload",
-                            "Reload notes from disk",
-                            Tone::Primary,
-                            true,
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.dialog = None;
-                            view.load(true, window, cx);
-                        })),
-                    ),
-                )
-                .into_any_element(),
             Dialog::Name { item, input, .. } => {
                 div()
                     .flex()

@@ -3567,5 +3567,9 @@
   "Custom instructions": "Instruksi tambahan",
   "Added to questions, Notes and SQL requests.": "Ditambahkan ke pertanyaan, permintaan Catatan, dan SQL.",
   "Features": "Fitur",
-  "Answers": "Jawaban"
+  "Answers": "Jawaban",
+  "Cancel AI commit message": "Batalkan pembuatan pesan commit",
+  "Draft commit message with AI using changed file names": "Buat draf pesan commit dengan AI dari nama file yang berubah",
+  "Unable to generate a commit message.": "Pesan commit tidak dapat dibuat.",
+  "AI did not return a valid commit message.": "AI tidak menghasilkan pesan commit yang valid."
 }

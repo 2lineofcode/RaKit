@@ -593,22 +593,36 @@ impl SettingsPanel {
                 }
                 _ => t("Enter a valid server URL first."),
             };
-            let removable = matches!(&self.ai.key_saved, Some((_, true)));
-            let key = div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(field(&self.ai.api_key, t("API key"), theme, window, cx).w(px(wide)))
-                .when(removable, |key| {
-                    key.child(
-                        button("remove-ai-key", t("Remove saved API key"), theme).on_click(
-                            cx.listener(|panel, _, window, cx| {
-                                panel.update_api_key(true, false, window, cx)
-                            }),
-                        ),
+            let removable = matches!(&self.ai.key_saved, Some((saved, true)) if url.trim() == saved);
+            let remove = removable
+                .then(|| {
+                    crate::ui::icon_button(
+                        "remove-ai-key",
+                        "trash",
+                        t("Remove saved API key"),
+                        theme,
                     )
+                    .size(px(crate::ui::COMPACT_HEIGHT))
+                    .tab_index(0)
+                    .on_click(cx.listener(|panel, _, window, cx| {
+                        panel.update_api_key(true, false, window, cx)
+                    }))
+                    .into_any_element()
                 })
-                .into_any_element();
+                .into_iter()
+                .collect();
+            let key = crate::ui::text_field(
+                &self.ai.api_key,
+                t("API key"),
+                None,
+                remove,
+                window,
+                cx,
+                theme,
+            )
+            .w(px(wide))
+            .max_w(relative(0.56))
+            .into_any_element();
             provider.push(self.row(theme, t("API key"), note, key, cx));
         }
         let test = button(

@@ -180,6 +180,39 @@ pub fn segment(
     selected: bool,
     theme: Theme,
 ) -> Stateful<Div> {
+    segment_frame(id, selected, theme)
+        .px(px(12.))
+        .child(label.into())
+}
+
+/// A compact tab with a tooltip and an accessible name.
+pub fn icon_segment(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    let hint = hint.into();
+    segment_frame(id, selected, theme)
+        .w(px(CONTROL_HEIGHT))
+        .justify_center()
+        .aria_label(label)
+        .tab_index(0)
+        .tooltip(move |window, cx| tooltip(hint.clone()).build(window, cx))
+        .child(crate::icons::icon(
+            glyph,
+            14.,
+            if selected {
+                theme.accent
+            } else {
+                theme.secondary
+            },
+        ))
+}
+
+fn segment_frame(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Tab)
@@ -188,7 +221,6 @@ pub fn segment(
         .flex()
         .items_center()
         .h(px(COMPACT_HEIGHT))
-        .px(px(12.))
         .rounded(px(CONTROL_RADIUS))
         .border_1()
         .border_color(transparent_black())
@@ -204,7 +236,6 @@ pub fn segment(
             tab.hover(move |tab| tab.bg(rgb(theme.raised)))
         })
         .focus_visible(move |tab| tab.border_color(rgb(theme.accent)))
-        .child(label.into())
 }
 
 /// One tab of a page's main sections: an icon and a name.

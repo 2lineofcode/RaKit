@@ -478,6 +478,9 @@ impl GitPanel {
             && matches!(&self.data, Some(Loaded::Changes(changes))
                 if changes.iter().any(|c| c.group == "staged")
                     && changes.iter().all(|c| c.group != "conflicts"));
+        let generating = self.commit_ai.is_some();
+        let can_generate = generating || self.can_draft_commit(cx);
+        let ai = Prefs::get(cx).settings.ai.enabled;
         div()
             .flex_none()
             .flex()
@@ -490,14 +493,41 @@ impl GitPanel {
                     panel.commit(window, cx);
                 }
             }))
-            .child(ui::text_area_control(
-                Textarea::new(&self.message)
-                    .disabled(self.busy)
-                    .text_size(ui_text(12.))
-                    .aria_label(t("Commit message")),
-                focused,
-                theme,
-            ))
+            .child(
+                ui::text_area_control(
+                    Textarea::new(&self.message)
+                        .disabled(self.busy)
+                        .text_size(ui_text(12.))
+                        .aria_label(t("Commit message")),
+                    focused,
+                    theme,
+                )
+                .when(ai, |field| {
+                    field.child(
+                        div().flex().justify_end().px(px(4.)).child(
+                            icon_button(
+                                "commit-message-ai",
+                                if generating { "x" } else { "sparkles" },
+                                t(if generating {
+                                    "Cancel AI commit message"
+                                } else {
+                                    "Draft commit message with AI using changed file names"
+                                }),
+                                theme,
+                            )
+                            .size(px(ui::COMPACT_HEIGHT))
+                            .tab_index(0)
+                            .tab_stop(can_generate)
+                            .enabled(can_generate)
+                            .when(can_generate, |button| {
+                                button.on_click(cx.listener(|panel, _, window, cx| {
+                                    panel.draft_commit(window, cx)
+                                }))
+                            }),
+                        ),
+                    )
+                }),
+            )
             .child(if ready {
                 ui::primary_button("commit", t("Commit"), theme)
                     .w_full()
