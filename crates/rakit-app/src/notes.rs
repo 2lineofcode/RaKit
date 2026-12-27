@@ -70,7 +70,6 @@ pub(crate) fn palette_entries(data: &DataDir) -> Vec<(Vec<String>, String)> {
 actions!(notes_view, [ToggleSidebar]);
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some(CONTEXT))]);
     editor::bind(cx);
 }
 
@@ -1016,10 +1015,13 @@ impl NotesView {
         cx.notify();
     }
 
-    fn header(&mut self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn header(&mut self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let failed_load = !self.loaded && self.error.is_some();
         let new_note = self.tooltip("New note", "notes:new");
         let reading_hint = self.tooltip("Reading view", "notes:preview");
+        let sidebar_hint = crate::ui::shortcut_hint(
+            t("Toggle note explorer"), &ToggleSidebar, CONTEXT, window, cx,
+        );
         let note = self.note().is_some();
         let settings = &Prefs::get(cx).settings;
         let ai = settings.ai.enabled && settings.ai_features.notes && note && !self.reading;
@@ -1062,7 +1064,7 @@ impl NotesView {
                     } else {
                         "panel-left-open"
                     },
-                    format!("{} (⌘B)", t("Toggle note explorer")),
+                    sidebar_hint,
                 )
                 .on_click(cx.listener(|view, _, window, cx| view.toggle_sidebar(window, cx))),
             )
@@ -1480,7 +1482,7 @@ impl Render for NotesView {
             self.sidebar_slot.wrap(card, px(width), GAP)
         });
         let handle = self.sidebar.then(|| self.sidebar_handle(theme, cx));
-        let header = self.header(theme, cx);
+        let header = self.header(theme, window, cx);
         let document = self.document(theme, window, cx);
         let dialog = self.dialog_view(theme, window, cx);
         self.show_context_menu(window, cx);

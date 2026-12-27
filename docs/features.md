@@ -21,8 +21,10 @@ Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. U
 | Seleksi, salin, tempel, Smart Select, tautan | terminal/README | 🟨 |
 | Tab dan split: maks. 4 pane per tab, 16 total, fokus arah, maximize, konfirmasi tutup | terminal/workspace-warp-parity | 🟨 |
 | Simpan dan pulihkan layout | terminal/README | 🟨 |
-| Shortcut default dan `keybindings.json` | settings | 🟨 |
+| Shortcut default, konteks halaman, dan `keybindings.json` | settings | 🟨 |
 | Tema gelap/terang, font, ukuran, kursor | settings | 🟨 |
+
+Pintasan Terminal, Notes, Database, dan System Monitor mengikuti halaman aktif. Kombinasi yang sama dapat dipakai di halaman berbeda. Pintasan workspace, seperti membuka Settings atau berpindah halaman, tetap tersedia lintas halaman.
 
 ## Fase 2: Terminal lengkap
 

@@ -465,13 +465,9 @@ impl Monitor {
     }
 }
 
-const CONTEXT: &str = "SystemMonitor";
+pub(crate) const CONTEXT: &str = "SystemMonitor";
 
-actions!(system_monitor, [ToggleSidebar]);
-
-pub fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some(CONTEXT))]);
-}
+actions!(system_monitor, [ToggleSidebar, FindProcesses]);
 
 impl Render for Monitor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -523,10 +519,16 @@ impl Render for Monitor {
                         "Show KPI panel"
                     };
                     move |window, cx| {
-                        crate::ui::tooltip(format!("{} (⌘B)", t(label))).build(window, cx)
+                        crate::ui::tooltip(crate::ui::shortcut_hint(
+                            t(label),
+                            &ToggleSidebar,
+                            CONTEXT,
+                            window,
+                            cx,
+                        ))
+                        .build(window, cx)
                     }
                 })
-                .aria_keyshortcuts("Meta+B")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_kpi(cx))),
             )
             .child(
@@ -613,6 +615,7 @@ impl Render for Monitor {
             .id("system-monitor")
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_kpi(cx)))
+            .on_action(cx.listener(|this, _: &FindProcesses, window, cx| this.find(window, cx)))
             .track_focus(&self.focus)
             .size_full()
             .min_h_0()

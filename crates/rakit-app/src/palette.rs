@@ -1189,13 +1189,6 @@ impl Palette {
             .min_h_0()
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
-            // ⌘K is bound to Clear in the terminal; here it opens the row's actions.
-            .capture_action(
-                cx.listener(|this, _: &crate::workspace::ClearTerminal, _, cx| {
-                    cx.stop_propagation();
-                    this.open_actions(cx);
-                }),
-            )
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
                 let defaults = ["cmd+k".to_owned()];

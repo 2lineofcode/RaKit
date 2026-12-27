@@ -20,7 +20,11 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
 use rakit_core::i18n::{t, tf};
-use rakit_core::{DataDir, layout};
+use rakit_core::{
+    DataDir,
+    keybindings::{self, Scope},
+    layout,
+};
 use rakit_terminal::{Size, Terminal, Worker};
 use std::{
     cell::RefCell,
@@ -198,38 +202,58 @@ pub(crate) fn composer_shortcut(action: &str) -> Option<Box<dyn Action>> {
     }
 }
 
+pub(crate) const TERMINAL_CONTEXT: &str = "TerminalWorkspace";
+
 /// Key bindings for the ported actions, from the RaKit catalog plus user overrides.
 pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding> {
+    shortcut_bindings(map, false, cx)
+}
+
+pub(crate) fn unbindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding> {
+    shortcut_bindings(map, true, cx)
+}
+
+fn shortcut_bindings(
+    map: &BTreeMap<String, Vec<String>>,
+    remove: bool,
+    cx: &App,
+) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
-    let composer_context = KeyBindingContextPredicate::parse(COMPOSER_INPUT_KEYS)
-        .ok()
-        .map(Rc::new);
     for (action, chords) in map {
+        let context = match keybindings::scope(action) {
+            Scope::Workspace | Scope::Palette => None,
+            Scope::Terminal
+                if matches!(action.as_str(), "terminal:history" | "terminal:completions") =>
+            {
+                Some(COMPOSER_INPUT_KEYS)
+            }
+            Scope::Terminal => Some(TERMINAL_CONTEXT),
+            Scope::Notes => Some(crate::notes::CONTEXT),
+            Scope::Database => Some(crate::database::CONTEXT),
+            Scope::Monitor => Some(crate::system_monitor::CONTEXT),
+        }
+        .map(|context| {
+            Rc::new(KeyBindingContextPredicate::parse(context).expect("shortcut context"))
+        });
         for chord in chords {
-            let chord = chord.as_str();
-            macro_rules! bind {
-                ($value:expr, $context:expr) => {
-                    bindings.extend(KeyBinding::load(
-                        chord,
-                        Box::new($value),
-                        gpui::KeyBindingContextPredicate::parse($context)
-                            .ok()
-                            .map(std::rc::Rc::new),
-                        false,
-                        None,
-                        cx,
-                    ))
+            let mut bind = |action: Box<dyn Action>| {
+                let action = if remove {
+                    Box::new(Unbind(action.name().into()))
+                } else {
+                    action
                 };
-                ($value:expr) => {
-                    // A malformed user chord is skipped instead of aborting startup.
-                    bindings.extend(KeyBinding::load(
-                        chord,
-                        Box::new($value),
-                        None,
-                        false,
-                        None,
-                        cx,
-                    ))
+                bindings.extend(KeyBinding::load(
+                    chord,
+                    action,
+                    context.clone(),
+                    false,
+                    None,
+                    cx,
+                ));
+            };
+            macro_rules! bind {
+                ($action:expr) => {
+                    bind(Box::new($action))
                 };
             }
             match action.as_str() {
@@ -238,18 +262,22 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "workspace:notes" => bind!(OpenNotes),
                 "workspace:database" => bind!(OpenDatabase),
                 "database:add-connection" => {
-                    bind!(crate::database::AddConnection, crate::database::CONTEXT)
+                    bind!(crate::database::AddConnection)
                 }
                 "database:format-sql" => {
-                    bind!(crate::database::FormatSql, crate::database::CONTEXT)
+                    bind!(crate::database::FormatSql)
                 }
                 "database:refresh-all" => {
-                    bind!(crate::database::RefreshAll, crate::database::CONTEXT)
+                    bind!(crate::database::RefreshAll)
                 }
-                "notes:new" => bind!(crate::notes::NewNote, crate::notes::CONTEXT),
-                "notes:preview" => bind!(crate::notes::ToggleReading, crate::notes::CONTEXT),
-                "notes:search" => bind!(crate::notes::SearchNotes, crate::notes::CONTEXT),
-                "notes:save" => bind!(crate::notes::SaveNotes, crate::notes::CONTEXT),
+                "notes:sidebar" => bind!(crate::notes::ToggleSidebar),
+                "monitor:sidebar" => bind!(crate::system_monitor::ToggleSidebar),
+                "monitor:find" => bind!(crate::system_monitor::FindProcesses),
+                "database:find" => bind!(crate::database::FilterObjects),
+                "notes:new" => bind!(crate::notes::NewNote),
+                "notes:preview" => bind!(crate::notes::ToggleReading),
+                "notes:search" => bind!(crate::notes::SearchNotes),
+                "notes:save" => bind!(crate::notes::SaveNotes),
                 "workspace:palette" => bind!(OpenPalette),
                 "workspace:palette-saved" => bind!(OpenSavedCommands),
                 "workspace:palette-files" => bind!(OpenFiles),
@@ -287,21 +315,10 @@ pub fn bindings(map: &BTreeMap<String, Vec<String>>, cx: &App) -> Vec<KeyBinding
                 "terminal:hidden-files" => bind!(HiddenFiles),
                 "terminal:preview" => bind!(TogglePreview),
                 "terminal:git" => bind!(ToggleGit),
-                "terminal:find" => {
-                    bind!(FindTerminal);
-                    // The deeper context wins on the Database page.
-                    bind!(crate::database::FilterObjects, crate::database::CONTEXT)
-                }
+                "terminal:find" => bind!(FindTerminal),
                 "terminal:history" | "terminal:completions" => {
                     if let Some(action) = composer_shortcut(action) {
-                        bindings.extend(KeyBinding::load(
-                            chord,
-                            action,
-                            composer_context.clone(),
-                            false,
-                            None,
-                            cx,
-                        ));
+                        bind(action);
                     }
                 }
                 "terminal:clear" => bind!(ClearTerminal),
@@ -2051,9 +2068,22 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         });
+        let terminals = !self.network_visible
+            && !self.notes_visible
+            && !self.database_visible
+            && !self.monitor_visible
+            && self.ssh_page.is_none();
+        let terminal_shortcuts = terminals
+            && self.settings.is_none()
+            && self.palette.is_none()
+            && self.git.is_none()
+            && self.rename.is_none();
         let shield = self.drag_shield(cx);
         self.explorer_slot.set(self.explorer_visible);
         div()
+            .when(terminal_shortcuts, |workspace| {
+                workspace.key_context(TERMINAL_CONTEXT)
+            })
             .size_full()
             .relative()
             .flex()
@@ -2299,12 +2329,6 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &FindTerminal, window, cx| {
-                if this.monitor_visible {
-                    if let Some((monitor, _)) = &this.monitor {
-                        monitor.update(cx, |monitor, cx| monitor.find(window, cx));
-                    }
-                    return;
-                }
                 if let Some(tab) = this.tabs.get(this.active_tab) {
                     this.views[&tab.active]
                         .pane
@@ -2335,11 +2359,6 @@ impl Render for Workspace {
             .child(self.title_bar(vertical, window, cx))
             .child({
                 let frame = Prefs::get(cx).frame_fill(theme.frame);
-                let terminals = !self.network_visible
-                    && !self.notes_visible
-                    && !self.database_visible
-                    && !self.monitor_visible
-                    && self.ssh_page.is_none();
                 // Everything under the title bar sits in cards on the frame.
                 let content = div()
                     .flex()

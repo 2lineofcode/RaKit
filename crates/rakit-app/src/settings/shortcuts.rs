@@ -130,34 +130,14 @@ fn bound(overrides: &Overrides) -> std::collections::BTreeMap<String, Vec<String
 fn rebind(previous: &Overrides, next: &Overrides, cx: &mut App) {
     let previous = bound(previous);
     let next = bound(next);
-    let used: std::collections::BTreeSet<&String> = next.values().flatten().collect();
-    let off: Vec<_> = previous
-        .values()
-        .flatten()
-        .filter(|chord| !used.contains(chord))
-        .filter_map(|chord| KeyBinding::load(chord, Box::new(NoAction), None, false, None, cx).ok())
+    let removed = previous
+        .iter()
+        .map(|(action, chords)| {
+            let gone = chords.iter().filter(|chord| !next[action].contains(chord));
+            (action.clone(), gone.cloned().collect())
+        })
         .collect();
-    cx.bind_keys(off);
-    // Scoped actions outrank the global NoAction, so remove their old mappings in place.
-    let context = KeyBindingContextPredicate::parse(crate::pane::COMPOSER_INPUT_KEYS)
-        .ok()
-        .map(std::rc::Rc::new);
-    let mut removed = Vec::new();
-    for (name, chords) in &previous {
-        if let Some(action) = crate::workspace::composer_shortcut(name) {
-            for chord in chords.iter().filter(|chord| !next[name].contains(chord)) {
-                removed.extend(KeyBinding::load(
-                    chord,
-                    Box::new(Unbind(action.name().into())),
-                    context.clone(),
-                    false,
-                    None,
-                    cx,
-                ));
-            }
-        }
-    }
-    cx.bind_keys(removed);
+    cx.bind_keys(crate::workspace::unbindings(&removed, cx));
     // Only actions that changed are bound again.
     let changed = next
         .into_iter()
@@ -426,6 +406,7 @@ impl SettingsPanel {
             (t("Terminal"), "terminal:"),
             (t("Notes"), "notes:"),
             (t("Database"), "database:"),
+            (t("System Monitor"), "monitor:"),
         ]
         .into_iter()
         .filter_map(|(title, prefix)| {
@@ -606,5 +587,56 @@ impl SettingsPanel {
                     ),
             );
         Some(overlay("keybinding-backdrop", dialog, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Overrides, bound, rebind};
+    use gpui::{App, KeyContext, Keystroke, TestAppContext};
+
+    fn matches(cx: &App, context: &str, chord: &'static str) -> Vec<String> {
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_input(
+                &[Keystroke::parse(chord).unwrap()],
+                &[KeyContext::parse(context).unwrap()],
+            )
+            .0
+            .iter()
+            .map(|binding| binding.action().name().to_owned())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn rebinding_shared_keys_only_changes_the_selected_page(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let previous = Overrides::new();
+            let next = Overrides::from([("notes:sidebar".into(), Some(vec!["cmd+j".into()]))]);
+            cx.bind_keys(crate::workspace::bindings(&bound(&previous), cx));
+            let terminal = matches(cx, crate::workspace::TERMINAL_CONTEXT, "cmd-b");
+            let notes = matches(cx, crate::notes::CONTEXT, "cmd-b");
+            let monitor = matches(cx, crate::system_monitor::CONTEXT, "cmd-b");
+            assert_eq!((terminal.len(), notes.len(), monitor.len()), (1, 1, 1));
+            assert_ne!(terminal, notes);
+            assert_ne!(notes, monitor);
+            assert!(matches(cx, crate::database::CONTEXT, "cmd-b").is_empty());
+            for context in [crate::notes::CONTEXT, crate::database::CONTEXT] {
+                assert_eq!(matches(cx, context, "alt-2").len(), 1);
+            }
+            rebind(&previous, &next, cx);
+            assert!(matches(cx, crate::notes::CONTEXT, "cmd-b").is_empty());
+            assert_eq!(matches(cx, crate::notes::CONTEXT, "cmd-j"), notes);
+            assert_eq!(
+                matches(cx, crate::workspace::TERMINAL_CONTEXT, "cmd-b"),
+                terminal
+            );
+            assert_eq!(
+                matches(cx, crate::system_monitor::CONTEXT, "cmd-b"),
+                monitor
+            );
+            rebind(&next, &previous, cx);
+            assert_eq!(matches(cx, crate::notes::CONTEXT, "cmd-b"), notes);
+        });
     }
 }

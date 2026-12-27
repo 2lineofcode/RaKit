@@ -711,6 +711,33 @@ pub fn menu_item(
         )
 }
 
+/// Show the current shortcut for a control in its page context.
+pub fn shortcut_hint(
+    label: &str,
+    action: &dyn Action,
+    context: &str,
+    window: &Window,
+    cx: &App,
+) -> String {
+    KeyContext::parse(context)
+        .ok()
+        .and_then(|context| {
+            window.highest_precedence_binding_for_action_in_context(action, context)
+        })
+        .map_or_else(
+            || label.to_owned(),
+            |binding| {
+                let keys = binding
+                    .keystrokes()
+                    .iter()
+                    .map(|key| key.display(cx.platform_info().os).to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{label} ({keys})")
+            },
+        )
+}
+
 /// Every hover hint. The component's default text is larger than the app's.
 pub fn tooltip(label: impl Into<SharedString>) -> Tooltip {
     Tooltip::new(label.into()).text_size(ui_text(11.))

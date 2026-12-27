@@ -176,7 +176,8 @@ mod tests {
         let data = DataDir::new(root.path(), Some(root.path())).unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
-            crate::system_monitor::bind(cx);
+            let keys = rakit_core::keybindings::parse(None);
+            cx.bind_keys(crate::workspace::bindings(&keys, cx));
             cx.set_global(Prefs::new(Settings::default()));
         });
         cx.executor().allow_parking();

@@ -24,6 +24,8 @@ fn notes_render_edit_and_reach_the_disk(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::notes::bind(cx);
+        let keys = rakit_core::keybindings::parse(None);
+        cx.bind_keys(crate::workspace::bindings(&keys, cx));
         cx.set_global(Prefs::new(Settings::default()));
     });
     let (view, cx) = cx.add_window_view(|window, cx| NotesView::new(&data, window, cx));
@@ -41,6 +43,12 @@ fn notes_render_edit_and_reach_the_disk(cx: &mut TestAppContext) {
         editor.read_with(cx, |editor, _| editor.text().to_owned()),
         NOTE
     );
+
+    for expected in [false, true] {
+        cx.simulate_keystrokes("cmd-b");
+        settle(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.sidebar), expected);
+    }
 
     // Move through every line, so each block opens and closes once.
     for _ in 0..30 {

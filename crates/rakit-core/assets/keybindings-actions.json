@@ -58,11 +58,15 @@
   "terminal:history": ["Search command history", "ctrl+r"],
   "terminal:completions": ["Open completions menu", "ctrl+space"],
   "terminal:save": ["Save file or history command", "cmd+s"],
+  "notes:sidebar": ["Toggle note explorer", "cmd+b"],
   "notes:new": ["New note", "cmd+n"],
   "notes:preview": ["Toggle reading view", "cmd+e"],
   "notes:search": ["Search notes", "cmd+shift+f"],
   "notes:save": ["Save note", "cmd+s"],
   "database:refresh-all": ["Refresh all", "cmd+r"],
   "database:add-connection": ["Add Database Connection", "cmd+n"],
-  "database:format-sql": ["Format SQL", "cmd+alt+f"]
+  "database:format-sql": ["Format SQL", "cmd+alt+f"],
+  "database:find": ["Filter database objects", "cmd+f"],
+  "monitor:sidebar": ["Toggle monitor sidebar", "cmd+b"],
+  "monitor:find": ["Search processes", "cmd+f"]
 }

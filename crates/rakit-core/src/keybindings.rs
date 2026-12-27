@@ -105,13 +105,69 @@ pub fn parse_overrides(text: Option<&str>) -> Result<Overrides, String> {
     Ok(overrides)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Workspace,
+    Terminal,
+    Notes,
+    Database,
+    Monitor,
+    Palette,
+}
+
+pub fn scope(action: &str) -> Scope {
+    match action.split_once(':').map(|(area, _)| area) {
+        Some("terminal") => Scope::Terminal,
+        Some("notes") => Scope::Notes,
+        Some("database") => Scope::Database,
+        Some("monitor") => Scope::Monitor,
+        _ if action == "workspace:palette-actions" => Scope::Palette,
+        _ => Scope::Workspace,
+    }
+}
+
+fn scopes_overlap(a: Scope, b: Scope) -> bool {
+    a == b
+        || (a != Scope::Palette
+            && b != Scope::Palette
+            && (a == Scope::Workspace || b == Scope::Workspace))
+}
+
 /// Chords in effect for `action`.
 pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<String> {
     if let Some(chords) = overrides.get(action) {
         return chords.clone().unwrap_or_default();
     }
     // Existing remaps stay usable if they already claim a default added later.
-    let database = action.starts_with("database:");
+    let new_page_action = matches!(
+        action,
+        "notes:sidebar" | "database:find" | "monitor:sidebar" | "monitor:find"
+    );
+    let database = scope(action) == Scope::Database;
+    let inherited_find = matches!(action, "database:find" | "monitor:find")
+        .then(|| overrides.get("terminal:find"))
+        .flatten();
+    let initial = if let Some(keys) = inherited_find {
+        // Preserve the previous shared Find binding unless a page action already uses it.
+        let occupied = actions();
+        let keys = keys.as_deref().unwrap_or_default();
+        if keys.iter().any(|key| {
+            occupied.iter().any(|(other, _, defaults)| {
+                other != action
+                    && scope(other) == scope(action)
+                    && overrides.get(other).map_or_else(
+                        || defaults.contains(key),
+                        |keys| keys.as_ref().is_some_and(|keys| keys.contains(key)),
+                    )
+            })
+        }) {
+            defaults
+        } else {
+            keys
+        }
+    } else {
+        defaults
+    };
     let added = matches!(
         action,
         "workspace:menu"
@@ -123,13 +179,15 @@ pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<S
             | "workspace:database"
             | "workspace:system-monitor"
     );
-    defaults
+    initial
         .iter()
         .filter(|chord| {
-            !(database || added)
+            !(new_page_action || database || added)
                 || !overrides.iter().any(|(other, keys)| {
-                    other != "workspace:palette-actions"
-                        && (added || other.starts_with("workspace:"))
+                    scope(other) != Scope::Palette
+                        && (added
+                            || scope(other) == Scope::Workspace
+                            || new_page_action && scope(other) == scope(action))
                         && keys.as_ref().is_some_and(|keys| keys.contains(chord))
                 })
         })
@@ -235,20 +293,14 @@ pub fn validate(overrides: &Overrides) -> Result<(), String> {
             }
         }
     }
-    let scope = |id: &str| id.split(':').next().unwrap_or_default().to_owned();
     let mut bound: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (action, _, defaults) in &actions {
         for chord in chords(overrides, action, defaults) {
             let taken = bound.entry(gpui_chord(&chord)).or_default();
             // The palette's menu action only applies inside its own input.
-            let conflict = taken.iter().find(|other| {
-                **other != action
-                    && action != "workspace:palette-actions"
-                    && **other != "workspace:palette-actions"
-                    && (scope(action) == "workspace"
-                        || scope(other) == "workspace"
-                        || scope(action) == scope(other))
-            });
+            let conflict = taken
+                .iter()
+                .find(|other| **other != action && scopes_overlap(scope(action), scope(other)));
             if let Some(&other) = conflict {
                 let (mine, theirs) = if overrides.contains_key(action) {
                     (action.as_str(), other)
@@ -470,6 +522,25 @@ mod shortcut_tests {
         let database = parse(Some(r#"{"workspace:palette":"cmd+r"}"#));
         assert!(database["database:refresh-all"].is_empty());
         assert_eq!(database["database:add-connection"], ["cmd-n"]);
+    }
+
+    #[test]
+    fn newly_configurable_page_shortcuts_preserve_existing_remaps() {
+        let defaults = parse(None);
+        for action in ["terminal:explorer", "notes:sidebar", "monitor:sidebar"] {
+            assert_eq!(defaults[action], ["cmd-b"]);
+        }
+        for action in ["terminal:find", "database:find", "monitor:find"] {
+            assert_eq!(defaults[action], ["cmd-f"]);
+        }
+        let legacy = parse(Some(r#"{"terminal:find":"cmd+g","notes:new":"cmd+b"}"#));
+        assert_eq!(legacy["terminal:find"], ["cmd-g"]);
+        assert_eq!(legacy["database:find"], ["cmd-g"]);
+        assert_eq!(legacy["monitor:find"], ["cmd-g"]);
+        assert_eq!(legacy["notes:new"], ["cmd-b"]);
+        assert!(legacy["notes:sidebar"].is_empty());
+        assert!(invalid(r#"{"notes:sidebar":"cmd+b","notes:new":"cmd+b"}"#).is_some());
+        assert!(invalid(r#"{"notes:sidebar":"cmd+b","monitor:sidebar":"cmd+b"}"#).is_none());
     }
 
     #[test]
