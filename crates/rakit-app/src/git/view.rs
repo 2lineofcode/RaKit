@@ -185,7 +185,7 @@ impl GitPanel {
     ) -> AnyElement {
         let (path, group) = (file.path.clone(), file.group.clone());
         let selected = self.marked.contains(&(path.clone(), group.clone()));
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let name = path.rsplit('/').next().unwrap_or(&path);
         let (glyph, color) = file_icon(name, theme);
         let status = match badge(&file.status) {
             _ if file.group == "conflicts" => theme.error,
@@ -213,26 +213,7 @@ impl GitPanel {
                 8.
             }))
             .child(icon(glyph, 14., color))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .gap(px(7.))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(div().min_w_0().truncate().child(name.to_owned()))
-                    .when(!self.tree && !folder.is_empty(), |label| {
-                        label.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(ui_text(10.))
-                                .text_color(rgb(theme.muted))
-                                .child(folder.to_owned()),
-                        )
-                    }),
-            )
+            .child(grow(name.to_owned()))
             .child(
                 div()
                     .flex()
