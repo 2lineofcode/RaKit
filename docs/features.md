@@ -191,6 +191,7 @@ Dukungan PostgreSQL mencakup wizard, explorer, grid, editor SQL, Properties, dan
 | Penandatanganan distribusi dan notarization | ⬜ |
 
 Bundle macOS untuk dev dan rilis memakai `crates/rakit-app/assets/app-icon.icns` untuk ikon Dock dan Finder.
+DMG rilis memakai kompresi LZMA. Pada build release, panic langsung menghentikan proses.
 
 Terminal AI mendukung OpenAI-compatible API dan Codex CLI di Settings → AI. API key disimpan di root profil aktif (D23 dan D35). Untuk konfigurasi pengembangan lewat lingkungan, isi `RAKIT_TERMINAL_AI_URL` dengan URL dasar API HTTPS (misalnya URL sampai `/v1`) atau HTTP untuk IP loopback. Isi `RAKIT_TERMINAL_AI_MODEL` dengan nama model. Bila diperlukan, `RAKIT_TERMINAL_AI_KEY_FILE` menunjuk file kredensial biasa dengan path absolut dan izin baca khusus pemilik. Aktifkan `RAKIT_TERMINAL_AI_HINTS=1` dan **Autosuggestions** untuk menerima saran command setelah prompt siap.
 
