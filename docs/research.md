@@ -1,5 +1,7 @@
 # Riset framework
 
+Arsip. "RaKit" di dokumen ini berarti versi Tauri lama, dan "rakit-rs" aplikasi yang sekarang bernama RaKit.
+
 Dilakukan 24 Desember 2026. Kesimpulannya ada di [D1](decisions.md): GPUI. Angka proyek (bintang, rilis, issue) berubah cepat; anggap sebagai potret tanggal itu.
 
 ## Perbandingan

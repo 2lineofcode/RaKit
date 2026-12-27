@@ -6,46 +6,45 @@ Satu proses native. UI memanggil service Rust secara langsung, tanpa IPC, JavaSc
 rakit-app (GPUI)        jendela, tab, split, composer, renderer, shortcut
    │  panggilan method        ▲  event berbatas + nomor revisi
    ▼                          │
-rakit-terminal          PTY, integrasi shell, grid, blok, workspace
-rakit-ssh  rakit-network  rakit-notes  rakit-database     (fase berikutnya)
+rakit-terminal  rakit-ssh  rakit-network
    │
    ▼
-rakit-core              DataDir, SQLite, settings, child process, validasi
-rakit-platform          notifikasi, hotkey, dialog, Quake (AppKit)
+rakit-core              DataDir, SQLite, settings, Notes, Database, validasi
+rakit-platform          status item menu bar (AppKit)
 ```
 
 ## Crate
 
-| Crate | Dibuat di | Boleh bergantung pada |
+| Crate | Isi | Boleh bergantung pada |
 | --- | --- | --- |
-| `rakit-core` | Fase 0 | – |
-| `rakit-terminal` | Fase 0 | core |
-| `rakit-app` | Fase 0 | semua, dan satu-satunya yang memakai GPUI |
-| `rakit-platform` | Saat adapter macOS pertama dibutuhkan | core |
-| `rakit-ssh`, `rakit-network`, `rakit-notes`, `rakit-database` | Fase masing-masing | core, platform; `ssh` juga terminal |
+| `rakit-core` | DataDir, settings, SQLite, Notes, Database, validasi | – |
+| `rakit-terminal` | PTY, grid, shell, completion, Git, Explorer, AI | core |
+| `rakit-ssh` | SFTP dan port forwarding | core, terminal |
+| `rakit-network` | Network Tools dan System Monitor | core |
+| `rakit-platform` | Status item menu bar (AppKit) | – |
+| `rakit-app` | UI | semua, dan satu-satunya yang memakai GPUI |
 
-Crate dibuat saat ada isinya. Crate fitur tidak saling bergantung; penggabungan lintas fitur terjadi di `rakit-app`.
+Crate fitur tidak saling bergantung, kecuali `ssh` pada `terminal`; penggabungan lintas fitur terjadi di `rakit-app`.
 
 ## Alur Terminal
 
-Prototipe satu pane memakai satu worker untuk pembacaan PTY dan parsing ([D10](decisions.md#d10-satu-worker-pty-untuk-prototipe-satu-pane)). Diagram berikut menggambarkan jalur bila pembaca dan parser dipisah.
+Setiap sesi aktif memiliki satu worker `rakit-pty` yang membaca PTY, menjalankan parser, dan menulis input.
 
 ```text
-shell ─► PTY ─► thread pembaca ─► antrean berbatas ─► worker sesi ─► grid
-                                                        │            │ revisi++
-                              balasan DSR/DA/OSC ◄──────┘            ▼
-tombol ─► rakit-app ─► antrean tulis berurutan ─► PTY     bangunkan UI ≤ 1×/frame
-                                                                     │
-                                        piksel ◄─ canvas GPUI ◄─ snapshot baris terlihat
+shell ◄──────► PTY ◄──────► worker sesi ──► grid
+                               ▲              │
+                               │              ▼
+tombol ─► rakit-app ─► antrean input    sinyal perubahan
+                                              │
+                  canvas GPUI ◄── snapshot baris terlihat
 ```
 
-1. **Pembaca** hanya membaca byte. Bila antrean penuh, ia berhenti membaca sehingga program di PTY ikut tertahan. Output tidak pernah dibuang.
-2. **Worker sesi** adalah satu-satunya penulis grid. Ia mem-parse per potongan dan melepas kunci di antaranya, supaya UI tidak menunggu output panjang.
-3. **Revisi** naik setiap grid berubah. Permintaan gambar ulang digabung, dan pane tersembunyi tidak meminta gambar.
-4. **Snapshot** berisi baris yang terlihat saja. UI memegang kunci selama menyalin, bukan selama menggambar. Baris yang tidak berubah memakai hasil shaping sebelumnya.
-5. **Input** masuk ke satu antrean per sesi, sehingga urutannya tetap. Penulisan yang terputus tidak diulang.
+1. **Worker sesi** membaca dan memproses output per potongan dengan buffer tetap. Kunci grid dilepas di antara potongan.
+2. **Sinyal perubahan** digabung dalam kanal berkapasitas satu. Isi grid tetap dapat dibaca setelah beberapa perubahan digabung.
+3. **Snapshot** berisi baris yang terlihat. UI melepas kunci grid sebelum menggambar.
+4. **Input** masuk ke satu antrean per sesi sehingga urutannya tetap. Worker melanjutkan penulisan parsial dari byte yang belum terkirim.
 
-Perilaku RaKit yang ikut dibawa: penahan 24 ms untuk gambar ulang baris prompt, resize setelah ukuran stabil, dan scroll yang tidak melompat saat output baru masuk.
+Perilaku tampilan: penahan 24 ms untuk gambar ulang baris prompt, resize setelah ukuran stabil, dan scroll yang tidak melompat saat output baru masuk.
 
 ### Scrollback
 
@@ -57,7 +56,7 @@ Scrollback menyimpan 64 baris riwayat terakhir sebagai sel langsung, dan mengars
 | --- | --- |
 | Pane | 4 per tab, 16 total |
 | Scrollback | 100–20.000 baris per pane |
-| Antrean output | Berbatas byte per sesi; angkanya ditetapkan dari profil Fase 0 |
+| Antrean input | 64 pesan per sesi, masing-masing hingga 64 KiB untuk input teks |
 | Gambar ulang | Satu per refresh layar; nol saat diam selain kedip kursor |
 
 ## Thread
@@ -65,11 +64,9 @@ Scrollback menyimpan 64 baris riwayat terakhir sebagai sel langsung, dan mengars
 | Thread | Isi | Larangan |
 | --- | --- | --- |
 | Utama | GPUI, AppKit, state tampilan | I/O file, SQLite, DNS, menunggu child |
-| Per sesi PTY | Satu worker di prototipe, dengan pembaca terpisah bila diperlukan | Menyentuh tipe GPUI |
+| Per sesi PTY | Satu worker per sesi aktif | Menyentuh tipe GPUI |
 | Runtime Tokio | SSH, jaringan, database | Pekerjaan CPU panjang |
 | Blocking pool | SQLite, file, Git | – |
-
-Runtime Tokio dibuat saat fitur pertama membutuhkannya. Fase 0 dan 1 cukup dengan thread biasa.
 
 ## Kepemilikan dan cleanup
 
@@ -83,7 +80,7 @@ Runtime Tokio dibuat saat fitur pertama membutuhkannya. Fase 0 dan 1 cukup denga
 | State | Pemilik | Disimpan |
 | --- | --- | --- |
 | Grid, blok, proses | `rakit-terminal` | Tidak |
-| Tab, split, fokus, draft | `rakit-app` | Layout saja |
+| Tab, split, fokus, draft | `rakit-app` | Layout dan state tampilan sesuai [data](data.md) |
 | Settings, shortcut | `rakit-core` | JSON, tulis atomik |
 | History, host, koneksi | Crate fitur | SQLite, migrasi append-only |
 | Kredensial yang disimpan | `rakit-app` | File lokal yang hanya dapat dibaca akun pemilik |
@@ -95,12 +92,10 @@ Output terminal, secret, dan prompt agent tidak pernah masuk log atau disk. Path
 | Kebutuhan | Cara |
 | --- | --- |
 | Quake | jendela utama ditukar ke `GPUIPanel` non-activating saat tampil (D27); IME-nya perlu diuji, lihat risiko di [riset](research.md) |
-| Hotkey global | Adapter macOS dengan `global-hotkey` |
+| Hotkey global | Crate `global-hotkey` di `rakit-app` |
 | Menu bar | `NSStatusItem` dan menu klik kanan di `rakit-platform`; popup GPUI dirender dari snapshot `rakit-network` |
 | Blur, menu native, notifikasi | API GPUI |
 | Askpass SSH | Binary yang sama dengan mode helper, diperiksa di `main` sebelum GPUI dimulai |
-| Rumus dan Mermaid di preview Terminal | RaTeX dengan font KaTeX dan mermaid-rs-renderer di worker, gambar di memori |
-| Rumus dan Mermaid di Notes | Diverifikasi pada Fase 5 dengan perender Terminal sebagai kandidat |
 
 Swift hanya dipakai bila API Apple tidak bisa dijangkau dari Rust.
 

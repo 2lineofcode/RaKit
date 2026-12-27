@@ -31,7 +31,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 # Small by default; the terminal and drawing paths keep full speed.
-opt-level = "s"
+opt-level = "z"
 
 [profile.release.package.rakit-terminal]
 opt-level = 3

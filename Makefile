@@ -7,14 +7,15 @@ APP_BUNDLE := $(BUNDLE_DIR)/RaKit.app
 DMG := $(BUNDLE_DIR)/RaKit.dmg
 export INSTALL_DIR APP_BUNDLE DMG
 
-.PHONY: help deps run build install bundle-macos check test clean doctor macos
+.PHONY: help deps run run-isolated build install bundle-macos check test clean doctor macos
 
 help:
 	@printf '%s\n' \
 	  'RaKit — macOS desktop' \
 	  '' \
 	  '  make deps          Unduh crate sesuai Cargo.lock' \
-	  '  make run           Jalankan app dev (rebuild otomatis, profil terpisah)' \
+	  '  make run           Jalankan app dev (rebuild otomatis, profil normal)' \
+	  '  make run-isolated  Jalankan app dev dengan profil di target/dev-profile' \
 	  '  make build         Build release "RaKit.app"' \
 	  '  make install       Build lalu pasang ke /Applications' \
 	  '  make bundle-macos  Build disk image (.dmg)' \

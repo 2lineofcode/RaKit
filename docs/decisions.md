@@ -119,6 +119,8 @@ Quake menerapkan Off, Slide, Fade, dan Genie untuk transisi buka dan tutup. Geni
 
 ## D20. Perender Markdown Terminal berjalan di Rust
 
+**Mermaid dan rumus diganti oleh D33.**
+
 Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-renderer untuk diagram. Keduanya berjalan di worker dan menghasilkan gambar di memori. Perender diagram membatasi ukuran keluaran dan menolak referensi gambar eksternal. Cakupan rumus dan diagram mengikuti pustaka native dan perlu dibandingkan dengan RaKit lama. Editor Notes dibahas pada fasenya.
 
 ## D21. CLI agent mengikuti Warp
@@ -230,3 +232,13 @@ Atas permintaan pemilik proyek, lokasi file pada D23, D32, dan D34 dipindahkan k
 Saat profil normal dibuka, RaKit memindahkan kredensial file dari Application Support sebelum jendela ditampilkan. Entri JSON milik profil lain tetap di lokasi lama. File lama dibersihkan setelah salinannya berhasil disimpan. Keychain tetap tidak diakses.
 
 File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa file bisa ikut sinkronisasi Documents dan backup.
+
+## D36. RaKit berdiri sendiri
+
+**27 Desember 2026, atas permintaan pemilik proyek.** Aplikasi ini bernama RaKit dan tidak lagi mengacu ke versi Tauri lama.
+
+- Perilaku yang diharapkan ditentukan oleh repo ini ([fitur](features.md), [desain](design.md), dan keputusan). Repo lama bukan lagi acuan. Ini menggantikan "perilaku mengikuti RaKit" di D8, D14, D15, D21, dan D29 sebagai syarat.
+- Paritas bukan lagi syarat rilis, dan ambang benchmark yang relatif terhadap aplikasi lama (D9) dicabut.
+- Data yang sudah ada di `~/Documents/RaKit` harus tetap terbaca.
+- Bundle ID tetap `dev.rakit.native.dev`. Lokasi lama `Application Support/RaKit Native` tetap dikenali sebagai sumber migrasi kredensial pada D35.
+- Keputusan lama yang menyebut "RaKit Native" atau "RaKit lama" dibiarkan sebagai sejarah.

@@ -3,7 +3,7 @@
 Dua acuan dengan peran berbeda:
 
 - **[Winc](https://winc.si)** untuk rupa: susunan, kerapatan, warna, dan kontrol.
-- **RaKit** untuk perilaku: alur, shortcut, dan urutan informasi tetap seperti di [inventaris fitur](features.md).
+- **RaKit** untuk perilaku: alur, shortcut, dan urutan informasi mengikuti [inventaris fitur](features.md).
 
 Bila bertentangan, perilaku RaKit yang dipertahankan.
 
@@ -77,7 +77,7 @@ Ikon: 14 di kontrol ringkas, 16 di lainnya. Satu set (Codicons) dengan warna tek
 
 ## Warna
 
-Komponen hanya memakai peran `Theme`, sehingga semua tema RaKit tetap berlaku ([D26](decisions.md)). Tidak ada nilai warna di layar.
+Komponen hanya memakai peran `Theme`, sehingga semua tema tetap berlaku ([D26](decisions.md)). Tidak ada nilai warna di layar.
 
 | Permukaan | Peran |
 | --- | --- |
@@ -130,21 +130,12 @@ Komponen hanya memakai peran `Theme`, sehingga semua tema RaKit tetap berlaku ([
 - Setiap ikon punya tooltip dan nama aksesibel. Semua aksi bisa dicapai dari keyboard, termasuk yang baru muncul saat hover.
 - Light dan dark dirancang bersama, dan diperiksa bersama.
 
-## Urutan penerapan
+## Penerapan komponen bersama
 
-Setiap tahap diperiksa di aplikasi sebelum lanjut.
-
-1. Token dan komponen dasar di `ui.rs`.
-2. Bingkai jendela, kartu, tab, status bar.
-3. Pane Terminal dan composer.
-4. Settings.
-5. Explorer, Git, SSH/SFTP, Database, Notes, Network, System Monitor.
-6. Menu, dialog, keadaan kosong.
-
-Status: tahap 1 dan 2 diterapkan. Split pane sudah berupa kartu dan Settings sudah memakai kelompok, toggle, dan segmented; keduanya belum diperiksa di aplikasi. Traffic light masih di title bar. Di Settings, select, input angka, popup, dan breadcrumb masih gaya lama.
+Bingkai jendela, pembatas ukuran, serta sejumlah tombol, field, menu, dan dialog memakai komponen bersama dari `crates/rakit-app/src/ui.rs`. Daftar per layar dan kontrol yang masih lokal ada di [panduan agen](../AGENTS.md#ui-components). Cakupan verifikasi tampilan dicatat di [inventaris fitur](features.md).
 
 Network Tools memakai segmented yang sama dengan pengalih tab di Settings, kolom hasil tanpa garis antarbaris, serta field dan tombol dari komponen bersama. Daftar saran host memakai sorotan netral yang sama dengan Explorer.
 
-## Ide dari Winc setelah paritas
+## Ide dari Winc untuk nanti
 
-Bukan bagian dari paritas dan tidak dikerjakan sebelum gerbang benchmark: titik status program di tab lewat OSC 7501 dan OSC 9;4, konfirmasi saat menempel beberapa baris tanpa bracketed paste, dan port forward otomatis saat membuka tautan `localhost` di sesi SSH. Periksa dulu mana yang sudah dimiliki RaKit.
+Tidak dikerjakan sebelum validasi selesai: titik status program di tab lewat OSC 7501 dan OSC 9;4, konfirmasi saat menempel beberapa baris tanpa bracketed paste, dan port forward otomatis saat membuka tautan `localhost` di sesi SSH. Periksa dulu mana yang sudah ada.
