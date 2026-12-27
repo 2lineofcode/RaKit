@@ -83,7 +83,7 @@ fn main() {
     native_application
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
-            cx.set_app_identity("dev.rakit.native.dev", "RaKit Native");
+            cx.set_app_identity("dev.rakit.native.dev", "RaKit");
             cx.set_reduce_motion(
                 objc2_app_kit::NSWorkspace::sharedWorkspace()
                     .accessibilityDisplayShouldReduceMotion(),
@@ -123,9 +123,9 @@ fn main() {
                 ),
             ]));
             cx.set_menus([Menu {
-                name: "RaKit Native".into(),
+                name: "RaKit".into(),
                 disabled: false,
-                items: vec![MenuItem::action("Quit RaKit Native", Quit)],
+                items: vec![MenuItem::action("Quit RaKit", Quit)],
             }]);
             let load_initial = {
                 let data = frame_data.clone();
@@ -160,7 +160,7 @@ fn main() {
                             window_min_size: Some(window_frame::minimum_size()),
                             display_id,
                             titlebar: Some(gpui::TitlebarOptions {
-                                title: Some("RaKit Native".into()),
+                                title: Some("RaKit".into()),
                                 appears_transparent: true,
                                 traffic_light_position: Some(gpui::point(px(12.5), px(11.))),
                             }),

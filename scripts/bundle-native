@@ -17,7 +17,7 @@ cat > "$2/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIdentifier</key><string>dev.rakit.native.dev</string>
     <key>CFBundleExecutable</key><string>rakit-app</string>
-    <key>CFBundleName</key><string>RaKit Native</string>
+    <key>CFBundleName</key><string>RaKit</string>
     <key>CFBundleIconFile</key><string>app-icon.icns</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>

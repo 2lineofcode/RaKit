@@ -7,6 +7,14 @@ exclude = ["vendor/accesskit_macos", "vendor/alacritty_terminal"]
 edition = "2024"
 rust-version = "1.100"
 
+# Full debug info made target/ grow by gigabytes. Keep line numbers for our own
+# crates (backtraces) and none for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Optimize the SVG rasterizer in debug builds: without it, drawing a terminal
 # background takes over a second. Everything else stays quick to rebuild.
 [profile.dev.package.resvg]

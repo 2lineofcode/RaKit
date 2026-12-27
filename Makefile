@@ -3,30 +3,30 @@ SHELL := /bin/sh
 
 INSTALL_DIR ?= /Applications
 BUNDLE_DIR := $(CURDIR)/target/release/bundle
-APP_BUNDLE := $(BUNDLE_DIR)/RaKit Native.app
-DMG := $(BUNDLE_DIR)/RaKit-Native.dmg
+APP_BUNDLE := $(BUNDLE_DIR)/RaKit.app
+DMG := $(BUNDLE_DIR)/RaKit.dmg
 export INSTALL_DIR APP_BUNDLE DMG
 
 .PHONY: help deps run build install bundle-macos check test clean doctor macos
 
 help:
 	@printf '%s\n' \
-	  'RaKit Native — macOS desktop' \
+	  'RaKit — macOS desktop' \
 	  '' \
 	  '  make deps          Unduh crate sesuai Cargo.lock' \
 	  '  make run           Jalankan app dev (rebuild otomatis, profil terpisah)' \
-	  '  make build         Build release "RaKit Native.app"' \
+	  '  make build         Build release "RaKit.app"' \
 	  '  make install       Build lalu pasang ke /Applications' \
 	  '  make bundle-macos  Build disk image (.dmg)' \
 	  '  make check         Cek format dan Clippy' \
 	  '  make test          Jalankan test Rust' \
-	  '  make clean         Hapus hasil build (profil dev tetap ada)' \
+	  '  make clean         Hapus hasil build (termasuk build agent; profil dev tetap ada)' \
 	  '  make doctor        Cek toolchain lokal' \
 	  '' \
 	  'Ganti lokasi pasang: make install INSTALL_DIR="$$HOME/Applications"'
 
 macos:
-	@test "$$(uname -s)" = Darwin || { echo 'RaKit Native butuh macOS.' >&2; exit 1; }
+	@test "$$(uname -s)" = Darwin || { echo 'RaKit butuh macOS.' >&2; exit 1; }
 
 deps: macos
 	cargo fetch --locked
@@ -46,16 +46,19 @@ build: macos
 
 # ULMO images with APFS fail to mount on the development Mac.
 bundle-macos: build
-	/usr/bin/hdiutil create -quiet -fs HFS+ -volname 'RaKit Native' -srcfolder "$$APP_BUNDLE" -ov -format ULMO "$$DMG"
+	/usr/bin/hdiutil create -quiet -fs HFS+ -volname 'RaKit' -srcfolder "$$APP_BUNDLE" -ov -format ULMO "$$DMG"
 	@printf 'Disk image: %s\n' "$$DMG"
 
 install: build
 	@set -eu; \
 	case "$$INSTALL_DIR" in /*) ;; *) echo 'INSTALL_DIR harus path absolut.' >&2; exit 1 ;; esac; \
-	destination="$$INSTALL_DIR/RaKit Native.app"; \
+	destination="$$INSTALL_DIR/RaKit.app"; \
 	test ! -L "$$destination" || { echo 'Menolak menimpa symlink.' >&2; exit 1; }; \
+	if [ -e "$$destination" ] && [ "$$(/usr/bin/defaults read "$$destination/Contents/Info" CFBundleIdentifier 2>/dev/null)" != dev.rakit.native.dev ]; then \
+	  echo "Menolak menimpa $$destination: itu aplikasi lain (mis. RaKit lama)." >&2; exit 1; \
+	fi; \
 	if ps -axo comm= | /usr/bin/grep -Fxq "$$destination/Contents/MacOS/rakit-app"; then \
-	  echo 'Keluar dulu dari RaKit Native yang terpasang.' >&2; exit 1; \
+	  echo 'Keluar dulu dari RaKit yang terpasang.' >&2; exit 1; \
 	fi; \
 	mkdir -p "$$INSTALL_DIR"; \
 	/usr/bin/rsync -aE --delete "$$APP_BUNDLE/" "$$destination/"; \
@@ -74,7 +77,7 @@ test: macos
 	cargo test --workspace --locked
 
 clean: macos
-	rm -rf -- "$(CURDIR)/target/debug" "$(CURDIR)/target/release"
+	@scripts/clean
 
 doctor: macos
 	@status=0; \

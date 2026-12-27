@@ -1,0 +1,30 @@
+#!/bin/sh
+# make clean: remove build output, showing what is deleted. Keeps target/dev-profile.
+cd "$(dirname "$0")/.." || exit 1
+
+remove() {
+  [ -d "$1" ] || return 0
+  printf 'Menghapus %-16s %6s ... ' "$1" "$(du -sh "$1" | cut -f1 | tr -d ' ')"
+  # An agent build holds this lock; wait for it instead of deleting under it.
+  if [ "$1" = target/agent ]; then
+    common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+    /usr/bin/lockf -k -s -t 0 "$common/cargo-agent.lock" true ||
+      printf '(menunggu build agent selesai) '
+    /usr/bin/lockf -k "$common/cargo-agent.lock" rm -rf -- "$1" || exit 1
+  else
+    rm -rf -- "$1" || exit 1
+  fi
+  echo selesai
+}
+
+if [ ! -d target ]; then
+  echo 'Sudah bersih.'
+  exit 0
+fi
+echo 'Menghitung ukuran target/ ...'
+before=$(du -sk target | cut -f1)
+for dir in target/debug target/release target/agent; do
+  remove "$dir"
+done
+after=$(du -sk target | cut -f1)
+awk -v kb=$((before - after)) 'BEGIN { printf "Ruang dibebaskan: %.1f GB\n", kb / 1048576 }'

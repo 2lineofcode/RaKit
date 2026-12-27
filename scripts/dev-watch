@@ -1,6 +1,6 @@
 #!/bin/bash
-# Rebuild on source changes and reopen RaKit Native. It shares ~/Documents/RaKit
-# with RaKit; RAKIT_ISOLATED=1 uses a separate profile in target/dev-profile.
+# Rebuild on source changes and reopen the app. It shares ~/Documents/RaKit
+# with the old RaKit;RAKIT_ISOLATED=1 uses a separate profile in target/dev-profile.
 cd "$(dirname "$0")/.." || exit 1
 unset RAKIT_DATA_DIR
 if [ -n "$RAKIT_ISOLATED" ]; then
@@ -21,8 +21,8 @@ if ! shlock -f "$lock" -p $$; then
 fi
 trap 'rm -f "$lock"' EXIT
 bundle_dir=$(mktemp -d "$PWD/target/dev-bundle.XXXXXXXX") || exit 1
-bundle="$bundle_dir/RaKit Native.app"
-next_bundle="$bundle_dir/next/RaKit Native.app"
+bundle="$bundle_dir/RaKit.app"
+next_bundle="$bundle_dir/next/RaKit.app"
 trap 'if [ -n "$app" ]; then kill "$app" 2>/dev/null; wait "$app" 2>/dev/null; fi; rm -rf -- "$bundle_dir"; rm -f "$lock"' EXIT
 trap 'exit 0' INT TERM
 stamp=
@@ -31,7 +31,9 @@ while true; do
   if [ "$now" != "$stamp" ]; then
     stamp=$now
     rm -rf -- "$next_bundle"
-    if cargo build -q -p rakit-app && scripts/bundle-native target/debug/rakit-app "$next_bundle"; then
+    echo "$(date +%T) building..."
+    started=$SECONDS
+    if cargo build -p rakit-app && scripts/bundle-native target/debug/rakit-app "$next_bundle"; then
       if [ -n "$app" ]; then
         kill "$app" 2>/dev/null
         wait "$app" 2>/dev/null
@@ -41,7 +43,7 @@ while true; do
       mv "$next_bundle" "$bundle" || exit 1
       "$bundle/Contents/MacOS/rakit-app" &
       app=$!
-      echo "$(date +%T) running pid $app"
+      echo "$(date +%T) running pid $app (ready in $((SECONDS - started))s), watching for changes"
     else
       echo "$(date +%T) build failed; the previous app stays open"
     fi

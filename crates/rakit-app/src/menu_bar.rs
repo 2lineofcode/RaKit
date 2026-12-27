@@ -488,9 +488,9 @@ fn set_title(
         ..
     } = &next;
     let base = if dev {
-        "RaKit Native (Dev)"
+        "RaKit (Dev)"
     } else {
-        "RaKit Native"
+        "RaKit"
     };
     let spoken = [
         base,
