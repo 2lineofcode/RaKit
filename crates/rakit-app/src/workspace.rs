@@ -1122,6 +1122,11 @@ impl Workspace {
             &preview,
             window,
             |this, preview, event: &crate::preview::Event, window, cx| match event {
+                crate::preview::Event::TabSelected(path) => {
+                    if this.explorer.read(cx).preview == *preview {
+                        this.explorer.update(cx, |explorer, cx| explorer.select_file(path, cx));
+                    }
+                }
                 crate::preview::Event::Saved => {
                     if this.explorer.read(cx).preview == *preview {
                         this.explorer

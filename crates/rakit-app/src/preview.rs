@@ -9,9 +9,10 @@ use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
+    dropdown::{Dropdown, Picked},
     explorer::view::file_icon,
-    icons::{icon, icon_button},
     prefs::Prefs,
+    ui::{self, icon_button},
     workspace::{ClosePane, FocusComposer, SaveCommand},
 };
 use gpui::{prelude::*, *};
@@ -19,11 +20,11 @@ use gpui_kit::component::{
     input::{Editor, EditorState, FoldRange},
     text::TextView,
 };
-use rakit_core::i18n::t;
+use rakit_core::i18n::{t, tf};
 use rakit_core::theme::Theme;
 use rakit_terminal::{RemoteTarget, explorer};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -50,6 +51,7 @@ fn image_format(extension: &str) -> Option<ImageFormat> {
 const CHANGED: &str = "File changed on disk. Reopen the preview before saving.";
 
 pub enum Event {
+    TabSelected(String),
     Saved,
     /// A selection for the CLI agent's input.
     SendToAgent(Host, String),
@@ -101,7 +103,45 @@ struct Open {
     _watch: Task<()>,
 }
 
+#[derive(Clone)]
+struct DraggedFileTab {
+    owner: EntityId,
+    key: String,
+    label: String,
+    icon: (&'static str, u32),
+    dirty: bool,
+}
+
+impl Render for DraggedFileTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Prefs::get(cx).theme;
+        ui::document_tab(
+            0,
+            self.label.clone(),
+            self.icon,
+            true,
+            self.dirty,
+            div().id("drag-placeholder"),
+            theme,
+        )
+        .bg(rgb(theme.surface))
+        .text_size(ui_text(12.))
+    }
+}
+
+struct FileTab {
+    source: Source,
+    path: String,
+    key: String,
+    editor: Option<Entity<EditorState>>,
+    save_error: Option<String>,
+    rendered: bool,
+}
+
 pub struct FilePreview {
+    tabs: Vec<FileTab>,
+    tab_scroll: ScrollHandle,
+    tab_menu: Option<Entity<Dropdown>>,
     open: Option<Open>,
     restored: Option<crate::workspace::state::Preview>,
     editor: Option<Entity<EditorState>>,
@@ -113,7 +153,7 @@ pub struct FilePreview {
     actual_size: bool,
     expanded: bool,
     share: f32,
-    saving: bool,
+    saving: HashSet<String>,
     error: Option<String>,
     focus: FocusHandle,
     /// Counts opens, so a slow read cannot replace a newer one.
@@ -163,6 +203,9 @@ fn language(name: &str) -> &'static str {
 impl FilePreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            tabs: Vec::new(),
+            tab_scroll: ScrollHandle::new(),
+            tab_menu: None,
             open: None,
             restored: None,
             editor: None,
@@ -173,7 +216,7 @@ impl FilePreview {
             actual_size: false,
             expanded: false,
             share: SHARE,
-            saving: false,
+            saving: HashSet::new(),
             error: None,
             focus: cx.focus_handle(),
             request: 0,
@@ -192,8 +235,12 @@ impl FilePreview {
             return None;
         };
         Some(crate::workspace::state::Preview {
-            root: root.clone(), path: open.path.clone(), hidden: self.hidden,
-            expanded: self.expanded, rendered: self.rendered, actual_size: self.actual_size,
+            root: root.clone(),
+            path: open.path.clone(),
+            hidden: self.hidden,
+            expanded: self.expanded,
+            rendered: self.rendered,
+            actual_size: self.actual_size,
             share: self.share,
         })
     }
@@ -210,7 +257,7 @@ impl FilePreview {
         let focus = window.focused(cx);
         self.open(saved.root.clone(), saved.path.clone(), window, cx);
         self.restored = Some(saved);
-        if self.open.is_some() {
+        if self.open.as_ref().is_some_and(|open| open.image) {
             self.apply_restored();
         }
         if let Some(focus) = focus {
@@ -242,9 +289,9 @@ impl FilePreview {
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            open.editable && self.text(cx).is_some_and(|text| text != open.original)
-        })
+        self.open
+            .as_ref()
+            .is_some_and(|open| self.text(cx).is_some_and(|text| text != open.original))
     }
 
     /// The handle in the gap before the docked card; the workspace places it.
@@ -294,7 +341,7 @@ impl FilePreview {
     }
 
     pub fn has_drafts(&self, cx: &App) -> bool {
-        !self.drafts.is_empty() || self.dirty(cx)
+        !self.saving.is_empty() || !self.drafts.is_empty() || self.dirty(cx)
     }
 
     pub fn set_active(&mut self, active: bool) {
@@ -302,12 +349,109 @@ impl FilePreview {
     }
 
     fn stash(&mut self, cx: &App) {
-        if self.dirty(cx)
-            && let Some(open) = &self.open
+        if let Some(open) = &self.open
             && let Some(text) = self.text(cx)
         {
-            self.drafts
-                .insert(open.source.key(&open.path), (open.original.clone(), text));
+            let key = open.source.key(&open.path);
+            // Undo during a write can leave the editor equal to the old disk version.
+            if text != open.original || self.saving.contains(&key) {
+                self.drafts.insert(key, (open.original.clone(), text));
+            }
+        }
+    }
+
+    fn begin_tab(&mut self, source: Source, path: String, cx: &mut Context<Self>) {
+        self.stash(cx);
+        if let Some(open) = &self.open
+            && let Some(editor) = self.editor.take()
+        {
+            let previous = open.source.key(&open.path);
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == previous) {
+                tab.editor = Some(editor);
+                tab.rendered = self.rendered;
+            }
+        }
+        self.release_picture(cx);
+        self.cancel_remote_read();
+        self.request += 1;
+        let key = source.key(&path);
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.key == key)
+            .unwrap_or(self.tabs.len());
+        if index == self.tabs.len() {
+            self.tabs.push(FileTab {
+                source: source.clone(),
+                path: path.clone(),
+                key,
+                editor: None,
+                save_error: None,
+                rendered: true,
+            });
+        } else {
+            self.tabs[index].source = source.clone();
+        }
+        self.tab_scroll.scroll_to_item(index);
+        self.editor = None;
+        self.error = None;
+        self.actual_size = false;
+        self.open = Some(Open {
+            source,
+            path,
+            original: String::new(),
+            editable: false,
+            image: false,
+            picture: None,
+            markdown: false,
+            _watch: Task::ready(()),
+        });
+    }
+
+    // A read racing our own write could return the old contents after the save completes.
+    fn resume_saving_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.open else { return false };
+        let key = open.source.key(&open.path);
+        if !self.saving.contains(&key) {
+            return false;
+        }
+        let Some((base, _)) = self.drafts.get(&key) else {
+            return false;
+        };
+        self.show(
+            open.source.clone(),
+            open.path.clone(),
+            explorer::Preview {
+                text: base.clone(),
+                truncated: false,
+            },
+            window,
+            cx,
+        );
+        true
+    }
+
+    fn move_tab(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let position = |key: &str| self.tabs.iter().position(|tab| tab.key == key);
+        if let (Some(from), Some(to)) = (position(from), position(to))
+            && from != to
+        {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            self.tab_scroll.scroll_to_item(to);
+            cx.notify();
+        }
+    }
+
+    fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let (source, path) = (tab.source.clone(), tab.path.clone());
+        cx.emit(Event::TabSelected(path.clone()));
+        match source {
+            Source::Local(root) => self.open(root, path, window, cx),
+            Source::Remote(remote) => self.open_remote(remote, path, window, cx),
         }
     }
 
@@ -322,31 +466,21 @@ impl FilePreview {
         self.hidden = false;
         cx.notify();
         if self.open.as_ref().is_some_and(|open| {
-            matches!(&open.source, Source::Local(current) if current == &root) && open.path == path
+            matches!(&open.source, Source::Local(current) if current == &root)
+                && open.path == path
+                && (self.editor.is_some() || self.error.is_none())
         }) {
             return self.focus_body(window, cx);
         }
-        self.cancel_remote_read();
-        self.stash(cx);
-        self.release_picture(cx);
-        self.request += 1;
+        self.begin_tab(Source::Local(root.clone()), path.clone(), cx);
+        if self.resume_saving_tab(window, cx) {
+            return;
+        }
         let request = self.request;
         let name = file_name(&path);
         let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
         if image_format(extension).is_some() {
-            self.editor = None;
-            self.error = None;
-            self.actual_size = false;
-            self.open = Some(Open {
-                source: Source::Local(root),
-                path,
-                original: String::new(),
-                editable: false,
-                image: true,
-                picture: None,
-                markdown: false,
-                _watch: Task::ready(()),
-            });
+            self.open.as_mut().unwrap().image = true;
             self.focus_body(window, cx);
             cx.notify();
             return;
@@ -359,23 +493,10 @@ impl FilePreview {
                 if this.request != request {
                     return;
                 }
-                this.stash(cx);
                 match read {
                     Ok(read) => this.show(Source::Local(root), path, read, window, cx),
                     Err(error) => {
-                        // An unreadable file still says why, under its own name.
-                        this.editor = None;
                         this.error = Some(error);
-                        this.open = Some(Open {
-                            source: Source::Local(root),
-                            path,
-                            original: String::new(),
-                            editable: false,
-                            image: false,
-                            picture: None,
-                            markdown: false,
-                            _watch: Task::ready(()),
-                        });
                         this.apply_restored();
                         cx.notify();
                     }
@@ -387,6 +508,7 @@ impl FilePreview {
 
     pub fn clear_scope(&mut self, cx: &mut Context<Self>) {
         self.stash(cx);
+        self.tabs.clear();
         self.discard(cx);
     }
 
@@ -413,6 +535,13 @@ impl FilePreview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        for tab in &mut self.tabs {
+            if let Source::Remote(previous) = &mut tab.source
+                && previous.same_connection(&target)
+            {
+                *previous = target.clone().rooted_at(previous);
+            }
+        }
         let Some(open) = &mut self.open else { return };
         let target = match &open.source {
             Source::Remote(previous) if previous.same_connection(&target) => {
@@ -451,25 +580,13 @@ impl FilePreview {
         }) {
             return self.focus_body(window, cx);
         }
-        self.stash(cx);
-        self.release_picture(cx);
-        self.cancel_remote_read();
-        self.request += 1;
+        self.begin_tab(Source::Remote(remote.clone()), path.clone(), cx);
+        if self.resume_saving_tab(window, cx) {
+            return;
+        }
         let request = self.request;
         let stop = Arc::new(AtomicBool::new(false));
         self.remote_read = Some(stop.clone());
-        self.editor = None;
-        self.error = None;
-        self.open = Some(Open {
-            source: Source::Remote(remote.clone()),
-            path: path.clone(),
-            original: String::new(),
-            editable: false,
-            image: false,
-            picture: None,
-            markdown: false,
-            _watch: Task::ready(()),
-        });
         let name = file_name(&path);
         let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
         if let Some(format) = image_format(extension) {
@@ -488,7 +605,7 @@ impl FilePreview {
                 }
                 this.remote_read = None;
                 if !remote.is_current() {
-                    this.discard(cx);
+                    this.clear_scope(cx);
                     return;
                 }
                 match read {
@@ -528,7 +645,7 @@ impl FilePreview {
                 }
                 this.remote_read = None;
                 if !remote.is_current() {
-                    this.discard(cx);
+                    this.clear_scope(cx);
                     return;
                 }
                 match (read, &mut this.open) {
@@ -582,7 +699,17 @@ impl FilePreview {
                     .then(|| "Showing partial file contents.".into())
             });
         let (original, text) = draft.unwrap_or_else(|| (read.text.clone(), read.text));
-        self.show_editor(&path, text, window, cx);
+        let key = source.key(&path);
+        let mut tab = self.tabs.iter_mut().find(|tab| tab.key == key);
+        let save_error = tab.as_mut().and_then(|tab| tab.save_error.take());
+        self.error = self.error.take().or(save_error);
+        self.rendered = tab.as_ref().is_none_or(|tab| tab.rendered);
+        self.editor = tab
+            .and_then(|tab| tab.editor.take())
+            .filter(|editor| editor.read(cx).value().to_string() == text);
+        if self.editor.is_none() {
+            self.show_editor(&path, text, window, cx);
+        }
         let watch = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -604,7 +731,6 @@ impl FilePreview {
             markdown: language == "markdown",
             _watch: watch,
         });
-        self.rendered = true;
         if !self.apply_restored() {
             self.focus_body(window, cx);
         }
@@ -653,7 +779,7 @@ impl FilePreview {
         };
         if !self.active
             || self.hidden
-            || self.saving
+            || self.saving.contains(&open.source.key(&open.path))
             || self.refresh_pending
             || open.image
             || matches!(&open.source, Source::Remote(target) if !target.idle())
@@ -661,6 +787,7 @@ impl FilePreview {
             return;
         }
         let source = open.source.clone();
+        let original = open.original.clone();
         self.refresh_pending = true;
         let path = open.path.clone();
         let request = self.request;
@@ -673,13 +800,16 @@ impl FilePreview {
                 this.refresh_pending = false;
                 let Ok(read) = read else { return };
                 let dirty = this.dirty(cx);
-                if this.request != request || this.saving {
+                if this.request != request {
                     return;
                 }
                 let Some(open) = this.open.as_mut().filter(|open| open.path == path) else {
                     return;
                 };
-                if read.text == open.original {
+                if open.original != original || this.saving.contains(&open.source.key(&path)) {
+                    return;
+                }
+                if read.text == open.original && open.editable != read.truncated {
                     return;
                 }
                 if dirty {
@@ -698,16 +828,15 @@ impl FilePreview {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || !self.dirty(cx) {
-            return;
-        }
         let (Some(open), Some(text)) = (&self.open, self.text(cx)) else {
             return;
         };
         let source = open.source.clone();
         let key = source.key(&open.path);
+        if !open.editable || text == open.original || !self.saving.insert(key.clone()) {
+            return;
+        }
         let (path, expected) = (open.path.clone(), open.original.clone());
-        self.saving = true;
         self.error = None;
         let saved = text.clone();
         let target = path.clone();
@@ -724,11 +853,20 @@ impl FilePreview {
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.saving = false;
-                if this.request != request {
+                this.saving.remove(&key);
+                let reopened = this.open.as_ref().is_some_and(|open| {
+                    open.editable && open.source.key(&open.path) == key && open.original == expected
+                });
+                if this.request != request && !reopened {
                     if result.is_ok() {
                         Self::acknowledge_draft_save(&mut this.drafts, &key, &expected, saved);
+                        cx.emit(Event::Saved);
+                    } else if let Err(error) = result {
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.key == key) {
+                            tab.save_error = Some(error);
+                        }
                     }
+                    cx.notify();
                     return;
                 }
                 match result {
@@ -766,25 +904,43 @@ impl FilePreview {
 
     /// Close, asking first when edits would be lost.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.dirty(cx) {
-            return self.discard(cx);
-        }
         let Some(open) = &self.open else {
             return;
         };
+        self.request_close(open.source.key(&open.path), open.path.clone(), window, cx);
+    }
+
+    fn request_close(
+        &mut self,
+        key: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving.contains(&key) {
+            return;
+        }
+        let active = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.source.key(&open.path) == key);
+        if !(active && self.dirty(cx)) && !self.drafts.contains_key(&key) {
+            return self.close_tab(&key, window, cx);
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Discard unsaved changes?",
-            Some(&file_name(&open.path)),
-            &[t("Cancel"), "Discard"],
+            t("Discard changes?"),
+            Some(&path),
+            &[t("Cancel"), t("Discard changes")],
             cx,
         );
         let request = self.request;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(1) {
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     if this.request == request {
-                        this.discard(cx);
+                        this.drafts.remove(&key);
+                        this.close_tab(&key, window, cx);
                     }
                 });
             }
@@ -792,23 +948,55 @@ impl FilePreview {
         .detach();
     }
 
+    fn close_tab(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.tabs.iter().position(|tab| tab.key == key).unwrap_or(0);
+        self.tabs.retain(|tab| tab.key != key);
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.source.key(&open.path) != key)
+        {
+            cx.notify();
+            return;
+        }
+        let expanded = self.expanded;
+        self.discard(cx);
+        if !self.tabs.is_empty() {
+            self.expanded = expanded;
+            self.select_tab(index.min(self.tabs.len() - 1), window, cx);
+        }
+    }
+
     /// Forget a file that was renamed or moved to the Trash, unless it has edits.
     pub fn has_edits_under(&self, remote: Option<&RemoteTarget>, under: &str, cx: &App) -> bool {
         let key = remote.map_or_else(|| under.into(), |remote| remote.draft_key(under));
         let matches = |path: &str| Path::new(path).starts_with(&key);
-        self.open.as_ref().is_some_and(|open| {
-            matches(&open.source.key(&open.path)) && (self.saving || self.dirty(cx))
-        }) || self.drafts.keys().any(|path| matches(path))
+        self.open
+            .as_ref()
+            .is_some_and(|open| matches(&open.source.key(&open.path)) && self.dirty(cx))
+            || self
+                .drafts
+                .keys()
+                .chain(self.saving.iter())
+                .any(|path| matches(path))
     }
 
-    pub fn forget(&mut self, remote: Option<&RemoteTarget>, under: &str, cx: &mut Context<Self>) {
+    pub fn forget(
+        &mut self,
+        remote: Option<&RemoteTarget>,
+        under: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = remote.map_or_else(|| under.into(), |remote| remote.draft_key(under));
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|open| Path::new(&open.source.key(&open.path)).starts_with(&key))
-        {
-            self.discard(cx);
+        self.tabs
+            .retain(|tab| !Path::new(&tab.key).starts_with(&key));
+        cx.notify();
+        if let Some(open) = &self.open {
+            let active = open.source.key(&open.path);
+            if Path::new(&active).starts_with(&key) {
+                self.close_tab(&active, window, cx);
+            }
         }
         self.drafts
             .retain(|path, _| !Path::new(path).starts_with(&key));
@@ -879,81 +1067,167 @@ impl FilePreview {
     }
 
     fn header(&self, open: &Open, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let name = file_name(&open.path);
-        let (glyph, tint) = file_icon(&name, theme);
+        let active = open.source.key(&open.path);
         let dirty = self.dirty(cx);
-        let mode = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .px(px(9.))
-                .py(px(3.))
-                .text_size(ui_text(11.))
-                .cursor_pointer()
-                .text_color(rgb(if on {
-                    theme.accent_contrast
-                } else {
-                    theme.muted
-                }))
-                .when(on, |button| {
-                    button
-                        .bg(rgb(theme.accent))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .child(label)
-        };
-        let title = div()
+        let saving = self.saving.contains(&active);
+        let mut names = HashMap::new();
+        for tab in &self.tabs {
+            *names.entry(file_name(&tab.path)).or_insert(0usize) += 1;
+        }
+        let mut items = Vec::new();
+        let mut strip = div()
+            .id("preview-tabs")
+            .role(Role::TabList)
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .child(icon(glyph, 16., tint))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name),
+            .gap(px(3.))
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedFileTab>, _, cx| {
+                    let mouse = event.event.position;
+                    let bounds = event.bounds;
+                    if !bounds.contains(&mouse) {
+                        return;
+                    }
+                    let edge = px(24.);
+                    let delta = (edge - (mouse.x - bounds.left())).max(px(0.))
+                        - (edge - (bounds.right() - mouse.x)).max(px(0.));
+                    let offset = this.tab_scroll.offset();
+                    let x =
+                        (offset.x + delta * 0.45).clamp(-this.tab_scroll.max_offset().x, px(0.));
+                    if x != offset.x {
+                        this.tab_scroll.set_offset(point(x, offset.y));
+                        cx.notify();
+                    }
+                }),
+            );
+        let owner = cx.entity_id();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let path = &tab.path;
+            let key = tab.key.clone();
+            let selected = key == active;
+            let changed = (selected && dirty) || self.drafts.contains_key(&key);
+            let name = file_name(path);
+            let icon = file_icon(&name, theme);
+            let label = if names[&name] > 1 {
+                let folder =
+                    distinguishing_folder(path, self.tabs.iter().map(|tab| tab.path.as_str()));
+                format!("{name} · {folder}")
+            } else {
+                name
+            };
+            let hint = if changed {
+                format!("{} · {}", path, t("Unsaved changes"))
+            } else {
+                path.clone()
+            };
+            items.push(SharedString::from(if changed {
+                format!("• {label}")
+            } else {
+                label.clone()
+            }));
+            let path = path.clone();
+            let close = icon_button(
+                ("preview-close", index),
+                "x",
+                if self.saving.contains(&key) {
+                    t("Saving…").into()
+                } else {
+                    tf("Close tab {0}", &[&label])
+                },
+                theme,
             )
-            .when(!open.editable, |title| {
-                title.child(
+            .when(self.saving.contains(&key), |button| {
+                button.opacity(0.4).cursor_default()
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.request_close(key.clone(), path.clone(), window, cx);
+            }));
+            let target = tab.key.clone();
+            let drag = DraggedFileTab {
+                owner,
+                key: target.clone(),
+                label: label.clone(),
+                icon,
+                dirty: changed,
+            };
+            strip = strip.child(
+                ui::document_tab(index, label, icon, selected, changed, close, theme)
+                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<DraggedFileTab>(move |tab, drag, _, _| {
+                        if drag.owner == owner {
+                            tab.border_color(rgb(theme.accent))
+                        } else {
+                            tab
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &DraggedFileTab, _, cx| {
+                        if drag.owner == owner {
+                            this.move_tab(&drag.key, &target, cx);
+                        }
+                    }))
+                    .aria_label(hint.clone())
+                    .tooltip(move |window, cx| ui::tooltip(hint.clone()).build(window, cx))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_tab(index, window, cx)),
+                    ),
+            );
+        }
+        if let Some(menu) = &self.tab_menu {
+            menu.update(cx, |menu, _| {
+                menu.items = items;
+                menu.selected = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.key == active)
+                    .unwrap_or(0);
+            });
+        }
+        div()
+            .flex_none()
+            .h(px(40.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(6.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .child(strip)
+            .children(self.tab_menu.clone())
+            .when(!open.editable && self.editor.is_some(), |bar| {
+                bar.child(
                     div()
                         .flex_none()
                         .text_size(ui_text(10.))
                         .text_color(rgb(theme.muted))
-                        .child(if matches!(open.source, Source::Remote(_)) {
-                            "SSH · Read-only"
-                        } else {
-                            t("Read-only")
-                        }),
+                        .child(t("Read-only")),
                 )
             })
-            .when(dirty, |title| title.child("•"));
-        div()
-            .flex_none()
-            .h(px(39.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .child(title)
             .when(open.markdown, |bar| {
                 bar.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .border_1()
-                        .border_color(rgb(theme.control_border))
-                        .rounded(px(4.))
-                        .overflow_hidden()
-                        .child(mode("preview-mode", t("Preview"), self.rendered).on_click(
-                            cx.listener(|this, _, window, cx| this.set_rendered(true, window, cx)),
-                        ))
-                        .child(mode("raw-mode", t("Raw"), !self.rendered).on_click(
-                            cx.listener(|this, _, window, cx| this.set_rendered(false, window, cx)),
-                        )),
+                    ui::segmented(theme).flex_none().flex_nowrap().children(
+                        [
+                            ("preview-mode", "eye", "Preview", true),
+                            ("raw-mode", "code", "Raw", false),
+                        ]
+                        .map(|(id, glyph, label, rendered)| {
+                            ui::icon_segment(
+                                id,
+                                glyph,
+                                t(label),
+                                t(label),
+                                self.rendered == rendered,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.set_rendered(rendered, window, cx),
+                            ))
+                        }),
+                    ),
                 )
             })
             .when_some(self.selected(open, cx), |bar, (host, text)| {
@@ -968,24 +1242,18 @@ impl FilePreview {
             })
             .when(open.editable, |bar| {
                 bar.child(
-                    div()
-                        .id("save-preview")
-                        .size(px(26.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .when(dirty, |button| {
-                            button.bg(rgb(theme.accent_soft)).cursor_pointer()
-                        })
-                        .when(!dirty, |button| button.opacity(0.4))
-                        .child(icon(
-                            "save",
-                            16.,
-                            if dirty { theme.accent } else { theme.secondary },
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    icon_button(
+                        "save-preview",
+                        "save",
+                        if saving { t("Saving…") } else { t("Save") },
+                        theme,
+                    )
+                    .size(px(26.))
+                    .when(dirty && !saving, |button| button.bg(rgb(theme.accent_soft)))
+                    .when(!dirty || saving, |button| {
+                        button.opacity(0.4).cursor_default()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 )
             })
             .child(
@@ -1005,11 +1273,6 @@ impl FilePreview {
                 )
                 .size(px(26.))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
-            )
-            .child(
-                icon_button("close-preview", "x", t("Close preview"), theme)
-                    .size(px(26.))
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
     }
 
@@ -1131,7 +1394,7 @@ impl FilePreview {
         let Some(editor) = &self.editor else {
             return div()
                 .flex_1()
-                .when(self.remote_read.is_some(), |body| {
+                .when(self.error.is_none(), |body| {
                     body.p(px(12.))
                         .text_color(rgb(theme.muted))
                         .child(t("Loading…"))
@@ -1182,6 +1445,27 @@ impl FilePreview {
     }
 }
 
+/// Show just enough of the parent path to distinguish matching file names.
+fn distinguishing_folder<'a>(path: &'a str, paths: impl Iterator<Item = &'a str>) -> &'a str {
+    let mut depth = 1;
+    for other in paths.filter(|other| *other != path) {
+        let shared = path
+            .rsplit('/')
+            .zip(other.rsplit('/'))
+            .take_while(|(a, b)| a == b)
+            .count();
+        depth = depth.max(shared);
+    }
+    let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    if parent.is_empty() {
+        return "/";
+    }
+    parent
+        .rmatch_indices('/')
+        .nth(depth - 1)
+        .map_or(parent, |(i, _)| &parent[i + 1..])
+}
+
 fn file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -1216,6 +1500,19 @@ impl Render for FilePreview {
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
+        if self.tabs.len() > 1 {
+            self.tab_menu.get_or_insert_with(|| {
+                let menu =
+                    cx.new(|cx| Dropdown::new(vec![], "Open files", 22., cx).icon("chevron-down"));
+                cx.subscribe_in(&menu, window, |this, _, picked: &Picked, window, cx| {
+                    this.select_tab(picked.0, window, cx);
+                })
+                .detach();
+                menu
+            });
+        } else {
+            self.tab_menu = None;
+        }
         let header = self.header(open, theme, cx);
         let body = self.body(open, theme, window, cx);
         div()
@@ -1299,6 +1596,163 @@ mod tests {
     };
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    #[test]
+    fn matching_file_names_show_only_the_needed_folders() {
+        let paths = [
+            "/repo/api/src/main.rs",
+            "/repo/web/src/main.rs",
+            "/tests/main.rs",
+            "/main.rs",
+        ];
+        for (path, label) in paths.into_iter().zip(["api/src", "web/src", "tests", "/"]) {
+            assert_eq!(super::distinguishing_folder(path, paths.into_iter()), label);
+        }
+    }
+
+    #[test]
+    fn preview_tabs_reuse_paths_and_close_individually() {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            Arc::new(crate::icons::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_global(super::Prefs::new(Default::default())));
+        let handle = cx
+            .open_window(size(px(360.), px(180.)), |window, cx| {
+                let view = cx.new(FilePreview::new);
+                view.update(cx, |view, cx| {
+                    for path in ["/a.png", "/b.png", "/a.png"] {
+                        view.open("/".into(), path.into(), window, cx);
+                    }
+                    assert_eq!(view.tabs.len(), 2);
+                    view.close(window, cx);
+                    assert_eq!(view.path().as_deref(), Some("/b.png"));
+                    view.close(window, cx);
+                    assert!(view.path().is_none());
+
+                    let source = super::Source::Local("/".into());
+                    let read = || rakit_terminal::explorer::Preview {
+                        text: "original".into(),
+                        truncated: false,
+                    };
+                    view.begin_tab(source.clone(), "/a.txt".into(), cx);
+                    view.show(source.clone(), "/a.txt".into(), read(), window, cx);
+                    view.show_editor("/a.txt", "edited".into(), window, cx);
+                    let editor = view.editor.clone();
+                    view.open("/".into(), "/b.png".into(), window, cx);
+                    assert!(view.has_drafts(cx));
+                    view.select_tab(0, window, cx);
+                    assert_eq!(view.path().as_deref(), Some("/a.txt"));
+                    view.select_tab(1, window, cx);
+                    assert_eq!(view.path().as_deref(), Some("/b.png"));
+                    view.begin_tab(source.clone(), "/a.txt".into(), cx);
+                    view.show(
+                        source.clone(),
+                        "/a.txt".into(),
+                        rakit_terminal::explorer::Preview {
+                            text: "external".into(),
+                            truncated: true,
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(view.dirty(cx));
+                    view.select_tab(1, window, cx);
+                    assert!(view.has_drafts(cx));
+                    view.begin_tab(source.clone(), "/a.txt".into(), cx);
+                    view.show(source, "/a.txt".into(), read(), window, cx);
+                    assert_eq!(view.text(cx).as_deref(), Some("edited"));
+                    assert!(view.dirty(cx));
+                    assert_eq!(view.editor, editor);
+                    view.move_tab("/a.txt", "/b.png", cx);
+                    assert_eq!(view.tabs[1].key, "/a.txt");
+                    assert_eq!(view.path().as_deref(), Some("/a.txt"));
+                    assert_eq!(view.editor, editor);
+                    assert!(view.dirty(cx));
+                    view.move_tab("/a.txt", "/b.png", cx);
+                    assert_eq!(view.tabs[0].key, "/a.txt");
+                    view.request_close("/b.png".into(), "/b.png".into(), window, cx);
+                    assert_eq!(view.tabs.len(), 1);
+                    assert_eq!(view.path().as_deref(), Some("/a.txt"));
+                    view.begin_tab(super::Source::Local("/".into()), "/other/a.txt".into(), cx);
+                    view.show(
+                        super::Source::Local("/".into()),
+                        "/other/a.txt".into(),
+                        read(),
+                        window,
+                        cx,
+                    );
+                });
+                view
+            })
+            .unwrap();
+        cx.capture_screenshot(handle.into()).unwrap();
+    }
+
+    #[test]
+    fn saving_one_tab_does_not_block_the_next() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let files = [root.join("a.txt"), root.join("b.txt")];
+        for file in &files {
+            std::fs::write(file, "original").unwrap();
+        }
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            Arc::new(crate::icons::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_global(super::Prefs::new(Default::default())));
+        let source = super::Source::Local(root.to_str().unwrap().into());
+        let preview = cx.update(|cx| cx.new(FilePreview::new));
+        cx.open_window(size(px(420.), px(180.)), |window, cx| {
+            let view = preview.clone();
+            view.update(cx, |view, cx| {
+                for file in &files {
+                    let path = file.to_str().unwrap();
+                    view.begin_tab(source.clone(), path.into(), cx);
+                    view.show(
+                        source.clone(),
+                        path.into(),
+                        rakit_terminal::explorer::Preview {
+                            text: "original".into(),
+                            truncated: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    view.show_editor(path, "edited".into(), window, cx);
+                    view.save(window, cx);
+                    view.close(window, cx);
+                    assert_eq!(view.path().as_deref(), Some(path));
+                }
+                assert_eq!(view.saving.len(), 2);
+                view.select_tab(0, window, cx);
+                assert_eq!(view.text(cx).as_deref(), Some("edited"));
+                view.show_editor(files[0].to_str().unwrap(), "newer".into(), window, cx);
+                view.select_tab(1, window, cx);
+                assert_eq!(view.text(cx).as_deref(), Some("edited"));
+            });
+            view
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = preview.read(cx);
+            assert!(view.saving.is_empty());
+            assert!(!view.dirty(cx));
+            assert_eq!(
+                view.drafts[files[0].to_str().unwrap()],
+                ("edited".into(), "newer".into())
+            );
+        });
+        for file in files {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "edited");
+        }
+    }
 
     #[test]
     fn editor_paints_syntax_colors() {

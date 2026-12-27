@@ -238,6 +238,46 @@ fn segment_frame(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stat
         .focus_visible(move |tab| tab.border_color(rgb(theme.accent)))
 }
 
+/// A document tab keeps the close target in place as the pointer moves.
+pub fn document_tab(
+    index: usize,
+    label: String,
+    icon: (&'static str, u32),
+    selected: bool,
+    dirty: bool,
+    close: Stateful<Div>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let group = SharedString::from(format!("document-{index}"));
+    segment_frame(("document", index), selected, theme)
+        .group(group.clone())
+        .h(px(CONTROL_HEIGHT))
+        .max_w(px(210.))
+        .pl(px(9.))
+        .pr(px(3.))
+        .gap(px(6.))
+        .when(selected, |tab| {
+            tab.bg(rgb(theme.accent_soft))
+                .border_color(transparent_black())
+        })
+        .child(crate::icons::icon(icon.0, 15., icon.1).flex_none())
+        .child(div().min_w_0().truncate().child(label))
+        .when(dirty, |tab| {
+            tab.child(
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(rgb(theme.accent)),
+            )
+        })
+        .child(close.size(px(20.)).when(!selected, |button| {
+            button
+                .invisible()
+                .group_hover(group, |button| button.visible())
+        }))
+}
+
 /// One tab of a page's main sections: an icon and a name.
 pub fn page_tab(
     id: impl Into<ElementId>,

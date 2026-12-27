@@ -838,10 +838,7 @@ impl Explorer {
         .detach();
     }
 
-    pub fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
+    pub(crate) fn select_file(&mut self, path: &str, cx: &mut Context<Self>) {
         // The row on show is the selected one, with its size in the footer.
         let entry = self
             .listings
@@ -852,6 +849,13 @@ impl Explorer {
         if let Some(entry) = entry {
             self.select(entry, cx);
         }
+    }
+
+    pub fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.select_file(&path, cx);
         let remote = self.remote.clone();
         self.preview.update(cx, |preview, cx| {
             if let Some(remote) = remote {
@@ -983,7 +987,7 @@ impl Explorer {
             move |this, (), window, cx| {
                 if let Some(path) = renamed {
                     this.preview.update(cx, |preview, cx| {
-                        preview.forget(this.remote.as_ref(), &path, cx)
+                        preview.forget(this.remote.as_ref(), &path, window, cx)
                     });
                 }
                 this.reload(window, cx);
@@ -1061,7 +1065,7 @@ impl Explorer {
                     },
                     move |this, (), window, cx| {
                         this.preview.update(cx, |preview, cx| {
-                            preview.forget(this.remote.as_ref(), &entry.path, cx)
+                            preview.forget(this.remote.as_ref(), &entry.path, window, cx)
                         });
                         this.reload(window, cx);
                     },
