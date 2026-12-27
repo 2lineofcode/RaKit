@@ -10,7 +10,7 @@ mod panel;
 mod parts;
 
 use super::ssh::ConnectInTerminal;
-use crate::{prefs::Prefs, ssh_keychain::Keychain};
+use crate::{prefs::Prefs, ssh_passwords::PasswordFiles};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use model::Sort;
@@ -208,7 +208,8 @@ impl SftpView {
                 }
             })
         });
-        let service = Some(Arc::new(Sftp::new(data, Arc::new(Keychain))));
+        let passwords = Arc::new(PasswordFiles::new(&data));
+        let service = Some(Arc::new(Sftp::new(data, passwords)));
         let quit = cx.on_app_quit(Self::shutdown);
         let release = cx.on_release(|view, cx| {
             if let Some(service) = view.service.take() {

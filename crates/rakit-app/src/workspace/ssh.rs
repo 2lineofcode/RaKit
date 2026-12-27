@@ -20,7 +20,7 @@ use crate::{
     motion::Motion,
     prefs::Prefs,
 };
-use crate::{pane::Pane, ssh_keychain::Keychain};
+use crate::{pane::Pane, ssh_passwords::PasswordFiles};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
@@ -177,11 +177,12 @@ impl Workspace {
             None => view.resume.take(),
         });
         let data = self.data_dir.clone();
-        let task = cx.background_spawn(async move { ssh::host(&data, host_id) });
+        let lookup = data.clone();
+        let task = cx.background_spawn(async move { ssh::host(&lookup, host_id) });
         cx.spawn_in(window, async move |workspace, cx| {
             let host = task.await.and_then(|host| {
                 let same = previous.as_deref() == Some(&endpoint(&host));
-                let target = crate::ssh_keychain::target(&host)
+                let target = crate::ssh_passwords::target(&host, &data)
                     .and_then(|target| target.at(cwd.as_deref().filter(|_| same)))
                     .map_err(|_| "Invalid SSH endpoint.")?;
                 Ok((host, target))
@@ -555,8 +556,11 @@ impl Vault {
                     .default_value(value)
             })
         });
-        let password = (host.credential_ref.is_none() || host.has_native_password()).then(|| {
-            let placeholder = if host.has_native_password() {
+        let has_password = host.has_native_password() || host.has_old_native_password();
+        let password = (host.credential_ref.is_none() || has_password).then(|| {
+            let placeholder = if host.has_old_native_password() {
+                t("Re-enter the SSH password to save it locally")
+            } else if host.has_native_password() {
                 t("Leave blank to keep the saved password")
             } else {
                 t("Enter SSH password")
@@ -590,7 +594,7 @@ impl Vault {
             id: host.id,
             fields,
             password,
-            has_password: host.has_native_password(),
+            has_password,
             clear_password: false,
             _submit: submit,
         });
@@ -654,7 +658,7 @@ impl Vault {
             credential_ref: None,
         };
         self.write(window, cx, move |data| {
-            ssh::save(data, host, &password, clear, &Keychain)
+            ssh::save(data, host, &password, clear, &PasswordFiles::new(data))
         });
     }
 
@@ -662,7 +666,9 @@ impl Vault {
         let Some(id) = self.removing.as_ref().map(|host| host.id) else {
             return;
         };
-        self.write(window, cx, move |data| ssh::remove(data, id, &Keychain));
+        self.write(window, cx, move |data| {
+            ssh::remove(data, id, &PasswordFiles::new(data))
+        });
     }
 
     /// Move `id` to where `target` is now.
@@ -1282,7 +1288,12 @@ impl Vault {
                             }
                         }))
                 }))
-                .child(note(t("Stored in macOS Keychain."), theme))
+                .when(editor.password.is_some(), |form| {
+                    form.child(note(
+                        t("Saved in a local file readable only by your account."),
+                        theme,
+                    ))
+                })
                 .children(status)
                 .child(
                     actions(theme).child(cancel).child(

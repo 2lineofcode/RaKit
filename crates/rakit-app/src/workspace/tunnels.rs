@@ -12,7 +12,7 @@ use crate::{
     icons::{icon, icon_button},
     motion::Motion,
     prefs::{Prefs, ui_text},
-    ssh_keychain::Keychain,
+    ssh_passwords::PasswordFiles,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -61,7 +61,8 @@ fn open(backend: &Backend, data: DataDir) -> Result<(&Tunnels, bool), &'static s
     backend
         .get_or_init(|| {
             let writable = data.is_writable();
-            Ok((Tunnels::new(data, Arc::new(Keychain)), writable))
+            let passwords = Arc::new(PasswordFiles::new(&data));
+            Ok((Tunnels::new(data, passwords), writable))
         })
         .as_ref()
         .map(|(tunnels, writable)| (tunnels, *writable))
@@ -549,8 +550,8 @@ impl TunnelsView {
     fn render_card(
         &self,
         row: &Snapshot,
-        modal: bool,
         columns: u16,
+        modal: bool,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -644,9 +645,9 @@ impl TunnelsView {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_size(ui_text(13.))
                                     .text_color(rgb(theme.heading))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(tunnel.label.clone()),
                             )
                             .child(
@@ -740,7 +741,6 @@ impl TunnelsView {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .child(
                     .mt_auto()
                     .when(self.writable, |cell| {
                         cell.child(
@@ -789,6 +789,7 @@ impl TunnelsView {
                         )
                     })
                     .child(div().flex_1())
+                    .child(
                         action(
                             icon_button(
                                 ("ssh-tunnel-toggle", key),
@@ -987,8 +988,8 @@ impl Render for TunnelsView {
             })
             .collect();
         let count = shown.len();
-        let cards: Vec<AnyElement> = shown
         let columns = crate::ui::card_grid_columns(window);
+        let cards: Vec<AnyElement> = shown
             .into_iter()
             .map(|row| self.render_card(row, columns, modal, theme, cx))
             .collect();

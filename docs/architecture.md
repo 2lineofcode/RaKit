@@ -11,7 +11,7 @@ rakit-ssh  rakit-network  rakit-notes  rakit-database     (fase berikutnya)
    │
    ▼
 rakit-core              DataDir, SQLite, settings, child process, validasi
-rakit-platform          Keychain, notifikasi, hotkey, dialog, Quake (AppKit)
+rakit-platform          notifikasi, hotkey, dialog, Quake (AppKit)
 ```
 
 ## Crate
@@ -86,7 +86,7 @@ Runtime Tokio dibuat saat fitur pertama membutuhkannya. Fase 0 dan 1 cukup denga
 | Tab, split, fokus, draft | `rakit-app` | Layout saja |
 | Settings, shortcut | `rakit-core` | JSON, tulis atomik |
 | History, host, koneksi | Crate fitur | SQLite, migrasi append-only |
-| Kredensial | `rakit-platform` | Keychain |
+| Kredensial yang disimpan | `rakit-app` | File lokal yang hanya dapat dibaca akun pemilik |
 
 Output terminal, secret, dan prompt agent tidak pernah masuk log atau disk. Path selalu berasal dari `DataDir` ([data](data.md)).
 

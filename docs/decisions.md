@@ -214,3 +214,11 @@ Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi
 - Profil konektor yang dihapus tetap tersimpan di vault, tampil dengan ikon server, dan tidak dibuka.
 - Pratinjau Markdown tidak lagi menggambar Mermaid dan rumus LaTeX; keduanya tampil sebagai teks.
 - Grammar sorotan Swift, C++, dan Ruby dihapus. File itu tampil tanpa warna.
+
+## D34. Kata sandi SSH disimpan di file lokal
+
+**27 Desember 2026, atas permintaan pemilik proyek.** Penyimpanan password SSH di Keychain pada D23 diganti file lokal. Terminal SSH, SFTP, dan Port Forwarding memakai penyimpanan yang sama.
+
+- Setiap password yang disimpan memakai satu file di `~/Library/Application Support/RaKit Native/ssh-passwords/` dengan izin file `0600` dan direktori `0700`. Profil terisolasi memakai subdirektori `ssh-passwords` di root profilnya.
+- File berisi teks biasa. Password terikat ke profil dan alamat, pengguna, serta port SSH. Mengganti atau menghapus password membersihkan file lama setelah perubahan profil berhasil.
+- Referensi lama tetap bisa dibaca dari vault. Isi ulang password sekali lewat Edit host untuk mengganti referensi Keychain Native dengan referensi file. Item Keychain yang lama tidak dibaca atau dihapus oleh RaKit Native.

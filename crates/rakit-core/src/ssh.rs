@@ -58,7 +58,14 @@ fn read_host(connection: &Connection, id: i64) -> Result<Host, &'static str> {
     ).optional().map_err(|_| READ_FAILED)?.ok_or("SSH host not found.")
 }
 
-const NATIVE: &str = "native-ssh-v1:";
+const NATIVE: &str = "native-ssh-file-v1:";
+const OLD_NATIVE: &str = "native-ssh-v1:";
+
+fn reference_with_prefix<'a>(reference: &'a str, prefix: &str) -> Option<&'a str> {
+    let account = reference.strip_prefix(prefix)?;
+    (account.len() == 32 && account.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(reference)
+}
 
 pub trait Credentials {
     fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, &'static str>;
@@ -67,15 +74,20 @@ pub trait Credentials {
 }
 
 impl Host {
+    /// Whether the stored reference points to a password file.
     pub fn has_native_password(&self) -> bool {
         self.native_reference().is_some()
     }
 
+    pub fn has_old_native_password(&self) -> bool {
+        self.credential_ref
+            .as_deref()
+            .and_then(|reference| reference_with_prefix(reference, OLD_NATIVE))
+            .is_some()
+    }
+
     fn native_reference(&self) -> Option<&str> {
-        let reference = self.credential_ref.as_deref()?;
-        let account = reference.strip_prefix(NATIVE)?;
-        (account.len() == 32 && account.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then_some(reference)
+        reference_with_prefix(self.credential_ref.as_deref()?, NATIVE)
     }
 
     fn binding(&self, data: &DataDir) -> Vec<u8> {
@@ -112,7 +124,7 @@ fn valid_password(value: &[u8]) -> bool {
         && !value.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
 }
 
-// shortcut: a failed cleanup can leave an orphaned native item, add durable cleanup if items accumulate.
+// shortcut: a failed cleanup can leave an orphaned password file, add durable cleanup if files accumulate.
 fn cleanup_password(data: &DataDir, host: &Host, credentials: &dyn Credentials) {
     if let Some(reference) = host.native_reference()
         && host.password(data, credentials).is_some()
@@ -200,7 +212,8 @@ pub fn save(
             let endpoint_changed = old.address != host.address
                 || old.username != host.username
                 || old.port != host.port;
-            if old.native_reference().is_none()
+            if !old.has_native_password()
+                && !old.has_old_native_password()
                 && (endpoint_changed || clear || !password.is_empty())
             {
                 return Err("Manage this host's legacy password in RaKit.");
@@ -271,7 +284,10 @@ pub fn remove(
     let mut removed = None;
     let result = change(data, |connection| {
         let host = read_host(connection, id)?;
-        if host.credential_ref.is_some() && !host.has_native_password() {
+        if host.credential_ref.is_some()
+            && !host.has_native_password()
+            && !host.has_old_native_password()
+        {
             return Err("Remove this host's legacy password in RaKit first.");
         }
         connection

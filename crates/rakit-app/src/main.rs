@@ -19,7 +19,7 @@ mod preview;
 mod quake;
 mod settings;
 mod settings_writer;
-mod ssh_keychain;
+mod ssh_passwords;
 mod store;
 mod system_monitor;
 mod ui;

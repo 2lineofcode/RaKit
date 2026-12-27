@@ -886,7 +886,7 @@ impl Workspace {
         }
         let session = match &ssh {
             Some(_) if disconnected => Terminal::disconnected_ssh(FIRST_SIZE),
-            Some(host) => crate::ssh_keychain::target(host)
+            Some(host) => crate::ssh_passwords::target(host, &self.data_dir)
                 .and_then(|target| target.at(cwd.as_deref()))
                 .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target)),
             None => Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ())),

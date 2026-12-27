@@ -297,7 +297,7 @@ impl Drop for Tunnels {
     }
 }
 
-/// Only passwords saved by RaKit Native are readable; other hosts use keys or the agent.
+/// Only passwords saved to a local file are readable; other hosts use keys or the agent.
 fn password(
     host: &Host,
     data: &DataDir,
