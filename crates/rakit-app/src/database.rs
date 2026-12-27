@@ -12,7 +12,7 @@ mod explorer;
 mod files;
 mod grid;
 mod menu;
-mod passwords;
+pub(crate) mod passwords;
 mod properties;
 mod query;
 mod result;

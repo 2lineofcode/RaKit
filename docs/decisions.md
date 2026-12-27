@@ -222,3 +222,11 @@ Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi
 - Setiap password yang disimpan memakai satu file di `~/Library/Application Support/RaKit Native/ssh-passwords/` dengan izin file `0600` dan direktori `0700`. Profil terisolasi memakai subdirektori `ssh-passwords` di root profilnya.
 - File berisi teks biasa. Password terikat ke profil dan alamat, pengguna, serta port SSH. Mengganti atau menghapus password membersihkan file lama setelah perubahan profil berhasil.
 - Referensi lama tetap bisa dibaca dari vault. Isi ulang password sekali lewat Edit host untuk mengganti referensi Keychain Native dengan referensi file. Item Keychain yang lama tidak dibaca atau dihapus oleh RaKit Native.
+
+## D35. File kredensial berada di direktori profil
+
+Atas permintaan pemilik proyek, lokasi file pada D23, D32, dan D34 dipindahkan ke root profil. Profil normal memakai `~/Documents/RaKit/` untuk `ai-keys.json`, `database-passwords.json`, dan `ssh-passwords/`. Profil terisolasi memakai root masing-masing.
+
+Saat profil normal dibuka, RaKit memindahkan kredensial file dari Application Support sebelum jendela ditampilkan. Entri JSON milik profil lain tetap di lokasi lama. File lama dibersihkan setelah salinannya berhasil disimpan. Keychain tetap tidak diakses.
+
+File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa file bisa ikut sinkronisasi Documents dan backup.

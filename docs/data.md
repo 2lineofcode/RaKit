@@ -11,9 +11,9 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 | Settings, shortcut | `settings.json`, `keybindings.json` | Sama |
 | Notes | `notes/` di root | Sama |
 | Bundle ID | `dev.rakit.desktop` | `dev.rakit.native.dev` |
-| Kata sandi SSH | Keychain `dev.rakit.desktop.ssh-password` | File di `~/Library/Application Support/RaKit Native/ssh-passwords/` (izin `0600`, [D34](decisions.md#d34-kata-sandi-ssh-disimpan-di-file-lokal)) |
-| Kata sandi PostgreSQL | Keychain `dev.rakit.desktop.database-password` | File `~/Library/Application Support/RaKit Native/database-passwords.json` (izin `0600`) bila diingat ([D32](decisions.md#d32-kata-sandi-postgresql-bisa-diingat-di-file-lokal)) |
-| API key AI | Keychain `dev.rakit.desktop.ai-api-key` | File `~/Library/Application Support/RaKit Native/ai-keys.json` (izin `0600`, [D23](decisions.md#d23-api-key-ai-disimpan-di-file)) |
+| Kata sandi SSH | Keychain `dev.rakit.desktop.ssh-password` | File di `~/Documents/RaKit/ssh-passwords/` (izin `0600`, [D34](decisions.md#d34-kata-sandi-ssh-disimpan-di-file-lokal)) |
+| Kata sandi PostgreSQL | Keychain `dev.rakit.desktop.database-password` | File `~/Documents/RaKit/database-passwords.json` (izin `0600`) bila diingat ([D32](decisions.md#d32-kata-sandi-postgresql-bisa-diingat-di-file-lokal)) |
+| API key AI | Keychain `dev.rakit.desktop.ai-api-key` | File `~/Documents/RaKit/ai-keys.json` (izin `0600`, [D23](decisions.md#d23-api-key-ai-disimpan-di-file)) |
 
 ## Aturan
 
@@ -21,7 +21,7 @@ Profil normal RaKit Native menggunakan direktori RaKit yang sama sesuai [D11](de
 2. `make run` memakai profil normal ([D24](decisions.md#d24-profil-normal-dibuka-untuk-ditulis)); `make run-isolated` memakai `target/dev-profile`. Field khusus native disimpan di `native-settings.json`, karena RaKit mereset `settings.json` yang memuat field asing. Salinan sebelum tulisan pertama ada di `backups/before-native/`. Tes dan benchmark menggunakan `RAKIT_DATA_DIR` yang absolut dan terisolasi. Penjaga menguji symlink dan menolak pengalih yang menuju profil normal.
 3. Buktikan kompatibilitas melalui fixture dari skema dan format RaKit sebelum fitur boleh menulis ke profil normal. Siapkan cadangan sebelum penulisan pertama yang mengubah format.
 4. Skema awal mengikuti baseline 001 RaKit. Migrasi append-only harus punya jalur kembali yang teruji.
-5. Kata sandi SSH yang disimpan berada di file lokal (D34). Kata sandi PostgreSQL diminta saat membuka koneksi, kecuali sudah diingat (D32). API key AI disimpan di file dan dibedakan menurut profil dan URL dasar server (D23).
+5. Kata sandi SSH yang disimpan berada di file lokal (D34). Kata sandi PostgreSQL diminta saat membuka koneksi, kecuali sudah diingat (D32). API key AI disimpan di file dan dibedakan menurut profil dan URL dasar server (D23). Sejak D35, ketiganya berada di root profil. Saat profil normal dibuka, RaKit memindahkan kredensial file dari Application Support. Kredensial ini berupa teks biasa dan bisa ikut sinkronisasi Documents atau backup.
 
 ## Benturan saat dua aplikasi berjalan bersamaan
 

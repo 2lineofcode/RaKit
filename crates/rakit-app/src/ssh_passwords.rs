@@ -9,7 +9,7 @@ use std::{
     fs::{self, DirBuilder, Metadata, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
 
@@ -18,18 +18,40 @@ const SAVE: &str = "Unable to save the SSH password file.";
 const REMOVE: &str = "Unable to remove the SSH password file.";
 const LIMIT: usize = 8192;
 
-pub(crate) struct PasswordFiles(Option<PathBuf>);
+pub(crate) struct PasswordFiles(PathBuf);
 
 impl PasswordFiles {
     pub(crate) fn new(data: &DataDir) -> Self {
-        let folder = if data.is_isolated() {
-            Some(data.root().join("ssh-passwords"))
-        } else {
-            std::env::var_os("HOME").map(|home| {
-                PathBuf::from(home).join("Library/Application Support/RaKit Native/ssh-passwords")
-            })
+        Self(data.root().join("ssh-passwords"))
+    }
+
+    pub(crate) fn migrate(&self, legacy: &Path) -> Result<(), &'static str> {
+        let directory = match fs::symlink_metadata(legacy) {
+            Ok(info) if info.is_dir() && private(&info) => {
+                fs::read_dir(legacy).map_err(|_| READ)?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            _ => return Err(READ),
         };
-        Self(folder)
+        let source = Self(legacy.to_owned());
+        for entry in directory {
+            let name = entry.map_err(|_| READ)?.file_name();
+            let Some(id) = name.to_str() else { continue };
+            if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                continue;
+            }
+            let account = format!("migration:{id}");
+            let Some(value) = source.get(&account)? else {
+                continue;
+            };
+            match self.get(&account)? {
+                Some(current) if current.as_slice() == value.as_slice() => {}
+                Some(_) => return Err(SAVE),
+                None => self.set(&account, &value)?,
+            }
+            source.remove(&account)?;
+        }
+        Ok(())
     }
 
     fn path(&self, account: &str, create: bool) -> io::Result<PathBuf> {
@@ -38,7 +60,7 @@ impl PasswordFiles {
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(invalid());
         }
-        let folder = self.0.as_ref().ok_or_else(invalid)?;
+        let folder = &self.0;
         if create {
             DirBuilder::new()
                 .recursive(true)

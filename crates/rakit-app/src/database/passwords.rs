@@ -1,32 +1,23 @@
 //! Remembered server passwords in an owner-only file (D32).
 //!
-//! Plain text, outside the profile folder so it is not carried along when
-//! `~/Documents` is synced. Every function reads or writes a file: call them
-//! off the main thread.
+//! Call these functions off the main thread.
 
+use crate::credential_files::{load_json, save_json};
 use rakit_core::{DataDir, database::postgres};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
-    fs,
-    io::{ErrorKind, Read, Write},
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use zeroize::Zeroizing;
 
 const SAVE: &str = "Unable to save the database password.";
-const LIMIT: u64 = 256 * 1024;
+pub(crate) const LIMIT: u64 = 256 * 1024;
 
 pub(super) type Password = Arc<Zeroizing<Vec<u8>>>;
 
-/// Tests keep the file inside their own profile.
-fn path(data: &DataDir) -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(data.root().join("database-passwords.json"));
-    }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    Some(home.join("Library/Application Support/RaKit Native/database-passwords.json"))
+fn path(data: &DataDir) -> PathBuf {
+    data.root().join("database-passwords.json")
 }
 
 /// Every entry of one profile starts with this.
@@ -41,22 +32,9 @@ fn account(data: &DataDir, profile: i64, target: &postgres::Target) -> Option<St
     Some(format!("{}{kind}:{target_text}", owner(data, profile)))
 }
 
-fn load(path: &Path) -> Option<Map<String, Value>> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Some(Map::new()),
-        Err(_) => return None,
-    };
-    let mut text = Zeroizing::new(String::new());
-    file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= LIMIT)
-        .then(|| serde_json::from_str(&text).ok())
-        .flatten()
-}
-
 pub(super) fn get(data: &DataDir, profile: i64, target: &postgres::Target) -> Option<Password> {
     let account = account(data, profile, target)?;
-    match load(&path(data)?)?.remove(&account)? {
+    match load_json(&path(data), LIMIT).ok()?.remove(&account)? {
         Value::String(password) if postgres::valid_password(&password) => {
             Some(Arc::new(Zeroizing::new(password.into_bytes())))
         }
@@ -72,8 +50,11 @@ pub(super) fn set(
 ) -> Result<(), &'static str> {
     static WRITE: Mutex<()> = Mutex::new(());
     let _write = WRITE.lock().map_err(|_| SAVE)?;
-    let path = path(data).ok_or(SAVE)?;
-    let mut passwords = load(&path).ok_or(SAVE)?;
+    if !data.is_writable() {
+        return Err(SAVE);
+    }
+    let path = path(data);
+    let mut passwords = load_json(&path, LIMIT).map_err(|_| SAVE)?;
     let before = passwords.len();
     let owner = owner(data, profile);
     passwords.retain(|account, _| !account.starts_with(&owner));
@@ -86,25 +67,13 @@ pub(super) fn set(
         None if !removed => return Ok(()),
         None => {}
     }
-    let text = Zeroizing::new(serde_json::to_string(&passwords).map_err(|_| SAVE)?);
-    if text.len() as u64 > LIMIT {
-        return Err(SAVE);
-    }
-    let folder = path.parent().ok_or(SAVE)?;
-    fs::create_dir_all(folder).map_err(|_| SAVE)?;
-    if !cfg!(test) {
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(|_| SAVE)?;
-    }
-    // The temporary file is created owner-only.
-    let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|_| SAVE)?;
-    file.write_all(text.as_bytes()).map_err(|_| SAVE)?;
-    file.persist(path).map_err(|_| SAVE)?;
-    Ok(())
+    save_json(&path, &passwords, LIMIT).map_err(|_| SAVE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn a_password_is_owner_only_and_tied_to_its_target() {
@@ -124,10 +93,7 @@ mod tests {
         set(&data, 1, Some((&target, b"one two"))).unwrap();
         set(&data, 11, Some((&target, b"other"))).unwrap();
         assert_eq!(get(&data, 1, &target).unwrap().as_slice(), b"one two");
-        let mode = fs::metadata(path(&data).unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = fs::metadata(path(&data)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         target.host = "elsewhere.test".into();
         assert!(get(&data, 1, &target).is_none());

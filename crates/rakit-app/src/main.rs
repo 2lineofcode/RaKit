@@ -1,6 +1,7 @@
 mod agent_send;
 mod ai_key;
 mod background;
+mod credential_files;
 mod database;
 mod dropdown;
 mod explorer;
@@ -130,16 +131,22 @@ fn main() {
             let load_initial = {
                 let data = frame_data.clone();
                 cx.background_spawn(async move {
+                    let migration = if data.is_writable() {
+                        credential_files::migrate(&data).err()
+                    } else {
+                        None
+                    };
                     let hosts = if has_saved_ssh {
                         rakit_core::ssh::hosts(&data).unwrap_or_default()
                     } else {
                         Vec::new()
                     };
-                    (window_frame::load(&data), hosts)
+                    (window_frame::load(&data), hosts, migration)
                 })
             };
             cx.spawn(async move |cx| {
-                let (frame, restored_hosts) = load_initial.await;
+                let (frame, restored_hosts, migration) = load_initial.await;
+                let notice = notice.or(migration);
                 let (display_id, bounds) = cx.update(|cx| {
                     frame
                         .and_then(|frame| window_frame::fit(frame, cx))
