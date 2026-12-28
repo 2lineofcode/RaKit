@@ -2476,14 +2476,24 @@ impl Render for SettingsPanel {
             let chosen = self.destination == name;
             crate::ui::list_row(name, chosen, theme)
                 .h(px(crate::ui::CONTROL_HEIGHT))
-                .gap(px(8.))
-                .px(px(8.))
+                .gap(px(9.))
+                // Lines the icon up with the one in the search field above.
+                .px(px(10.))
                 .text_color(rgb(if chosen {
                     theme.heading
                 } else {
                     theme.secondary
                 }))
-                .child(icon(glyph, 15., theme.secondary))
+                .when(chosen, |row| row.font_weight(FontWeight::MEDIUM))
+                .child(icon(
+                    glyph,
+                    15.,
+                    if chosen {
+                        theme.accent
+                    } else {
+                        theme.secondary
+                    },
+                ))
                 .child(t(name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.search
@@ -2559,12 +2569,23 @@ impl Render for SettingsPanel {
                 icon_button("settings-close", "x", t("Close"), theme)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             );
+        // Sets the groups of categories apart.
+        let divider = || {
+            div()
+                .flex_none()
+                .h(px(1.))
+                .mx(px(10.))
+                .my(px(4.))
+                .bg(rgb(theme.line))
+        };
         let sidebar = div()
             .flex_none()
             .w(px(200.))
             .flex()
             .flex_col()
             .bg(rgb(theme.panel))
+            // The dialog does not clip to its corners: each side rounds its own.
+            .rounded_l(px(crate::ui::CARD_RADIUS - 1.))
             .child(
                 div()
                     .h(px(48.))
@@ -2592,12 +2613,17 @@ impl Render for SettingsPanel {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .p(px(8.))
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .pb(px(8.))
                     .child(general)
+                    .child(divider())
                     .child(terminal)
                     .child(network)
+                    .child(divider())
                     .child(ai)
+                    .child(divider())
                     .child(keyboard),
             )
             .child(div().flex_1())
@@ -2617,6 +2643,7 @@ impl Render for SettingsPanel {
             .flex()
             .flex_col()
             .bg(rgb(theme.terminal.background))
+            .rounded_r(px(crate::ui::CARD_RADIUS - 1.))
             .child(header)
             .children(shortcuts.then(|| self.shortcuts_toolbar(theme, window, cx)))
             .when(has_tabs, |content| {
