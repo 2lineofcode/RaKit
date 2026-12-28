@@ -16,11 +16,14 @@ mod history;
 mod keys;
 mod picker;
 mod select;
+mod start;
+pub use start::OpenHost;
 mod ssh_startup;
 mod words;
 
 use crate::dropdown::{Dropdown, Picked};
 use crate::motion;
+use crate::motion::Motion as _;
 use crate::prefs::ui_text;
 use crate::{
     icons::{icon, icon_button, short_home, short_path},
@@ -122,6 +125,12 @@ pub struct Pane {
     /// Where the folder and branch chips were last drawn; their pickers open above.
     chips: Rc<[Cell<Bounds<Pixels>>; 2]>,
     composer_slot: motion::Slot,
+    start: start::Start,
+    /// The output area as last painted, which sizes the start screen.
+    area: gpui::Size<Pixels>,
+    /// The newest finished block seen, and the one still flashing.
+    finished_block: u64,
+    flash: Option<(u64, bool, std::time::Instant)>,
     timeline_query: Entity<InputState>,
     timeline_scroll: ScrollHandle,
     /// The placeholder is cleared while a suggestion is drawn over the empty composer.
@@ -187,11 +196,55 @@ impl Drop for Pane {
     }
 }
 
+/// Seconds a command has to run for its end to be marked.
+const LONG_COMMAND: f64 = 5.;
+const FLASH: std::time::Duration = std::time::Duration::from_millis(1200);
+
 pub struct ReconnectSsh;
 
 impl EventEmitter<ReconnectSsh> for Pane {}
 
 impl Pane {
+    /// Mark a long command that has just finished.
+    fn note_finished(&mut self) {
+        let Some(block) = self.history.blocks.last() else {
+            return;
+        };
+        let Some(code) = block.exit_status else {
+            return;
+        };
+        if block.id > self.finished_block {
+            self.finished_block = block.id;
+            if block.seconds.is_some_and(|seconds| seconds >= LONG_COMMAND) {
+                self.flash = Some((block.id, code == 0, std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// A line above the composer that fades once.
+    fn render_flash(&self, theme: Theme) -> Option<AnyElement> {
+        let (id, succeeded, at) = self.flash?;
+        (at.elapsed() < FLASH).then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(3.))
+                .bg(rgb(if succeeded {
+                    theme.success
+                } else {
+                    theme.error
+                }))
+                .with_animation(
+                    ("finished-flash", id as usize),
+                    Animation::new(FLASH),
+                    |line, delta| line.opacity(1. - delta),
+                )
+                .into_any_element()
+        })
+    }
+
     pub fn replace_ssh(
         &mut self,
         target: rakit_terminal::ssh::Target,
@@ -579,6 +632,10 @@ impl Pane {
             picker: None,
             chips: Rc::default(),
             composer_slot: motion::Slot::default(),
+            start: Default::default(),
+            area: Default::default(),
+            finished_block: 0,
+            flash: None,
             timeline_query,
             timeline_scroll: ScrollHandle::new(),
             placeholder_hidden: false,
@@ -1061,7 +1118,7 @@ impl Pane {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        use crate::workspace::{OpenPalette, OpenSettings, ToggleExplorer};
+        use crate::workspace::{OpenPalette, OpenSettings, TERMINAL_CONTEXT, ToggleExplorer};
 
         let actions: [(_, _, Box<dyn Action>); 3] = [
             ("Command Palette", "list-selection", Box::new(OpenPalette)),
@@ -1074,17 +1131,23 @@ impl Pane {
                 .aria_label(t(name))
                 .tab_index(0)
                 .focus_visible(move |row| row.bg(rgb(theme.raised)))
+                .flex_none()
                 .h(px(crate::ui::CONTROL_HEIGHT))
-                .gap(px(12.))
+                .gap(px(6.))
                 .px(px(8.))
-                .child(icon(glyph, 16., theme.secondary))
-                .child(div().flex_1().min_w_0().truncate().child(t(name)))
+                .child(icon(glyph, 14., theme.secondary))
+                .child(t(name))
                 .children(shortcut.map(|shortcut| crate::ui::keycap(shortcut, theme)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let rows = actions.into_iter().map(|(name, glyph, action)| {
-            let shortcut = window
-                .highest_precedence_binding_for_action(action.as_ref())
+            // While rendering there is no key context, so name the terminal's.
+            let shortcut = KeyContext::parse(TERMINAL_CONTEXT)
+                .ok()
+                .and_then(|context| {
+                    window
+                        .highest_precedence_binding_for_action_in_context(action.as_ref(), context)
+                })
                 .map(|binding| {
                     binding
                         .keystrokes()
@@ -1128,10 +1191,21 @@ impl Pane {
                 cx.refresh_windows();
             }
         }));
-        div()
+        let start = self.start_cards(theme, self.area, cx);
+        let shortcuts = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .text_size(ui_text(12.))
+            .children(rows)
+            .children(ask);
+        let content = div()
             .id("terminal-shortcuts")
-            .absolute()
-            .inset_0()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .child(
                 div()
@@ -1144,25 +1218,38 @@ impl Pane {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(280.))
+                            .max_w(px(640.))
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
+                            .items_center()
+                            .gap(px(14.))
                             .text_size(ui_text(13.))
                             .text_color(rgb(theme.secondary))
-                            .children(rows)
-                            .children(ask)
-                            .child(
-                                div()
-                                    .mt(px(8.))
-                                    .px(px(8.))
-                                    .flex()
-                                    .justify_center()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .child(dismiss),
-                            ),
+                            .child(start)
+                            .child(shortcuts)
+                            .drop_in("terminal-start"),
+                    ),
+            );
+        // The opt-out sits in its own corner, clear of the things to click.
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .child(content)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .text_size(ui_text(12.))
+                    .text_color(rgb(theme.secondary))
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(dismiss),
                     ),
             )
     }
@@ -1243,6 +1330,7 @@ impl Render for Pane {
         if shell.prompt_revision != self.prompt_revision {
             self.prompt_revision = shell.prompt_revision;
             self.refresh_git(shell.cwd.clone(), cx);
+            self.start.load = None;
             self.raw = false;
             if std::mem::take(&mut self.return_to_composer) && self.focus.is_focused(window) {
                 self.composer.focus_handle(cx).focus(window, cx);
@@ -1258,6 +1346,7 @@ impl Render for Pane {
         {
             self.search_blocks(false, cx);
         }
+        self.note_finished();
         // Only a pane with nothing to keep gets the full recovery screen.
         let ssh_empty =
             ssh_failure == Some(Terminal::SSH_DISCONNECTED) && self.history.blocks.is_empty();
@@ -1302,6 +1391,9 @@ impl Render for Pane {
             && self.history.blocks.is_empty()
             && self.history.asks.is_empty()
             && (covered || self.terminal.screen_is_blank());
+        if show_shortcuts {
+            self.load_start(cx);
+        }
         div()
             .size_full()
             .flex()
@@ -1335,7 +1427,21 @@ impl Render for Pane {
                                     cx,
                                 )
                             })
-                            .flatten(),
+                            .flatten()
+                            .map(|layer| {
+                                let layer = div().absolute().inset_0().child(layer);
+                                if show_shortcuts {
+                                    layer
+                                        .with_animation(
+                                            "motif-in",
+                                            motion::timing(900),
+                                            |layer, delta| layer.opacity(delta),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    layer.into_any_element()
+                                }
+                            }),
                     )
                     .on_scroll(cx.listener(|this, event, _, cx| this.scroll_wheel(event, cx)))
                     .on_mouse_down(
@@ -1473,6 +1579,10 @@ impl Render for Pane {
                                     None => bounds.origin + point(PAD, PAD),
                                 };
                                 let (frame, marked, focus) = pane.update(cx, |pane, cx| {
+                                    if pane.area != bounds.size {
+                                        pane.area = bounds.size;
+                                        cx.notify();
+                                    }
                                     // Finished blocks wrap at the same width as the grid.
                                     if pane.history.wrap(size.cols.into()) {
                                         cx.notify();
@@ -1604,6 +1714,7 @@ impl Render for Pane {
                     .children(blocks)
                     .children(show_shortcuts.then(|| self.empty_shortcuts(theme, window, cx)))
                     .children(ssh_overlay)
+                    .children(self.render_flash(theme))
                     .children(
                         ssh_failure
                             .filter(|_| ssh_empty)
@@ -1631,17 +1742,8 @@ impl Render for Pane {
                     })
                     .unwrap_or(0)
                     .min(composer::MAX_HINT_LINES);
-                let composer = div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .px(px(14.))
-                    .pt(px(10.))
-                    .pb(px(8.))
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
-                    .bg(surface)
+                let focused = self.composer.focus_handle(cx).is_focused(window);
+                let composer = crate::ui::composer_card(focused, theme)
                     .child(self.context_row(&shell, message, theme, cx))
                     .child(
                         div()
@@ -1689,6 +1791,13 @@ impl Render for Pane {
                             })
                             .child(self.render_overlay(ghost_font, cx)),
                     );
+                // The margin keeps the card's glow inside the slot's clip.
+                let composer = div()
+                    .px(px(crate::ui::COMPOSER_MARGIN))
+                    .pt(px(4.))
+                    .pb(px(crate::ui::COMPOSER_MARGIN))
+                    .bg(surface)
+                    .child(composer);
                 self.composer_slot.wrap(composer)
             }))
             .children(self.block_menu(cx))

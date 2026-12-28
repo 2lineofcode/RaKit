@@ -656,6 +656,40 @@ pub fn chip(
         .child(label)
 }
 
+/// Room around the [`composer_card`], at least as wide as its glow.
+pub const COMPOSER_MARGIN: f32 = 10.;
+
+/// The command composer: a card floating over the terminal that glows in the
+/// accent color while it has the keyboard.
+pub fn composer_card(focused: bool, theme: Theme) -> Div {
+    let (border, shadow, blur) = if focused {
+        (rgb(theme.accent), rgba((theme.accent << 8) | 0x40), 9.)
+    } else {
+        (rgb(theme.line), rgba(0x0000_0014), 6.)
+    };
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .px(px(12.))
+        .pt(px(10.))
+        .pb(px(8.))
+        .rounded(px(CARD_RADIUS + 2.))
+        // A hairline: one device pixel on a Retina screen.
+        .border(px(0.5))
+        .border_color(border)
+        // Opaque, so the shadow does not show through the card.
+        .bg(rgb(theme.terminal.background))
+        .shadow(vec![BoxShadow {
+            color: shadow.into(),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+}
+
 /// A named group of rows: a quiet label above a borderless card.
 pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>, theme: Theme) -> Div {
     div()

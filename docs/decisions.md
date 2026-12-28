@@ -256,3 +256,15 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 - Field Name pada AI dihapus dari UI. Key `/ai/name` tetap dibaca dan ditulis preset, jadi format data tidak berubah.
 - Key baru `/nativeAi/commit` (default aktif) mengatur draf pesan commit AI di Git.
 - Kontrol yang sedang tidak berpengaruh tampil nonaktif. Dock tidak disembunyikan bila menu bar tidak punya item.
+
+## D39. Composer menjadi kartu mengambang
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Composer tidak lagi menyatu dengan kartu pane dengan satu garis pemisah. Ia tampil sebagai kartu sendiri, dan mendapat border serta glow warna aksen saat fokus. Tidak ada animasi terus-menerus.
+
+## D40. Layar awal terminal dan penanda command selesai
+
+**28 Desember 2026, atas permintaan pemilik proyek.**
+
+- Terminal kosong menampilkan sapaan, folder terakhir, host SSH, command tersimpan, dan shortcut. Pengaturan lama (`show terminal shortcuts`) mengatur seluruh layar ini. Kartu hanya muncul di shell lokal. Command tersimpan hanya diisikan ke composer, tidak dijalankan.
+- Di layar ini motif background muncul dengan fade sekali. Command yang berjalan 5 detik atau lebih meninggalkan garis hijau atau merah yang memudar di atas composer. Ini pengecualian dari D16. Tidak ada animasi terus-menerus, dan Reduce Motion mematikan keduanya.
+- Block yang sukses mendapat garis tepi hijau, seperti block gagal yang sudah bergaris merah.

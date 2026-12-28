@@ -77,7 +77,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 12] = [
             "Terminal tab layout",
             "Terminal Background",
             "Show sticky command headers",
-            "Show shortcuts in empty terminals",
+            "Show the start screen in empty terminals",
             "Scrollback",
         ],
     ),
@@ -2021,7 +2021,7 @@ impl SettingsPanel {
                     self.row(theme, t("Show sticky command headers"), "", sticky, cx),
                     self.row(
                         theme,
-                        t("Show shortcuts in empty terminals"),
+                        t("Show the start screen in empty terminals"),
                         "",
                         shortcuts,
                         cx,

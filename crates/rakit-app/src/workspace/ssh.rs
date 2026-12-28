@@ -397,7 +397,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn connect_ssh(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn connect_ssh(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let label = host.label.clone();
         let Some(pane) = self.spawn_session(None, Some(host), window, cx) else {
             return false;

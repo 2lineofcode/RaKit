@@ -1111,6 +1111,14 @@ impl Workspace {
                 workspace.reconnect_ssh(id, window, cx);
             },
         );
+        cx.subscribe_in(
+            &pane,
+            window,
+            |workspace, _, event: &crate::pane::OpenHost, window, cx| {
+                workspace.connect_ssh(event.0.clone(), window, cx);
+            },
+        )
+        .detach();
         let output = Self::watch_output(&pane, changes, cx);
         sessions.active.insert(id, worker);
         let node = self.next_id;

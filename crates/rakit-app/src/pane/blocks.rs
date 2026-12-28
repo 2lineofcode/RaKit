@@ -1736,6 +1736,8 @@ impl Pane {
             rgb(theme.error)
         } else if picked {
             rgb(theme.accent)
+        } else if block.exit_status == Some(0) {
+            rgba((theme.success << 8) | 0x8c)
         } else {
             rgba(0)
         };

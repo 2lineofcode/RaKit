@@ -3595,5 +3595,14 @@
   "⇧↵ adds a new line · ↵ saves": "⇧↵ baris baru · ↵ simpan",
   "Save the selected SQL, or the whole query, to reuse it here.": "Simpan SQL terpilih, atau seluruh query, untuk dipakai lagi di sini.",
   "Try another name.": "Coba nama lain.",
-  "Toggle database explorer": "Tampilkan atau sembunyikan explorer database"
+  "Toggle database explorer": "Tampilkan atau sembunyikan explorer database",
+  "Show the start screen in empty terminals": "Tampilkan layar awal di terminal kosong",
+  "Good morning": "Selamat pagi",
+  "Good day": "Selamat siang",
+  "Good afternoon": "Selamat sore",
+  "Good evening": "Selamat malam",
+  "Where to next?": "Mau lanjut yang mana?",
+  "Recent folders": "Folder terakhir",
+  "SSH hosts": "Host SSH",
+  "Saved commands": "Command tersimpan"
 }
