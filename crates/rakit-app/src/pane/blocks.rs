@@ -1001,7 +1001,9 @@ fn columns(c: char) -> usize {
 /// Where the screen row that starts at byte `start` ends.
 fn row_end(text: &str, start: usize, cols: usize) -> usize {
     let mut used = 0;
-    if cols > 0 {
+    // No character is wider in columns than it is long in bytes, so most lines
+    // are known to fit without being read.
+    if cols > 0 && text.len() - start > cols {
         for (at, c) in text[start..].char_indices() {
             used += columns(c);
             if used > cols && at > 0 {
