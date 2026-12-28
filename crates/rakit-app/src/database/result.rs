@@ -4,6 +4,7 @@
 use super::{Command, Content, DatabaseView, menu::Item};
 use crate::icons::icon_button;
 use crate::prefs::ui_text;
+use crate::ui::badge;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Icon, IndexPath, Sizable, WindowExt,
@@ -1022,26 +1023,6 @@ fn page_numbers(current: u32, count: u32) -> Vec<u32> {
     let mut numbers = vec![1, middle - 1, middle, middle + 1, count];
     numbers.dedup();
     numbers
-}
-
-pub fn badge(text: String, tone: Option<u32>, theme: Theme) -> Div {
-    let base = div()
-        .flex_none()
-        .px(px(7.))
-        .py(px(2.))
-        .rounded_full()
-        .border_1();
-    match tone {
-        Some(tone) => base
-            .border_color(rgba((tone << 8) | 0x59))
-            .bg(rgba((tone << 8) | 0x1f))
-            .text_color(rgb(tone)),
-        None => base
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.control))
-            .text_color(rgb(theme.secondary)),
-    }
-    .child(text)
 }
 
 #[cfg(test)]

@@ -8,12 +8,13 @@ use gpui::{
     size,
 };
 use objc2::MainThreadMarker;
-use objc2_foundation::NSPoint;
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSWindow};
+use objc2_foundation::{NSPoint, NSRect};
 use popup::Popup;
 use rakit_core::{DataDir, i18n::t, settings::MenuBar};
 use rakit_network::{
     ping::{HostSnapshot, Ping},
-    system_monitor::menu_bar::{Rate, Sampler},
+    system_monitor::menu_bar::{Popup as Sample, Rate, Sampler},
 };
 use rakit_platform::menu_bar::{Anchor, Dot, Event, Metric, Status};
 use std::{
@@ -22,6 +23,13 @@ use std::{
 };
 
 const WIDTH: f64 = 360.;
+/// The popup fades in while it drops out of the menu bar, and leaves faster.
+const SHOW: Duration = Duration::from_millis(220);
+const HIDE: Duration = Duration::from_millis(160);
+/// Points it travels on the way in and out.
+const DROP: f64 = 10.;
+/// Time for the first frame to size the window before it shows.
+const SETTLE: Duration = Duration::from_millis(48);
 const UNITS: &[&str] = &["KB/s", "MB/s", "GB/s", "TB/s"];
 const REFRESH: Duration = Duration::from_millis(500);
 /// With the popup closed only the title changes, once per probe.
@@ -143,6 +151,8 @@ pub fn start(
         let mut pane: Option<WindowHandle<Popup>> = None;
         let mut sampler = Sampler::default();
         let mut latency = Latency::default();
+        // What the popup showed last, so it opens full instead of filling in.
+        let mut last_sample: Option<(Sample, Option<f64>)> = None;
         let mut previous: Option<MenuBar> = None;
         let mut scope = [false; 5];
         let mut last_title = None;
@@ -198,8 +208,15 @@ pub fn start(
                     if !close_popup(&mut pane, cx)
                         && dismissed.is_none_or(|at| at.elapsed() >= Duration::from_millis(200))
                     {
-                        pane = open_popup(anchor, menu.sections, sender.clone(), data.clone(), cx)
-                            .await;
+                        pane = open_popup(
+                            anchor,
+                            menu.sections,
+                            sender.clone(),
+                            data.clone(),
+                            last_sample.clone(),
+                            cx,
+                        )
+                        .await;
                     }
                 }
                 Some(Event::Blurred(at)) => dismissed = Some(at),
@@ -272,6 +289,10 @@ pub fn start(
                 if let Some(status) = &status {
                     set_title(status, menu, dev, id, latency.value, rate, &mut last_title);
                 }
+                if let Some(sample) = &sample {
+                    let reply = ping.as_ref().and_then(|(latency, _)| *latency);
+                    last_sample = Some((sample.clone(), reply));
+                }
                 if let Some(handle) = pane
                     && (sample.is_some() || changed)
                 {
@@ -291,7 +312,7 @@ pub fn start(
                     });
                 }
             } else {
-                sampler = Sampler::default();
+                sampler = std::mem::take(&mut sampler).idle();
                 if let Some(status) = &status {
                     set_title(status, menu, dev, id, None, None, &mut last_title);
                 }
@@ -335,12 +356,13 @@ async fn open_popup(
     sections: [bool; 5],
     sender: async_channel::Sender<Event>,
     data: DataDir,
+    last: Option<(Sample, Option<f64>)>,
     cx: &gpui::AsyncApp,
 ) -> Option<WindowHandle<Popup>> {
     let x = (anchor.center - WIDTH / 2.)
         .clamp(anchor.left, (anchor.right - WIDTH).max(anchor.left))
         .round();
-    cx.open_window(
+    let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(0.), px(0.)),
@@ -356,21 +378,52 @@ async fn open_popup(
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| Popup::new(sections, sender, data, window, cx)),
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut popup = Popup::new(sections, sender, data, window, cx);
+                if let Some((sample, latency)) = last {
+                    popup.update_sample(sample);
+                    popup.latency = latency;
+                }
+                popup
+            })
+        },
     )
     .await
-    .ok()
-    .and_then(|handle| {
-        let native = cx
-            .update(|cx| handle.update(cx, |_, window, _| native_window(window)))
-            .ok()
-            .flatten()?;
-        native.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
-        native.setFrameTopLeftPoint(NSPoint::new(x, (anchor.bottom - 8.).round()));
-        native.makeKeyAndOrderFront(None);
-        Some(handle)
-    })
+    .ok()?;
+    let native = cx
+        .update(|cx| handle.update(cx, |_, window, _| native_window(window)))
+        .ok()
+        .flatten()?;
+    native.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+    native.setAlphaValue(0.);
+    native.setFrameTopLeftPoint(NSPoint::new(x, (anchor.bottom - 8.).round()));
+    native.makeKeyAndOrderFront(None);
+    cx.background_executor().timer(SETTLE).await;
+    let rest = native.frame();
+    let still = cx.update(|cx| cx.reduce_motion());
+    if !still {
+        native.setFrame_display(raised(rest, DROP), false);
+    }
+    animate(&native, rest, 1., if still { Duration::ZERO } else { SHOW });
+    Some(handle)
 }
+
+fn raised(mut frame: NSRect, by: f64) -> NSRect {
+    frame.origin.y += by;
+    frame
+}
+
+/// Core Animation moves the whole window, shadow and all, off the main thread.
+fn animate(window: &NSWindow, frame: NSRect, alpha: f64, duration: Duration) {
+    NSAnimationContext::beginGrouping();
+    NSAnimationContext::currentContext().setDuration(duration.as_secs_f64());
+    let animator = window.animator();
+    animator.setAlphaValue(alpha);
+    animator.setFrame_display(frame, true);
+    NSAnimationContext::endGrouping();
+}
+
 
 fn name(row: &HostSnapshot) -> &str {
     if row.alias.is_empty() {

@@ -1,8 +1,9 @@
 use super::{decimal, dot, measurement, speed_title};
 use crate::{
     icons::icon,
-    motion::Motion,
+    motion::{Motion, timing},
     prefs::{Prefs, ui_text},
+    quake::native_window,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
@@ -22,6 +23,9 @@ use rakit_platform::menu_bar::{Dot, Event};
 
 type Rows = Vec<(String, String)>;
 
+/// How long a reading takes to reach its new value.
+const SETTLE: u64 = 420;
+
 /// macOS's own meter fill, which RaKit's RAM meter shows in both appearances.
 const METER_GREEN: u32 = 0x49d158;
 
@@ -36,8 +40,11 @@ pub struct Popup {
     requests: [u64; 5],
     data: DataDir,
     sender: async_channel::Sender<Event>,
-    gpu_history: Vec<f64>,
     gpu_reading: Option<f64>,
+    /// CPU, GPU, and used RAM before the newest sample, to move on from.
+    previous: [f64; 3],
+    /// Counts the samples, so each plays its change once.
+    tick: usize,
     details: Option<&'static str>,
     closing: bool,
     _activation: Subscription,
@@ -72,7 +79,8 @@ impl Popup {
             requests: [0; 5],
             data,
             sender,
-            gpu_history: Vec::new(),
+            previous: [0.; 3],
+            tick: 0,
             gpu_reading: None,
             details: None,
             closing: false,
@@ -81,13 +89,17 @@ impl Popup {
     }
 
     pub fn update_sample(&mut self, sample: menu_bar::Popup) {
+        let system = self.sample.as_ref().map(|sample| &sample.system);
+        self.previous = [
+            system.and_then(|system| system.cpu),
+            self.gpu_reading,
+            system
+                .and_then(|system| system.ram_used)
+                .map(|bytes| bytes as f64),
+        ]
+        .map(|value| value.unwrap_or_default());
+        self.tick += 1;
         self.gpu_reading = sample.hardware.gpu;
-        if let Some(gpu) = self.gpu_reading {
-            if self.gpu_history.len() == 8 {
-                self.gpu_history.remove(0);
-            }
-            self.gpu_history.push(gpu);
-        }
         self.sample = Some(sample);
     }
 
@@ -128,14 +140,18 @@ impl Popup {
         if std::mem::replace(&mut self.closing, true) {
             return;
         }
+        let native = native_window(window);
+        let still = cx.reduce_motion();
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::motion::TRAY_CLOSE)
-                .await;
+            // Outside the update, since moving the window calls back into GPUI.
+            if let Some(native) = native.filter(|_| !still) {
+                let away = super::raised(native.frame(), super::DROP);
+                super::animate(&native, away, 0., super::HIDE);
+                cx.background_executor().timer(super::HIDE).await;
+            }
             let _ = this.update_in(cx, |_, window, _| window.remove_window());
         })
         .detach();
-        cx.notify();
     }
 
     fn detail<const N: usize>(
@@ -177,20 +193,28 @@ impl Popup {
             .font_weight(FontWeight::MEDIUM)
             .child(icon(glyph, 13., theme.accent))
             .child(div().flex_1().child(label))
-            .child(icon(
-                if expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                13.,
-                theme.secondary,
-            ))
+            .child(chevron(expanded, self.requests[index], theme))
+            .hover(move |title| title.text_color(rgb(theme.heading)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)));
-        let mut section = div().flex().flex_col().px(px(10.)).py(px(8.)).child(title);
+        let section = div().flex().flex_col().px(px(10.)).py(px(8.)).child(title);
         if !expanded {
             return section;
         }
+        // Replayed when the rows arrive after the section opens.
+        let loaded = match index {
+            0 => self.sample.is_some(),
+            1 => self.ping.is_some(),
+            _ => self.rows[index].is_some(),
+        };
+        let turn = self.requests[index] * 2 + u64::from(loaded);
+        section.child(
+            self.section_body(index, theme, id)
+                .fade_up(("section-body", turn as usize * 8 + index)),
+        )
+    }
+
+    fn section_body(&self, index: usize, theme: Theme, id: bool) -> Div {
+        let mut section = div().flex().flex_col();
         if index == 0 {
             let rows = self
                 .sample
@@ -379,7 +403,7 @@ impl Render for Popup {
                 "GPU",
                 "chip",
                 self.gpu_reading,
-                &self.gpu_history[..],
+                sample.map_or(&[][..], |sample| &sample.gpu_history),
                 hardware.and_then(|h| h.gpu_celsius),
                 hardware.and_then(|h| h.gpu_watts),
             ),
@@ -395,6 +419,7 @@ impl Render for Popup {
             _ => ("info", theme.muted),
         };
         let pressure_name: String = pressure.map_or_else(|| "—".into(), |name| t(name).into());
+        let (previous, tick) = (self.previous, self.tick);
         let top = div()
             .flex()
             .gap(px(6.))
@@ -435,24 +460,42 @@ impl Render for Popup {
                         let empty = 8_usize.saturating_sub(history.len());
                         let bars = std::iter::repeat_n(None, empty)
                             .chain(history.iter().rev().take(8).rev().map(|v| Some(*v)));
+                        let slot = usize::from(label == "GPU");
+                        let from = previous[slot];
+                        let reading = match usage {
+                            Some(usage) => tween(("usage", tick * 2 + slot), from, usage, move |shown| {
+                                value(fixed(shown, is_id), Some("%".into()), 1., 20., theme)
+                            }),
+                            None => value("—".into(), None, 1., 20., theme).into_any_element(),
+                        };
+                        let bars: Vec<Option<f64>> = bars.collect();
+                        let tall = |usage: Option<f64>| {
+                            usage.map_or(2., |v| (v.clamp(0., 100.) * 0.16).max(2.) as f32)
+                        };
                         card(theme)
                             .flex_1()
                             .child(kpi_header(label, glyph, detail))
-                            .child(value(
-                                usage.map_or_else(|| "—".into(), |usage| fixed(usage, is_id)),
-                                usage.map(|_| "%".into()),
-                                1.,
-                                20.,
-                                theme,
-                            ))
+                            .child(reading)
                             .child(div().flex().items_end().gap(px(2.)).h(px(16.)).children(
-                                bars.map(|usage| {
-                                    let height = usage
-                                        .map_or(2., |v| (v.clamp(0., 100.) * 0.16).max(2.) as f32);
-                                    div().flex_1().h(px(height)).rounded(px(1.5)).bg(rgba(
-                                        (theme.accent << 8)
-                                            | if usage.is_some() { 0xcc } else { 0x26 },
-                                    ))
+                                bars.iter().enumerate().map(|(at, &usage)| {
+                                    // The chart moves left, so each slot starts
+                                    // at the height of the one before it.
+                                    let from = tall(at.checked_sub(1).and_then(|at| bars[at]));
+                                    let height = tall(usage);
+                                    div()
+                                        .flex_1()
+                                        .rounded(px(1.5))
+                                        .bg(rgba(
+                                            (theme.accent << 8)
+                                                | if usage.is_some() { 0xcc } else { 0x26 },
+                                        ))
+                                        .with_animation(
+                                            ("bar", tick * 16 + slot * 8 + at),
+                                            timing(SETTLE),
+                                            move |bar, delta| {
+                                                bar.h(px(from + (height - from) * delta))
+                                            },
+                                        )
                                 }),
                             ))
                     }),
@@ -476,15 +519,21 @@ impl Render for Popup {
                             cx,
                         ),
                     ))
-                    .child(value(
-                        used.map_or_else(|| "—".into(), gib),
-                        used.and(total).map(|total| format!(" / {} GB", gib(total))),
-                        1.,
-                        20.,
-                        theme,
-                    ))
+                    .child(match used {
+                        Some(used) => {
+                            let of = total.map(|total| format!(" / {} GB", gib(total)));
+                            tween(("ram", tick), previous[2], used as f64, move |shown| {
+                                let shown = decimal(shown / 1024_f64.powi(3), is_id);
+                                value(shown, of.clone(), 1., 20., theme)
+                            })
+                        }
+                        None => value("—".into(), None, 1., 20., theme).into_any_element(),
+                    })
                     // WebKit draws RaKit's <meter> itself, so it keeps the system green.
                     .when_some(used.zip(total), |card, (used, total)| {
+                        let full = total.max(1) as f32;
+                        let from = (previous[2] as f32 / full).min(1.);
+                        let to = (used as f32 / full).min(1.);
                         card.child(
                             div()
                                 .mt_auto()
@@ -495,9 +544,15 @@ impl Render for Popup {
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(relative((used as f32 / total.max(1) as f32).min(1.)))
                                         .rounded_full()
-                                        .bg(rgb(METER_GREEN)),
+                                        .bg(rgb(METER_GREEN))
+                                        .with_animation(
+                                            ("meter", tick),
+                                            timing(SETTLE),
+                                            move |fill, delta| {
+                                                fill.w(relative(from + (to - from) * delta))
+                                            },
+                                        ),
                                 ),
                         )
                     }),
@@ -626,8 +681,7 @@ impl Render for Popup {
                             .child(network)
                             .children(sections)
                             .child(open),
-                    )
-                    .tray_motion(self.closing),
+                    ),
             )
     }
 }
@@ -704,6 +758,38 @@ fn card(theme: Theme) -> Div {
         .bg(rgb(theme.card))
         .border_1()
         .border_color(rgb(theme.line))
+        .hover(move |card| card.border_color(rgba((theme.accent << 8) | 0x66)))
+}
+
+/// Turns a quarter as its section opens or closes.
+fn chevron(open: bool, turn: u64, theme: Theme) -> AnyElement {
+    let (glyph, from) = if open {
+        ("chevron-down", -std::f32::consts::FRAC_PI_2)
+    } else {
+        ("chevron-right", std::f32::consts::FRAC_PI_2)
+    };
+    let icon = icon(glyph, 13., theme.secondary);
+    if turn == 0 {
+        return icon.into_any_element();
+    }
+    icon.with_animation(("chevron", turn as usize), timing(180), move |icon, delta| {
+        icon.with_transformation(Transformation::rotate(radians(from * (1. - delta))))
+    })
+    .into_any_element()
+}
+
+/// Counts from the last reading to the new one; `id` changes with each sample.
+fn tween(
+    id: (&'static str, usize),
+    from: f64,
+    to: f64,
+    draw: impl Fn(f64) -> Div + 'static,
+) -> AnyElement {
+    div()
+        .with_animation(id, timing(SETTLE), move |slot, delta| {
+            slot.child(draw(from + (to - from) * f64::from(delta)))
+        })
+        .into_any_element()
 }
 
 fn fixed(value: f64, id: bool) -> String {

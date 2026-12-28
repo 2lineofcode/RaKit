@@ -423,7 +423,7 @@ impl PowerSampler {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareSnapshot {
     pub gpu: Option<f64>,

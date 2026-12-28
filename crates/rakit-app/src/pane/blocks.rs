@@ -84,6 +84,28 @@ impl Row {
     }
 }
 
+/// How long a block takes to fold or open.
+const FOLD: Duration = Duration::from_millis(220);
+
+/// A block on its way between folded and open.
+#[derive(Clone, Copy)]
+struct Fold {
+    id: u64,
+    opening: bool,
+    /// Counts the toggles, so each turns the chevron afresh.
+    turn: usize,
+    since: std::time::Instant,
+}
+
+impl Fold {
+    /// How much of the output shows, from 0 to 1.
+    fn shown(&self) -> f32 {
+        let progress = (self.since.elapsed().as_secs_f32() / FOLD.as_secs_f32()).min(1.);
+        let eased = 1. - (1. - progress).powi(3);
+        if self.opening { eased } else { 1. - eased }
+    }
+}
+
 /// Padding above and below a block's text, inside its highlight.
 const PAD_Y: f32 = 8.;
 /// Space between a block's highlight and the pane edge.
@@ -171,6 +193,7 @@ impl BlockScroll {
         &self,
         rows: &[Row],
         asks: &[super::ai::Entry],
+        short: &HashMap<usize, f32>,
         revision: u64,
         line: Pixels,
         sticky: bool,
@@ -181,8 +204,8 @@ impl BlockScroll {
             bounds.clear();
             bounds.push(px(0.));
             let mut y = px(0.);
-            bounds.extend(rows.iter().map(|row| {
-                y += match row {
+            bounds.extend(rows.iter().enumerate().map(|(at, row)| {
+                let height = match row {
                     Row::Ask(index) => asks
                         .get(*index)
                         .map(|ask| ask.height)
@@ -190,6 +213,7 @@ impl BlockScroll {
                         .unwrap_or(line * 4.),
                     _ => row.height(line, sticky),
                 };
+                y += height * short.get(&at).copied().unwrap_or(1.);
                 y
             }));
             let count = self.list.item_count();
@@ -270,7 +294,11 @@ pub(super) struct BlockList {
     pub(super) asks: Vec<super::ai::Entry>,
     collapsed: HashSet<u64>,
     /// The block opened last and when, so only its fresh rows slide in.
-    unfolded: Option<(u64, usize, std::time::Instant)>,
+    fold: Option<Fold>,
+    /// Rows drawn short while a block folds, with the share of their height.
+    short: HashMap<usize, f32>,
+    /// Screen rows the list can show, which is all a fold needs to animate.
+    seen_rows: usize,
     rows: Vec<Row>,
     /// The running command and its context line.
     pub(super) live: Option<(String, String)>,
@@ -408,6 +436,7 @@ impl BlockList {
         let cols = self.cols;
         self.row_revision = self.row_revision.wrapping_add(1);
         self.rows.clear();
+        self.short.clear();
         let asks = &self.asks;
         let asked = |after: Option<u64>| {
             asks.iter()
@@ -434,7 +463,9 @@ impl BlockList {
                 let count = (px(height) / line).ceil() as usize;
                 self.rows.extend((0..count).map(|_| Row::Filter(index)));
             }
-            if !self.collapsed.contains(&block.id) {
+            let fold = self.fold.filter(|fold| fold.id == block.id);
+            if fold.is_some() || !self.collapsed.contains(&block.id) {
+                let start = self.rows.len();
                 let lines = match filter {
                     Some(filter) => filter.lines(block),
                     None => (0..block.lines.len()).collect(),
@@ -451,6 +482,27 @@ impl BlockList {
                     let text = &block.lines[line].text;
                     self.rows
                         .extend(breaks(text, cols).map(|start| Row::Output(index, line, start)));
+                }
+                if let Some(fold) = fold {
+                    // Only what fits on screen moves; the rest is out of sight.
+                    let whole = self.rows.len() - start;
+                    let moving = match self.seen_rows {
+                        0 => whole,
+                        seen => whole.min(seen),
+                    };
+                    let shown = fold.shown() * moving as f32;
+                    let keep = shown.ceil() as usize;
+                    // Following the newest output, its end is what stays in view.
+                    if self.away.get() {
+                        self.rows.truncate(start + keep);
+                    } else {
+                        let gap = usize::from(keep > 0 && whole > keep);
+                        self.rows.drain(start + gap..start + gap + whole - keep);
+                    }
+                    let part = shown.fract();
+                    if part > 0. && keep > 0 {
+                        self.short.insert(self.rows.len() - 1, part);
+                    }
                 }
             }
             let followed = index + 1 < self.blocks.len() || self.live.is_some();
@@ -734,19 +786,38 @@ impl BlockList {
     }
 
     pub(super) fn expand(&mut self, id: u64) {
+        self.fold = None;
         if self.collapsed.remove(&id) {
             self.rebuild();
         }
     }
 
-    fn toggle(&mut self, id: u64) {
-        if self.collapsed.remove(&id) {
-            let turn = self.unfolded.map_or(0, |(_, turn, _)| turn + 1);
-            self.unfolded = Some((id, turn, std::time::Instant::now()));
-        } else {
+    fn toggle(&mut self, id: u64, animate: bool) {
+        let opening = self.collapsed.remove(&id);
+        if !opening {
             self.collapsed.insert(id);
         }
+        let turn = self.fold.map_or(0, |fold| fold.turn + 1);
+        self.fold = animate.then(|| Fold {
+            id,
+            opening,
+            turn,
+            since: std::time::Instant::now(),
+        });
         self.rebuild();
+    }
+
+    /// Move a folding block on by a frame; true while it is still moving.
+    fn advance_fold(&mut self) -> bool {
+        let Some(fold) = self.fold else {
+            return false;
+        };
+        let moving = fold.since.elapsed() < FOLD;
+        if !moving {
+            self.fold = None;
+        }
+        self.rebuild();
+        moving
     }
 
     /// Put the running command's heading at the top.
@@ -1112,7 +1183,8 @@ impl Pane {
         if pinned {
             self.history.scroll_to(id);
         } else {
-            self.history.toggle(id);
+            let animate = !cx.reduce_motion();
+            self.history.toggle(id, animate);
         }
         cx.notify();
     }
@@ -1736,8 +1808,6 @@ impl Pane {
             rgb(theme.error)
         } else if picked {
             rgb(theme.accent)
-        } else if block.exit_status == Some(0) {
-            rgba((theme.success << 8) | 0x8c)
         } else {
             rgba(0)
         };
@@ -1907,13 +1977,11 @@ impl Pane {
                 };
                 let element = self.text_row(element, at, styled.layout().clone(), cx);
                 let foldable = line == 0 && start == 0 && !block.lines.is_empty();
-                let hinted = foldable && self.history.heading == Some(id);
                 let folded = self.history.collapsed.contains(&id);
-                // The chevron turns into place from where it pointed before.
-                let (glyph, from) = if folded {
-                    ("chevron-right", std::f32::consts::FRAC_PI_2)
+                let glyph = if folded {
+                    "chevron-right"
                 } else {
-                    ("chevron-down", -std::f32::consts::FRAC_PI_2)
+                    "chevron-down"
                 };
                 element.child(
                     div()
@@ -1930,7 +1998,7 @@ impl Pane {
                                 this.press_heading(id, false, cx);
                             }
                         }))
-                        .children(hinted.then(|| {
+                        .children(foldable.then(|| {
                             div()
                                 .absolute()
                                 .left_0()
@@ -1938,26 +2006,27 @@ impl Pane {
                                 .h_full()
                                 .flex()
                                 .items_center()
-                                .child(icon(glyph, 14., theme.secondary).with_animation(
-                                    ("fold-turn", id * 2 + u64::from(folded)),
-                                    timing(160),
-                                    move |svg, delta| {
-                                        svg.with_transformation(Transformation::rotate(radians(
-                                            from * (1. - delta),
-                                        )))
-                                    },
-                                ))
-                        }))
-                        .child(if hinted {
-                            div()
-                                .child(styled)
-                                .with_animation(("fold-room", id), timing(140), |text, delta| {
-                                    text.pl(px(18. * delta))
+                                .child(match self.history.fold.filter(|fold| fold.id == id) {
+                                    Some(fold) => icon(glyph, 14., theme.secondary)
+                                        .with_animation(
+                                            ("fold-turn", fold.turn),
+                                            timing(FOLD.as_millis() as u64),
+                                            move |svg, delta| {
+                                                // From where it pointed before.
+                                                let from = if fold.opening { -1. } else { 1. };
+                                                svg.with_transformation(Transformation::rotate(
+                                                    radians(
+                                                        from * std::f32::consts::FRAC_PI_2
+                                                            * (1. - delta),
+                                                    ),
+                                                ))
+                                            },
+                                        )
+                                        .into_any_element(),
+                                    None => icon(glyph, 14., theme.secondary).into_any_element(),
                                 })
-                                .into_any_element()
-                        } else {
-                            div().child(styled).into_any_element()
-                        }),
+                        }))
+                        .child(div().when(foldable, |text| text.pl(px(18.))).child(styled)),
                 )
             }
             Row::FilterGap(_) => element.text_color(rgb(theme.muted)).child("⋯"),
@@ -1999,18 +2068,7 @@ impl Pane {
                     byte: start,
                 };
                 let row = self.text_row(element, at, styled.layout().clone(), cx);
-                match self.history.unfolded {
-                    Some((open, turn, since))
-                        if open == id && since.elapsed().as_millis() < 200 =>
-                    {
-                        row.child(div().relative().child(styled).with_animation(
-                            ("unfold", turn * 1_000_000 + index),
-                            timing(180),
-                            |text, delta| text.top(px(-8. * (1. - delta))),
-                        ))
-                    }
-                    _ => row.child(styled),
-                }
+                row.child(styled)
             }
             _ => element,
         }
@@ -2206,11 +2264,12 @@ impl Pane {
 
     /// `below` is the height of the live grid under the list while a command runs.
     pub(super) fn render_blocks(
-        &self,
+        &mut self,
         line_height: Pixels,
         below: Option<Pixels>,
         // The live grid's font, so finished output keeps its weight and ligatures.
         font: Font,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let prefs = Prefs::get(cx);
@@ -2220,10 +2279,16 @@ impl Pane {
         let count = self.history.rows.len();
         self.history.line.set(line_height);
         let pin = sticky_headers && !self.history.sticky_off;
+        let viewport = self.history.scroll.list.viewport_bounds().size.height;
+        self.history.seen_rows = (viewport / line_height).ceil() as usize;
+        if self.history.advance_fold() {
+            window.request_animation_frame();
+        }
         let scroll = &self.history.scroll;
         scroll.sync(
             &self.history.rows,
             &self.history.asks,
+            &self.history.short,
             self.history.row_revision,
             line_height,
             pin,
@@ -2290,7 +2355,8 @@ impl Pane {
         let pane = cx.entity();
         let list = list(scroll.list.clone(), move |index, _, cx| {
             pane.update(cx, |pane, cx| {
-                let height = pane.history.rows[index].height(line_height, pin);
+                let height = pane.history.rows[index].height(line_height, pin)
+                    * pane.history.short.get(&index).copied().unwrap_or(1.);
                 pane.block_row(index, height, cx).into_any_element()
             })
         })
@@ -2443,11 +2509,11 @@ mod tests {
         ];
         let scroll = super::BlockScroll::default();
         let line = gpui::px(18.);
-        scroll.sync(&rows, &[], 1, line, true);
+        scroll.sync(&rows, &[], &Default::default(), 1, line, true);
         let (start, end) = scroll.span(4, 4);
         assert_eq!((start, end), (gpui::px(59.), gpui::px(77.)));
         assert_eq!(scroll.row_at(start + gpui::px(3.)).item_ix, 4);
-        scroll.sync(&rows, &[], 1, line, false);
+        scroll.sync(&rows, &[], &Default::default(), 1, line, false);
         assert_eq!(scroll.span(4, 4).0, gpui::px(57.));
     }
 
@@ -2520,5 +2586,37 @@ mod tests {
         assert!(!list.bookmarked(1) && list.bookmarked(3));
         list.toggle_bookmark(3);
         assert!(!list.bookmarked(3));
+    }
+
+    #[test]
+    fn a_fold_moves_only_what_is_on_screen_and_ends_whole() {
+        let mut list = super::BlockList::default();
+        list.update(1, || {
+            vec![Arc::new(Block {
+                id: 1,
+                command: "ls".into(),
+                cwd: None,
+                remote_session: 0,
+                exit_status: Some(0),
+                seconds: None,
+                lines: vec![Default::default(); 100],
+            })]
+        });
+        let output = |list: &super::BlockList| {
+            let rows = list.rows.iter();
+            rows.filter(|row| matches!(row, Row::Output(..))).count()
+        };
+        // Just started: the rows are still there, no more than the screen holds.
+        list.seen_rows = 10;
+        list.toggle(1, true);
+        assert!((1..=10).contains(&output(&list)));
+        list.fold.as_mut().unwrap().since -= super::FOLD;
+        assert!(!list.advance_fold());
+        assert_eq!(output(&list), 0);
+        list.toggle(1, true);
+        list.fold.as_mut().unwrap().since -= super::FOLD;
+        list.advance_fold();
+        assert_eq!(output(&list), 100);
+        assert!(list.short.is_empty());
     }
 }

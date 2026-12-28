@@ -161,6 +161,27 @@ impl Element for RemScope {
     }
 }
 
+/// A quiet pill for a count or a state; `tone` colors one that needs notice.
+pub fn badge(text: String, tone: Option<u32>, theme: Theme) -> Div {
+    let base = div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_full()
+        .border_1();
+    match tone {
+        Some(tone) => base
+            .border_color(rgba((tone << 8) | 0x59))
+            .bg(rgba((tone << 8) | 0x1f))
+            .text_color(rgb(tone)),
+        None => base
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.control))
+            .text_color(rgb(theme.secondary)),
+    }
+    .child(text)
+}
+
 pub fn segmented(theme: Theme) -> Stateful<Div> {
     div()
         .id("segmented")
@@ -288,7 +309,7 @@ pub fn icon_segment(
 ) -> Stateful<Div> {
     let hint = hint.into();
     segment_frame(id, selected, theme)
-        .w(px(CONTROL_HEIGHT))
+        .w(px(CONTROL_HEIGHT + 8.))
         .justify_center()
         .aria_label(label)
         .tab_index(0)

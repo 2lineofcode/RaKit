@@ -24,7 +24,7 @@ unsafe extern "C" {
     ) -> libc::kern_return_t;
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub chip: Option<&'static str>,

@@ -17,7 +17,7 @@ use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{
-    Enabled, GAP, Kind as Tone, between_cards, button, card, dialog as dialog_panel, dialog_button,
+    Enabled, GAP, Kind as Tone, badge, between_cards, button, card, dialog as dialog_panel, dialog_button,
     dialog_footer, dialog_header, icon_segment, primary_button, scrim, segmented,
 };
 use editor::{NoteEditor, Session};
@@ -1083,9 +1083,9 @@ impl NotesView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(px(8.))
             .h(px(44.))
-            .px(px(8.))
+            .px(px(10.))
             .child(
                 shut(
                     "notes-sidebar",
@@ -1228,13 +1228,17 @@ impl NotesView {
                     .flex_none()
                     .items_center()
                     .justify_end()
-                    .gap(px(12.))
-                    .h(px(26.))
-                    .px(px(14.))
+                    .gap(px(6.))
+                    .h(px(32.))
+                    .px(px(12.))
                     .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
-                    .child(tf("{0} words", &[&grouped(words)]))
-                    .child(tf("{0} characters", &[&grouped(characters)])),
+                    .child(badge(tf("{0} words", &[&grouped(words)]), None, theme))
+                    .child(badge(
+                        tf("{0} characters", &[&grouped(characters)]),
+                        None,
+                        theme,
+                    )),
             )
             .into_any_element()
     }

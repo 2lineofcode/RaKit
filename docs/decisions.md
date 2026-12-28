@@ -268,3 +268,14 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 - Terminal kosong menampilkan sapaan, folder terakhir, host SSH, command tersimpan, dan shortcut. Pengaturan lama (`show terminal shortcuts`) mengatur seluruh layar ini. Kartu hanya muncul di shell lokal. Command tersimpan hanya diisikan ke composer, tidak dijalankan.
 - Di layar ini motif background muncul dengan fade sekali. Command yang berjalan 5 detik atau lebih meninggalkan garis hijau atau merah yang memudar di atas composer. Ini pengecualian dari D16. Tidak ada animasi terus-menerus, dan Reduce Motion mematikan keduanya.
 - Block yang sukses mendapat garis tepi hijau, seperti block gagal yang sudah bergaris merah.
+
+## D41. Hanya kegagalan yang ditandai
+
+**28 Desember 2026, atas permintaan pemilik proyek.**
+
+- Menggantikan bagian D40 tentang warna hijau: block sukses tidak punya garis tepi, dan command lama yang sukses tidak memunculkan kilatan.
+- Block gagal tetap bergaris merah, dan command yang gagal setelah 5 detik atau lebih tetap memunculkan kilatan merah.
+
+## D42. Gerak di popup menu bar
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Saat dibuka dan ditutup, seluruh window popup (termasuk bayangannya) fade sambil turun atau naik 10 pt lewat animasi AppKit (220 ms masuk, 160 ms keluar). Popup dibuka dengan data terakhir supaya tidak terisi bertahap. Angka CPU, GPU, dan RAM, grafik batang, serta meter RAM bergerak ke nilai baru tiap sampel. Bagian yang dibuka ikut fade dan chevron-nya berputar. Tidak ada animasi terus-menerus, dan Reduce Motion tetap mematikan semuanya.

@@ -5,6 +5,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Chart slots while the popup is open.
+const SLOTS: usize = 8;
+/// Readings the charts keep while it is closed.
+const KEPT: usize = 6;
+
+fn push(history: &mut VecDeque<f64>, value: f64) {
+    if history.len() == SLOTS {
+        history.pop_front();
+    }
+    history.push_back(value);
+}
+
+fn keep_last(history: &mut VecDeque<f64>) {
+    history.drain(..history.len().saturating_sub(KEPT));
+}
+
 #[derive(Default)]
 pub struct Sampler {
     monitor: monitor::Sampler,
@@ -17,14 +33,28 @@ pub struct Sampler {
     popup_at: Option<Instant>,
     ticks: Option<[u32; 4]>,
     history: VecDeque<f64>,
+    gpu_history: VecDeque<f64>,
 }
 
+#[derive(Clone)]
 pub struct Popup {
     pub system: monitor::Snapshot,
     pub hardware: component_metrics::HardwareSnapshot,
+    pub gpu_history: Vec<f64>,
 }
 
 impl Sampler {
+    /// Start over with nothing to measure, keeping the last chart readings.
+    pub fn idle(mut self) -> Self {
+        keep_last(&mut self.history);
+        keep_last(&mut self.gpu_history);
+        Self {
+            history: self.history,
+            gpu_history: self.gpu_history,
+            ..Self::default()
+        }
+    }
+
     pub fn reset_speed(&mut self) {
         self.title_at = None;
         self.title_network = None;
@@ -50,7 +80,8 @@ impl Sampler {
         if !popup {
             self.popup_at = None;
             self.ticks = None;
-            self.history.clear();
+            keep_last(&mut self.history);
+            keep_last(&mut self.gpu_history);
             self.monitor = monitor::Sampler::default();
         }
         let two_seconds = Duration::from_secs(2);
@@ -99,10 +130,7 @@ impl Sampler {
                 .and_then(|(before, after)| monitor::cpu_percent(before, after));
             self.ticks = ticks;
             if let Some(cpu) = cpu {
-                if self.history.len() == 8 {
-                    self.history.pop_front();
-                }
-                self.history.push_back(cpu);
+                push(&mut self.history, cpu);
             }
             self.popup_at = Some(now);
             let system = self.monitor.summary(
@@ -116,7 +144,14 @@ impl Sampler {
                 },
             );
             let hardware = self.monitor.hardware(component_metrics::temperatures());
-            Some(Popup { system, hardware })
+            if let Some(gpu) = hardware.gpu {
+                push(&mut self.gpu_history, gpu);
+            }
+            Some(Popup {
+                system,
+                hardware,
+                gpu_history: self.gpu_history.iter().copied().collect(),
+            })
         } else {
             None
         };
@@ -125,3 +160,19 @@ impl Sampler {
 }
 
 pub use traffic::Rate;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_popup_keeps_the_last_six_readings() {
+        let mut sampler = Sampler::default();
+        for value in 0..10 {
+            push(&mut sampler.history, f64::from(value));
+        }
+        assert_eq!(sampler.history.len(), SLOTS);
+        let sampler = sampler.idle();
+        assert_eq!(sampler.history, [4., 5., 6., 7., 8., 9.]);
+    }
+}

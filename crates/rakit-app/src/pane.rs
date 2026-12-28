@@ -130,7 +130,7 @@ pub struct Pane {
     area: gpui::Size<Pixels>,
     /// The newest finished block seen, and the one still flashing.
     finished_block: u64,
-    flash: Option<(u64, bool, std::time::Instant)>,
+    flash: Option<(u64, std::time::Instant)>,
     timeline_query: Entity<InputState>,
     timeline_scroll: ScrollHandle,
     /// The placeholder is cleared while a suggestion is drawn over the empty composer.
@@ -205,7 +205,7 @@ pub struct ReconnectSsh;
 impl EventEmitter<ReconnectSsh> for Pane {}
 
 impl Pane {
-    /// Mark a long command that has just finished.
+    /// Mark a long command that has just failed.
     fn note_finished(&mut self) {
         let Some(block) = self.history.blocks.last() else {
             return;
@@ -213,17 +213,18 @@ impl Pane {
         let Some(code) = block.exit_status else {
             return;
         };
+        let failed = code != 0;
         if block.id > self.finished_block {
             self.finished_block = block.id;
-            if block.seconds.is_some_and(|seconds| seconds >= LONG_COMMAND) {
-                self.flash = Some((block.id, code == 0, std::time::Instant::now()));
+            if failed && block.seconds.is_some_and(|seconds| seconds >= LONG_COMMAND) {
+                self.flash = Some((block.id, std::time::Instant::now()));
             }
         }
     }
 
     /// A line above the composer that fades once.
     fn render_flash(&self, theme: Theme) -> Option<AnyElement> {
-        let (id, succeeded, at) = self.flash?;
+        let (id, at) = self.flash?;
         (at.elapsed() < FLASH).then(|| {
             div()
                 .absolute()
@@ -231,11 +232,7 @@ impl Pane {
                 .right_0()
                 .bottom_0()
                 .h(px(3.))
-                .bg(rgb(if succeeded {
-                    theme.success
-                } else {
-                    theme.error
-                }))
+                .bg(rgb(theme.error))
                 .with_animation(
                     ("finished-flash", id as usize),
                     Animation::new(FLASH),
@@ -1376,7 +1373,7 @@ impl Render for Pane {
         }
         let blocks = self
             .showing_blocks()
-            .then(|| self.render_blocks(line_height, below, base_font.clone(), cx));
+            .then(|| self.render_blocks(line_height, below, base_font.clone(), window, cx));
         // With no live grid under it, the block list takes the whole area. The
         // grid is left unpainted then, so the list needs no opaque backdrop.
         let covered = blocks.is_some() && below.is_none();
