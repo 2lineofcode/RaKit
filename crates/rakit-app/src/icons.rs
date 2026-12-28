@@ -170,6 +170,12 @@ impl AssetSource for Assets {
         Ok(if path == "app-icon.png" {
             Some(Cow::Borrowed(include_bytes!("../assets/app-icon.png")))
         } else {
+            // gpui-component's checkbox asks for its mark by this path.
+            let path = match path {
+                "icons/check.svg" => "check",
+                "icons/minus.svg" => "minus",
+                path => path,
+            };
             bundled(path).map(Cow::Borrowed)
         })
     }

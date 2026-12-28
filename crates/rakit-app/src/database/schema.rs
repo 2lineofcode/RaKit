@@ -7,7 +7,6 @@ use crate::{icons::icon_button, prefs::ui_text};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Disableable,
-    checkbox::Checkbox,
     input::{Input, InputState, TextareaState},
 };
 use rakit_core::{
@@ -1076,9 +1075,7 @@ impl DatabaseView {
                 }
                 let fields = &edit.fields;
                 let check = |name: &'static str, cx: &mut Context<Self>| {
-                    Checkbox::new(name)
-                        .label(t(name))
-                        .checked(fields.checked)
+                    crate::ui::checkbox(name, t(name), fields.checked, theme)
                         .on_click(cx.listener(|view, checked: &bool, _, cx| {
                             if let Some(Dialog::Schema(form)) = &mut view.dialog
                                 && let Form::Edit(edit) = &mut form.form

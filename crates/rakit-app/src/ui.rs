@@ -635,7 +635,13 @@ pub fn checkbox(id: impl Into<ElementId>, label: &'static str, on: bool, theme: 
         .checked(on)
         .small()
         .text_size(ui_text(12.))
-        .child(div().text_color(rgb(theme.muted)).child(label))
+        .child(
+            div()
+                // The component's own label is larger than the app's text.
+                .text_size(ui_text(12.))
+                .text_color(rgb(theme.muted))
+                .child(label),
+        )
 }
 
 /// A small on/off choice beside a form field, such as NULL or a column flag.

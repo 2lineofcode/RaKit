@@ -24,7 +24,6 @@ use crate::{pane::Pane, ssh_passwords::PasswordFiles};
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
-    checkbox::Checkbox,
     input::{Escape, InputEvent, InputState, MoveDown, MoveUp},
     menu::DropdownMenu,
 };
@@ -1299,10 +1298,13 @@ impl Vault {
                         .map(|input| field(t("Password"), input, window, cx, theme)),
                 )
                 .children(editor.has_password.then(|| {
-                    Checkbox::new("clear-ssh-password")
-                        .label(t("Remove saved password"))
-                        .checked(editor.clear_password)
-                        .on_click(cx.listener(|vault, checked: &bool, _, cx| {
+                    crate::ui::checkbox(
+                        "clear-ssh-password",
+                        t("Remove saved password"),
+                        editor.clear_password,
+                        theme,
+                    )
+                    .on_click(cx.listener(|vault, checked: &bool, _, cx| {
                             if let Some(editor) = &mut vault.editor {
                                 editor.clear_password = *checked;
                                 cx.notify();

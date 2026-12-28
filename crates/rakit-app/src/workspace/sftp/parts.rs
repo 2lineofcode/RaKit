@@ -12,7 +12,6 @@ use crate::workspace::ssh::{
     host_initial, host_tile,
 };
 use gpui::{prelude::*, *};
-use gpui_kit::component::checkbox::Checkbox;
 use rakit_core::{
     i18n::{t, tf},
     theme::Theme,
@@ -351,10 +350,13 @@ impl SftpView {
                 ))
                 .when(preview.conflicts > 0, |body| {
                     body.child(
-                        Checkbox::new("sftp-replace")
-                            .label(t("Replace existing files"))
-                            .checked(*replace)
-                            .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                        crate::ui::checkbox(
+                            "sftp-replace",
+                            t("Replace existing files"),
+                            *replace,
+                            theme,
+                        )
+                        .on_click(cx.listener(|view, checked: &bool, _, cx| {
                                 if let Some(Modal::Transfer { replace, .. }) = &mut view.modal {
                                     *replace = *checked;
                                     cx.notify();
