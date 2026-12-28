@@ -27,6 +27,15 @@ pub struct SshStartup {
     pub has_output: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SshAuth {
+    pub pid: u32,
+    /// The port OpenSSH resolved from its options and config.
+    pub port: u16,
+    /// Names the reply file the wrapper waits for.
+    pub request: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellContext {
     pub cwd: Option<String>,
@@ -37,6 +46,10 @@ pub struct ShellContext {
     pub remote: bool,
     /// The active SSH connection. Zero denotes the local shell.
     pub remote_session: u64,
+    /// The typed `ssh` destination, when a saved host could reproduce it.
+    pub ssh_target: Option<rakit_core::ssh::Target>,
+    /// The `ssh` process about to start, waiting to hear about a password.
+    pub(crate) ssh_auth: Option<SshAuth>,
     /// Remote shell, user and hostname from the integrated shell.
     pub remote_history_host: Option<(String, String, String)>,
     /// Counts this shell's manual connections; `manual-ssh.zsh` names sockets by it.
@@ -125,7 +138,46 @@ pub(crate) struct Integration {
 }
 
 impl Integration {
-    pub(crate) fn for_ssh(mut target: crate::ssh::Target) -> io::Result<(CommandBuilder, Self)> {
+    /// Give a typed `ssh` that waits the channel it asks through, with the
+    /// saved password if there is one. `shell` is the pane's process, whose
+    /// child it must be.
+    pub(crate) fn answer_ssh(
+        &mut self,
+        auth: SshAuth,
+        target: Option<&rakit_core::ssh::Target>,
+        shell: u32,
+        prompts: std::sync::Arc<crate::ssh::askpass::Prompts>,
+    ) {
+        prompts.forget_password();
+        let Some(sockets) = &self.sockets else { return };
+        self.askpass = None;
+        let reply = crate::ssh::askpass::child_of(auth.pid, shell)
+            .then(|| {
+                let password =
+                    target.and_then(|target| crate::ssh::saved_password(target, auth.port));
+                // Never hand a saved password to a key nobody has confirmed.
+                let strict = if password.is_some() { "strict\n" } else { "" };
+                let broker = crate::ssh::askpass::Broker::listen(password, Some(prompts)).ok()?;
+                broker.set_client(auth.pid).ok()?;
+                let [helper, socket] = broker.helper().ok()?;
+                let text = format!("{}\n{}\n{strict}", helper.to_str()?, socket.to_str()?);
+                self.askpass = Some(broker);
+                Some(text)
+            })
+            .flatten()
+            .unwrap_or_default();
+        // Renamed into place, so the shell never reads half of it.
+        let name = sockets.path().join(format!("a-{}", auth.request));
+        let partial = name.with_extension("part");
+        if fs::write(&partial, reply).is_ok() {
+            let _ = fs::rename(partial, name);
+        }
+    }
+
+    pub(crate) fn for_ssh(
+        mut target: crate::ssh::Target,
+        prompts: std::sync::Arc<crate::ssh::askpass::Prompts>,
+    ) -> io::Result<(CommandBuilder, Self)> {
         let sockets = tempfile::Builder::new()
             .prefix("rakit-mux-")
             .tempdir_in("/tmp")?;
@@ -138,8 +190,9 @@ impl Integration {
             Some((&sockets.path().join("m-1"), &bootstrap)),
             password.is_some(),
         );
-        let askpass = password
-            .and_then(|password| crate::ssh::askpass::Broker::start(password, &mut command).ok());
+        let askpass = crate::ssh::askpass::Broker::listen(password, Some(prompts))
+            .ok()
+            .filter(|broker| broker.arm(&mut command).is_ok());
         Ok((
             command,
             Self {
@@ -615,10 +668,44 @@ fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
         context.remote_catalog = Arc::default();
         context.remote_history = None;
         context.remote_history_host = None;
+        context.ssh_target = None;
+        context.ssh_auth = None;
         context.cwd = None;
         context.agent.clear();
         context.busy = true;
         context.executing = true;
+        return true;
+    }
+    if let Some(target) = frame.strip_prefix(b"ssh-target;") {
+        let Ok(target) = std::str::from_utf8(target) else {
+            return false;
+        };
+        let mut fields = target.split('\x1e');
+        let (Some(destination), Some(login), Some(port), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        context.ssh_target = context
+            .remote
+            .then(|| rakit_core::ssh::Target::parse(destination, login, port))
+            .flatten();
+        return true;
+    }
+    if let Some(request) = frame.strip_prefix(b"ssh-auth;") {
+        let Ok(request) = std::str::from_utf8(request) else {
+            return false;
+        };
+        let mut fields = request.split('\x1e');
+        let (Some(pid), Some(port), Some(request), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        let (Ok(pid), Ok(port), Ok(request)) = (pid.parse(), port.parse(), request.parse()) else {
+            return false;
+        };
+        context.ssh_auth = context.remote.then_some(SshAuth { pid, port, request });
         return true;
     }
     if frame == b"busy" {
@@ -908,6 +995,21 @@ mod tests {
     }
 
     #[test]
+    fn ssh_target_lasts_as_long_as_its_connection() {
+        let mut decoder = Decoder::new("local").with_remote("remote");
+        let mut context = ShellContext::default();
+        decoder.feed(
+            b"\x1b]777;rakit;local;ssh-enter\x07\x1b]777;rakit;local;ssh-target;ops@jump.test\x1e\x1e2222\x07",
+            |_| {},
+            &mut context,
+        );
+        let target = context.ssh_target.as_ref().unwrap();
+        assert_eq!(target.name(), "ops@jump.test:2222");
+        decoder.feed(b"\x1b]777;rakit;local;ssh-leave\x07", |_| {}, &mut context);
+        assert!(context.ssh_target.is_none());
+    }
+
+    #[test]
     fn decoder_preserves_unrelated_bytes_across_every_split() {
         let ready = b"\x1b]777;rakit;test;ready;/tmp\x1e/home\x1e\x07";
         let bad = b"\x1b]777;rakit;test;ready;relative\x1e/home\x1e\x07";
@@ -1030,7 +1132,9 @@ fn the_remote_shell_refreshes_completion_and_lets_copied_hooks_report() {
         fs::write(home.path().join("hook.sh"), hook.as_str().unwrap()).unwrap();
 
         let target = crate::ssh::Target::new("fixture.test", "", None).unwrap();
-        let (command, mut integration) = Integration::for_ssh(target).unwrap();
+        let prompts = crate::ssh::askpass::Prompts::new(async_channel::bounded(1).0);
+        let (command, mut integration) =
+            Integration::for_ssh(target, std::sync::Arc::new(prompts)).unwrap();
         let bootstrap = command.get_argv().last().unwrap().clone();
         let mut command = CommandBuilder::new("/bin/sh");
         command.args([OsStr::new("-c"), &bootstrap]);

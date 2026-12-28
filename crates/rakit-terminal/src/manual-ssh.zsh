@@ -5,6 +5,8 @@ if (( ! ${+functions[ssh]} )); then
     local -a original=("$@")
     local destination='' config line remotecommand=none sessiontype=default requesttty=auto stdinnull=no forkafter=no result
     local controlmaster=false controlpath=none controlpersist=no custom_mux=no
+    # For the offer to save the host: only options a saved host can reproduce.
+    local login='' port='' savable=yes
     if [[ ! -t 0 || ! -t 1 ]]; then command ssh "$@"; return $?; fi
     while (( $# )); do
       case $1 in
@@ -13,9 +15,16 @@ if (( ! ${+functions[ssh]} )); then
           case ${${(L)2}%%[=[:space:]]*} in
             controlmaster|controlpath|controlpersist) custom_mux=yes;;
           esac
+          savable=no
           shift 2;;
         -p|-l|-i|-F|-J|-b|-c|-m|-e)
           if (( $# < 2 )); then command ssh "${original[@]}"; return $?; fi
+          case $1 in
+            -p) [[ -n $port ]] || port=$2;;
+            -l) [[ -n $login ]] || login=$2;;
+            -e) ;;
+            *) savable=no;;
+          esac
           shift 2;;
         -4|-6|-A|-a|-C|-K|-k|-v|-vv|-vvv|-q|-X|-x|-Y|-y|-t|-tt) shift;;
         --) shift; if (( $# )); then destination=$1; shift; fi; break;;
@@ -89,9 +98,35 @@ if (( ! ${+functions[ssh]} )); then
       mux=(-oControlMaster=yes -oControlPersist=no -S "$socket")
     fi
     builtin printf '\033]777;rakit;RAKIT_CONTROL;ssh-enter\007'
+    if [[ $savable == yes && $destination$login$port != *[^A-Za-z0-9._@-]* ]]; then
+      builtin printf '\033]777;rakit;RAKIT_CONTROL;ssh-target;%s\036%s\036%s\007' "$destination" "$login" "$port"
+    fi
+    local resolved=''
+    for line in ${(f)config}; do
+      [[ $line == 'port '* ]] && resolved=${line#port }
+    done
     result=130
     {
-      command ssh -tt "${mux[@]}" "${original[@]}" RAKIT_BOOTSTRAP
+      # A subshell, so the askpass settings reach this ssh and nothing else.
+      (
+        setopt localoptions noksharrays
+        local -a strict=() reply=()
+        local answer="$dir/a-$_rakit_ssh_generation"
+        integer tries=0
+        if [[ -n $socket && $resolved == <-> ]] && zmodload zsh/system zsh/zselect 2>/dev/null; then
+          builtin printf '\033]777;rakit;RAKIT_CONTROL;ssh-auth;%s\036%s\036%s\007' "$sysparams[pid]" "$resolved" "$_rakit_ssh_generation"
+          while [[ ! -e $answer ]] && (( tries++ < 200 )); do zselect -t 1; done
+          [[ -r $answer ]] && reply=(${(f)"$(<$answer)"})
+          /bin/rm -f -- "$answer"
+          if (( $#reply >= 2 )); then
+            export SSH_ASKPASS=$reply[1] SSH_ASKPASS_REQUIRE=force RAKIT_NATIVE_SSH_ASKPASS_SOCKET=$reply[2]
+            # Set with a saved password: confirm an unknown key, as for a saved host.
+            [[ ${reply[3]-} == strict ]] && strict=(-oStrictHostKeyChecking=ask)
+          fi
+        fi
+        # `=ssh` is the program itself, keeping the PID reported above.
+        exec =ssh -tt "${strict[@]}" "${mux[@]}" "${original[@]}" RAKIT_BOOTSTRAP
+      )
       result=$?
     } always {
       if [[ -n $socket ]]; then /bin/rm -f -- "$socket"; fi

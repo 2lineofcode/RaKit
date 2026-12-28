@@ -47,6 +47,7 @@ fn main() {
     if let Some(status) = rakit_terminal::ssh::askpass::run() {
         std::process::exit(status);
     }
+    rakit_terminal::ssh::use_saved_passwords(ssh_passwords::typed);
 
     // Small local reads happen before the event loop starts.
     let data = match DataDir::from_env() {

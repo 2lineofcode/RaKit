@@ -304,3 +304,24 @@ ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps 
 
 **28 Desember 2026, atas permintaan pemilik proyek.** Terminal Background menawarkan 35 animasi ASCII, ASCII Rosette salah satunya, selain Custom Image dan Off. Semuanya memakai timer, ukuran, dan aturan berhenti yang sama (D46). Tiap animasi adalah fungsi murni dari waktu di `crates/rakit-app/src/background/patterns.rs`, tanpa state tersimpan. Biaya CPU per animasi belum diukur; pola yang mengisi banyak sel, seperti Plasma dan Clouds, kemungkinan lebih berat daripada Rosette.
 
+
+## D48. Tawaran simpan host setelah `ssh` manual
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Setelah `ssh` yang diketik manual berhasil login, pane menawarkan menyimpan host ke vault. Password tidak pernah diambil dari input login. Command dengan opsi yang tidak bisa disimpan di vault tidak ditawari. **Jangan tanya untuk host ini** disimpan di `ssh-ignored.json` di root profil (maksimal 200 entri). Untuk membatalkannya, hapus entri dari file itu.
+
+## D49. `ssh` manual memakai password vault
+
+**29 Desember 2026, atas permintaan pemilik proyek.** `ssh user@host` yang diketik di shell lokal memakai password host tersimpan lewat askpass, tanpa mengetikkannya ke terminal.
+
+- User harus disebut di command dan sama dengan host tersimpan. Alamat dan port juga harus cocok. Command dengan opsi yang tidak bisa disimpan di vault (D48) tidak memakai password.
+- Env askpass hanya dipasang pada proses `ssh` itu. Socket hanya melayani anak proses tersebut, dan proses itu harus anak shell pane. Password tersimpan diberikan sekali.
+- Saat password dipakai, `StrictHostKeyChecking=ask` dipaksakan seperti pada host tersimpan. Berbeda dari tab vault, metode login lain (kunci, agent) tetap dicoba lebih dulu.
+- Password yang ditolak diminta ulang di terminal. Belum ada tombol untuk mematikan perilaku ini.
+
+## D50. Pertanyaan OpenSSH tampil sebagai dialog
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Konfirmasi host key, password, passphrase, dan kode verifikasi tampil sebagai dialog di pane, untuk `ssh` manual maupun host tersimpan.
+
+- Jawaban hanya disimpan di memori, diteruskan ke OpenSSH lewat askpass, dan tidak ditulis ke disk. Password yang diketik di dialog disimpan sementara di memori. Bila login berhasil, tawaran D48 mengisikannya (tersamar) ke form host, juga untuk host tersimpan yang belum punya password. Password baru ditulis ke disk saat pengguna menyimpan form.
+- Batal (atau Escape) mengakhiri percobaan login.
+- Jalur yang tidak memakai dialog tetap bertanya di terminal: jump host, `ssh` dengan `RemoteCommand` atau multiplexing kustom, `command ssh`, SFTP, dan Port Forwarding.

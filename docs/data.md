@@ -12,6 +12,7 @@ Profil normal ada di `~/Documents/RaKit`, dipakai build debug maupun release ([D
 | Notes | `notes/` |
 | File kueri | `queries/<ID koneksi>/` atau folder tertaut |
 | Kata sandi SSH | `ssh-passwords/` ([D34](decisions.md#d34-kata-sandi-ssh-disimpan-di-file-lokal), D35) |
+| Host SSH yang tidak ditawari simpan | `ssh-ignored.json` ([D48](decisions.md#d48-tawaran-simpan-host-setelah-ssh-manual)) |
 | Kata sandi PostgreSQL | `database-passwords.json`, bila diingat ([D32](decisions.md#d32-kata-sandi-postgresql-bisa-diingat-di-file-lokal), D35) |
 | API key AI | `ai-keys.json` ([D23](decisions.md#d23-api-key-ai-disimpan-di-file), D35) |
 

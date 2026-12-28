@@ -2,7 +2,7 @@
 
 use rakit_core::{
     DataDir,
-    ssh::{Credentials, Host},
+    ssh::{self, Credentials, Host},
 };
 use rakit_terminal::ssh::Target;
 use std::{
@@ -137,6 +137,15 @@ pub(crate) fn target(host: &Host, data: &DataDir) -> io::Result<Target> {
     let data = data.clone();
     let files = PasswordFiles::new(&data);
     Ok(target.with_password(move || host.password(&data, &files)))
+}
+
+/// For a typed `ssh` command: the password of the saved host it names.
+pub(crate) fn typed(target: &ssh::Target, port: u16) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let data = DataDir::from_env().ok()?;
+    let hosts = ssh::hosts(&data).ok()?;
+    target
+        .password_host(&hosts, port)?
+        .password(&data, &PasswordFiles::new(&data))
 }
 
 #[cfg(test)]

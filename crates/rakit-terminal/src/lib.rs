@@ -152,6 +152,7 @@ struct SshSubmission {
 }
 
 struct Shared {
+    prompts: Arc<ssh::askpass::Prompts>,
     shell_mode: AtomicBool,
     /// The PTY master descriptor while the I/O thread owns it; -1 otherwise.
     pty_fd: AtomicI32,
@@ -306,6 +307,21 @@ impl Terminal {
         )
     }
 
+    /// The question OpenSSH is waiting on the user for.
+    pub fn ssh_prompt(&self) -> Option<ssh::askpass::SshPrompt> {
+        self.shared.prompts.current()
+    }
+
+    /// Answer question `id`; `None` cancels the login.
+    pub fn answer_ssh_prompt(&self, id: u64, answer: Option<zeroize::Zeroizing<String>>) {
+        self.shared.prompts.answer(id, answer);
+    }
+
+    /// The password typed into the dialog, handed over once.
+    pub fn take_ssh_password(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.shared.prompts.take_password()
+    }
+
     pub fn is_ssh(&self) -> bool {
         self.ssh
     }
@@ -331,6 +347,7 @@ impl Terminal {
         }
         let clipboard = Arc::default();
         let shared = Arc::new(Shared {
+            prompts: Arc::new(ssh::askpass::Prompts::new(changed.clone())),
             shell_mode: AtomicBool::new(ssh),
             pty_fd: AtomicI32::new(-1),
             grid: Mutex::new(Term::new(
@@ -1238,7 +1255,7 @@ fn run_shell(
     let (mut shell, mut integration) = match remote {
         Some(SshLaunch::Disconnected) => unreachable!("disconnected sessions have no worker"),
         Some(SshLaunch::Saved(target)) => {
-            let (shell, integration) = shell::Integration::for_ssh(target)
+            let (shell, integration) = shell::Integration::for_ssh(target, shared.prompts.clone())
                 .map_err(|_| "Failed to prepare SSH integration.")?;
             let mut context = shared.shell_context.lock().unwrap();
             context.remote = true;
@@ -1496,6 +1513,15 @@ fn run_shell(
                             },
                             &mut context,
                         );
+                        let auth = context
+                            .ssh_auth
+                            .take()
+                            .map(|auth| (auth, context.ssh_target.clone()));
+                        // The password channel of a typed `ssh` ends with it.
+                        if current.remote && !context.remote {
+                            integration.askpass = None;
+                            shared.prompts.forget_password();
+                        }
                         reconcile(shared, &grid);
                         if startup_output
                             && !context.remote
@@ -1546,6 +1572,11 @@ fn run_shell(
                         drop(current);
                         replies = std::mem::take(&mut *shared.replies.lock().unwrap());
                         drop(grid);
+                        // Reads the vault, so only once the UI can take the locks again.
+                        if let Some((auth, target)) = auth {
+                            let prompts = shared.prompts.clone();
+                            integration.answer_ssh(auth, target.as_ref(), pid, prompts);
+                        }
                         if parser.sync_bytes_count() < count {
                             let _ = changed.try_send(());
                         }
@@ -1712,6 +1743,102 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_ssh_reads_the_saved_password_of_its_own_target() {
+        ssh::use_saved_passwords(|target, port| {
+            (target.name() == "ops@vault-fixture" && port == 22)
+                .then(|| zeroize::Zeroizing::new(b"fixture-secret".to_vec()))
+        });
+        let fixture = tempfile::tempdir().unwrap();
+        let client = fixture.path().join("ssh");
+        // Stands in for OpenSSH: its askpass helper is this test binary.
+        std::fs::write(
+            &client,
+            r#"#!/bin/sh
+[ "$1" = -G ] && { printf 'sessiontype default\nrequesttty auto\nport 22\n'; exit; }
+[ -n "$SSH_ASKPASS" ] || { printf 'NO-ASKPASS\n'; exit 0; }
+case "$*" in
+  *root@*) answers=typed-root,- ;;
+  *) answers=fixture-secret,typed-again ;;
+esac
+if RAKIT_TEST_AUTH_ANSWERS=$answers RAKIT_TEST_AUTH_MODE=peer RAKIT_TEST_AUTH_PATH="$RAKIT_NATIVE_SSH_ASKPASS_SOCKET" \
+  "$SSH_ASKPASS" --exact ssh::askpass::tests::socket_peer_fixture --test-threads=1 >/dev/null 2>&1
+then printf "SERVED[$answers]\n"; else printf 'REFUSED\n'; fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(client, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (terminal, _, _worker) = Terminal::start(
+            Size {
+                cols: 100,
+                rows: 24,
+            },
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        // What the dialog would do, one entry per question; `None` cancels.
+        let answers = std::cell::RefCell::new(std::collections::VecDeque::from([
+            Some("typed-again"),
+            Some("typed-root"),
+            None,
+        ]));
+        let rejected = std::cell::RefCell::new(Vec::new());
+        let wait = |after: u64| {
+            let deadline = Instant::now() + Duration::from_secs(7);
+            loop {
+                let context = terminal.shell_context();
+                if !context.busy && context.prompt_revision > after {
+                    break context.prompt_revision;
+                }
+                if let Some(prompt) = terminal.ssh_prompt() {
+                    assert_eq!(prompt.kind, ssh::askpass::PromptKind::Password);
+                    rejected.borrow_mut().push(prompt.rejected);
+                    let answer = answers
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("unexpected question");
+                    terminal.answer_ssh_prompt(
+                        prompt.id,
+                        answer.map(|text| zeroize::Zeroizing::new(text.to_owned())),
+                    );
+                }
+                assert!(Instant::now() < deadline, "the shell did not return");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let printed = |marker: &str| {
+            terminal
+                .blocks()
+                .iter()
+                .any(|block| block.output().contains(marker))
+        };
+        let ready = wait(0);
+        terminal
+            .submit(&format!(
+                "export PATH='{}':\"$PATH\"",
+                fixture.path().display()
+            ))
+            .unwrap();
+        let ready = wait(ready);
+        terminal.submit("ssh ops@vault-fixture").unwrap();
+        let ready = wait(ready);
+        assert!(printed("SERVED[fixture-secret,typed-again]"));
+        // The connection ended, so what was typed into it is gone.
+        assert!(terminal.take_ssh_password().is_none());
+        // Another user: nothing saved, so the dialog is asked, then cancelled.
+        terminal.submit("ssh root@vault-fixture").unwrap();
+        let ready = wait(ready);
+        assert!(printed("SERVED[typed-root,-]"));
+        assert_eq!(*rejected.borrow(), [true, false, true]);
+        assert!(terminal.ssh_prompt().is_none());
+        terminal
+            .submit("print -r -- \"LEFT[${SSH_ASKPASS-}]\"")
+            .unwrap();
+        wait(ready);
+        assert!(printed("LEFT[]"));
+    }
+
+    #[test]
     fn manual_ssh_restores_the_local_prompt_after_remote_commands() {
         let fixture = tempfile::tempdir().unwrap();
         let client = fixture.path().join("ssh");
@@ -1808,6 +1935,10 @@ exec /bin/sh -c "$remote"
         assert_eq!(shell, "zsh");
         assert!(!user.is_empty() && !hostname.is_empty());
         assert_eq!(connected.exit_status, None);
+        assert_eq!(
+            connected.ssh_target.as_ref().map(|target| target.name()),
+            Some("fixture:2222".to_owned())
+        );
         assert!(
             terminal
                 .blocks()
@@ -1849,6 +1980,7 @@ exec /bin/sh -c "$remote"
         assert_eq!(restored.cwd, local.cwd);
         assert_eq!(restored.remote_cwd, None);
         assert_eq!(restored.remote_history_host, None);
+        assert_eq!(restored.ssh_target, None);
 
         terminal.submit("ssh fixture uptime").unwrap();
         let raw = wait(&|shell| !shell.busy && shell.prompt_revision > restored.prompt_revision);

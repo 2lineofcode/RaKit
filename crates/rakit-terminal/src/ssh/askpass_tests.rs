@@ -1,7 +1,7 @@
 use super::*;
 #[test]
 fn only_password_authentication_can_request_the_saved_secret() {
-    assert!(password_prompt("user@host's password: ", None));
+    assert!(password_prompt("user@host's password: "));
     for prompt in [
         "Password:",
         "Enter passphrase for key '/key':",
@@ -9,10 +9,68 @@ fn only_password_authentication_can_request_the_saved_secret() {
         "Are you sure (yes/no/[fingerprint])?",
         "",
     ] {
-        assert!(!password_prompt(prompt, None));
+        assert!(!password_prompt(prompt));
     }
-    assert!(!password_prompt("user@host's password:", Some("confirm")));
-    assert!(!password_prompt("user@host's password:", Some("none")));
+    let stopped = AtomicBool::new(false);
+    let mut desk = Desk {
+        password: Some(Zeroizing::new(b"fixture-secret".to_vec())),
+        prompts: None,
+        password_given: false,
+        cancelled: false,
+    };
+    for (confirm, prompt) in [
+        (true, "user@host's password:"),
+        (false, "Verification code:"),
+    ] {
+        assert_eq!(desk.answer(confirm, prompt, &stopped).0, UNANSWERED);
+    }
+    assert_eq!(
+        desk.answer(false, "user@host's password:", &stopped).0,
+        ANSWERED
+    );
+    assert_eq!(
+        desk.answer(false, "user@host's password:", &stopped).0,
+        UNANSWERED
+    );
+}
+#[test]
+fn a_typed_password_is_handed_over_once_and_dropped_on_cancel() {
+    let prompts = Arc::new(Prompts::new(async_channel::bounded(1).0));
+    let answer = |answers: &[Option<&str>]| {
+        let mut desk = Desk {
+            password: None,
+            prompts: Some(prompts.clone()),
+            password_given: false,
+            cancelled: false,
+        };
+        let shown = prompts.clone();
+        let answers: Vec<_> = answers
+            .iter()
+            .map(|answer| answer.map(|text| Zeroizing::new(text.to_owned())))
+            .collect();
+        let count = answers.len();
+        let user = thread::spawn(move || {
+            for answer in answers {
+                let prompt = loop {
+                    if let Some(prompt) = shown.current() {
+                        break prompt;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                };
+                shown.answer(prompt.id, answer);
+            }
+        });
+        let stopped = AtomicBool::new(false);
+        for _ in 0..count {
+            desk.answer(false, "ops@host's password:", &stopped);
+        }
+        user.join().unwrap();
+    };
+    answer(&[Some("typed")]);
+    assert_eq!(prompts.take_password().unwrap().as_str(), "typed");
+    assert!(prompts.take_password().is_none());
+    answer(&[Some("wrong"), None]);
+    assert!(prompts.take_password().is_none());
 }
 #[test]
 fn unowned_socket_peers_are_rejected() {
@@ -35,8 +93,18 @@ fn socket_peer_fixture() {
     };
     let path = PathBuf::from(std::env::var_os("RAKIT_TEST_AUTH_PATH").unwrap());
     if mode == "peer" {
-        assert_eq!(&**stored_password(path.clone()).unwrap(), b"fixture-secret");
-        assert!(stored_password(path).is_none());
+        // The answers expected in turn, `-` for a question left unanswered.
+        let expected =
+            std::env::var("RAKIT_TEST_AUTH_ANSWERS").unwrap_or_else(|_| "fixture-secret,-".into());
+        for expected in expected.split(',') {
+            let (status, value) = ask(path.clone(), false, "ops@host's password: ").unwrap();
+            if expected == "-" {
+                assert_ne!(status, ANSWERED);
+            } else {
+                assert_eq!(status, ANSWERED);
+                assert_eq!(&**value, expected.as_bytes());
+            }
+        }
     } else {
         let mut begin = [0];
         std::io::stdin().read_exact(&mut begin).unwrap();

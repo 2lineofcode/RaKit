@@ -3650,5 +3650,20 @@
   "Where to next?": "Mau lanjut yang mana?",
   "Recent folders": "Folder terakhir",
   "SSH hosts": "Host SSH",
-  "Saved commands": "Command tersimpan"
+  "Saved commands": "Command tersimpan",
+  "Save {0} to SSH hosts?": "Simpan {0} ke host SSH?",
+  "Not now": "Nanti",
+  "Don't ask for this host": "Jangan tanya untuk host ini",
+  "Trust this server?": "Percayai server ini?",
+  "Trust and connect": "Percayai dan sambungkan",
+  "Confirm SSH request": "Konfirmasi permintaan SSH",
+  "Allow": "Izinkan",
+  "SSH password": "Password SSH",
+  "Key passphrase": "Passphrase kunci",
+  "Unlock": "Buka kunci",
+  "SSH authentication": "Autentikasi SSH",
+  "Send": "Kirim",
+  "The password was not accepted. Try again.": "Password ditolak. Coba lagi.",
+  "Save {0} and its password to SSH hosts?": "Simpan {0} beserta password-nya ke host SSH?",
+  "Save the password for {0}?": "Simpan password untuk {0}?"
 }

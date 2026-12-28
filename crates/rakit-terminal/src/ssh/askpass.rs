@@ -15,7 +15,8 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
     thread,
     time::Duration,
@@ -23,6 +24,195 @@ use std::{
 use zeroize::Zeroizing;
 
 const SOCKET_ENV: &str = "RAKIT_NATIVE_SSH_ASKPASS_SOCKET";
+/// Longest question OpenSSH can put to the app; host key warnings run to lines.
+const PROMPT_LIMIT: usize = 8192;
+const ANSWERED: u8 = 0;
+const CANCELLED: u8 = 1;
+const UNANSWERED: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    /// Yes or no, such as trusting a new host key.
+    Confirm,
+    Password,
+    Passphrase,
+    /// Anything else OpenSSH or the server asks, such as a one-time code.
+    Secret,
+}
+
+/// A question from OpenSSH waiting for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshPrompt {
+    pub id: u64,
+    pub kind: PromptKind,
+    pub text: String,
+    /// A password was already given to this connection and it asks again.
+    pub rejected: bool,
+}
+
+/// `None` cancels.
+type Answer = Option<Zeroizing<String>>;
+
+/// Where one pane's questions wait to be shown and answered.
+pub(crate) struct Prompts {
+    pending: Mutex<Option<(SshPrompt, mpsc::SyncSender<Answer>)>>,
+    changed: async_channel::Sender<()>,
+    /// The password last typed into the dialog, in memory until the pane
+    /// takes it to offer saving, or the connection ends.
+    typed: Mutex<Option<Zeroizing<String>>>,
+}
+
+impl Prompts {
+    pub(crate) fn new(changed: async_channel::Sender<()>) -> Self {
+        Self {
+            pending: Mutex::default(),
+            changed,
+            typed: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn take_password(&self) -> Option<Zeroizing<String>> {
+        self.typed.lock().ok()?.take()
+    }
+
+    fn keep_password(&self, password: Option<Zeroizing<String>>) {
+        if let Ok(mut typed) = self.typed.lock() {
+            *typed = password;
+        }
+    }
+
+    pub(crate) fn forget_password(&self) {
+        self.keep_password(None);
+    }
+
+    pub(crate) fn current(&self) -> Option<SshPrompt> {
+        let pending = self.pending.lock().ok()?;
+        pending.as_ref().map(|(prompt, _)| prompt.clone())
+    }
+
+    pub(crate) fn answer(&self, id: u64, answer: Answer) {
+        let Ok(mut pending) = self.pending.lock() else {
+            return;
+        };
+        if pending.as_ref().is_some_and(|(prompt, _)| prompt.id == id)
+            && let Some((_, reply)) = pending.take()
+        {
+            let _ = reply.send(answer);
+            let _ = self.changed.try_send(());
+        }
+    }
+
+    /// Show `prompt` and wait for the answer, until `stopped`.
+    fn ask(&self, prompt: SshPrompt, stopped: &AtomicBool) -> Answer {
+        let (reply, answer) = mpsc::sync_channel(1);
+        *self.pending.lock().ok()? = Some((prompt, reply));
+        let _ = self.changed.try_send(());
+        let answer = loop {
+            if stopped.load(Ordering::Acquire) {
+                break None;
+            }
+            match answer.recv_timeout(Duration::from_millis(20)) {
+                Ok(answer) => break answer,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            }
+        };
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.take();
+        }
+        let _ = self.changed.try_send(());
+        answer
+    }
+}
+
+/// Answers the helper's questions for one connection: the saved password
+/// first, then the user.
+struct Desk {
+    password: Option<Zeroizing<Vec<u8>>>,
+    prompts: Option<Arc<Prompts>>,
+    password_given: bool,
+    cancelled: bool,
+}
+
+impl Desk {
+    fn answer(
+        &mut self,
+        confirm: bool,
+        text: &str,
+        stopped: &AtomicBool,
+    ) -> (u8, Zeroizing<Vec<u8>>) {
+        let empty = Zeroizing::default;
+        let password = !confirm && password_prompt(text);
+        if password && let Some(saved) = self.password.take() {
+            self.password_given = true;
+            return (ANSWERED, saved);
+        }
+        // One cancel ends the login; OpenSSH would otherwise ask twice more.
+        if self.cancelled {
+            return (CANCELLED, empty());
+        }
+        let Some(prompts) = &self.prompts else {
+            return (UNANSWERED, empty());
+        };
+        let kind = if confirm {
+            PromptKind::Confirm
+        } else if password {
+            PromptKind::Password
+        } else if text.starts_with("Enter passphrase") {
+            PromptKind::Passphrase
+        } else {
+            PromptKind::Secret
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let prompt = SshPrompt {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            kind,
+            text: text
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect(),
+            rejected: password && self.password_given,
+        };
+        match prompts.ask(prompt, stopped) {
+            Some(answer) if answer.len() <= 1023 => {
+                self.password_given |= password;
+                if password {
+                    prompts.keep_password(Some(answer.clone()));
+                }
+                (ANSWERED, Zeroizing::new(answer.as_bytes().to_vec()))
+            }
+            _ => {
+                self.cancelled = true;
+                prompts.forget_password();
+                (CANCELLED, empty())
+            }
+        }
+    }
+}
+
+/// Read one question from the helper and write its answer.
+fn serve(stream: &mut UnixStream, desk: &mut Desk, stopped: &AtomicBool) -> Option<()> {
+    stream.set_nonblocking(false).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(250)))
+        .ok()?;
+    let mut header = [0; 3];
+    stream.read_exact(&mut header).ok()?;
+    let size = u16::from_be_bytes([header[1], header[2]]) as usize;
+    if !matches!(header[0], b'C' | b'P') || size > PROMPT_LIMIT {
+        return None;
+    }
+    let mut text = vec![0; size];
+    stream.read_exact(&mut text).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    let (status, value) = desk.answer(header[0] == b'C', &text, stopped);
+    stream.write_all(&[status]).ok()?;
+    stream.write_all(&(value.len() as u16).to_be_bytes()).ok()?;
+    stream.write_all(&value).ok()
+}
 type Client = (i32, u64, u64);
 #[cfg(target_os = "linux")]
 fn info(pid: i32) -> Option<rakit_core::linux::Process> {
@@ -71,7 +261,7 @@ fn authorized(stream: &UnixStream, client: Option<Client>) -> bool {
         && size as usize == std::mem::size_of_val(&peer)
         && peer.uid == unsafe { libc::geteuid() }
         && info(peer.pid).is_some_and(|child| child.parent == pid)
-        && unsafe { libc::getsid(peer.pid) } == pid
+        && unsafe { libc::getsid(peer.pid) == libc::getsid(pid) }
         && info(pid).is_some_and(|parent| parent.start == start)
 }
 
@@ -104,7 +294,19 @@ fn authorized(stream: &UnixStream, client: Option<Client>) -> bool {
         && parent.pbi_start_tvusec == micros
         && child.pbi_ppid == pid as u32
         && child.pbi_uid == unsafe { libc::geteuid() }
-        && unsafe { libc::getsid(peer) } == pid
+        && unsafe { libc::getsid(peer) == libc::getsid(pid) }
+}
+
+/// Whether process `pid` is a direct child of `parent`.
+pub(crate) fn child_of(pid: u32, parent: u32) -> bool {
+    let Some(value) = info(pid as i32) else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    let actual = value.parent as u32;
+    #[cfg(target_os = "macos")]
+    let actual = value.pbi_ppid;
+    actual == parent
 }
 
 pub struct Broker {
@@ -118,12 +320,43 @@ impl Broker {
         password: Zeroizing<Vec<u8>>,
         command: &mut CommandBuilder,
     ) -> Result<Self, String> {
-        if password.is_empty()
-            || password.len() > 1023
-            || password
-                .iter()
-                .any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
-        {
+        let broker = Self::listen(Some(password), None)?;
+        broker.arm(command)?;
+        Ok(broker)
+    }
+
+    /// Point an OpenSSH command at this channel.
+    pub(crate) fn arm(&self, command: &mut CommandBuilder) -> Result<(), String> {
+        let [helper, socket] = self.helper()?;
+        command.env("SSH_ASKPASS", helper);
+        command.env("SSH_ASKPASS_REQUIRE", "force");
+        command.env(SOCKET_ENV, socket);
+        Ok(())
+    }
+
+    /// The `SSH_ASKPASS` program and the socket it asks through.
+    pub(crate) fn helper(&self) -> Result<[PathBuf; 2], String> {
+        const MISSING: &str = "SSH authentication helper is unavailable.";
+        let executable = std::env::current_exe().map_err(|_| MISSING)?;
+        // A rebuilt app leaves a path that no longer runs; OpenSSH then could not ask at all.
+        if !executable.is_file() {
+            return Err(MISSING.into());
+        }
+        Ok([executable, self.root.join("auth")])
+    }
+
+    /// Answer the questions of the client named later.
+    pub(crate) fn listen(
+        password: Option<Zeroizing<Vec<u8>>>,
+        prompts: Option<Arc<Prompts>>,
+    ) -> Result<Self, String> {
+        if password.as_ref().is_some_and(|password| {
+            password.is_empty()
+                || password.len() > 1023
+                || password
+                    .iter()
+                    .any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+        }) {
             return Err("Saved SSH password is invalid. Update it in host settings.".into());
         }
         // Keep the socket path below macOS's sockaddr_un limit, even with a long TMPDIR.
@@ -147,15 +380,18 @@ impl Broker {
         listener
             .set_nonblocking(true)
             .map_err(|_| "Unable to initialize SSH authentication.")?;
-        let executable =
-            std::env::current_exe().map_err(|_| "SSH authentication helper is unavailable.")?;
         let client = broker.client.clone();
         let stopped = broker.stopped.clone();
         broker.worker = Some(
             thread::Builder::new()
                 .name("ssh-authentication".into())
                 .spawn(move || {
-                    let mut password = Some(password);
+                    let mut desk = Desk {
+                        password,
+                        prompts,
+                        password_given: false,
+                        cancelled: false,
+                    };
                     while !stopped.load(Ordering::Acquire) {
                         // An SSH child may ask before spawn_command returns its PID.
                         let target = client.lock().ok().and_then(|value| *value);
@@ -165,27 +401,9 @@ impl Broker {
                         }
                         match listener.accept() {
                             Ok((mut stream, _)) => {
-                                if !authorized(&stream, target) {
-                                    continue;
+                                if authorized(&stream, target) {
+                                    serve(&mut stream, &mut desk, &stopped);
                                 }
-                                let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                                let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                                let mut request = [0];
-                                if stream.read_exact(&mut request).is_err() || request != *b"P" {
-                                    continue;
-                                }
-                                let value = password.take();
-                                let bytes = value
-                                    .as_deref()
-                                    .map(|value| value.as_slice())
-                                    .unwrap_or_default();
-                                if stream
-                                    .write_all(&(bytes.len() as u16).to_be_bytes())
-                                    .is_ok()
-                                {
-                                    let _ = stream.write_all(bytes);
-                                }
-                                break;
                             }
                             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                                 thread::sleep(Duration::from_millis(20))
@@ -196,9 +414,6 @@ impl Broker {
                 })
                 .map_err(|_| "Unable to start SSH authentication.")?,
         );
-        command.env("SSH_ASKPASS", executable);
-        command.env("SSH_ASKPASS_REQUIRE", "force");
-        command.env(SOCKET_ENV, &socket);
         Ok(broker)
     }
     pub fn set_client(&self, pid: u32) -> Result<(), String> {
@@ -225,25 +440,33 @@ impl Drop for Broker {
     }
 }
 
-fn password_prompt(prompt: &str, hint: Option<&str>) -> bool {
-    hint.is_none() && prompt.trim_end().ends_with("'s password:") && prompt.contains('@')
+fn password_prompt(prompt: &str) -> bool {
+    prompt.trim_end().ends_with("'s password:") && prompt.contains('@')
 }
-fn stored_password(socket: PathBuf) -> Option<Zeroizing<Vec<u8>>> {
+/// Put a question to the app. The status says whether it answered.
+fn ask(socket: PathBuf, confirm: bool, prompt: &str) -> Option<(u8, Zeroizing<Vec<u8>>)> {
     let mut stream = UnixStream::connect(socket).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .ok()?;
-    stream.write_all(b"P").ok()?;
-    let mut size = [0; 2];
-    stream.read_exact(&mut size).ok()?;
-    let size = u16::from_be_bytes(size) as usize;
-    if size == 0 || size > 1023 {
+    let size = u16::try_from(prompt.len())
+        .ok()
+        .filter(|size| usize::from(*size) <= PROMPT_LIMIT)?;
+    stream
+        .write_all(&[if confirm { b'C' } else { b'P' }])
+        .ok()?;
+    stream.write_all(&size.to_be_bytes()).ok()?;
+    stream.write_all(prompt.as_bytes()).ok()?;
+    // No read timeout: the user takes as long as they take.
+    let mut header = [0; 3];
+    stream.read_exact(&mut header).ok()?;
+    let size = u16::from_be_bytes([header[1], header[2]]) as usize;
+    if size > 1023 {
         return None;
     }
-    let mut password = Zeroizing::new(vec![0; size]);
-    stream.read_exact(&mut password).ok()?;
-    Some(password)
+    let mut value = Zeroizing::new(vec![0; size]);
+    stream.read_exact(&mut value).ok()?;
+    Some((header[0], value))
 }
 #[cfg_attr(target_os = "linux", link(name = "bsd"))]
 unsafe extern "C" {
@@ -278,16 +501,20 @@ pub fn run() -> Option<i32> {
                 return Err(());
             }
             let hint = std::env::var("SSH_ASKPASS_PROMPT").ok();
+            // A notice, such as a security key waiting for a touch.
             if hint.as_deref() == Some("none") {
-                return Err(());
+                if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
+                    let _ = writeln!(tty, "{prompt}");
+                }
+                return Ok(());
             }
-            if password_prompt(&prompt, hint.as_deref())
-                && let Some(password) = stored_password(socket.into())
-            {
-                return response(&password);
-            }
-            // Keep host-key confirmation, retries and MFA on the controlling terminal.
             let echo = hint.as_deref() == Some("confirm") || prompt.contains("(yes/no");
+            match ask(socket.into(), echo, &prompt) {
+                Some((ANSWERED, value)) => return response(&value),
+                Some((CANCELLED, _)) => return Err(()),
+                // Without the app, such as for a jump host, ask on the terminal.
+                _ => {}
+            }
             let prompt = CString::new(prompt).map_err(|_| ())?;
             let mut buffer = Zeroizing::new(vec![0u8; 1024]);
             let result = unsafe {

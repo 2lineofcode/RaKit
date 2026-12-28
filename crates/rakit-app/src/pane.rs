@@ -18,6 +18,9 @@ mod picker;
 mod select;
 mod start;
 pub use start::OpenHost;
+mod ssh_prompt;
+mod ssh_save;
+pub use ssh_save::SaveHost;
 mod ssh_startup;
 mod words;
 
@@ -110,6 +113,8 @@ pub struct Pane {
     /// Input goes to the shell's own prompt; no composer or blocks.
     shell_mode: bool,
     ssh_startup: ssh_startup::StartupDisplay,
+    ssh_offer: ssh_save::SshOffer,
+    ssh_prompt: Option<ssh_prompt::PromptDialog>,
     prompt_revision: u64,
     link_press: Option<(String, Point<Pixels>)>,
     right_menu: bool,
@@ -646,6 +651,8 @@ impl Pane {
             alone: false,
             shell_mode,
             ssh_startup: Default::default(),
+            ssh_offer: Default::default(),
+            ssh_prompt: None,
             prompt_revision: 0,
             link_press: None,
             right_menu: false,
@@ -1448,6 +1455,8 @@ impl Render for Pane {
         // Only a pane with nothing to keep gets the full recovery screen.
         let ssh_empty =
             ssh_failure == Some(Terminal::SSH_DISCONNECTED) && self.history.blocks.is_empty();
+        self.update_ssh_offer(&shell, cx);
+        self.update_ssh_prompt(window, cx);
         self.update_ai(&shell, window, cx);
         self.watch_foreground(cx);
         let composer_hidden = self.update_live(window, cx);
@@ -1498,6 +1507,7 @@ impl Render for Pane {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(Self::drop_external))
@@ -1830,6 +1840,7 @@ impl Render for Pane {
             )
             .children(self.render_history(window, cx))
             .children(self.render_picker(window, cx))
+            .children(self.render_ssh_offer(theme, cx))
             .children(self.render_menu(cx))
             .children(self.composer_slot.present().then(|| {
                 // Hint lines after the caret take room below the field, as RaKit's do.
@@ -1904,6 +1915,7 @@ impl Render for Pane {
             .children(self.block_menu(cx))
             .children(self.render_ai(theme, window, cx))
             .children(self.render_agent_bar(self.live_place(&shell), theme, cx))
+            .children(self.render_ssh_prompt(theme, window, cx))
             .children(message.filter(|_| self.shell_mode).map(|message| {
                 div()
                     .px(px(14.))

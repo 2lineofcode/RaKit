@@ -18,6 +18,142 @@ pub struct Host {
 const READ_FAILED: &str = "The SSH host list could not be read.";
 const WRITE_FAILED: &str = "Unable to save SSH hosts.";
 
+/// Letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+fn identifier(value: &str, max: usize) -> bool {
+    value.len() <= max
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// Where a typed `ssh` command connected, offered for saving as a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub address: String,
+    /// Empty when the command named none, so OpenSSH config still decides.
+    pub username: String,
+    pub port: Option<u16>,
+}
+
+impl Target {
+    /// `destination` is `[user@]host`; `login` and `port` are the `-l` and `-p`
+    /// values, empty when absent. `None` when the vault could not hold it.
+    pub fn parse(destination: &str, login: &str, port: &str) -> Option<Self> {
+        let (username, address) = match destination.split_once('@') {
+            // Which of the two OpenSSH would use depends on their order.
+            Some(_) if !login.is_empty() => return None,
+            Some((username, address)) if !username.is_empty() => (username, address),
+            Some(_) => return None,
+            None => (login, destination),
+        };
+        let port = match port {
+            "" => None,
+            port => Some(port.parse().ok().filter(|port| *port > 0)?),
+        };
+        (identifier(address, 253) && (username.is_empty() || identifier(username, 64))).then(|| {
+            Self {
+                address: address.into(),
+                username: username.into(),
+                port,
+            }
+        })
+    }
+
+    /// `[user@]host[:port]`, as shown and as remembered when dismissed.
+    pub fn name(&self) -> String {
+        let user = match self.username.as_str() {
+            "" => String::new(),
+            user => format!("{user}@"),
+        };
+        let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
+        format!("{user}{}{port}", self.address.to_ascii_lowercase())
+    }
+
+    /// The saved host whose password this connection may use. Stricter than
+    /// [`Self::matches`]: the command must name the same user, and `resolved`,
+    /// the port OpenSSH will dial, must be the host's.
+    pub fn password_host<'a>(&self, hosts: &'a [Host], resolved: u16) -> Option<&'a Host> {
+        hosts.iter().find(|host| {
+            !self.username.is_empty()
+                && self.username == host.username
+                && self.address.eq_ignore_ascii_case(&host.address)
+                && match host.port {
+                    Some(port) => port == resolved,
+                    None => self.port.is_none_or(|port| port == 22),
+                }
+                && host.has_native_password()
+        })
+    }
+
+    fn matches(&self, host: &Host) -> bool {
+        self.address.eq_ignore_ascii_case(&host.address)
+            && (self.username.is_empty()
+                || host.username.is_empty()
+                || self.username == host.username)
+            && self.port.unwrap_or(22) == host.port.unwrap_or(22)
+    }
+}
+
+const IGNORED_FILE: &str = "ssh-ignored.json";
+const IGNORED_LIMIT: u64 = 64 * 1024;
+const IGNORED_HOSTS: usize = 200;
+
+fn ignored(data: &DataDir) -> Vec<String> {
+    data.read_small(IGNORED_FILE, IGNORED_LIMIT)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// What to offer after logging in to `target`: a new host, or with
+/// `has_password`, a saved one that still lacks it. `None` when the profile is
+/// read-only, the target was dismissed for good, or there is nothing to add.
+pub fn offer(data: &DataDir, target: &Target, has_password: bool) -> Option<Host> {
+    if !data.is_writable() || ignored(data).contains(&target.name()) {
+        return None;
+    }
+    let mut hosts = hosts(data).ok()?;
+    hosts.retain(|host| target.matches(host));
+    if hosts.is_empty() {
+        return Some(Host {
+            label: target.address.clone(),
+            address: target.address.clone(),
+            username: target.username.clone(),
+            port: target.port,
+            ..Host::default()
+        });
+    }
+    // Another entry that has a password already serves this login.
+    if !has_password || hosts.iter().any(|host| host.credential_ref.is_some()) {
+        return None;
+    }
+    hosts
+        .into_iter()
+        .find(|host| !target.username.is_empty() && host.username == target.username)
+}
+
+/// Never offer `target` again. The oldest entry makes room past the limit.
+pub fn ignore(data: &DataDir, target: &Target) -> Result<(), &'static str> {
+    if !data.is_writable() {
+        return Err(WRITE_FAILED);
+    }
+    let mut names = ignored(data);
+    let name = target.name();
+    names.retain(|other| *other != name);
+    names.push(name);
+    names.drain(..names.len().saturating_sub(IGNORED_HOSTS));
+    let text = serde_json::to_vec(&names).map_err(|_| WRITE_FAILED)?;
+    std::fs::create_dir_all(data.root()).map_err(|_| WRITE_FAILED)?;
+    let mut file = tempfile::NamedTempFile::new_in(data.root()).map_err(|_| WRITE_FAILED)?;
+    std::io::Write::write_all(&mut file, &text).map_err(|_| WRITE_FAILED)?;
+    file.persist(data.root().join(IGNORED_FILE))
+        .map_err(|_| WRITE_FAILED)?;
+    Ok(())
+}
+
 fn host_row(row: &Row<'_>) -> rusqlite::Result<Host> {
     Ok(Host {
         id: row.get(0)?,
@@ -159,16 +295,6 @@ pub fn save(
 ) -> Result<Vec<Host>, &'static str> {
     let address = host.address.trim();
     let username = host.username.trim();
-    let identifier = |value: &str, max: usize| {
-        value.len() <= max
-            && value
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    };
     if host.id < 0 || !identifier(address, 253) {
         return Err("Enter a hostname, IPv4 address, or SSH config alias.");
     }
@@ -393,6 +519,65 @@ mod tests {
             self.values.borrow_mut().remove(account);
             Ok(())
         }
+    }
+
+    #[test]
+    fn offers_typed_targets_the_vault_does_not_hold() {
+        let home = tempfile::tempdir().unwrap();
+        let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
+        let target = Target::parse("ops@Jump.test", "", "").unwrap();
+        assert_eq!(target.name(), "ops@jump.test");
+        assert_eq!(
+            Target::parse("jump.test", "ops", "22").unwrap().port,
+            Some(22)
+        );
+        for (destination, login, port) in [
+            ("ssh://ops@jump.test", "", ""),
+            ("a@jump.test", "b", ""),
+            ("@jump.test", "", ""),
+            ("jump.test", "", "0"),
+            ("::1", "", ""),
+        ] {
+            assert!(Target::parse(destination, login, port).is_none());
+        }
+        assert!(offer(&data, &target, false).is_some());
+        let host = Host {
+            address: "jump.test".into(),
+            username: "ops".into(),
+            port: Some(22),
+            ..Host::default()
+        };
+        save(&data, host, b"", false, &Memory::default()).unwrap();
+        assert!(offer(&data, &target, false).is_none());
+        // The saved host has no password yet, so a typed one is worth keeping.
+        assert_eq!(offer(&data, &target, true).unwrap().address, "jump.test");
+        let other = Target::parse("ops@jump.test", "", "2222").unwrap();
+        assert!(offer(&data, &other, false).is_some());
+        ignore(&data, &other).unwrap();
+        assert!(offer(&data, &other, false).is_none());
+    }
+
+    #[test]
+    fn a_saved_password_needs_the_same_user_host_and_port() {
+        let host = Host {
+            address: "jump.test".into(),
+            username: "ops".into(),
+            credential_ref: Some(format!("{NATIVE}{}", "a".repeat(32))),
+            ..Host::default()
+        };
+        let hosts = [host];
+        let found = |destination, port, resolved| {
+            Target::parse(destination, "", port)
+                .unwrap()
+                .password_host(&hosts, resolved)
+                .is_some()
+        };
+        assert!(found("ops@Jump.test", "", 22));
+        assert!(found("ops@jump.test", "", 2200));
+        assert!(!found("jump.test", "", 22));
+        assert!(!found("root@jump.test", "", 22));
+        assert!(!found("ops@other.test", "", 22));
+        assert!(!found("ops@jump.test", "2222", 2222));
     }
 
     #[test]

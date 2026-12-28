@@ -1166,6 +1166,14 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &pane,
+            window,
+            |workspace, _, event: &crate::pane::SaveHost, window, cx| {
+                workspace.save_ssh_host(event.0.clone(), event.1.clone(), window, cx);
+            },
+        )
+        .detach();
         let output = Self::watch_output(&pane, changes, cx);
         sessions.active.insert(id, worker);
         let node = self.next_id;

@@ -13,6 +13,23 @@ pub struct Target {
     pub(crate) password: Option<LoadPassword>,
 }
 
+type SavedPassword = fn(&rakit_core::ssh::Target, u16) -> Option<zeroize::Zeroizing<Vec<u8>>>;
+
+static SAVED_PASSWORD: std::sync::OnceLock<SavedPassword> = std::sync::OnceLock::new();
+
+/// Let a typed `ssh` command use a saved host's password. `lookup` gets the
+/// command's target and the port OpenSSH resolved, and runs off the main thread.
+pub fn use_saved_passwords(lookup: SavedPassword) {
+    let _ = SAVED_PASSWORD.set(lookup);
+}
+
+pub(crate) fn saved_password(
+    target: &rakit_core::ssh::Target,
+    port: u16,
+) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    SAVED_PASSWORD.get()?(target, port)
+}
+
 type LoadPassword = Box<dyn FnOnce() -> Option<zeroize::Zeroizing<Vec<u8>>> + Send>;
 
 impl Target {

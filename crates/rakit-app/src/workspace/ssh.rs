@@ -21,6 +21,8 @@ use crate::{
     prefs::Prefs,
 };
 use crate::{pane::Pane, ssh_passwords::PasswordFiles};
+
+type TypedPassword = std::rc::Rc<zeroize::Zeroizing<String>>;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
@@ -77,6 +79,8 @@ pub(super) struct Vault {
     editor: Option<Editor>,
     removing: Option<Host>,
     create_pending: bool,
+    /// A host waiting for the list to load before its form opens.
+    draft: Option<(Host, Option<TypedPassword>)>,
     /// An address from a network tool, waiting for the hosts to load.
     offered: Option<String>,
     add_focus: FocusHandle,
@@ -351,6 +355,24 @@ impl Workspace {
         });
     }
 
+    /// Open the host form for where a typed `ssh` command went.
+    pub(super) fn save_ssh_host(
+        &mut self,
+        host: Host,
+        password: Option<TypedPassword>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_ssh(window, cx);
+        self.vault(window, cx).update(cx, |vault, cx| {
+            if vault.tab != Tab::Hosts {
+                vault.select_tab(0, window, cx);
+            }
+            vault.draft = Some((host, password));
+            cx.notify();
+        });
+    }
+
     pub(super) fn open_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let vault = self.vault(window, cx);
         if self.ssh_page == Some(self.ssh_anchor()) {
@@ -501,6 +523,7 @@ impl Vault {
             editor: None,
             removing: None,
             create_pending: false,
+            draft: None,
             offered: None,
             add_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
@@ -538,10 +561,12 @@ impl Vault {
                         vault.ready = true;
                         vault.writable = writable;
                         vault.create_pending &= writable;
+                        vault.draft = vault.draft.take().filter(|_| writable);
                         vault.set_hosts(hosts, cx);
                     }
                     Err(error) => {
                         vault.create_pending = false;
+                        vault.draft = None;
                         vault.status = Some(error);
                     }
                 }
@@ -1528,6 +1553,28 @@ impl Render for Vault {
                         ..Host::default()
                     };
                     vault.start_edit(Some(&host), window, cx);
+                }
+            });
+        }
+        if self.draft.is_some()
+            && self.ready
+            && !self.pending
+            && self.editor.is_none()
+            && self.removing.is_none()
+            && let Some((host, password)) = self.draft.take()
+        {
+            cx.defer_in(window, move |vault, window, cx| {
+                vault.start_edit(Some(&host), window, cx);
+                // Still masked, and saved only if the form is.
+                if let Some(password) = password
+                    && let Some(field) = vault
+                        .editor
+                        .as_ref()
+                        .and_then(|editor| editor.password.clone())
+                {
+                    field.update(cx, |field, cx| {
+                        field.set_value(password.to_string(), window, cx);
+                    });
                 }
             });
         }
