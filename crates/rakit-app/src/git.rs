@@ -30,12 +30,6 @@ use std::{
 actions!(git_tools, [CommitChanges]);
 
 pub const COMMIT_KEY_CONTEXT: &str = "GitCommitMessage";
-const SEARCH_FIELDS: [(history::SearchField, &str); 4] = [
-    (history::SearchField::Message, "Message"),
-    (history::SearchField::Author, "Author"),
-    (history::SearchField::Hash, "Hash"),
-    (history::SearchField::Path, "Path"),
-];
 const PULL_STATES: [(&str, &str); 4] = [
     ("open", "Open"),
     ("closed", "Closed"),
@@ -188,9 +182,8 @@ pub struct GitPanel {
     _message: Subscription,
     search: Entity<InputState>,
     _search: Subscription,
-    search_field: Entity<Dropdown>,
     pull_filter: Entity<Dropdown>,
-    _filters: [Subscription; 2],
+    _filters: [Subscription; 1],
     /// The diff on show, side by side; none for a plain file.
     diff: Arc<diff_view::Doc>,
     diff_y: Pixels,
@@ -245,7 +238,6 @@ pub struct GitPanel {
     action_focus: FocusHandle,
     window: AnyWindowHandle,
     _answer: Subscription,
-    field: history::SearchField,
     searching: Option<Task<()>>,
     /// The commit whose message and files are on the right.
     picked: Option<Picked>,
@@ -352,22 +344,11 @@ impl GitPanel {
             InputEvent::Focus | InputEvent::Blur => cx.notify(),
             _ => {}
         });
-        let search_field = cx.new(|cx| {
-            let options = SEARCH_FIELDS.map(|(_, label)| label).to_vec();
-            Dropdown::new(options, "History search field", 100., cx)
-        });
         let pull_filter = cx.new(|cx| {
             let options = PULL_STATES.map(|(_, label)| label).to_vec();
             Dropdown::new(options, "Pull request status", 96., cx)
         });
         let filters = [
-            cx.subscribe_in(
-                &search_field,
-                window,
-                |panel, _, picked: &dropdown::Picked, window, cx| {
-                    panel.set_field(SEARCH_FIELDS[picked.0].0, window, cx);
-                },
-            ),
             cx.subscribe(&pull_filter, |panel, _, picked: &dropdown::Picked, cx| {
                 panel.set_pull_state(PULL_STATES[picked.0].0, cx);
             }),
@@ -413,7 +394,6 @@ impl GitPanel {
             commit_ai: None,
             search,
             _search: events,
-            search_field,
             pull_filter,
             _filters: filters,
             diff: Arc::default(),
@@ -462,7 +442,6 @@ impl GitPanel {
             action_focus: cx.focus_handle(),
             window: window.window_handle(),
             _answer: answered,
-            field: history::SearchField::Message,
             searching: None,
             picked: None,
             message_text: String::new(),
@@ -543,7 +522,7 @@ impl GitPanel {
             Tab::Stashes => "Search stashes…",
             Tab::Branches => t("Search branches…"),
             Tab::Pulls => t("Search pull requests…"),
-            _ => self.history_placeholder(),
+            _ => t("Search Git history…"),
         };
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
@@ -928,28 +907,6 @@ impl GitPanel {
         }));
     }
 
-    fn history_placeholder(&self) -> &'static str {
-        if matches!(self.field, history::SearchField::Path) {
-            t("Repository-relative file or folder")
-        } else {
-            t("Search Git history…")
-        }
-    }
-
-    fn set_field(
-        &mut self,
-        field: history::SearchField,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.field = field;
-        let placeholder = self.history_placeholder();
-        self.search.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx);
-        });
-        self.search_now(cx);
-    }
-
     fn set_pull_state(&mut self, state: &'static str, cx: &mut Context<Self>) {
         self.pull_state = state;
         self.data = None;
@@ -1144,11 +1101,7 @@ impl GitPanel {
         let tab = self.tab;
         let query = history::Request {
             search: self.typed(cx),
-            field: if tab == Tab::History {
-                self.field
-            } else {
-                history::SearchField::Message
-            },
+            field: history::SearchField::Any,
             ..Default::default()
         };
         let state = self.pull_state;
@@ -1272,11 +1225,7 @@ impl GitPanel {
             } else {
                 self.typed(cx)
             },
-            field: if self.tab == Tab::History {
-                self.field
-            } else {
-                history::SearchField::Message
-            },
+            field: history::SearchField::Any,
             tip: tip.unwrap_or_default(),
         };
         let stashes = self.tab == Tab::Stashes;

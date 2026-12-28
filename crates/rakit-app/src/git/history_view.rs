@@ -93,9 +93,9 @@ fn kind_chip(kind: String, theme: Theme) -> Div {
         Some("refactor" | "perf") => theme.accent,
         _ => theme.secondary,
     };
+    // The type stays whole; a long ref beside it gives way instead.
     div()
-        .min_w_0()
-        .truncate()
+        .flex_none()
         .px(px(5.))
         .rounded(px(4.))
         .bg(rgba((color << 8) | 0x22))

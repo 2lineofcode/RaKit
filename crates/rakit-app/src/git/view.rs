@@ -1231,7 +1231,6 @@ impl Render for GitPanel {
             _ => t("Search Git history"),
         };
         let filter = match self.tab {
-            Tab::History => Some(&self.search_field),
             Tab::Pulls => Some(&self.pull_filter),
             _ => None,
         };

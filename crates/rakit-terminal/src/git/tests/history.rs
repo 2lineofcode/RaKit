@@ -232,6 +232,40 @@ fn unborn_head_still_lists_existing_branches() {
 }
 
 #[test]
+fn one_search_matches_message_author_hash_and_file_name() {
+    let repo = Repo::new();
+    let stop = AtomicBool::new(false);
+    fs::create_dir(repo.0.join("nested")).unwrap();
+    fs::write(repo.0.join("nested/Widget.rs"), "root\n").unwrap();
+    repo.git(&["config", "user.name", "Grace"]);
+    let root = repo.commit("first");
+    repo.git(&["config", "user.name", "Other"]);
+    let head = repo.commit("mentions grace and more");
+    let found = |search: &str| {
+        let request = Request {
+            field: SearchField::Any,
+            search: search.into(),
+            ..Request::default()
+        };
+        list(repo.cwd(), &request, &stop)
+            .unwrap()
+            .commits
+            .into_iter()
+            .map(|commit| commit.hash)
+            .collect::<Vec<_>>()
+    };
+    let mut both = found("grace");
+    both.sort();
+    let mut expected = vec![root.clone(), head.clone()];
+    expected.sort();
+    assert_eq!(both, expected);
+    assert_eq!(found("MENTIONS"), [head]);
+    assert_eq!(found("widget"), [root.clone()]);
+    assert_eq!(found(&root[..8]), [root]);
+    assert!(found("../nothing [x]").is_empty());
+}
+
+#[test]
 fn search_filters_full_messages_authors_hashes_and_literal_root_paths() {
     let repo = Repo::new();
     let stop = AtomicBool::new(false);

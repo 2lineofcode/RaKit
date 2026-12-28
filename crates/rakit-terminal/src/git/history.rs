@@ -11,6 +11,8 @@ pub enum SearchField {
     Author,
     Hash,
     Path,
+    /// A commit that matches in any of the ways above.
+    Any,
 }
 impl SearchField {
     pub fn name(self) -> &'static str {
@@ -19,6 +21,7 @@ impl SearchField {
             Self::Author => "author",
             Self::Hash => "hash",
             Self::Path => "path",
+            Self::Any => "any",
         }
     }
 }
@@ -298,8 +301,21 @@ pub fn list(repo: Repository, request: &Request, stopped: &AtomicBool) -> Result
     .collect();
     args.push(format!("--skip={}", request.offset));
     let mut path = None;
+    let mut more = false;
     if !request.search.is_empty() {
         match request.field {
+            SearchField::Any => {
+                let mut found = matching(repo, &request.search, &tips, request.offset, stopped)?;
+                more = found.len() > 50;
+                found.truncate(50);
+                if found.is_empty() {
+                    return parse_page("", &anchor);
+                }
+                // The matches are already in order and past the offset.
+                args.retain(|arg| !arg.starts_with("--skip=") && arg != "--date-order");
+                args.push("--no-walk=unsorted".into());
+                revisions = found;
+            }
             SearchField::Message | SearchField::Author => {
                 args.extend(["--fixed-strings".into(), "--regexp-ignore-case".into()]);
                 args.push(format!(
@@ -355,14 +371,101 @@ pub fn list(repo: Repository, request: &Request, stopped: &AtomicBool) -> Result
     } else {
         None
     };
-    parse_page(
+    let mut page = parse_page(
         &repo.run(
             directory,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             stopped,
         )?,
         &anchor,
-    )
+    )?;
+    page.has_more |= more;
+    Ok(page)
+}
+
+/// The full hash `text` abbreviates, if it is a commit reachable from `tips`.
+fn reachable(repo: Repository, text: &str, tips: &[&str], stopped: &AtomicBool) -> Option<String> {
+    if !(4..=64).contains(&text.len()) || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let option = format!("--disambiguate={}", text.to_ascii_lowercase());
+    let found = repo.run(None, &["rev-parse", &option], stopped).ok()?;
+    let hash = found.trim_end_matches('\n');
+    if !valid_hash(hash) {
+        return None;
+    }
+    let mut args = vec!["rev-list", "--max-count=1", hash, "--not"];
+    args.extend(tips);
+    args.push("--");
+    repo.run(None, &args, stopped)
+        .ok()?
+        .is_empty()
+        .then(|| hash.to_owned())
+}
+
+/// Up to 51 commits from `offset` on whose message, author, hash or changed file
+/// name contains `search`, newest first.
+fn matching(
+    repo: Repository,
+    search: &str,
+    tips: &[&str],
+    offset: usize,
+    stopped: &AtomicBool,
+) -> Result<Vec<String>, String> {
+    let root = repo.run(None, &["rev-parse", "--show-toplevel"], stopped)?;
+    let root = root.trim_end_matches('\n');
+    // Tracked files named like the search, plus the search itself for a deleted path.
+    let needle = search.to_lowercase();
+    let mut paths: Vec<String> = repo
+        .run(Some(root), &["ls-files", "-z"], stopped)
+        .unwrap_or_default()
+        .split_terminator('\0')
+        .filter(|path| path.to_lowercase().contains(&needle))
+        .take(100)
+        .map(str::to_owned)
+        .collect();
+    if valid_path(search) {
+        paths.push(search.to_owned());
+    }
+    let limit = format!("--max-count={}", offset + 51);
+    let log = |filter: &[String], paths: &[String]| {
+        let mut args = vec!["log", "--no-show-signature", "--format=%ct %H", &limit];
+        args.extend(filter.iter().map(String::as_str));
+        args.extend(tips);
+        args.push("--");
+        args.extend(paths.iter().map(String::as_str));
+        repo.run(Some(root), &args, stopped)
+    };
+    let text = |option: &str| {
+        [
+            "--fixed-strings".to_owned(),
+            "--regexp-ignore-case".to_owned(),
+            format!("--{option}={search}"),
+        ]
+    };
+    let mut lines = log(&text("grep"), &[])?;
+    lines += &log(&text("author"), &[])?;
+    if !paths.is_empty() {
+        lines += &log(&[], &paths)?;
+    }
+    if let Some(hash) = reachable(repo, search, tips, stopped) {
+        lines += &repo.run(None, &["show", "-s", "--format=%ct %H", &hash], stopped)?;
+    }
+    let mut found: Vec<(i64, &str)> = lines
+        .lines()
+        .filter_map(|line| {
+            let (time, hash) = line.split_once(' ')?;
+            Some((time.parse().ok()?, hash)).filter(|_| valid_hash(hash))
+        })
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    found.dedup();
+    Ok(found
+        .into_iter()
+        .skip(offset)
+        .take(51)
+        .map(|(_, hash)| hash.to_owned())
+        .collect())
 }
 pub fn files(repo: Repository, hash: &str, stopped: &AtomicBool) -> Result<String, String> {
     if !valid_hash(hash) {
