@@ -1072,6 +1072,8 @@ impl Pane {
             .unwrap_or_else(|| vec![Entry::default(); commands.len()]);
         let count = commands.len();
         let now = now_ms();
+        let home = self.terminal.shell_context().catalog.home.clone();
+        let font = Prefs::get(cx).terminal_font(cx);
         let rows = commands
             .into_iter()
             .zip(details)
@@ -1079,20 +1081,28 @@ impl Pane {
             .rev()
             .map(|(index, (command, entry))| {
                 let chosen = index == selected;
-                let text = if chosen {
-                    theme.accent_contrast
-                } else {
-                    theme.text
-                };
-                let faint = if chosen {
-                    theme.accent_contrast
-                } else {
-                    theme.muted
-                };
                 let line = command.replace('\n', " ⏎ ");
                 let marked = matched(&line, query);
+                let failed = entry.exit_code.filter(|code| *code != 0);
+                let when = entry
+                    .started_at
+                    .map(|started| ago(now.saturating_sub(started)));
+                let folder =
+                    entry
+                        .cwd
+                        .as_deref()
+                        .map(|cwd| match cwd.strip_prefix(home.as_str()) {
+                            Some(rest)
+                                if !home.is_empty()
+                                    && (rest.is_empty() || rest.starts_with('/')) =>
+                            {
+                                format!("~{rest}")
+                            }
+                            _ => cwd.to_owned(),
+                        });
+                // The row stays quiet; everything recorded is in its tooltip.
                 let details = [
-                    entry.cwd,
+                    entry.cwd.clone(),
                     entry.exit_code.map(|code| format!("Exit {code}")),
                     entry.duration_ms.map(|ms| {
                         if ms < 1000. {
@@ -1101,9 +1111,7 @@ impl Pane {
                             format!("{:.2} s", ms / 1000.)
                         }
                     }),
-                    entry
-                        .started_at
-                        .map(|started| ago(now.saturating_sub(started))),
+                    when.clone(),
                 ]
                 .into_iter()
                 .flatten()
@@ -1113,121 +1121,115 @@ impl Pane {
                 let saved = command.clone();
                 // The newest command sits at the bottom even in a short list.
                 let top = index + 1 == count;
-                div()
-                    .group("history-row")
-                    .flex_none()
+                let meta = div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
-                    .h(px(28.))
+                    .justify_end()
+                    .gap(px(10.))
+                    .text_size(ui_text(11.))
+                    .text_color(rgb(theme.muted))
+                    .group_hover("history-row", |meta| meta.invisible())
+                    .children(folder.map(|folder| div().min_w_0().truncate().child(folder)))
+                    .children(failed.map(|code| {
+                        div()
+                            .flex_none()
+                            .text_color(rgb(theme.error))
+                            .child(format!("Exit {code}"))
+                    }))
+                    .children(when.map(|when| div().flex_none().child(when)));
+                // The actions take the details' place while the row is hovered.
+                let actions = div()
+                    .absolute()
+                    .right_0()
+                    .flex()
+                    .invisible()
+                    .group_hover("history-row", |actions| actions.visible())
+                    .child(
+                        icon_button(("history-save", index), "save", t("Save command"), theme)
+                            .size(px(24.))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if this.search_open {
+                                    if this.results(cx).get(index) != Some(&saved) {
+                                        return;
+                                    }
+                                    this.search_index = index;
+                                } else if let Some(nav) = &mut this.nav {
+                                    nav.index = index.min(nav.matches.len() - 1);
+                                }
+                                window.dispatch_action(Box::new(crate::workspace::SaveCommand), cx);
+                            })),
+                    )
+                    .child(
+                        icon_button(
+                            ("history-forget", index),
+                            "x",
+                            t("Remove from history"),
+                            theme,
+                        )
+                        .size(px(24.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.forget(forgotten.clone(), cx)
+                        })),
+                    );
+                crate::ui::list_row(("history-row", index), chosen, theme)
+                    .group("history-row")
+                    .relative()
+                    .h(px(30.))
+                    .gap(px(16.))
+                    .px(px(10.))
                     .when(top, |row| row.mt_auto())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.search_open {
+                            if this.results(cx).get(index) == Some(&command) {
+                                this.choose(index, window, cx);
+                            }
+                        } else if let Some(mut nav) = this.nav.take() {
+                            nav.index = index.min(nav.matches.len() - 1);
+                            let command = nav.matches[nav.index].clone();
+                            this.set_draft(&command, window, cx);
+                        }
+                    }))
+                    .when(!details.is_empty(), |row| {
+                        row.tooltip(move |window, cx| {
+                            crate::ui::tooltip(details.clone()).build(window, cx)
+                        })
+                    })
+                    .children(chosen.then(|| {
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(8.))
+                            .bottom(px(8.))
+                            .w(px(2.))
+                            .rounded_full()
+                            .bg(rgb(theme.accent))
+                    }))
                     .child(
                         div()
-                            .id(("history-row", index))
                             .flex_1()
                             .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .px(px(7.))
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .text_color(rgb(text))
-                            .map(|row| {
-                                if chosen {
-                                    row.bg(rgb(theme.accent))
-                                } else {
-                                    row.hover(move |row| row.bg(rgb(theme.accent_soft)))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.search_open {
-                                    if this.results(cx).get(index) == Some(&command) {
-                                        this.choose(index, window, cx);
-                                    }
-                                } else if let Some(mut nav) = this.nav.take() {
-                                    nav.index = index.min(nav.matches.len() - 1);
-                                    let command = nav.matches[nav.index].clone();
-                                    this.set_draft(&command, window, cx);
-                                }
-                            }))
-                            .child(icon("rotate-ccw-clock", 14., faint))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(StyledText::new(line).with_highlights(marked)),
-                            )
-                            .when(!details.is_empty(), |row| {
-                                row.tooltip({
-                                    let details = details.clone();
-                                    move |window, cx| {
-                                        crate::ui::tooltip(details.clone()).build(window, cx)
-                                    }
-                                })
-                                .child(
-                                    div()
-                                        .max_w(relative(0.48))
-                                        .truncate()
-                                        .font_family(".SystemUIFont")
-                                        .text_size(ui_text(11.))
-                                        .text_color(rgb(faint))
-                                        .child(details),
-                                )
-                            }),
+                            .truncate()
+                            .font_family(font.clone())
+                            .when(chosen, |text| text.text_color(rgb(theme.heading)))
+                            .child(StyledText::new(line).with_highlights(marked)),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .flex()
-                            .invisible()
-                            .group_hover("history-row", |actions| actions.visible())
-                            .child(
-                                icon_button(
-                                    ("history-save", index),
-                                    "save",
-                                    t("Save command"),
-                                    theme,
-                                )
-                                .size(px(24.))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        if this.search_open {
-                                            if this.results(cx).get(index) != Some(&saved) {
-                                                return;
-                                            }
-                                            this.search_index = index;
-                                        } else if let Some(nav) = &mut this.nav {
-                                            nav.index = index.min(nav.matches.len() - 1);
-                                        }
-                                        window.dispatch_action(
-                                            Box::new(crate::workspace::SaveCommand),
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            )
-                            .child(
-                                icon_button(
-                                    ("history-forget", index),
-                                    "x",
-                                    t("Remove from history"),
-                                    theme,
-                                )
-                                .size(px(24.))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| this.forget(forgotten.clone(), cx),
-                                )),
-                            ),
+                            .max_w(relative(0.5))
+                            .min_w(px(52.))
+                            .child(meta),
                     )
+                    .child(div().absolute().right(px(6.)).top(px(3.)).child(actions))
             })
             .collect::<Vec<_>>();
         div()
             .id("history-list")
             .flex()
             .flex_col()
+            .gap(px(1.))
             .flex_1()
             .min_h_0()
             .p(px(4.))
@@ -1244,17 +1246,7 @@ impl Pane {
     ) -> Option<AnyElement> {
         let height = window.viewport_size().height;
         let theme = Prefs::get(cx).theme;
-        let panel = div()
-            .absolute()
-            .bottom_0()
-            .occlude()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(theme.panel))
-            .border_color(rgb(theme.control_border))
-            .font_family("Menlo")
-            .text_size(ui_text(12.));
+        let panel = crate::ui::popup(theme).absolute().bottom_0();
         let footer = || {
             div()
                 .flex_none()
@@ -1263,28 +1255,30 @@ impl Pane {
                 .px(px(10.))
                 .border_t_1()
                 .border_color(rgb(theme.line))
-                .font_family(".SystemUIFont")
+        };
+        let hint = |key: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(crate::ui::keycap(key, theme).text_size(ui_text(10.)))
+                .child(label)
         };
         let panel = if let Some(nav) = self.nav.as_ref() {
             panel
                 .left_0()
                 .right_0()
-                .h(px(240.).min(height * 0.35))
-                .border_t_1()
+                .max_h(px(260.).min(height * 0.35))
+                .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
                 .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .font_family(".SystemUIFont")
+                    footer()
+                        .gap(px(12.))
+                        .py(px(5.))
                         .text_size(ui_text(11.))
-                        .text_color(rgb(theme.secondary))
-                        .child("HISTORY")
+                        .text_color(rgb(theme.muted))
+                        .child(div().flex_1().child(t("History")))
+                        .child(hint("↑↓", t("Navigate")))
+                        .child(hint("Esc", t("Close")))
                         .child(
                             icon_button("history-dismiss", "x", t("Dismiss suggestions"), theme)
                                 .size(px(20.))
@@ -1292,14 +1286,6 @@ impl Pane {
                                     this.history_cancel(&Escape, window, cx)
                                 })),
                         ),
-                )
-                .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
-                .child(
-                    footer()
-                        .py(px(5.))
-                        .text_size(ui_text(10.))
-                        .text_color(rgb(theme.muted))
-                        .child("↑ ↓ to navigate · Esc to dismiss"),
                 )
         } else if self.search_open {
             let results = self.results(cx).to_vec();
@@ -1317,17 +1303,7 @@ impl Pane {
                 .left_0()
                 .w(self.history_width)
                 .max_w_full()
-                .max_h(px(260.).min(height * 0.5))
-                .mb(px(2.))
-                .rounded(px(6.))
-                .border_1()
-                .shadow(vec![BoxShadow {
-                    color: rgba(0x00000044).into(),
-                    offset: point(px(0.), px(-6.)),
-                    blur_radius: px(24.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
+                .max_h(px(300.).min(height * 0.5))
                 // Older results sit higher up.
                 .key_context(super::COMPOSER_KEYS)
                 .capture_action(cx.listener(Self::search_shortcut))
@@ -1409,11 +1385,15 @@ impl Pane {
                         .py(px(6.))
                         .child(icon("search", 14., theme.muted))
                         .child(
-                            div().flex_1().mx(px(-10.)).font_family("Menlo").child(
-                                Input::new(&self.search)
-                                    .appearance(false)
-                                    .aria_label(t("Search command history")),
-                            ),
+                            div()
+                                .flex_1()
+                                .mx(px(-10.))
+                                .font_family(Prefs::get(cx).terminal_font(cx))
+                                .child(
+                                    Input::new(&self.search)
+                                        .appearance(false)
+                                        .aria_label(t("Search command history")),
+                                ),
                         )
                         .child(
                             icon_button("history-close", "x", t("Dismiss suggestions"), theme)
@@ -1429,10 +1409,11 @@ impl Pane {
             return None;
         };
         // A zero-height anchor above the composer; the panel grows upwards over the output.
-        let inset = if self.search_open { px(8.) } else { px(0.) };
+        // Lined up with the composer card below.
+        let inset = px(crate::ui::COMPOSER_MARGIN);
         let anchor = div()
             .absolute()
-            .bottom(if self.search_open { px(2.) } else { px(0.) })
+            .bottom(px(2.))
             .left(inset)
             .right(inset)
             .h_0()

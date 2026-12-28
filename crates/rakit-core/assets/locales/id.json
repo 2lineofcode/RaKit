@@ -3665,5 +3665,6 @@
   "Send": "Kirim",
   "The password was not accepted. Try again.": "Password ditolak. Coba lagi.",
   "Save {0} and its password to SSH hosts?": "Simpan {0} beserta password-nya ke host SSH?",
-  "Save the password for {0}?": "Simpan password untuk {0}?"
+  "Save the password for {0}?": "Simpan password untuk {0}?",
+  "Navigate": "Pindah"
 }

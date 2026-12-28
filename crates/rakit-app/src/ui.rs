@@ -936,6 +936,24 @@ pub fn value_button(
         .child(crate::icons::icon("chevron-down", 12., theme.muted))
 }
 
+/// A floating panel over the content, such as a picker or the command history.
+pub fn popup(theme: Theme) -> Div {
+    div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(CARD_RADIUS + 2.))
+        .border_1()
+        .border_color(rgba((theme.heading << 8) | 0x18))
+        .bg(rgb(theme.surface))
+        .shadow_lg()
+        .font_family(".SystemUIFont")
+        .text_size(ui_text(12.))
+        .line_height(ui_text(17.))
+        .text_color(rgb(theme.text))
+}
+
 /// The panel of every dropdown list.
 pub fn menu(theme: Theme) -> Stateful<Div> {
     div()

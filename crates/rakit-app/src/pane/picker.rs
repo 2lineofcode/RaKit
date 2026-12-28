@@ -310,22 +310,9 @@ impl Pane {
         } else {
             None
         };
-        let popup = div()
-            .occlude()
-            .flex()
-            .flex_col()
+        let popup = crate::ui::popup(theme)
             .w(px(300.))
             .max_h(px(320.))
-            .overflow_hidden()
-            .rounded(px(crate::ui::CARD_RADIUS))
-            .border_1()
-            .border_color(rgba((theme.heading << 8) | 0x18))
-            .bg(rgb(theme.surface))
-            .shadow_lg()
-            .font_family(".SystemUIFont")
-            .text_size(ui_text(12.))
-            .line_height(ui_text(17.))
-            .text_color(rgb(theme.text))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_picker(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step_picker(true, cx)))
