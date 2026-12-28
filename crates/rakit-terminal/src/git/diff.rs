@@ -23,6 +23,8 @@ pub fn inspect(cwd: &str, path: &str, group: &str, stopped: &AtomicBool) -> Resu
         "--no-textconv",
         "--no-color",
         "--unified=3",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "--ignore-submodules=all",
     ];
     if group == "staged" {

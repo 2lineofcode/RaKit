@@ -1,7 +1,7 @@
 //! RaKit's Git dialog.
 
 use super::{
-    Ask, COMMIT_KEY_CONTEXT, CommitChanges, Event, GitPanel, Loaded, Menu, Source, Tab, diff_rows,
+    Ask, COMMIT_KEY_CONTEXT, CommitChanges, Event, GitPanel, Loaded, Menu, Source, Tab, diff_view,
 };
 use crate::motion::Motion;
 use crate::prefs::ui_text;
@@ -31,6 +31,12 @@ fn pane_width(preferred: Option<Pixels>, available: Pixels, reserve: Pixels) -> 
     preferred
         .unwrap_or(available * 0.28)
         .clamp(min, (usable - reserve).max(min))
+}
+
+fn changes_width(available: Pixels) -> Pixels {
+    (available * 0.28)
+        .clamp(px(260.), px(340.))
+        .min(available * 0.46)
 }
 
 fn alpha(color: u32, alpha: u32) -> Rgba {
@@ -201,43 +207,56 @@ impl GitPanel {
         let order = order.clone();
         let stage = (path.clone(), group.clone());
         let discard = (path.clone(), group.clone());
+        let depth = depth.min(5);
+        let hover = open.clone();
+        let actions = ready && (working || staged) && self.hovered_change.as_ref() == Some(&hover);
         row(("change", index), selected, theme)
-            .group("change")
-            .h(px(24.))
+            .on_hover(cx.listener(move |panel, inside: &bool, _, cx| {
+                if *inside {
+                    panel.hovered_change = Some(hover.clone());
+                } else if panel.hovered_change.as_ref() == Some(&hover) {
+                    panel.hovered_change = None;
+                }
+                cx.notify();
+            }))
+            .h(px(28.))
             .relative()
             .children(guides(depth, theme))
-            .pl(px(if self.tree {
-                // The file icon lines up with the folder icons beside it.
-                24. + depth as f32 * 14.
-            } else {
-                8.
-            }))
-            .child(icon(glyph, 14., color))
-            .child(grow(name.to_owned()))
+            .pl(px(10. + depth as f32 * 14.))
+            .child(icon(glyph, 14., color).flex_none())
             .child(
-                div()
-                    .flex()
-                    .invisible()
-                    .group_hover("change", |actions| actions.visible())
-                    .when(ready && working, |actions| {
-                        actions.child(
-                            small_button(
-                                ("discard", index),
-                                "discard",
-                                t("Discard changes"),
-                                theme,
+                grow(name.to_owned())
+                    .id(("change-name", index))
+                    .debug_selector(move || format!("change-name-{index}"))
+                    .tooltip(move |window, cx| ui::tooltip(path.clone()).build(window, cx)),
+            )
+            .when(actions, |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .when(working, |actions| {
+                            actions.child(
+                                small_button(
+                                    ("discard", index),
+                                    "discard",
+                                    t("Discard changes"),
+                                    theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |panel, _, window, cx| {
+                                        cx.stop_propagation();
+                                        let (path, group) = discard.clone();
+                                        panel.discard(
+                                            vec![DiscardFile { path, group }],
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                move |panel, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let (path, group) = discard.clone();
-                                    panel.discard(vec![DiscardFile { path, group }], window, cx);
-                                },
-                            )),
-                        )
-                    })
-                    .when(ready && (staged || working), |actions| {
-                        actions.child(
+                        })
+                        .child(
                             small_button(
                                 ("stage", index),
                                 if staged { "minus" } else { "plus" },
@@ -259,9 +278,9 @@ impl GitPanel {
                                     );
                                 },
                             )),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -436,8 +455,9 @@ impl GitPanel {
                     Entry::Folder(path, depth, name) => {
                         let key = format!("{group}/{path}");
                         let closed = self.collapsed.contains(&key);
+                        let depth = depth.min(5);
                         row(("folder", index), false, theme)
-                            .h(px(24.))
+                            .h(px(28.))
                             .relative()
                             .children(guides(depth, theme))
                             .gap(px(4.))
@@ -457,7 +477,9 @@ impl GitPanel {
                                 14.,
                                 theme.secondary,
                             ))
-                            .child(grow(name))
+                            .child(grow(name).id(("folder-name", index)).tooltip(
+                                move |window, cx| ui::tooltip(path.clone()).build(window, cx),
+                            ))
                             .on_click(cx.listener(move |panel, _, _, cx| {
                                 panel.toggle_group(key.clone(), cx)
                             }))
@@ -540,7 +562,14 @@ impl GitPanel {
     }
 
     /// The right side: the chosen file's header, the files of a commit, and the diff.
-    fn editor(&self, theme: Theme, family: String, cx: &mut Context<Self>) -> Div {
+    fn editor(
+        &mut self,
+        width: Pixels,
+        theme: Theme,
+        family: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let count = self
             .rows
             .as_ref()
@@ -561,28 +590,59 @@ impl GitPanel {
                 ..
             }) => {
                 let (glyph, color) = file_icon(path.rsplit('/').next().unwrap_or(path), theme);
+                let (before, after) = if group == "staged" {
+                    ("HEAD", t("Index"))
+                } else {
+                    (t("Index"), t("Working tree"))
+                };
+                let side = |label: &str| {
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme.heading))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label.to_owned())
+                };
+                // A file shown whole has one side only.
+                let compared = self.rows.is_some();
                 header
-                    .child(icon(glyph, 14., color))
-                    .child(grow(path.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_0()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .when(compared, |half| half.child(side(before)))
+                            .child(icon(glyph, 14., color))
+                            .child(
+                                grow(path.clone())
+                                    .text_size(ui_text(11.))
+                                    .text_color(rgb(theme.muted)),
+                            ),
+                    )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(ui_text(11.))
-                            .text_color(rgb(theme.muted))
-                            .child(if group == "staged" {
-                                t("Index")
-                            } else {
-                                t("Working tree")
-                            }),
+                            .when(compared, |half| half.flex_1().w_0())
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(side(after))
+                            .child(div().flex_1())
+                            .children(compared.then(|| self.change_nav(theme, cx)))
+                            .children(self.send_actions(theme, cx)),
                     )
             }
-            _ => header.child(if self.marked.len() > 1 {
-                t("Multiple files selected")
-            } else {
-                t("Diff preview")
-            }),
+            _ => header
+                .child(if self.marked.len() > 1 {
+                    t("Multiple files selected")
+                } else {
+                    t("Diff preview")
+                })
+                .children(self.send_actions(theme, cx)),
         };
-        let header = header.children(self.send_actions(theme, cx));
         let body = if count == 0 {
             let note = if self.loading {
                 t("Loading Git changes…")
@@ -604,79 +664,87 @@ impl GitPanel {
                 .child(icon("git-branch", 28., theme.muted))
                 .child(note)
                 .into_any_element()
+        } else if self.rows.is_some() {
+            self.diff_body(width, theme, family, window, cx)
         } else {
-            let rows = self.rows.clone();
             let lines = self.lines.clone();
-            let widest = rows
-                .is_none()
-                .then(|| {
-                    lines
-                        .iter()
-                        .enumerate()
-                        .max_by_key(|(_, line)| line.len())
-                        .map(|(index, _)| index)
-                })
-                .flatten();
-            let places = self.hunk_places();
-            let panel = cx.entity().downgrade();
-            let list = uniform_list("git-diff", count, move |range: Range<usize>, _, _| {
+            let widest = lines
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, line)| line.len())
+                .map(|(index, _)| index);
+            let syntax = self.syntax.clone();
+            let list = uniform_list("git-diff", count, move |range: Range<usize>, _, cx| {
                 range
-                    .map(|index| match rows.as_ref() {
-                        Some(rows) => {
-                            match (&rows[index], places.iter().find(|(row, ..)| *row == index)) {
-                                (diff_rows::Row::Hunk(text), Some((_, place, commented))) => {
-                                    super::send::hunk_row(
-                                        index, text, place, *commented, &panel, theme,
-                                    )
-                                }
-                                (row, _) => diff_line(row, theme),
-                            }
-                        }
-                        // A plain file, numbered.
-                        None => div()
-                            .h(LINE)
+                    .map(|index| {
+                        let names = syntax.get(index).map(|sides| sides[1].as_slice());
+                        let text = StyledText::new(lines[index].clone())
+                            .with_highlights(diff_view::styles(names, cx));
+                        div()
+                            .h(diff_view::LINE)
                             .flex()
+                            .items_center()
                             .whitespace_nowrap()
                             .child(number(Some(index as u32 + 1), theme))
-                            .child(div().px(px(6.)).child(lines[index].clone())),
+                            .child(div().px(px(10.)).child(text))
                     })
                     .collect::<Vec<_>>()
             })
-            .flex_1()
-            .min_h_0()
-            .font_family(family);
-            match widest {
-                Some(index) => list
-                    .with_width_from_item(Some(index))
-                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                    .into_any_element(),
-                None => list.into_any_element(),
-            }
-        };
-        let side_labels = self.rows.is_some().then(|| {
-            let label = |text| div().flex_1().w_0().px(px(12.)).py(px(4.)).child(text);
+            .size_full()
+            .with_width_from_item(widest)
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained);
+            // The list draws its rows outside its own text style.
             div()
-                .flex_none()
-                .flex()
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .text_size(ui_text(11.))
-                .text_color(rgb(theme.secondary))
-                .child(
-                    label(t("Original"))
-                        .border_r_1()
-                        .border_color(rgb(theme.line)),
-                )
-                .child(label(t("Changed")))
-        });
+                .flex_1()
+                .min_h_0()
+                .font_family(family)
+                .text_size(ui_text(12.))
+                .line_height(diff_view::LINE)
+                .child(list)
+                .into_any_element()
+        };
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .child(header)
-            .children(side_labels)
             .child(body)
+    }
+}
+
+/// The position among the changes, the line counts and the arrows between them.
+impl GitPanel {
+    fn change_nav(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let (changes, added, removed) = self.diff_counts();
+        let (_, addition, removal) = theme.diff_colors();
+        let at = if changes == 0 {
+            0
+        } else {
+            self.diff_position() + 1
+        };
+        let count = |text: String, color: u32| div().flex_none().text_color(rgb(color)).child(text);
+        let arrow = |id, glyph, label, forward| {
+            icon_button(id, glyph, label, theme)
+                .size(px(22.))
+                .on_click(cx.listener(move |panel, _, _, cx| panel.step_change(forward, cx)))
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(ui_text(11.))
+            .child(count(format!("{at} / {changes}"), theme.muted))
+            .child(count(format!("+{added}"), addition))
+            .child(count(format!("−{removed}"), removal))
+            .child(arrow(
+                "diff-previous",
+                "chevron-up",
+                t("Previous change"),
+                false,
+            ))
+            .child(arrow("diff-next", "chevron-down", t("Next change"), true))
     }
 }
 
@@ -691,60 +759,6 @@ pub(super) fn number(line: Option<u32>, theme: Theme) -> Div {
         .text_size(ui_text(11.))
         .text_color(rgb(theme.muted))
         .children(line.map(|line| line.to_string()))
-}
-
-fn diff_line(row: &diff_rows::Row, theme: Theme) -> Div {
-    let (old, new) = match row {
-        diff_rows::Row::Hunk(text) => {
-            return div()
-                .h(LINE)
-                .w_full()
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .bg(rgb(theme.accent_soft))
-                .text_size(ui_text(11.))
-                .text_color(rgb(theme.secondary))
-                .child(text.clone());
-        }
-        diff_rows::Row::Lines(old, new) => (old, new),
-    };
-    let side = |cell: &Option<diff_rows::Cell>, color: u32| {
-        let changed = cell.as_ref().is_some_and(|cell| cell.changed);
-        let text = cell.as_ref().map(|cell| {
-            StyledText::new(cell.text.clone()).with_highlights(cell.words.iter().map(|range| {
-                (
-                    range.clone(),
-                    HighlightStyle {
-                        background_color: Some(alpha(color, 0x4d).into()),
-                        ..Default::default()
-                    },
-                )
-            }))
-        });
-        div()
-            .flex_1()
-            .w_0()
-            .h_full()
-            .flex()
-            .overflow_hidden()
-            .when(changed, |half| half.bg(alpha(color, 0x24)))
-            .when(cell.is_none(), |half| half.bg(alpha(theme.line, 0x80)))
-            .child(number(cell.as_ref().map(|cell| cell.line), theme))
-            .child(div().px(px(6.)).whitespace_nowrap().children(text))
-    };
-    div()
-        .h(LINE)
-        .w_full()
-        .flex()
-        .child(
-            side(old, theme.error)
-                .border_r_1()
-                .border_color(rgb(theme.line)),
-        )
-        .child(side(new, theme.success))
 }
 
 pub(super) fn commit_action_labels(
@@ -1101,7 +1115,9 @@ impl Render for GitPanel {
         } else {
             px(200.)
         };
-        let sidebar_width = pane_width(self.widths[self.tab.index()], inner, reserve);
+        let preferred = self.widths[self.tab.index()]
+            .or_else(|| (self.tab == Tab::Changes).then(|| changes_width(inner)));
+        let sidebar_width = pane_width(preferred, inner, reserve);
         let history_available = inner - sidebar_width - px(5.);
         let branch_width = pane_width(self.branch_commits_width, history_available, px(200.));
         let header = div()
@@ -1318,6 +1334,7 @@ impl Render for GitPanel {
                     })
                     .children(rows),
             );
+        let resizing = self.resizing;
         let divider = |branch: bool, edge: Pixels, cx: &mut Context<Self>| {
             resize_handle(
                 if branch {
@@ -1327,13 +1344,20 @@ impl Render for GitPanel {
                 },
                 Axis::Horizontal,
                 HandleLine::Gap,
-                self.resizing.is_some_and(|(active, _, _)| active == branch),
+                resizing.is_some_and(|(active, _, _)| active == branch),
                 theme,
             )
             .h_full()
+            .debug_selector(move || format!("git-divider-{branch}"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |panel, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 && panel.tab == Tab::Changes {
+                        panel.widths[panel.tab.index()] = None;
+                        panel.resizing = None;
+                        cx.notify();
+                        return;
+                    }
                     let before = if branch {
                         panel.branch_commits_width
                     } else {
@@ -1376,7 +1400,8 @@ impl Render for GitPanel {
                 .children(rows.into_iter().flatten())
         });
         let right = if self.tab == Tab::Changes {
-            self.editor(theme, family, cx).into_any_element()
+            self.editor(history_available, theme, family, window, cx)
+                .into_any_element()
         } else {
             self.detail(theme, family, cx)
         };
@@ -1555,7 +1580,129 @@ impl Render for GitPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{pane_width, px};
+    use super::{changes_width, pane_width, px};
+    use crate::{
+        git::{GitPanel, Loaded, SessionTarget},
+        prefs::Prefs,
+    };
+    use gpui::{Modifiers, TestAppContext, size};
+    use rakit_terminal::git::Change;
+
+    #[gpui::test]
+    fn diff_scrolls_code_without_wrapping(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+        });
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let mut panel = GitPanel::new(window, cx);
+            panel.target = SessionTarget::Local(Some(("/tmp".into(), 1)));
+            panel.data = Some(Loaded::Changes(vec![]));
+            panel.show_diff(
+                &format!("@@ -1 +1 @@\n-short\n+{}\n", "café_".repeat(30)),
+                cx,
+            );
+            panel
+        });
+        cx.simulate_resize(size(px(810.), px(540.)));
+        cx.run_until_parked();
+        let selectors = ["diff-old", "diff-new"];
+        let before = selectors.map(|s| cx.debug_bounds(s).unwrap());
+        let scroll = |dx| gpui::ScrollEvent {
+            position: before[1].origin + gpui::point(px(4.), px(4.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+            ..Default::default()
+        };
+        cx.simulate_event(scroll(-80.));
+        cx.run_until_parked();
+        assert_eq!(panel.update(cx, |p, _| p.diff_x), px(80.));
+        for (selector, before) in selectors.into_iter().zip(before) {
+            let after = cx.debug_bounds(selector).unwrap();
+            assert_eq!(after.left(), before.left() - px(80.));
+            assert_eq!(after.top(), before.top());
+        }
+        cx.simulate_event(scroll(100.));
+        cx.run_until_parked();
+        assert_eq!(panel.update(cx, |p, _| p.diff_x), px(0.));
+    }
+
+    #[gpui::test]
+    fn changes_reclaim_action_space_until_hover(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+        });
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let mut panel = GitPanel::new(window, cx);
+            panel.target = SessionTarget::Local(Some(("/tmp".into(), 1)));
+            panel.data = Some(Loaded::Changes(
+                [
+                    "crates/rakit-app/src/preview/group.rs",
+                    "crates/rakit-app/src/workspace/panes.rs",
+                    "crates/rakit-core/lib.rs",
+                ]
+                .into_iter()
+                .map(|path| Change {
+                    path: path.into(),
+                    group: "modified".into(),
+                    status: "M".into(),
+                    original: None,
+                })
+                .collect(),
+            ));
+            panel
+        });
+        cx.simulate_resize(size(px(810.), px(540.)));
+        cx.run_until_parked();
+        let name = cx.debug_bounds("change-name-4").unwrap();
+        assert!(name.size.width >= px(140.), "{name:?}");
+        cx.simulate_mouse_move(name.center(), None, Modifiers::default());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let hovered = cx.debug_bounds("change-name-4").unwrap();
+        assert!(
+            hovered.size.width <= name.size.width - px(40.) && hovered.size.width >= px(90.),
+            "{hovered:?}"
+        );
+        cx.simulate_mouse_move(gpui::point(px(500.), px(310.)), None, Modifiers::default());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("change-name-4").unwrap().size.width,
+            name.size.width
+        );
+        panel.update(cx, |panel, cx| {
+            panel.widths[panel.tab.index()] = Some(px(200.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("change-name-4").unwrap().size.width < name.size.width);
+        let position = cx.debug_bounds("git-divider-false").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("change-name-4").unwrap().size.width,
+            name.size.width
+        );
+    }
+
+    #[test]
+    fn changes_leave_room_for_the_diff() {
+        assert_eq!(changes_width(px(715.)), px(260.));
+        assert!(changes_width(px(500.)) <= px(231.));
+        assert_eq!(changes_width(px(1600.)), px(340.));
+    }
 
     #[test]
     fn branch_columns_leave_room_for_details() {

@@ -6,6 +6,38 @@ use crate::git::{
 use std::{fs, sync::atomic::Ordering};
 
 #[test]
+fn one_hunk_is_staged_and_unstaged_without_the_others() {
+    let directory = tempfile::tempdir().unwrap();
+    let cwd = directory.path().to_str().unwrap();
+    let stopped = AtomicBool::new(false);
+    run(cwd, &["init", "--quiet"], &stopped).unwrap();
+    let lines: Vec<String> = (1..=20).map(|line| format!("line {line}\n")).collect();
+    let file = directory.path().join("a.txt");
+    fs::write(&file, lines.concat()).unwrap();
+    run(cwd, &["add", "a.txt"], &stopped).unwrap();
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    let commit = ["commit", "--quiet", "--no-gpg-sign", "-m", "root"];
+    run(cwd, &[&identity[..], &commit].concat(), &stopped).unwrap();
+    let changed = lines
+        .concat()
+        .replace("line 2\n", "two\n")
+        .replace("line 18\n", "eighteen\n");
+    fs::write(&file, &changed).unwrap();
+    let diff = |group| crate::git::diff::inspect(cwd, "a.txt", group, &stopped).unwrap();
+    let second = |text: &str| text[text.rfind("\n@@ ").unwrap() + 1..].to_owned();
+    let hunk = second(&diff("modified"));
+    staging::hunk(cwd, "a.txt", "modified", &hunk, &stopped).unwrap();
+    assert!(diff("staged").contains("+eighteen") && !diff("staged").contains("+two"));
+    assert!(diff("modified").contains("+two") && !diff("modified").contains("+eighteen"));
+    // The hunk is no longer unstaged, so a second request is stale.
+    assert!(staging::hunk(cwd, "a.txt", "modified", &hunk, &stopped).is_err());
+    let hunk = second(&diff("staged"));
+    staging::hunk(cwd, "a.txt", "staged", &hunk, &stopped).unwrap();
+    assert!(diff("modified").contains("+eighteen"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), changed);
+}
+
+#[test]
 fn status_preserves_literal_names_and_dual_groups() {
     let result =
         parse("AM folder/日本 <b>.txt\0R  new.txt\0old.txt\0?? -file.txt\0UU conflict\0").unwrap();

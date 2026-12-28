@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
     pub line: u32,
     pub text: String,
@@ -11,10 +11,38 @@ pub struct Cell {
     pub words: Vec<Range<usize>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Hunk(String),
     Lines(Option<Cell>, Option<Cell>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChangeKind {
+    Edit,
+    Insert,
+    Delete,
+}
+
+pub fn blocks(rows: &[Row]) -> Vec<(Range<usize>, ChangeKind)> {
+    let mut blocks: Vec<(Range<usize>, ChangeKind)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let kind = match row {
+            Row::Lines(Some(old), Some(_)) if old.changed => ChangeKind::Edit,
+            Row::Lines(None, Some(_)) => ChangeKind::Insert,
+            Row::Lines(Some(_), None) => ChangeKind::Delete,
+            _ => continue,
+        };
+        if let Some((range, previous)) = blocks.last_mut()
+            && *previous == kind
+            && range.end == index
+        {
+            range.end += 1;
+        } else {
+            blocks.push((index..index + 1, kind));
+        }
+    }
+    blocks
 }
 
 /// Runs of letters, of spaces, or single other characters.
@@ -165,14 +193,49 @@ pub fn rows(text: &str) -> Option<Vec<Row>> {
                  removed: &mut Vec<Cell>,
                  added: &mut Vec<Cell>,
                  budget: &mut usize| {
-        if removed.len() == added.len() {
-            for (old, new) in removed.iter_mut().zip(added.iter_mut()) {
-                mark_words(old, new, budget);
-            }
-        }
-        let count = removed.len().max(added.len());
         let (mut left, mut right) = (removed.drain(..), added.drain(..));
-        rows.extend((0..count).map(|_| Row::Lines(left.next(), right.next())));
+        while left.len() > 0 && right.len() > 0 {
+            // Look ahead only on the longer side so an insertion need not steal an edit.
+            let (long, short, is_new) = if right.len() > left.len() {
+                (&mut right, &left, true)
+            } else {
+                (&mut left, &right, false)
+            };
+            if long.len() > short.len() {
+                let target = short.as_slice()[0].text.trim_start();
+                let mut best = (0, 0);
+                for (skip, candidate) in long
+                    .as_slice()
+                    .iter()
+                    .take((long.len() - short.len() + 1).min(16))
+                    .enumerate()
+                {
+                    let code = candidate.text.trim_start();
+                    let score = code
+                        .bytes()
+                        .zip(target.bytes())
+                        .take(96)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    if score > best.0 && score >= 3 {
+                        best = (score, skip);
+                    }
+                }
+                for cell in long.take(best.1) {
+                    rows.push(if is_new {
+                        Row::Lines(None, Some(cell))
+                    } else {
+                        Row::Lines(Some(cell), None)
+                    });
+                }
+            }
+            let mut old = left.next().unwrap();
+            let mut new = right.next().unwrap();
+            mark_words(&mut old, &mut new, budget);
+            rows.push(Row::Lines(Some(old), Some(new)));
+        }
+        rows.extend(left.map(|cell| Row::Lines(Some(cell), None)));
+        rows.extend(right.map(|cell| Row::Lines(None, Some(cell))));
     };
     let cell = |line: u32, text: &str, changed: bool| Cell {
         line,
@@ -222,6 +285,16 @@ mod tests {
     use super::{Row, hunks, rows};
 
     #[test]
+    fn connectors_stop_at_context_and_change_of_kind() {
+        use super::ChangeKind::*;
+        let diff = rows("@@ -1,4 +1,6 @@\n-a\n+b\n+c\n+d\n e\n+f\n g\n-h").unwrap();
+        assert_eq!(
+            super::blocks(&diff),
+            vec![(1..2, Edit), (2..4, Insert), (5..6, Insert), (7..8, Delete)]
+        );
+    }
+
+    #[test]
     fn counts_each_hunk_on_its_own() {
         let found = rows("@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n@@ -9 +9,0 @@\n-x\n").unwrap();
         let found = hunks(&found);
@@ -235,6 +308,31 @@ mod tests {
             (second.start(), second.end(), second.added, second.removed),
             (9, 9, 0, 1)
         );
+    }
+
+    #[test]
+    fn separates_insertions_and_deletions_from_adjacent_edits() {
+        for (patch, inserted) in [
+            (
+                "@@ -1 +1,2 @@\n-let name = old;\n+let depth = 1;\n+let name = new;",
+                true,
+            ),
+            (
+                "@@ -1,2 +1 @@\n-let depth = 1;\n-let name = old;\n+let name = new;",
+                false,
+            ),
+        ] {
+            let found = rows(patch).unwrap();
+            let Row::Lines(left, right) = &found[1] else {
+                panic!()
+            };
+            assert_eq!((left.is_none(), right.is_none()), (inserted, !inserted));
+            let Row::Lines(Some(old), Some(new)) = &found[2] else {
+                panic!()
+            };
+            assert_eq!(&old.text[old.words[0].clone()], "old");
+            assert_eq!(&new.text[new.words[0].clone()], "new");
+        }
     }
 
     #[test]

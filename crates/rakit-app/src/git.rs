@@ -2,6 +2,7 @@
 
 mod date;
 mod diff_rows;
+mod diff_view;
 mod graph;
 mod history_view;
 mod selection;
@@ -191,6 +192,23 @@ pub struct GitPanel {
     pull_filter: Entity<Dropdown>,
     _filters: [Subscription; 2],
     /// The diff on show, side by side; none for a plain file.
+    diff: Arc<diff_view::Doc>,
+    diff_y: Pixels,
+    diff_height: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The change chosen with the arrows, until the diff is scrolled.
+    diff_change: Option<usize>,
+    syntax: Arc<diff_view::Syntax>,
+    /// Dropping it cancels the coloring of an older diff.
+    syntax_job: Option<gpui::Task<()>>,
+    /// The diff text on show, for staging one of its hunks.
+    patch: Arc<str>,
+    /// The rows reach the end of the file.
+    whole: bool,
+    reveal_job: Option<gpui::Task<()>>,
+    /// Where to scroll back to once this change is read again: path, group, offset.
+    keep_scroll: Option<(String, String, Pixels)>,
+    diff_x: Pixels,
+    diff_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     rows: Arc<Option<Vec<diff_rows::Row>>>,
     focus: FocusHandle,
     commits_focus: FocusHandle,
@@ -209,6 +227,7 @@ pub struct GitPanel {
     branch_scroll: ScrollHandle,
     /// Chosen rows of the changes list, as `(path, group)`.
     marked: Vec<(String, String)>,
+    hovered_change: Option<(String, String)>,
     /// The row a Shift+click ranges from.
     anchor: Option<(String, String)>,
     menu: Option<Menu>,
@@ -390,6 +409,18 @@ impl GitPanel {
             search_field,
             pull_filter,
             _filters: filters,
+            diff: Arc::default(),
+            diff_y: px(0.),
+            diff_height: Default::default(),
+            diff_change: None,
+            syntax: Arc::default(),
+            syntax_job: None,
+            patch: "".into(),
+            whole: false,
+            reveal_job: None,
+            keep_scroll: None,
+            diff_x: px(0.),
+            diff_width: Default::default(),
             rows: Arc::default(),
             focus: {
                 let focus = cx.focus_handle();
@@ -409,6 +440,7 @@ impl GitPanel {
             list_scroll: ScrollHandle::new(),
             branch_scroll: ScrollHandle::new(),
             marked: Vec::new(),
+            hovered_change: None,
             anchor: None,
             menu: None,
             ask: None,
@@ -446,9 +478,13 @@ impl GitPanel {
     }
 
     pub(crate) fn restore_view(&mut self, saved: &crate::workspace::state::Git) {
-        self.tab = Tab::ALL.get(saved.tab).map_or(Tab::Changes, |(tab, _)| *tab);
+        self.tab = Tab::ALL
+            .get(saved.tab)
+            .map_or(Tab::Changes, |(tab, _)| *tab);
         self.tree = saved.tree;
-        self.widths = saved.widths.map(|width| width.map(|width| px(width.clamp(160., 1000.))));
+        self.widths = saved
+            .widths
+            .map(|width| width.map(|width| px(width.clamp(160., 1000.))));
     }
 
     pub fn set_target(&mut self, target: Target, cx: &mut Context<Self>) {
@@ -578,15 +614,80 @@ impl GitPanel {
         self.patches = Vec::new();
         self.lines = Arc::default();
         self.rows = Arc::default();
+        self.syntax = Arc::default();
+        self.syntax_job = None;
+        self.reveal_job = None;
+        self.patch = "".into();
         self.picked = None;
         self.message_text = String::new();
         self.pull = None;
         self.file = None;
     }
 
-    fn show_diff(&mut self, text: &str) {
+    fn show_diff(&mut self, text: &str, cx: &mut Context<Self>) {
         self.lines = diff_lines(text);
-        self.rows = Arc::new(diff_rows::rows(text));
+        let rows = diff_rows::rows(text);
+        self.diff_x = px(0.);
+        self.diff_y = match (self.keep_scroll.take(), &self.opened) {
+            (
+                Some((path, group, y)),
+                Some(Opened {
+                    source:
+                        Source::Change {
+                            path: open,
+                            group: shown,
+                        },
+                    ..
+                }),
+            ) if path == *open && group == *shown => y,
+            _ => px(0.),
+        };
+        self.patch = text.into();
+        self.whole = false;
+        self.reveal_job = None;
+        self.diff_change = None;
+        self.diff_width = Default::default();
+        self.diff = Arc::new(diff_view::Doc::new(
+            rows.as_deref().unwrap_or_default(),
+            false,
+        ));
+        self.rows = Arc::new(rows);
+        self.color_diff(cx);
+    }
+
+    /// Color the lines on show off the main thread.
+    fn color_diff(&mut self, cx: &mut Context<Self>) {
+        self.syntax = Arc::default();
+        self.syntax_job = None;
+        let path = match &self.opened {
+            Some(Opened {
+                source: Source::Change { path, .. },
+                ..
+            }) => Some(path),
+            Some(opened) => self
+                .file
+                .and_then(|index| opened.files.get(index))
+                .map(|(_, path)| path),
+            None => None,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let language = crate::preview::language(path.rsplit('/').next().unwrap_or(path));
+        let (rows, lines) = (self.rows.clone(), self.lines.clone());
+        let job = cx.background_spawn(async move {
+            match rows.as_ref() {
+                Some(rows) => diff_view::highlight(rows, language),
+                None => diff_view::highlight_plain(&lines, language),
+            }
+        });
+        self.syntax_job = Some(cx.spawn(async move |this, cx| {
+            let syntax = job.await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.syntax = Arc::new(syntax);
+                cx.notify();
+            });
+        }));
     }
 
     /// Show why text could not reach the agent.
@@ -1099,11 +1200,12 @@ impl GitPanel {
                 (git::Repository::Remote(remote), true) => remote.git_file(&path, &group, stop),
                 (git::Repository::Remote(remote), false) => remote.git_diff(&path, &group, stop),
             },
-            move |panel, text: String, _| {
+            move |panel, text: String, cx| {
                 if plain {
                     panel.lines = diff_lines(&text);
+                    panel.color_diff(cx);
                 } else {
-                    panel.show_diff(&text);
+                    panel.show_diff(&text, cx);
                 }
             },
         );
@@ -1224,18 +1326,21 @@ impl GitPanel {
         match opened.source.clone() {
             Source::Pull(_) => {
                 let patch = self.patches.get(index).cloned().flatten();
-                self.show_diff(patch.as_deref().unwrap_or("No textual diff for this file."));
+                self.show_diff(
+                    patch.as_deref().unwrap_or("No textual diff for this file."),
+                    cx,
+                );
                 cx.notify();
             }
             Source::Commit(hash) => self.read(
                 cx,
                 move |cwd, stop| git::history::diff(cwd, &hash, &path, stop),
-                |panel, text: String, _| panel.show_diff(&text),
+                |panel, text: String, cx| panel.show_diff(&text, cx),
             ),
             Source::Stash(hash) => self.read(
                 cx,
                 move |cwd, stop| git::stashes::diff(cwd, &hash, &path, stop),
-                |panel, text: String, _| panel.show_diff(&text),
+                |panel, text: String, cx| panel.show_diff(&text, cx),
             ),
             Source::Change { .. } => {}
         }

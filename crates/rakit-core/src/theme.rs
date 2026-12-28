@@ -61,6 +61,17 @@ fn mix(a: u32, b: u32, amount: f64) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
+impl Theme {
+    /// Keep edits, additions and removals distinct even in monochrome terminal palettes.
+    pub fn diff_colors(self) -> (u32, u32, u32) {
+        (
+            accent("blue", self.dark),
+            accent("green", self.dark),
+            accent("pink", self.dark),
+        )
+    }
+}
+
 fn accent(name: &str, dark: bool) -> u32 {
     let (night, day) = match name {
         "blue" => (0x79a9ff, 0x315caa),

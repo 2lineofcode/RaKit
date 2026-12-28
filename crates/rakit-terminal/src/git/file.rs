@@ -91,6 +91,29 @@ pub fn inspect(cwd: &str, path: &str, group: &str, stopped: &AtomicBool) -> Resu
     validate_preview(text)
 }
 
+/// The changed side of a diff as a whole: the index for staged changes, else the file.
+pub fn contents(
+    cwd: &str,
+    path: &str,
+    group: &str,
+    stopped: &AtomicBool,
+) -> Result<String, String> {
+    if !valid_path(path) || !["staged", "modified"].contains(&group) {
+        return Err("File preview is unavailable for this file.".into());
+    }
+    let root = run(cwd, &["rev-parse", "--show-toplevel"], stopped)?;
+    let root = root
+        .strip_suffix('\n')
+        .ok_or("Working directory is unavailable.")?;
+    if group == "staged" {
+        let object = format!(":{path}");
+        let args = ["show", "--no-ext-diff", "--no-textconv", "--no-color"];
+        run(root, &[args.as_slice(), &[&object]].concat(), stopped)
+    } else {
+        read(root, path, stopped)
+    }
+}
+
 pub(crate) fn validate_preview(text: String) -> Result<String, String> {
     if text
         .chars()

@@ -161,6 +161,41 @@ fn remote_status_preview_stage_discard_and_commit_match_git() {
 }
 
 #[test]
+fn remote_hunk_staging_changes_only_the_index() {
+    let server = Server::new();
+    let (remote, stop) = (&server.remote, &server.stop);
+    server.commit(LITERAL, "old\n", "root");
+    server.write(LITERAL, "new\n");
+    assert_eq!(
+        remote.git_contents(LITERAL, "modified", stop).unwrap(),
+        "new\n"
+    );
+    let hunk = |group: &str| {
+        let diff = remote.git_diff(LITERAL, group, stop).unwrap();
+        diff[diff.find("\n@@ ").unwrap() + 1..].to_owned()
+    };
+    let first = hunk("modified");
+    remote
+        .stage_hunk(LITERAL, "modified", &first, stop)
+        .unwrap();
+    assert_eq!(
+        remote.git_contents(LITERAL, "staged", stop).unwrap(),
+        "new\n"
+    );
+    assert!(
+        remote
+            .stage_hunk(LITERAL, "modified", &first, stop)
+            .is_err()
+    );
+    remote
+        .stage_hunk(LITERAL, "staged", &hunk("staged"), stop)
+        .unwrap();
+    assert_eq!(hunk("modified"), first);
+    assert_eq!(server.read(LITERAL), "new\n");
+    assert!(!server.root().join("MARKER").exists());
+}
+
+#[test]
 fn remote_history_and_empty_references_match_local_data() {
     let server = Server::new();
     let stop = &server.stop;

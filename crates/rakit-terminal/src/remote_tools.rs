@@ -897,6 +897,57 @@ exec python3 -I -c "$2"
         )
     }
 
+    /// [`git::file::contents`] on the server.
+    pub fn git_contents(
+        &self,
+        path: &str,
+        group: &str,
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
+        if !git::valid_path(path) || !matches!(group, "staged" | "modified") {
+            return Err("File preview is unavailable for this file.".into());
+        }
+        // The script reads the working file under the name it uses for new files.
+        let source = if group == "staged" {
+            "staged"
+        } else {
+            "untracked"
+        };
+        let text = self.text("git-file", &[source, path], stop)?;
+        if text.len() > 256 * 1024 {
+            return Err("File preview is limited to 256 KiB.".into());
+        }
+        Ok(text)
+    }
+
+    /// [`git::staging::hunk`] on the server.
+    pub fn stage_hunk(
+        &self,
+        path: &str,
+        group: &str,
+        hunk: &str,
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        let patch = git::staging::hunk_patch(&self.git_diff(path, group, stop)?, hunk)?;
+        let _write = self
+            .terminal
+            .shared
+            .remote_git_write
+            .try_lock()
+            .map_err(|_| "Another SSH Git action is running.")?;
+        self.git_write(
+            r#"cd -- "$1" || exit 1
+export LC_ALL=C
+root=$(git rev-parse --show-toplevel) && cd -- "$root" || exit 1
+if [ "$2" = staged ]; then set -- --reverse; else set --; fi
+git --no-pager -c core.fsmonitor=false apply --cached --whitespace=nowarn "$@" -"#,
+            &[group],
+            patch.as_bytes(),
+            stop,
+        )?;
+        Ok(())
+    }
+
     pub fn git_file(&self, path: &str, group: &str, stop: &AtomicBool) -> Result<String, String> {
         if !git::valid_path(path) || !matches!(group, "untracked" | "staged") {
             return Err("File preview is unavailable for this file.".into());

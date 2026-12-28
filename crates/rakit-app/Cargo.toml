@@ -35,6 +35,9 @@ gpui-component = { version = "=1.1.0", default-features = false, features = ["gp
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "syntect"] }
 
 markdown = "1"
+# Already built for gpui-kit; used to color the Git diff.
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1"
 
 rakit-core = { path = "../rakit-core" }

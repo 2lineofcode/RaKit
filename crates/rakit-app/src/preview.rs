@@ -166,7 +166,7 @@ impl Drop for FilePreview {
 
 impl EventEmitter<Event> for FilePreview {}
 
-fn language(name: &str) -> &'static str {
+pub(crate) fn language(name: &str) -> &'static str {
     let name = name.to_ascii_lowercase();
     if name == "makefile" || name.ends_with(".mk") {
         return "make";

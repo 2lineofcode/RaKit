@@ -270,7 +270,7 @@ impl GitPanel {
     }
 }
 
-fn action(id: impl Into<ElementId>, label: String, theme: Theme) -> Stateful<Div> {
+pub(super) fn action(id: impl Into<ElementId>, label: String, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -283,50 +283,34 @@ fn action(id: impl Into<ElementId>, label: String, theme: Theme) -> Stateful<Div
         .child(label)
 }
 
-/// A hunk header row with its actions ahead of the text, so a long header cannot hide them.
-pub(super) fn hunk_row(
+/// The actions of one hunk, ahead of its label so a long one cannot hide them.
+pub(super) fn hunk_actions(
     index: usize,
-    text: &str,
     place: &Place,
     commented: bool,
     panel: &WeakEntity<GitPanel>,
     theme: Theme,
-) -> Div {
+) -> [Stateful<Div>; 2] {
     let (send, comment) = (panel.clone(), panel.clone());
     let (sent, noted) = (place.clone(), place.clone());
-    div()
-        .h(super::view::LINE)
-        .w_full()
-        .px(px(6.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .bg(rgb(theme.accent_soft))
-        .text_size(ui_text(11.))
-        .text_color(rgb(theme.secondary))
-        .child(
-            action(("hunk-send", index), t("Send to agent").to_owned(), theme).on_click(
-                move |_, _, cx| {
-                    let _ = send.update(cx, |panel, cx| panel.send(What::Hunk(sent.clone()), cx));
-                },
-            ),
+    [
+        action(("hunk-send", index), t("Send to agent").to_owned(), theme).on_click(
+            move |_, _, cx| {
+                let _ = send.update(cx, |panel, cx| panel.send(What::Hunk(sent.clone()), cx));
+            },
+        ),
+        action(
+            ("hunk-comment", index),
+            if commented {
+                t("Edit comment")
+            } else {
+                t("Comment")
+            }
+            .to_owned(),
+            theme,
         )
-        .child(
-            action(
-                ("hunk-comment", index),
-                if commented {
-                    t("Edit comment")
-                } else {
-                    t("Comment")
-                }
-                .to_owned(),
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                let _ = comment.update(cx, |panel, cx| panel.comment_on(noted.clone(), window, cx));
-            }),
-        )
-        .child(div().min_w_0().truncate().child(text.to_owned()))
+        .on_click(move |_, window, cx| {
+            let _ = comment.update(cx, |panel, cx| panel.comment_on(noted.clone(), window, cx));
+        }),
+    ]
 }

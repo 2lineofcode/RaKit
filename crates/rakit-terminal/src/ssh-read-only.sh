@@ -109,7 +109,7 @@ case $operation in
       modified) set -- -- "$4";;
       *) exit 1;;
     esac
-    git diff --no-ext-diff --no-textconv --no-color --unified=3 --ignore-submodules=all "$@"
+    git diff --no-ext-diff --no-textconv --no-color --unified=3 --src-prefix=a/ --dst-prefix=b/ --ignore-submodules=all "$@"
     ;;
   *) exit 1;;
 esac
