@@ -316,6 +316,24 @@ impl Pane {
         self.terminal.remote_target()
     }
 
+    /// Branch and change counts of the shell's folder.
+    pub fn git_summary(&self) -> Option<&rakit_terminal::git::Summary> {
+        self.git_summary.as_ref()
+    }
+
+    /// The running command, or else the last one that finished.
+    pub fn last_command(&self) -> Option<String> {
+        if let Some(running) = self.running.as_ref().filter(|_| self.shell_context().busy) {
+            return Some(running.command().to_owned());
+        }
+        self.terminal
+            .blocks()
+            .iter()
+            .rev()
+            .find(|block| !block.command.is_empty())
+            .map(|block| block.command.clone())
+    }
+
     pub fn in_ssh(&self) -> bool {
         self.terminal.is_ssh() || self.terminal.shell_context().remote
     }

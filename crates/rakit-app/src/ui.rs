@@ -988,6 +988,26 @@ pub fn tooltip(label: impl Into<SharedString>) -> Tooltip {
     Tooltip::new(label.into()).text_size(ui_text(11.))
 }
 
+/// The panel of a hover card: richer than a `tooltip`, shown without a delay.
+pub fn hover_card(theme: Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .w(px(260.))
+        .m(px(8.))
+        .p(px(10.))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(rgba((theme.heading << 8) | 0x18))
+        .bg(rgb(theme.surface))
+        .shadow_lg()
+        .font_family(".SystemUIFont")
+        .text_size(ui_text(11.))
+        .line_height(ui_text(16.))
+        .text_color(rgb(theme.text))
+}
+
 /// The dimmed layer behind a dialog, centering it. It blocks what is below.
 pub fn scrim() -> Div {
     div()

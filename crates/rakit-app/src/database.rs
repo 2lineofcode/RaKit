@@ -35,10 +35,7 @@ use rakit_core::{
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::Ordering,
-    },
+    sync::{Arc, atomic::Ordering},
 };
 use zeroize::Zeroizing;
 
@@ -49,7 +46,13 @@ const TAB_LIMIT: &str = "Close a tab before opening another. The workspace suppo
 
 actions!(
     database,
-    [AddConnection, RefreshAll, ToggleSidebar, FilterObjects, FormatSql]
+    [
+        AddConnection,
+        RefreshAll,
+        ToggleSidebar,
+        FilterObjects,
+        FormatSql
+    ]
 );
 
 /// What a menu entry or a row action does.
@@ -268,32 +271,53 @@ impl DatabaseView {
         if !self.profiles_loaded || self.pending_view.is_some() || self.restoring_view {
             return None;
         }
-        let tabs = self.tabs.iter().map(|tab| {
-            let content = match &tab.content {
-                Content::Table(table) => DatabaseContent::Table {
-                    name: table.name.clone(), properties: table.properties, diagram: table.show_diagram,
-                },
-                Content::Query(query) => query.file.as_ref().map_or(DatabaseContent::Query, |file| {
-                    DatabaseContent::File {
-                        owner: file.source.owner, link: file.source.link.clone(), id: file.note.id,
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let content = match &tab.content {
+                    Content::Table(table) => DatabaseContent::Table {
+                        name: table.name.clone(),
+                        properties: table.properties,
+                        diagram: table.show_diagram,
+                    },
+                    Content::Query(query) => {
+                        query.file.as_ref().map_or(DatabaseContent::Query, |file| {
+                            DatabaseContent::File {
+                                owner: file.source.owner,
+                                link: file.source.link.clone(),
+                                id: file.note.id,
+                            }
+                        })
                     }
-                }),
-                Content::Diagram(_) => DatabaseContent::Diagram,
-            };
-            let (table, diagram) = match &tab.content {
-                Content::Table(table) => (
-                    Some(crate::workspace::state::Table {
-                        section: properties::SECTIONS.iter().position(|(section, ..)| *section == table.section).unwrap_or(1),
-                        size: table.grid.size,
-                        offset: table.grid.offset,
-                    }),
-                    table.diagram.as_ref().map(|diagram| diagram.read(cx).saved_view()),
-                ),
-                Content::Diagram(diagram) => (None, Some(diagram.read(cx).saved_view())),
-                Content::Query(_) => (None, None),
-            };
-            DatabaseTab { profile: tab.profile, content, table, diagram }
-        }).collect();
+                    Content::Diagram(_) => DatabaseContent::Diagram,
+                };
+                let (table, diagram) = match &tab.content {
+                    Content::Table(table) => (
+                        Some(crate::workspace::state::Table {
+                            section: properties::SECTIONS
+                                .iter()
+                                .position(|(section, ..)| *section == table.section)
+                                .unwrap_or(1),
+                            size: table.grid.size,
+                            offset: table.grid.offset,
+                        }),
+                        table
+                            .diagram
+                            .as_ref()
+                            .map(|diagram| diagram.read(cx).saved_view()),
+                    ),
+                    Content::Diagram(diagram) => (None, Some(diagram.read(cx).saved_view())),
+                    Content::Query(_) => (None, None),
+                };
+                DatabaseTab {
+                    profile: tab.profile,
+                    content,
+                    table,
+                    diagram,
+                }
+            })
+            .collect();
         Some(Database {
             width: self.explorer.width,
             explorer_hidden: self.explorer.hidden,
@@ -1408,7 +1432,9 @@ impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let frame = Prefs::get(cx).frame_fill(theme.frame);
-        if self.profiles_loaded && let Some(saved) = self.pending_view.take() {
+        if self.profiles_loaded
+            && let Some(saved) = self.pending_view.take()
+        {
             self.resume_view(saved, window, cx);
         }
         self.reprompt_rejected_password(window, cx);
@@ -1516,9 +1542,9 @@ impl Render for DatabaseView {
                 cx.listener(|view, _: &AddConnection, window, cx| view.open_wizard(window, cx)),
             )
             .on_action(cx.listener(|view, _: &RefreshAll, _, cx| view.refresh_all(cx)))
-            .on_action(cx.listener(|view, _: &ToggleSidebar, window, cx| {
-                view.toggle_sidebar(window, cx)
-            }))
+            .on_action(
+                cx.listener(|view, _: &ToggleSidebar, window, cx| view.toggle_sidebar(window, cx)),
+            )
             .on_action(cx.listener(|view, _: &FormatSql, window, cx| {
                 if let Some(id) = view.active {
                     view.format_sql(id, window, cx);

@@ -144,13 +144,13 @@ fn database_item(profile: database::Profile) -> Option<Item> {
     } else {
         let target = profile.postgres.as_ref()?;
         format!(
-                "{} · {}@{}:{}/{}",
-                target.engine.label(),
-                target.username,
-                target.host,
-                target.port,
-                target.database
-            )
+            "{} · {}@{}:{}/{}",
+            target.engine.label(),
+            target.username,
+            target.host,
+            target.port,
+            target.database
+        )
     };
     Some(Item {
         category: Some(t("Database")),

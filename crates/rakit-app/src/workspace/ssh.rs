@@ -324,8 +324,12 @@ impl Workspace {
             }
             vault
         });
-        cx.observe(&vault, |workspace, _, cx| workspace.persist_ui(cx)).detach();
-        cx.observe(&vault.read(cx).sftp.clone(), |workspace, _, cx| workspace.persist_ui(cx)).detach();
+        cx.observe(&vault, |workspace, _, cx| workspace.persist_ui(cx))
+            .detach();
+        cx.observe(&vault.read(cx).sftp.clone(), |workspace, _, cx| {
+            workspace.persist_ui(cx)
+        })
+        .detach();
         self.ssh = Some(vault.clone());
         vault
     }
@@ -396,7 +400,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn connect_ssh(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn connect_ssh(
+        &mut self,
+        host: Host,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let label = host.label.clone();
         let Some(pane) = self.spawn_session(None, Some(host), window, cx) else {
             return false;
@@ -413,9 +422,13 @@ impl Vault {
     }
 
     pub(super) fn saved_view(&self) -> (usize, Option<i64>) {
-        (TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or_default(), self.current)
+        (
+            TABS.iter()
+                .position(|(tab, _)| *tab == self.tab)
+                .unwrap_or_default(),
+            self.current,
+        )
     }
-
 
     pub(super) fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let sftp = self.sftp.update(cx, SftpView::shutdown);
@@ -1305,11 +1318,11 @@ impl Vault {
                         theme,
                     )
                     .on_click(cx.listener(|vault, checked: &bool, _, cx| {
-                            if let Some(editor) = &mut vault.editor {
-                                editor.clear_password = *checked;
-                                cx.notify();
-                            }
-                        }))
+                        if let Some(editor) = &mut vault.editor {
+                            editor.clear_password = *checked;
+                            cx.notify();
+                        }
+                    }))
                 }))
                 .when(editor.password.is_some(), |form| {
                     form.child(note(
@@ -1659,12 +1672,16 @@ mod phase3_headless {
         use crate::workspace::state::{self, Page, State};
         let root = tempfile::tempdir().unwrap();
         let data = DataDir::new(root.path(), Some(root.path())).unwrap();
-        state::save(&data, &State {
-            page: Page::Ssh,
-            ssh_tab: 2,
-            explorer: true,
-            ..State::default()
-        }).unwrap();
+        state::save(
+            &data,
+            &State {
+                page: Page::Ssh,
+                ssh_tab: 2,
+                explorer: true,
+                ..State::default()
+            },
+        )
+        .unwrap();
         let saved = state::load(&data);
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1674,8 +1691,14 @@ mod phase3_headless {
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
             Workspace::new(
-                Rc::new(RefCell::new(Sessions::default())), data, None, Vec::new(),
-                saved, None, window, cx,
+                Rc::new(RefCell::new(Sessions::default())),
+                data,
+                None,
+                Vec::new(),
+                saved,
+                None,
+                window,
+                cx,
             )
         });
         settle(cx);
@@ -1702,7 +1725,16 @@ mod phase3_headless {
         let sessions = Rc::new(RefCell::new(Sessions::default()));
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            Workspace::new(sessions.clone(), data, None, Vec::new(), Default::default(), None, window, cx)
+            Workspace::new(
+                sessions.clone(),
+                data,
+                None,
+                Vec::new(),
+                Default::default(),
+                None,
+                window,
+                cx,
+            )
         });
         settle(cx);
         cx.simulate_keystrokes("alt-3");
@@ -1786,7 +1818,16 @@ mod phase3_headless {
         let sessions = Rc::new(RefCell::new(Sessions::default()));
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            Workspace::new(sessions.clone(), data, None, Vec::new(), Default::default(), None, window, cx)
+            Workspace::new(
+                sessions.clone(),
+                data,
+                None,
+                Vec::new(),
+                Default::default(),
+                None,
+                window,
+                cx,
+            )
         });
         settle(cx);
         // ⌘W closes Notes and Network Tools. ⇧⌘W is bound to the terminal only.

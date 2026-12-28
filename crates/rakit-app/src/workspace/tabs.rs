@@ -135,6 +135,34 @@ fn entry(
     }
 }
 
+/// Default width of the expanded vertical tab rail.
+pub(super) const RAIL_WIDTH: f32 = 200.;
+const RAIL_RANGE: (f32, f32) = (150., 360.);
+const RAIL_COLLAPSED: f32 = 44.;
+/// A vertical tab has room for a name and where it is.
+const RAIL_ROW_HEIGHT: f32 = 40.;
+
+pub(super) fn rail_width(width: f32) -> f32 {
+    width.clamp(RAIL_RANGE.0, RAIL_RANGE.1)
+}
+
+/// Dragged from the right edge of the tab rail.
+struct RailResize;
+
+impl Render for RailResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The folder's name and the path that leads to it.
+fn split_path(path: &str) -> (&str, Option<&str>) {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some((parent, name)) => (name, Some(if parent.is_empty() { "/" } else { parent })),
+        None => (path, None),
+    }
+}
+
 fn tint(tab: &Tab, theme: Theme) -> Option<u32> {
     let name = tab.color.as_deref()?;
     COLORS
@@ -414,8 +442,18 @@ impl Workspace {
             parts.truncate(2);
             parts.reverse();
             parts.join("/")
+        } else if folder && vertical {
+            split_path(&full).0.to_owned()
         } else {
             full.clone()
+        };
+        // Under a vertical tab: the path to the folder, or the folder of a renamed tab.
+        let detail = if !vertical || collapsed {
+            None
+        } else if folder {
+            split_path(&full).1.map(str::to_owned)
+        } else {
+            self.cwd_label(tab, cx).filter(|cwd| *cwd != title)
         };
         // The agent's logo and state replace the folder icon and the busy dot.
         let (logo, status) = self.tab_agent(tab, cx);
@@ -495,9 +533,19 @@ impl Workspace {
                 FontWeight(550.)
             })
             .text_color(rgb(text));
-        if vertical || title != full {
-            item = item.tooltip(tooltip(full.clone().into()));
-        }
+        // The card shows at once; the pointer is already asking.
+        let card = cx.entity().downgrade();
+        item = item
+            .tooltip_show_delay(Duration::ZERO)
+            .tooltip(move |_, cx| {
+                let data = card
+                    .upgrade()
+                    .and_then(|workspace| workspace.read(cx).tab_card(id, cx));
+                match data {
+                    Some(data) => cx.new(|_| data).into(),
+                    None => cx.new(|_| Empty).into(),
+                }
+            });
         let item = item
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {
@@ -561,69 +609,85 @@ impl Workspace {
                     .border_color(rgb(theme.accent))
             }),
         ];
+        let born = !pinned
+            && self
+                .born_tab
+                .is_some_and(|(tab, at)| tab == id && at.elapsed().as_millis() < 220);
         if vertical {
-            let name = if collapsed { None } else { Some(label) };
+            let name = (!collapsed).then(|| {
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_col()
+                    .min_w_0()
+                    .child(label.flex_none())
+                    .children(detail.map(|detail| {
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .text_size(ui_text(10.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(theme.muted))
+                            .child(detail)
+                    }))
+            });
+            // Only a running command or an agent earns a dot.
+            let state = mark.or(busy.then_some(theme.success));
             return item
                 .w_full()
-                .h(px(ui::CONTROL_HEIGHT))
+                .h(px(RAIL_ROW_HEIGHT))
                 .flex_none()
                 .rounded(px(ui::CONTROL_RADIUS))
                 .when(shown, |item| item.bg(rgb(theme.raised)))
                 .when(!shown, |item| {
-                    item.hover(move |item| item.bg(rgb(theme.raised)))
+                    item.hover(move |item| item.bg(rgba((theme.heading << 8) | 0x0c)))
                 })
-                .gap(px(6.))
+                .gap(px(8.))
                 .map(|item| {
                     if collapsed {
                         item.justify_center()
                     } else {
-                        item.pl(px(6.)).pr(px(4.))
+                        item.pl(px(8.)).pr(px(4.))
                     }
                 })
-                .children(color.filter(|_| !shown).map(|color| {
+                .children(color.map(|color| {
                     div()
                         .absolute()
                         .left_0()
-                        .top_0()
-                        .bottom_0()
+                        .top(px(8.))
+                        .bottom(px(8.))
                         .w(px(2.))
+                        .rounded_full()
                         .bg(rgb(color))
                 }))
-                .child(icon(glyph, 15., color.unwrap_or(text)))
-                .children(name)
                 .child(
-                    dot(
-                        4.,
-                        if let Some(color) = mark {
-                            color
-                        } else if busy {
-                            theme.success
-                        } else if shown {
-                            theme.accent
-                        } else {
-                            theme.muted
-                        },
-                    )
-                    .absolute()
-                    .top(px(4.))
-                    .map(|dot| {
-                        if collapsed {
-                            dot.right(px(4.))
-                        } else {
-                            dot.left(px(17.))
-                        }
-                    }),
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(icon(glyph, 16., color.unwrap_or(text)))
+                        .children(
+                            state
+                                .map(|color| dot(6., color).absolute().top(px(-3.)).right(px(-3.))),
+                        ),
                 )
+                .children(name)
                 .children((!collapsed).then(|| self.close_button(id, group, cx)))
                 .children(marks.into_iter().flatten())
-                .into_any_element();
+                .map(|item| {
+                    if !born {
+                        return item.into_any_element();
+                    }
+                    // A new tab grows into its place.
+                    item.overflow_hidden()
+                        .with_animation(("tab-in", id as usize), timing(180), |item, delta| {
+                            item.h(px(RAIL_ROW_HEIGHT * delta))
+                        })
+                        .into_any_element()
+                });
         }
         let width = if folder { 176. } else { 160. };
-        let born = !pinned
-            && !vertical
-            && self
-                .born_tab
-                .is_some_and(|(tab, at)| tab == id && at.elapsed().as_millis() < 220);
         let item = item
             .h(px(ui::COMPACT_HEIGHT))
             .rounded(px(ui::CONTROL_RADIUS))
@@ -893,17 +957,23 @@ impl Workspace {
             .collect();
         // An empty pill narrows where a tab was, so its neighbours close in.
         if let Some((at, turn, since)) = self.closed_tab
-            && !vertical
             && since.elapsed().as_millis() < 200
         {
             let theme = Prefs::get(cx).theme;
             let ghost = div()
                 .flex_none()
-                .h(px(ui::COMPACT_HEIGHT))
                 .rounded(px(ui::CONTROL_RADIUS))
                 .bg(rgba((theme.heading << 8) | 0x0c))
-                .with_animation(("tab-out", turn), timing(160), |ghost, delta| {
-                    ghost.w(px(160. * (1. - delta))).mr(px(-4. * delta))
+                .with_animation(("tab-out", turn), timing(160), move |ghost, delta| {
+                    let left = 1. - delta;
+                    if vertical {
+                        ghost.h(px(RAIL_ROW_HEIGHT * left)).mb(px(-2. * delta))
+                    } else {
+                        ghost
+                            .h(px(ui::COMPACT_HEIGHT))
+                            .w(px(160. * left))
+                            .mr(px(-4. * delta))
+                    }
                 })
                 .into_any_element();
             tabs.insert(at.min(tabs.len()), ghost);
@@ -957,7 +1027,7 @@ impl Workspace {
     }
 
     /// Vertical tabs: a rail left of the Explorer.
-    pub(super) fn tab_rail(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tab_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let prefs = Prefs::get(cx);
         let theme = prefs.theme;
         let collapsed = prefs.settings.vertical_tabs_collapsed;
@@ -976,12 +1046,24 @@ impl Workspace {
             theme,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx)));
-        div()
+        let rail = div()
             .flex_none()
             .flex()
             .flex_col()
             .min_h_0()
-            .w(px(if collapsed { 44. } else { 164. }))
+            .w(px(if collapsed {
+                RAIL_COLLAPSED
+            } else {
+                self.rail_width
+            }))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<RailResize>, _, cx| {
+                    let width = f32::from(event.event.position.x - event.bounds.left());
+                    this.rail_width = rail_width(width);
+                    this.persist_ui(cx);
+                    cx.notify();
+                }),
+            )
             .bg(Prefs::get(cx).surface_fill(theme.terminal.background))
             .child(
                 div()
@@ -994,7 +1076,35 @@ impl Workspace {
                     .child(toggle)
                     .child(self.new_tab_button(cx)),
             )
-            .child(self.tab_list(true, collapsed, cx))
+            .child(self.tab_list(true, collapsed, cx));
+        let Some((turn, _)) = self
+            .rail_turn
+            .filter(|(_, since)| since.elapsed().as_millis() < 180)
+        else {
+            return rail.into_any_element();
+        };
+        let (from, to) = if collapsed {
+            (self.rail_width, RAIL_COLLAPSED)
+        } else {
+            (RAIL_COLLAPSED, self.rail_width)
+        };
+        rail.overflow_hidden()
+            .with_animation(("tab-rail", turn), timing(180), move |rail, delta| {
+                rail.w(px(from + (to - from) * delta))
+            })
+            .into_any_element()
+    }
+
+    /// The handle in the gap after the rail card.
+    pub(super) fn rail_handle(&self, theme: Theme) -> Stateful<Div> {
+        ui::between_cards(ui::resize_handle(
+            "tab-rail-resize",
+            Axis::Horizontal,
+            ui::HandleLine::Gap,
+            false,
+            theme,
+        ))
+        .on_drag(RailResize, |_, _, _, cx| cx.new(|_| RailResize))
     }
 
     fn toggle_rail(&mut self, cx: &mut Context<Self>) {
@@ -1002,6 +1112,9 @@ impl Workspace {
         settings.vertical_tabs_collapsed = !settings.vertical_tabs_collapsed;
         let collapsed = settings.vertical_tabs_collapsed;
         crate::prefs::remember("/terminal/verticalTabsCollapsed", collapsed.into(), cx);
+        let turn = self.rail_turn.map_or(0, |(turn, _)| turn + 1);
+        self.rail_turn = Some((turn, std::time::Instant::now()));
+        cx.notify();
         cx.refresh_windows();
     }
 

@@ -356,12 +356,14 @@ impl SftpView {
                             *replace,
                             theme,
                         )
-                        .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                        .on_click(cx.listener(
+                            |view, checked: &bool, _, cx| {
                                 if let Some(Modal::Transfer { replace, .. }) = &mut view.modal {
                                     *replace = *checked;
                                     cx.notify();
                                 }
-                            })),
+                            },
+                        )),
                     )
                 })
                 .child(div().text_color(rgb(theme.muted)).child(t(

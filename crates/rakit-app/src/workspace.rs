@@ -4,6 +4,7 @@ mod send;
 mod sftp;
 mod ssh;
 pub(crate) mod state;
+mod tab_card;
 mod tabs;
 mod tunnels;
 
@@ -533,6 +534,10 @@ pub struct Workspace {
     file_drag: bool,
     file_zone: Option<(state::Anchor, Option<state::Side>)>,
     tab_scroll: ScrollHandle,
+    /// Width of the expanded vertical tab rail.
+    rail_width: f32,
+    /// The last collapse or expand of the rail, so it can be animated.
+    rail_turn: Option<(usize, std::time::Instant)>,
     tab_focus: FocusHandle,
     tab_drag: Option<u32>,
     tab_autoscroll: Option<Task<()>>,
@@ -688,6 +693,8 @@ impl Workspace {
             file_drag: false,
             file_zone: None,
             tab_scroll: ScrollHandle::new(),
+            rail_width: tabs::RAIL_WIDTH,
+            rail_turn: None,
             tab_focus: cx.focus_handle(),
             tab_drag: None,
             tab_autoscroll: None,
@@ -710,7 +717,12 @@ impl Workspace {
             workspace.new_tab(window, cx);
         }
         if let Some(width) = workspace.ui_state.explorer_width {
-            workspace.explorer.update(cx, |explorer, _| explorer.restore_width(width));
+            workspace
+                .explorer
+                .update(cx, |explorer, _| explorer.restore_width(width));
+        }
+        if let Some(width) = workspace.ui_state.tab_rail_width {
+            workspace.rail_width = tabs::rail_width(width);
         }
         workspace.network.0.update(cx, |tools, cx| {
             tools.show_tab(workspace.ui_state.network_tab, window, cx);
@@ -728,11 +740,22 @@ impl Workspace {
         {
             workspace.toggle_git(window, cx);
         }
-        if workspace.ui_state.settings.as_ref().is_some_and(|settings| settings.open) {
+        if workspace
+            .ui_state
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.open)
+        {
             workspace.open_settings(window, cx);
         }
-        cx.observe(&workspace.network.0, |workspace, _, cx| workspace.persist_ui(cx)).detach();
-        cx.observe(&workspace.explorer, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+        cx.observe(&workspace.network.0, |workspace, _, cx| {
+            workspace.persist_ui(cx)
+        })
+        .detach();
+        cx.observe(&workspace.explorer, |workspace, _, cx| {
+            workspace.persist_ui(cx)
+        })
+        .detach();
         workspace.error = workspace.error.or(notice);
         workspace
     }
@@ -822,7 +845,9 @@ impl Workspace {
                 let view = self.views.get_mut(&pane)?;
                 view.id = *id;
                 if let Some(preview) = self.ui_state.previews.get(id).cloned() {
-                    view.preview.update(cx, |preview_view, cx| preview_view.restore_view(preview, window, cx));
+                    view.preview.update(cx, |preview_view, cx| {
+                        preview_view.restore_view(preview, window, cx)
+                    });
                 }
                 self.next_id = self.next_id.max(*id + 1);
                 panes.insert(*id, pane);
@@ -932,6 +957,7 @@ impl Workspace {
         };
         next.explorer = self.explorer_visible;
         next.explorer_width = Some(f32::from(self.explorer.read(cx).width()));
+        next.tab_rail_width = Some(self.rail_width);
         if let Some(tree) = self.explorer.read(cx).saved_tree() {
             next.explorer_tree = Some(tree);
         }
@@ -961,13 +987,25 @@ impl Workspace {
         } else if let Some(settings) = &mut next.settings {
             settings.open = false;
         }
-        next.previews = self.views.values().filter_map(|view| {
-            view.preview.read(cx).saved_view(cx).map(|preview| (view.id, preview))
-        }).collect();
-        next.directories.retain(|id, _| self.views.values().any(|view| view.id == *id));
+        next.previews = self
+            .views
+            .values()
+            .filter_map(|view| {
+                view.preview
+                    .read(cx)
+                    .saved_view(cx)
+                    .map(|preview| (view.id, preview))
+            })
+            .collect();
+        next.directories
+            .retain(|id, _| self.views.values().any(|view| view.id == *id));
         for view in self.views.values().filter(|view| view.ssh.is_none()) {
             let shell = view.pane.read(cx).shell_context();
-            let cwd = if shell.remote { shell.local_cwd } else { shell.cwd.or(shell.local_cwd) };
+            let cwd = if shell.remote {
+                shell.local_cwd
+            } else {
+                shell.cwd.or(shell.local_cwd)
+            };
             if let Some(cwd) = cwd.map(PathBuf::from).filter(|cwd| cwd.is_absolute()) {
                 next.directories.insert(view.id, cwd);
             }
@@ -1137,7 +1175,8 @@ impl Workspace {
             |this, preview, event: &crate::preview::Event, window, cx| match event {
                 crate::preview::Event::TabSelected(path) => {
                     if this.explorer.read(cx).preview == *preview {
-                        this.explorer.update(cx, |explorer, cx| explorer.select_file(path, cx));
+                        this.explorer
+                            .update(cx, |explorer, cx| explorer.select_file(path, cx));
                     }
                 }
                 crate::preview::Event::Saved => {
@@ -1250,7 +1289,8 @@ impl Workspace {
                         panel.restore_view(saved);
                     }
                 });
-                cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+                cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx))
+                    .detach();
                 cx.subscribe_in(
                     &panel,
                     window,
@@ -1419,9 +1459,12 @@ impl Workspace {
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
         if let Some(saved) = &self.ui_state.settings {
-            panel.update(cx, |panel, cx| panel.show(&saved.destination, &saved.tab, None, cx));
+            panel.update(cx, |panel, cx| {
+                panel.show(&saved.destination, &saved.tab, None, cx)
+            });
         }
-        cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+        cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx))
+            .detach();
         let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
             settings::Event::Changed => this.apply_settings(window, cx),
             settings::Event::Close => {
@@ -1506,18 +1549,17 @@ impl Workspace {
         self.close_network(window, cx);
         self.hide_ssh(window, cx);
         let data = &self.data_dir;
-        let database = self
-            .database
-            .get_or_insert_with(|| {
-                let saved = self.ui_state.database.clone();
-                let database = cx.new(|cx| {
-                    let mut view = crate::database::DatabaseView::new(data, cx);
-                    view.restore_view(saved);
-                    view
-                });
-                cx.observe(&database, |workspace, _, cx| workspace.persist_ui(cx)).detach();
-                database
+        let database = self.database.get_or_insert_with(|| {
+            let saved = self.ui_state.database.clone();
+            let database = cx.new(|cx| {
+                let mut view = crate::database::DatabaseView::new(data, cx);
+                view.restore_view(saved);
+                view
             });
+            cx.observe(&database, |workspace, _, cx| workspace.persist_ui(cx))
+                .detach();
+            database
+        });
         database.read(cx).focus_handle().clone().focus(window, cx);
         self.database_visible = true;
         cx.notify();
@@ -1591,7 +1633,8 @@ impl Workspace {
                     }
                     view
                 });
-                cx.observe(&notes, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+                cx.observe(&notes, |workspace, _, cx| workspace.persist_ui(cx))
+                    .detach();
                 let events =
                     cx.subscribe_in(&notes, window, |this, _, event, window, cx| match event {
                         crate::notes::Event::Saved => {
@@ -1791,7 +1834,8 @@ impl Workspace {
                 view.restore_sort(sort);
                 view
             });
-            cx.observe(&monitor, |workspace, _, cx| workspace.persist_ui(cx)).detach();
+            cx.observe(&monitor, |workspace, _, cx| workspace.persist_ui(cx))
+                .detach();
             let events = cx.subscribe_in(
                 &monitor,
                 window,
@@ -2570,6 +2614,10 @@ impl Render for Workspace {
 
                     content
                         .children(vertical.then(|| ui::card(self.tab_rail(cx), frame).flex_none()))
+                        .children(
+                            (vertical && !Prefs::get(cx).settings.vertical_tabs_collapsed)
+                                .then(|| self.rail_handle(theme)),
+                        )
                         .children(self.explorer_slot.present().then(|| {
                             let width = self.explorer.read(cx).width();
                             let card = ui::card(self.explorer.clone(), frame);

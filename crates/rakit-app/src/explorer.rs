@@ -489,7 +489,10 @@ impl Explorer {
         match listed {
             Ok(directory) => {
                 // A file opened before its folder was read is selected now.
-                let shown = self.restore_selection.clone().or_else(|| self.preview.read(cx).path(cx));
+                let shown = self
+                    .restore_selection
+                    .clone()
+                    .or_else(|| self.preview.read(cx).path(cx));
                 let entry = shown.filter(|_| self.selected.is_none()).and_then(|shown| {
                     directory
                         .entries
@@ -534,7 +537,10 @@ impl Explorer {
         Some(crate::workspace::state::Explorer {
             root: root.clone(),
             expanded,
-            selected: self.selected.as_ref().map(|entry| entry.path.clone())
+            selected: self
+                .selected
+                .as_ref()
+                .map(|entry| entry.path.clone())
                 .or_else(|| self.restore_selection.clone()),
         })
     }

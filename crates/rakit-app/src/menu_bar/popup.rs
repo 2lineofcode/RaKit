@@ -463,9 +463,11 @@ impl Render for Popup {
                         let slot = usize::from(label == "GPU");
                         let from = previous[slot];
                         let reading = match usage {
-                            Some(usage) => tween(("usage", tick * 2 + slot), from, usage, move |shown| {
-                                value(fixed(shown, is_id), Some("%".into()), 1., 20., theme)
-                            }),
+                            Some(usage) => {
+                                tween(("usage", tick * 2 + slot), from, usage, move |shown| {
+                                    value(fixed(shown, is_id), Some("%".into()), 1., 20., theme)
+                                })
+                            }
                             None => value("—".into(), None, 1., 20., theme).into_any_element(),
                         };
                         let bars: Vec<Option<f64>> = bars.collect();
@@ -772,9 +774,13 @@ fn chevron(open: bool, turn: u64, theme: Theme) -> AnyElement {
     if turn == 0 {
         return icon.into_any_element();
     }
-    icon.with_animation(("chevron", turn as usize), timing(180), move |icon, delta| {
-        icon.with_transformation(Transformation::rotate(radians(from * (1. - delta))))
-    })
+    icon.with_animation(
+        ("chevron", turn as usize),
+        timing(180),
+        move |icon, delta| {
+            icon.with_transformation(Transformation::rotate(radians(from * (1. - delta))))
+        },
+    )
     .into_any_element()
 }
 

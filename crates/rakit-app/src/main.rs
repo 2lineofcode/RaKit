@@ -27,7 +27,6 @@ mod ui;
 mod window_frame;
 mod workspace;
 
-use std::time::Duration;
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
     size,
@@ -35,6 +34,7 @@ use gpui::{
 use history::History;
 use prefs::Prefs;
 use rakit_core::{DataDir, keybindings, layout, settings::Settings};
+use std::time::Duration;
 use std::{cell::RefCell, rc::Rc};
 use store::LayoutStore;
 use workspace::{Sessions, Workspace};
@@ -140,7 +140,12 @@ fn main() {
                     } else {
                         Vec::new()
                     };
-                    (window_frame::load(&data), hosts, migration, workspace::state::load(&data))
+                    (
+                        window_frame::load(&data),
+                        hosts,
+                        migration,
+                        workspace::state::load(&data),
+                    )
                 })
             };
             cx.spawn(async move |cx| {

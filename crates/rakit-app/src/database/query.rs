@@ -525,8 +525,7 @@ impl DatabaseView {
         let Some(query) = self.query(id) else {
             return false;
         };
-        if !query.editor.focus_handle(cx).contains_focused(window, cx)
-        {
+        if !query.editor.focus_handle(cx).contains_focused(window, cx) {
             return false;
         }
         query
@@ -700,8 +699,7 @@ impl DatabaseView {
     }
 
     pub(super) fn postgres_query_available(&self, profile: i64) -> bool {
-        self.postgres_passwords.contains_key(&profile)
-            && self.server_engine(profile).is_some()
+        self.postgres_passwords.contains_key(&profile) && self.server_engine(profile).is_some()
     }
 
     pub(super) fn execute_postgres(
@@ -1905,8 +1903,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let data = DataDir::new(root.path(), Some(root.path())).unwrap();
         let path = root.path().join("items.sqlite");
-        rusqlite::Connection::open(&path).unwrap()
-            .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY)").unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY)")
+            .unwrap();
         let profile = database::save_sqlite(&data, None, &path, Some("Items")).unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1917,11 +1917,21 @@ mod tests {
             view.restore_view(Some(Database {
                 width: Some(280.),
                 tabs: vec![
-                    DatabaseTab { profile, content: DatabaseContent::Query, table: None, diagram: None },
                     DatabaseTab {
                         profile,
-                        content: DatabaseContent::Table { name: "items".into(), properties: true, diagram: false },
-                        table: None, diagram: None,
+                        content: DatabaseContent::Query,
+                        table: None,
+                        diagram: None,
+                    },
+                    DatabaseTab {
+                        profile,
+                        content: DatabaseContent::Table {
+                            name: "items".into(),
+                            properties: true,
+                            diagram: false,
+                        },
+                        table: None,
+                        diagram: None,
                     },
                 ],
                 active: Some(1),
@@ -2001,12 +2011,17 @@ mod tests {
             (2, Some("13".to_owned()))
         );
         cx.update(|window, cx| {
-            view.update(cx, |view, cx| view.command(Command::EditCell(id, 0, 1), window, cx));
+            view.update(cx, |view, cx| {
+                view.command(Command::EditCell(id, 0, 1), window, cx)
+            });
         });
         settle(cx);
         let dialog = cx.debug_bounds("database-dialog").unwrap();
         cx.simulate_click(dialog.center(), Modifiers::default());
-        assert!(view.read_with(cx, |view, _| matches!(view.dialog, Some(Dialog::Cell { .. }))));
+        assert!(view.read_with(cx, |view, _| matches!(
+            view.dialog,
+            Some(Dialog::Cell { .. })
+        )));
         cx.simulate_click(point(px(4.), px(4.)), Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.dialog.is_none()));
         cx.update(|window, cx| {

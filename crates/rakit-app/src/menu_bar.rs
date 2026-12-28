@@ -362,35 +362,36 @@ async fn open_popup(
     let x = (anchor.center - WIDTH / 2.)
         .clamp(anchor.left, (anchor.right - WIDTH).max(anchor.left))
         .round();
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(0.), px(0.)),
-                size(px(WIDTH as f32), px(260.)),
-            ))),
-            titlebar: None,
-            focus: false,
-            show: false,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_minimizable: false,
-            is_resizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        move |window, cx| {
-            cx.new(|cx| {
-                let mut popup = Popup::new(sections, sender, data, window, cx);
-                if let Some((sample, latency)) = last {
-                    popup.update_sample(sample);
-                    popup.latency = latency;
-                }
-                popup
-            })
-        },
-    )
-    .await
-    .ok()?;
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(WIDTH as f32), px(260.)),
+                ))),
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_minimizable: false,
+                is_resizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut popup = Popup::new(sections, sender, data, window, cx);
+                    if let Some((sample, latency)) = last {
+                        popup.update_sample(sample);
+                        popup.latency = latency;
+                    }
+                    popup
+                })
+            },
+        )
+        .await
+        .ok()?;
     let native = cx
         .update(|cx| handle.update(cx, |_, window, _| native_window(window)))
         .ok()
@@ -423,7 +424,6 @@ fn animate(window: &NSWindow, frame: NSRect, alpha: f64, duration: Duration) {
     animator.setFrame_display(frame, true);
     NSAnimationContext::endGrouping();
 }
-
 
 fn name(row: &HostSnapshot) -> &str {
     if row.alias.is_empty() {

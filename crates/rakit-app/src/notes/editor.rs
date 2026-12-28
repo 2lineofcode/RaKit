@@ -1070,8 +1070,7 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.live {
-        }
+        if self.live {}
         let blocks: Vec<document::Block> = if self.live {
             self.document.widgets(&self.selection).cloned().collect()
         } else {

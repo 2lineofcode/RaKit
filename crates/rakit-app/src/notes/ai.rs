@@ -160,8 +160,7 @@ impl NotesView {
             let runtime =
                 crate::pane::terminal_ai_runtime().ok_or("Unable to start Terminal AI.")?;
             let provider = provider?;
-            let instructions =
-                crate::pane::with_instructions(&dialog.action.instructions(), cx);
+            let instructions = crate::pane::with_instructions(&dialog.action.instructions(), cx);
             Ok(runtime.spawn(async move {
                 provider
                     .complete(&instructions, &details, 2048, Duration::from_secs(25))

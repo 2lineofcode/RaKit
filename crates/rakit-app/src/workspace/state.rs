@@ -17,6 +17,7 @@ pub(crate) struct State {
     pub page: Page,
     pub explorer: bool,
     pub explorer_width: Option<f32>,
+    pub tab_rail_width: Option<f32>,
     pub explorer_tree: Option<Explorer>,
     pub monitor_sort: Option<(usize, bool)>,
     pub directories: BTreeMap<u32, PathBuf>,

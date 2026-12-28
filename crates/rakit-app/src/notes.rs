@@ -17,8 +17,8 @@ use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
 use crate::prefs::{Prefs, ui_text};
 use crate::ui::{
-    Enabled, GAP, Kind as Tone, badge, between_cards, button, card, dialog as dialog_panel, dialog_button,
-    dialog_footer, dialog_header, icon_segment, primary_button, scrim, segmented,
+    Enabled, GAP, Kind as Tone, badge, between_cards, button, card, dialog as dialog_panel,
+    dialog_button, dialog_footer, dialog_header, icon_segment, primary_button, scrim, segmented,
 };
 use editor::{NoteEditor, Session};
 use gpui::{prelude::*, *};
@@ -317,26 +317,37 @@ impl NotesView {
         self.dialog.is_some()
     }
 
-    pub(crate) fn restore_view(&mut self, saved: crate::workspace::state::Notes, cx: &mut Context<Self>) {
+    pub(crate) fn restore_view(
+        &mut self,
+        saved: crate::workspace::state::Notes,
+        cx: &mut Context<Self>,
+    ) {
         self.restore_note = saved.note.map(|note| (note, saved.cursor));
         self.sidebar = saved.sidebar;
         self.width = saved.width.clamp(160., SIDEBAR_MAX);
         self.reading = saved.reading;
         self.live = saved.live;
         self.explorer.expanded = saved.expanded.into_iter().take(256).collect();
-        self.editor.update(cx, |editor, cx| editor.set_live(saved.live, cx));
+        self.editor
+            .update(cx, |editor, cx| editor.set_live(saved.live, cx));
     }
 
     pub(crate) fn saved_view(&self, cx: &App) -> crate::workspace::state::Notes {
         let mut expanded: Vec<_> = self.explorer.expanded.iter().copied().collect();
         expanded.sort_unstable();
         expanded.truncate(256);
-        let (note, cursor) = self.restore_note
+        let (note, cursor) = self
+            .restore_note
             .map(|(id, cursor)| (Some(id), cursor))
             .unwrap_or_else(|| (self.selected, self.editor.read(cx).selection().end));
         crate::workspace::state::Notes {
-            note, cursor, sidebar: self.sidebar, width: self.width,
-            reading: self.reading, live: self.live, expanded,
+            note,
+            cursor,
+            sidebar: self.sidebar,
+            width: self.width,
+            reading: self.reading,
+            live: self.live,
+            expanded,
         }
     }
 
@@ -473,12 +484,17 @@ impl NotesView {
             }
             None => {
                 self.selected = None;
-                let saved = self.restore_note.take()
+                let saved = self
+                    .restore_note
+                    .take()
                     .filter(|(id, _)| self.notes.iter().any(|note| note.id == *id));
-                let selected = saved.map(|(id, _)| id).or_else(|| self.notes.first().map(|note| note.id));
+                let selected = saved
+                    .map(|(id, _)| id)
+                    .or_else(|| self.notes.first().map(|note| note.id));
                 self.open(selected, window, cx);
                 if let Some((_, cursor)) = saved {
-                    self.editor.update(cx, |editor, cx| editor.restore_cursor(cursor, cx));
+                    self.editor
+                        .update(cx, |editor, cx| editor.restore_cursor(cursor, cx));
                 }
             }
         }
@@ -1050,7 +1066,11 @@ impl NotesView {
         let new_note = self.tooltip("New note", "notes:new");
         let reading_hint = self.tooltip("Reading view", "notes:preview");
         let sidebar_hint = crate::ui::shortcut_hint(
-            t("Toggle note explorer"), &ToggleSidebar, CONTEXT, window, cx,
+            t("Toggle note explorer"),
+            &ToggleSidebar,
+            CONTEXT,
+            window,
+            cx,
         );
         let note = self.note().is_some();
         let settings = &Prefs::get(cx).settings;
@@ -1175,9 +1195,7 @@ impl NotesView {
                 rich::prepare(&body)
             };
             let id = self.selected.unwrap_or_default() as usize;
-            let extensions = self.editor.update(cx, |editor, _| {
-                editor.extensions()
-            });
+            let extensions = self.editor.update(cx, |editor, _| editor.extensions());
             let style = TextViewStyle::default().heading_font_size(move |level, _| {
                 let heading = match level {
                     1 => 24.,

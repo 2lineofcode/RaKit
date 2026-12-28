@@ -589,7 +589,8 @@ impl DatabaseView {
                     .border_color(line)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title)
-                    .child(sort).child(filter)
+                    .child(sort)
+                    .child(filter)
                     .child(handle),
             );
         }

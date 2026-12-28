@@ -789,12 +789,12 @@ impl DatabaseView {
                                             .server_target(cx)
                                             .map(|target| {
                                                 format!(
-                                                        "{}@{}:{}/{}",
-                                                        target.username,
-                                                        target.host,
-                                                        target.port,
-                                                        target.database
-                                                    )
+                                                    "{}@{}:{}/{}",
+                                                    target.username,
+                                                    target.host,
+                                                    target.port,
+                                                    target.database
+                                                )
                                             })
                                             .unwrap_or_default();
                                         fact(driver_label(wizard.driver), address)
