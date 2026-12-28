@@ -49,7 +49,7 @@ const TAB_LIMIT: &str = "Close a tab before opening another. The workspace suppo
 
 actions!(
     database,
-    [AddConnection, RefreshAll, FilterObjects, FormatSql]
+    [AddConnection, RefreshAll, ToggleSidebar, FilterObjects, FormatSql]
 );
 
 /// What a menu entry or a row action does.
@@ -296,6 +296,7 @@ impl DatabaseView {
         }).collect();
         Some(Database {
             width: self.explorer.width,
+            explorer_hidden: self.explorer.hidden,
             collapsed: self.collapsed.iter().copied().take(256).collect(),
             tabs,
             active: self.tabs.iter().position(|tab| Some(tab.id) == self.active),
@@ -820,6 +821,15 @@ impl DatabaseView {
             Content::Table(table) => Some((tab.profile, &table.name)),
             _ => None,
         }
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer.hidden = !self.explorer.hidden;
+        // Never leave the keyboard in a hidden tree.
+        if self.explorer.hidden {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
@@ -1438,15 +1448,15 @@ impl Render for DatabaseView {
             _ => tab.id.to_string(),
         });
         let body = body.drop_in(ElementId::Name(format!("database-body-{shown}").into()));
-        let explorer = div()
-            .h_full()
-            .flex()
-            .min_w(px(160.))
-            .map(|explorer| match self.explorer.width {
-                Some(width) => explorer.w(px(width)),
-                None => explorer.w(relative(0.26)),
-            })
-            .child(
+        let width = self
+            .explorer
+            .width
+            .unwrap_or_else(|| f32::from(window.viewport_size().width) * 0.26)
+            .max(160.);
+        let hidden = self.explorer.hidden;
+        self.explorer.slot.set(!hidden);
+        let explorer = self.explorer.slot.present().then(|| {
+            let card = div().h_full().flex().child(
                 crate::ui::card(
                     div()
                         .flex_1()
@@ -1457,6 +1467,8 @@ impl Render for DatabaseView {
                 )
                 .flex_1(),
             );
+            self.explorer.slot.wrap(card, px(width), 0.)
+        });
         let measured_width = self.explorer.measured_width.clone();
         let divider = resize_handle(
             "database-divider",
@@ -1504,6 +1516,9 @@ impl Render for DatabaseView {
                 cx.listener(|view, _: &AddConnection, window, cx| view.open_wizard(window, cx)),
             )
             .on_action(cx.listener(|view, _: &RefreshAll, _, cx| view.refresh_all(cx)))
+            .on_action(cx.listener(|view, _: &ToggleSidebar, window, cx| {
+                view.toggle_sidebar(window, cx)
+            }))
             .on_action(cx.listener(|view, _: &FormatSql, window, cx| {
                 if let Some(id) = view.active {
                     view.format_sql(id, window, cx);
@@ -1526,8 +1541,8 @@ impl Render for DatabaseView {
             .min_w_0()
             .text_size(ui_text(12.))
             .text_color(rgb(theme.text))
-            .child(explorer)
-            .child(divider)
+            .children(explorer)
+            .children((!hidden).then_some(divider))
             .child(
                 crate::ui::card(
                     div()
@@ -1537,14 +1552,14 @@ impl Render for DatabaseView {
                         .min_w_0()
                         .min_h_0()
                         .bg(rgb(theme.surface))
-                        .child(self.tab_strip(theme, cx))
+                        .child(self.tab_strip(theme, window, cx))
                         .child(body),
                     frame,
                 )
                 .flex_1(),
             )
             .on_children_prepainted(move |children, _, _| {
-                if let [explorer, divider, data, ..] = children.as_slice() {
+                if !hidden && let [explorer, divider, data, ..] = children.as_slice() {
                     measured_width.set((
                         f32::from(explorer.size.width),
                         f32::from(explorer.size.width + divider.size.width + data.size.width),

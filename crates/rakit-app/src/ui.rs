@@ -617,6 +617,45 @@ pub fn checkbox(id: impl Into<ElementId>, label: &'static str, on: bool, theme: 
         .child(div().text_color(rgb(theme.muted)).child(label))
 }
 
+/// A small on/off choice beside a form field, such as NULL or a column flag.
+/// Attach the click handler only when `enabled`.
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    enabled: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex_none()
+        .h(px(COMPACT_HEIGHT))
+        .flex()
+        .items_center()
+        .px(px(8.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(rgb(if on {
+            theme.accent
+        } else {
+            theme.control_border
+        }))
+        .when(on, |chip| chip.bg(rgb(theme.accent_soft)))
+        .text_size(ui_text(11.))
+        .text_color(rgb(if on { theme.accent } else { theme.secondary }))
+        .when(enabled, |chip| {
+            chip.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |chip| chip.border_color(rgb(theme.heading)))
+        })
+        .when(!enabled, |chip| chip.opacity(0.6))
+        .child(label)
+}
+
 /// A named group of rows: a quiet label above a borderless card.
 pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>, theme: Theme) -> Div {
     div()

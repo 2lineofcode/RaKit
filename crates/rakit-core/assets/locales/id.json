@@ -3591,5 +3591,9 @@
   "Turn on Autosuggestions in Terminal › Input.": "Nyalakan Autosuggestions di Terminal › Input.",
   "Search by keys": "Cari lewat tombol",
   "Press Esc to exit.": "Tekan Esc untuk keluar.",
-  "Press a shortcut to search. Press Esc to exit.": "Tekan shortcut untuk mencari. Tekan Esc untuk keluar."
+  "Press a shortcut to search. Press Esc to exit.": "Tekan shortcut untuk mencari. Tekan Esc untuk keluar.",
+  "⇧↵ adds a new line · ↵ saves": "⇧↵ baris baru · ↵ simpan",
+  "Save the selected SQL, or the whole query, to reuse it here.": "Simpan SQL terpilih, atau seluruh query, untuk dipakai lagi di sini.",
+  "Try another name.": "Coba nama lain.",
+  "Toggle database explorer": "Tampilkan atau sembunyikan explorer database"
 }

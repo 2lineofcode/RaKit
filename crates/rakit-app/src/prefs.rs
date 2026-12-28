@@ -226,8 +226,16 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     colors.caret = color(theme.accent);
     colors.ring = color(theme.accent);
     colors.selection = color(theme.accent_soft);
+    colors.primary = color(theme.accent);
+    colors.primary_hover = color(theme.accent);
+    colors.primary_active = color(theme.accent);
+    colors.primary_foreground = color(theme.accent_contrast);
     colors.table_head = color(theme.panel);
     colors.table_head_foreground = color(theme.heading);
+    // Checkboxes and primary buttons paint from the tokens.
+    kit.tokens.primary = color(theme.accent).into();
+    kit.tokens.primary_hover = color(theme.accent).into();
+    kit.tokens.primary_active = color(theme.accent).into();
     // Markdown takes its defaults from the colors above.
     KitTheme::sync_base(cx);
 }

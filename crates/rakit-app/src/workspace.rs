@@ -273,6 +273,7 @@ fn shortcut_bindings(
                 }
                 "notes:sidebar" => bind!(crate::notes::ToggleSidebar),
                 "monitor:sidebar" => bind!(crate::system_monitor::ToggleSidebar),
+                "database:sidebar" => bind!(crate::database::ToggleSidebar),
                 "monitor:find" => bind!(crate::system_monitor::FindProcesses),
                 "database:find" => bind!(crate::database::FilterObjects),
                 "notes:new" => bind!(crate::notes::NewNote),

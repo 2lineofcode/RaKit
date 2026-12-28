@@ -869,28 +869,36 @@ impl DatabaseView {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap(px(12.))
+            .gap(px(6.))
             .min_h(px(32.))
             .px(px(12.))
             .border_t_1()
             .border_color(rgb(theme.line))
             .text_size(ui_text(11.))
             .text_color(rgb(theme.muted))
-            .child(div().text_color(rgb(theme.secondary)).child(range))
+            .child(badge(range, None, theme))
             .children(
                 view.total
-                    .map(|total| tf("Total {0}", &[&format_count(total)])),
+                    .map(|total| badge(tf("Total {0}", &[&format_count(total)]), None, theme)),
             )
-            .child(
-                div()
-                    .text_color(rgb(tone))
-                    .child(format!("{} ms", format_count(elapsed))),
-            );
+            .child(badge(
+                format!("{} ms", format_count(elapsed)),
+                Some(tone),
+                theme,
+            ));
         if view.data.truncated {
-            status = status.child(t("Result truncated"));
+            status = status.child(badge(
+                t("Result truncated").to_owned(),
+                Some(theme.warning),
+                theme,
+            ));
         }
         if view.data.more_columns {
-            status = status.child(t("Showing the first 128 columns"));
+            status = status.child(badge(
+                t("Showing the first 128 columns").to_owned(),
+                Some(theme.warning),
+                theme,
+            ));
         }
         let size = view.grid.size;
         let embedded = self
@@ -913,16 +921,16 @@ impl DatabaseView {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .child(t("Rows per page"))
                     .child(
-                        div().flex_none().w(px(60.)).child(
+                        div().flex_none().w(px(56.)).child(
                             Select::new(&view.grid.page_sizes)
                                 .small()
                                 .accessibility_label(t("Rows per page"))
                                 .icon(Icon::empty().path("chevron-down"))
                                 .placeholder(size.to_string())
                                 .menu_width(px(64.))
-                                .h(px(24.))
+                                .h(px(22.))
+                                .text_size(ui_text(11.))
                                 .disabled(busy),
                         ),
                     ),

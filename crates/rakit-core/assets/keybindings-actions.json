@@ -67,6 +67,7 @@
   "database:add-connection": ["Add Database Connection", "cmd+n"],
   "database:format-sql": ["Format SQL", "cmd+alt+f"],
   "database:find": ["Filter database objects", "cmd+f"],
+  "database:sidebar": ["Toggle database explorer", "cmd+b"],
   "monitor:sidebar": ["Toggle monitor sidebar", "cmd+b"],
   "monitor:find": ["Search processes", "cmd+f"]
 }

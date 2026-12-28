@@ -95,11 +95,35 @@ impl DatabaseView {
         } else if self.query_target().is_some() {
             self.new_tab_focus.focus(window, cx);
         } else {
-            self.explorer.focus.focus(window, cx);
+            if self.explorer.hidden {
+                self.focus.focus(window, cx);
+            } else {
+                self.explorer.focus.focus(window, cx);
+            }
         }
     }
 
-    pub(super) fn tab_strip(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn sidebar_button(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let hint = crate::ui::shortcut_hint(
+            t("Toggle database explorer"),
+            &super::ToggleSidebar,
+            super::CONTEXT,
+            window,
+            cx,
+        );
+        let glyph = if self.explorer.hidden {
+            "panel-left-open"
+        } else {
+            "panel-left"
+        };
+        div().flex_none().pl(px(8.)).child(
+            icon_button("database-sidebar", glyph, hint, theme)
+                .tab_index(0)
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_sidebar(window, cx))),
+        )
+    }
+
+    pub(super) fn tab_strip(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut list = div()
             .id("database-tabs")
             .flex()
@@ -265,6 +289,7 @@ impl DatabaseView {
             .border_b_1()
             .border_color(rgb(theme.line))
             .text_size(ui_text(12.))
+            .child(self.sidebar_button(theme, window, cx))
             .child(list)
             .child(
                 icon_button("database-tab-new", "plus", t("New query"), theme)
@@ -346,7 +371,7 @@ impl DatabaseView {
                         .bg(rgb(theme.control))
                         .child(super::explorer::driver_logo(
                             profile.postgres.as_ref().map(|target| target.engine),
-                            18.
+                            18.,
                         )),
                 )
                 .child(

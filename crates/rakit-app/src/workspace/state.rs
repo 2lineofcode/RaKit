@@ -134,6 +134,7 @@ pub(crate) struct Notes {
 #[serde(default)]
 pub(crate) struct Database {
     pub width: Option<f32>,
+    pub explorer_hidden: bool,
     pub collapsed: Vec<i64>,
     pub tabs: Vec<DatabaseTab>,
     pub active: Option<usize>,

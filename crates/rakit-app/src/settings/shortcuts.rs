@@ -727,7 +727,7 @@ mod tests {
             assert_eq!((terminal.len(), notes.len(), monitor.len()), (1, 1, 1));
             assert_ne!(terminal, notes);
             assert_ne!(notes, monitor);
-            assert!(matches(cx, crate::database::CONTEXT, "cmd-b").is_empty());
+            assert_eq!(matches(cx, crate::database::CONTEXT, "cmd-b").len(), 1);
             for context in [crate::notes::CONTEXT, crate::database::CONTEXT] {
                 assert_eq!(matches(cx, context, "alt-2").len(), 1);
             }

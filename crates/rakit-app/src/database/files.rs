@@ -566,6 +566,7 @@ impl DatabaseView {
     ) {
         use crate::workspace::state::DatabaseContent;
         self.explorer.width = saved.width.map(|width| width.clamp(160., 600.));
+        self.explorer.hidden = saved.explorer_hidden;
         self.collapsed = saved
             .collapsed
             .into_iter()

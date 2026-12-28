@@ -103,6 +103,8 @@ pub struct Explorer {
     scroll: ScrollHandle,
     /// `None` keeps the default 26% of the page.
     pub width: Option<f32>,
+    pub(super) hidden: bool,
+    pub(super) slot: crate::motion::Reveal,
     pub(super) divider_focus: FocusHandle,
     pub(super) measured_width: Rc<Cell<(f32, f32)>>,
     search: Option<Filter>,
@@ -128,6 +130,8 @@ impl Explorer {
             reveal: Default::default(),
             scroll: Default::default(),
             width: None,
+            hidden: false,
+            slot: Default::default(),
             divider_focus: cx.focus_handle(),
             measured_width: Rc::default(),
             search: None,
@@ -568,6 +572,7 @@ impl DatabaseView {
         if self.profiles.is_empty() {
             return;
         }
+        self.explorer.hidden = false;
         match &self.explorer.search {
             Some(search) => search.input.focus_handle(cx).focus(window, cx),
             None => {
@@ -846,7 +851,6 @@ impl DatabaseView {
     fn explorer_header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let searching = self.explorer.search.is_some();
         let has_profiles = !self.profiles.is_empty();
-        let open = self.catalogs.values().any(Catalog::is_open);
         div()
             .flex()
             .flex_none()
@@ -883,11 +887,6 @@ impl DatabaseView {
                         view.filter_objects(window, cx);
                     }
                 })),
-            )
-            .child(
-                icon_button("database-refresh", "refresh", t("Refresh all"), theme)
-                    .when(!open, |button| button.opacity(0.35))
-                    .on_click(cx.listener(|view, _, _, cx| view.refresh_all(cx))),
             )
             .child(
                 icon_button("database-actions", "ellipsis", t("Database actions"), theme).on_click(
@@ -1508,16 +1507,21 @@ impl DatabaseView {
                 window,
                 cx,
             )
-            .pr(px(if can_create { 95. } else { 73. }))
             .child(chevron(open, theme))
             .child(icon("list-flat", 15., theme.muted))
-            .child(label(t(title)))
+            .child(div().flex_none().child(t(title)))
             .child(meta(format!("({})", matches.len()), theme))
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.toggle_node(&toggle, window, cx);
             }));
         let filter_key = scope_key.clone();
         let actions = hover_actions(group.clone(), filter.is_some())
+            .rounded(px(crate::ui::CONTROL_RADIUS))
+            .bg(rgb(if filter.is_some() {
+                theme.panel
+            } else {
+                theme.raised
+            }))
             .child(
                 action(
                     SharedString::from(format!("{key}-refresh")),

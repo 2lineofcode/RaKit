@@ -8,7 +8,7 @@ use super::{
     menu::Item,
     wizard::Wizard,
 };
-use crate::icons::{icon, icon_button};
+use crate::icons::icon_button;
 use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::ui::{
@@ -17,8 +17,7 @@ use crate::ui::{
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Disableable, Sizable,
-    button::Button,
+    Sizable,
     input::{Enter, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
 };
@@ -858,40 +857,64 @@ impl DatabaseView {
             .id("database-row-fields")
             .flex()
             .flex_col()
-            .max_h(px(400.))
+            .gap(px(12.))
+            .max_h((window.viewport_size().height - px(230.)).clamp(px(120.), px(460.)))
             .overflow_y_scroll()
             .p(px(2.));
         for (index, field) in form.fields.iter().enumerate() {
             let changed = field.overridden();
-            let mut value = div()
-                .flex_1()
-                .min_w_0()
+            let mut head = div()
                 .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(4.))
+                .items_center()
+                .gap(px(6.))
+                .min_h(px(ui::COMPACT_HEIGHT))
                 .child(
-                    ui::text_area_control(
-                        Textarea::new(&field.input)
-                            .aria_label(field.name.clone())
-                            .small()
-                            .disabled(self.busy),
-                        field.input.focus_handle(cx).is_focused(window),
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.heading))
+                        .child(field.name.clone()),
+                )
+                .when(field.required, |head| {
+                    head.child(div().text_color(rgb(theme.error)).child("*"))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_text(10.))
+                        .text_color(rgb(theme.muted))
+                        .child(field.declared.clone()),
+                )
+                .child(div().flex_1());
+            if !field.required && changed {
+                head = head.child(
+                    icon_button(
+                        ("database-revert", index),
+                        "discard",
+                        t("Reset value"),
                         theme,
                     )
-                    .flex_1()
-                    .min_w(px(70.))
-                    .font_family("Menlo"),
+                    .size(px(ui::COMPACT_HEIGHT))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(Dialog::Row(form)) = &mut view.dialog {
+                            form.reset(index, window, cx);
+                            cx.notify();
+                        }
+                    })),
                 );
+            }
             if can_generate_uuid(&field.name, &field.declared) {
-                value = value.child(
-                    Button::new(("database-uuid", index))
-                        .small()
-                        .child(icon("sparkles", 14., theme.text))
-                        .accessibility_label(tf("Generate UUID for {0}", &[&field.name]))
-                        .tooltip(t("Generate UUID"))
-                        .disabled(self.busy)
-                        .on_click(cx.listener(move |view, _, window, cx| {
+                head = head.child(
+                    icon_button(
+                        ("database-uuid", index),
+                        "sparkles",
+                        tf("Generate UUID for {0}", &[&field.name]),
+                        theme,
+                    )
+                    .size(px(ui::COMPACT_HEIGHT))
+                    .when(!self.busy, |button| {
+                        button.on_click(cx.listener(move |view, _, window, cx| {
                             if let Some(Dialog::Row(form)) = &mut view.dialog
                                 && let Some(field) = form.fields.get_mut(index)
                             {
@@ -905,35 +928,21 @@ impl DatabaseView {
                                 field.null = false;
                                 cx.notify();
                             }
-                        })),
+                        }))
+                    }),
                 );
             }
             if field.nullable {
-                value = value.child(
-                    div()
-                        .id(("database-null", index))
-                        .flex()
-                        .items_center()
-                        .h(px(28.))
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(rgb(if field.null {
-                            theme.accent
-                        } else {
-                            theme.control_border
-                        }))
-                        .bg(rgb(theme.control))
-                        .text_size(ui_text(10.))
-                        .text_color(rgb(if field.null {
-                            theme.accent
-                        } else {
-                            theme.secondary
-                        }))
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .child("NULL")
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                head = head.child(
+                    ui::chip(
+                        ("database-null", index),
+                        "NULL",
+                        field.null,
+                        !self.busy,
+                        theme,
+                    )
+                    .when(!self.busy, |chip| {
+                        chip.on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(Dialog::Row(form)) = &mut view.dialog
                                 && let Some(field) = form.fields.get_mut(index)
                             {
@@ -941,70 +950,36 @@ impl DatabaseView {
                                 field.null = !field.null;
                                 cx.notify();
                             }
-                        })),
+                        }))
+                    }),
                 );
             }
-            if !field.required {
-                value = value.child(
-                    icon_button(
-                        ("database-revert", index),
-                        "discard",
-                        t("Reset value"),
-                        theme,
-                    )
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.control))
-                    .when(!changed, |button| button.opacity(0.35))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(Dialog::Row(form)) = &mut view.dialog {
-                            form.reset(index, window, cx);
-                            cx.notify();
-                        }
-                    })),
-                );
-            }
-            if field.missing {
-                value = value.child(
-                    div()
-                        .w_full()
-                        .text_color(rgb(theme.error))
-                        .child(t("Enter a value.")),
-                );
-            }
-            fields =
-                fields.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_start()
-                        .gap(px(10.))
-                        .py(px(5.))
-                        .when(index > 0, |line| {
-                            line.border_t_1().border_color(rgb(theme.line))
-                        })
-                        .child(
-                            div()
-                                .w(relative(0.32))
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.))
-                                .child(div().flex().gap(px(3.)).child(field.name.clone()).when(
-                                    field.required,
-                                    |name| {
-                                        name.child(div().text_color(rgb(theme.error)).child("*"))
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(ui_text(11.))
-                                        .text_color(rgb(theme.muted))
-                                        .child(field.declared.clone()),
-                                ),
+            fields = fields.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(4.))
+                    .child(head)
+                    .child(
+                        ui::text_area_control(
+                            Textarea::new(&field.input)
+                                .aria_label(field.name.clone())
+                                .small()
+                                .disabled(self.busy),
+                            field.input.focus_handle(cx).is_focused(window),
+                            theme,
                         )
-                        .child(value),
-                );
+                        .font_family("Menlo"),
+                    )
+                    .when(field.missing, |field| {
+                        field.child(
+                            div()
+                                .text_color(rgb(theme.error))
+                                .child(t("Enter a value.")),
+                        )
+                    }),
+            );
         }
         fields
     }
@@ -1056,11 +1031,12 @@ impl DatabaseView {
                     .into_any_element()
             }
             Dialog::Snippets(library) => {
-                width = 430.;
-                heading = heading.child(title(t("SQL snippets").into())).child(
-                    icon_button("database-snippets-close", "x", t("Close snippets"), theme)
-                        .on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx))),
-                );
+                width = 500.;
+                heading = heading
+                    .child(title(t("SQL snippets").into()))
+                    .child(ui::dialog_close("database-snippets-close", theme).on_click(
+                        cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
+                    ));
                 self.snippets_body(library, theme, window, cx)
                     .into_any_element()
             }
@@ -1068,27 +1044,18 @@ impl DatabaseView {
                 width = f32::from(window.viewport_size().width - px(28.)).clamp(280., 520.);
                 let target = self.label(dialog.profile).unwrap_or_default();
                 let engine = dialog.engine_label();
-                heading = heading
-                    .child(
-                        div()
-                            .text_size(ui_text(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme.heading))
-                            .child(t("SQL AI")),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .min_w_0()
-                            .truncate()
-                            .rounded(px(4.))
-                            .px(px(5.))
-                            .py(px(2.))
-                            .bg(rgb(theme.control))
-                            .text_size(ui_text(11.))
-                            .text_color(rgb(theme.muted))
-                            .child(format!("{target} · {engine}")),
-                    );
+                heading = heading.child(title(t("SQL AI").into())).child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .rounded(px(ui::CONTROL_RADIUS))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .bg(rgb(theme.control))
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{target} · {engine}")),
+                );
                 actions = self.ai_actions(dialog, theme, cx);
                 self.ai_body(
                     dialog,
@@ -1380,9 +1347,11 @@ impl DatabaseView {
                             )
                             .child(div().flex_1().min_w_0().map(|cell| {
                                 match value {
-                                    Some(value) => {
-                                        cell.child(Label::new(value.clone()).selectable(true))
-                                    }
+                                    Some(value) => cell
+                                        .debug_selector(move || {
+                                            format!("database-detail-value-{index}")
+                                        })
+                                        .child(Label::new(value.clone()).selectable(true)),
                                     None => cell
                                         .italic()
                                         .text_color(rgb(theme.muted))
@@ -1404,19 +1373,18 @@ impl DatabaseView {
             } => {
                 heading = heading.child(title(t("Edit cell").into()));
                 let next = (!*null).then(|| input.read(cx).value().to_string());
-                if *nullable {
-                    let null = *null;
-                    actions = actions.child(div().mr_auto().child(
-                        ui::checkbox("database-cell-null", t("Set to NULL"), null, theme).on_click(
-                            cx.listener(|view, checked: &bool, _, cx| {
-                                if let Some(Dialog::Cell { null, .. }) = &mut view.dialog {
-                                    *null = *checked;
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    ));
-                }
+                actions =
+                    actions.child(note(t("⇧↵ adds a new line · ↵ saves").into(), theme).mr_auto());
+                let set_null = nullable.then(|| {
+                    ui::chip("database-cell-null", "NULL", *null, !self.busy, theme)
+                        .tooltip(|window, cx| ui::tooltip(t("Set to NULL")).build(window, cx))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(Dialog::Cell { null, .. }) = &mut view.dialog {
+                                *null = !*null;
+                                cx.notify();
+                            }
+                        }))
+                });
                 actions = actions.child(cancel).child(submit(
                     "database-cell-save",
                     if self.busy { "Saving…" } else { "Save" },
@@ -1430,13 +1398,25 @@ impl DatabaseView {
                     .child(
                         div()
                             .flex()
-                            .justify_between()
-                            .gap(px(12.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                            .child(note(tf("Row {0}", &[&number.to_string()]), theme)),
+                            .items_center()
+                            .gap(px(8.))
+                            .min_h(px(ui::COMPACT_HEIGHT))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name.clone()),
+                            )
+                            .child(note(tf("Row {0}", &[&number.to_string()]), theme))
+                            .child(div().flex_1())
+                            .children(set_null),
                     )
-                    .child(ui::form_area(input, self.busy, window, cx, theme).font_family("Menlo"))
-                    .child(note(t("Shift+Enter adds a new line.").into(), theme))
+                    .child(
+                        ui::form_area(input, self.busy, window, cx, theme)
+                            .font_family("Menlo")
+                            .when(*null, |area| area.opacity(0.55)),
+                    )
                     .into_any_element()
             }
             Dialog::Row(form) => {
@@ -1661,9 +1641,9 @@ impl DatabaseView {
                             cx.listener(|view, _, window, cx| view.close_dialog(window, cx)),
                         )
                         .child(
-                            surface
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .dialog_in("database-dialog"),
+                            // The panel occludes the backdrop. Stopping the press
+                            // here would also keep its text from being selected.
+                            surface.dialog_in("database-dialog"),
                         ),
                 ),
             )
@@ -1774,6 +1754,57 @@ mod tests {
                 assert!(view.dialog.is_none());
             })
         });
+    }
+
+    #[gpui::test]
+    fn row_detail_text_can_be_selected(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let database = cx.new(|cx| DatabaseView::new(&data, cx));
+            view = Some(database.clone());
+            gpui_kit::base::Root::new(database, window, cx)
+        });
+        let view = view.unwrap();
+        cx.executor().allow_parking();
+        settle(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.show(
+                    Dialog::Details {
+                        tab: 0,
+                        number: 1,
+                        fields: vec![("name".into(), Some("selectable value".into()))],
+                    },
+                    cx,
+                );
+            })
+        });
+        settle(cx);
+        // Let the dialog finish sliding in.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        settle(cx);
+        let value = cx.debug_bounds("database-detail-value-0").unwrap();
+        let y = value.top() + gpui::px(6.);
+        let from = gpui::point(value.left() + gpui::px(1.), y);
+        let to = gpui::point(value.right() - gpui::px(1.), y);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        cx.update(|window, cx| {
+            assert!(!gpui_kit::base::TextSelection::selected_text(window, cx).is_empty());
+        });
+        cx.simulate_keystrokes("cmd-c");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert!(copied.is_some_and(|text| text.starts_with("selectable")));
+        assert!(view.read_with(cx, |view, _| view.dialog.is_some()));
     }
 
     #[test]

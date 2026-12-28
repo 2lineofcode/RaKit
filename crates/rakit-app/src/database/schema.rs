@@ -958,24 +958,30 @@ impl DatabaseView {
                 for (index, column) in columns.iter().enumerate() {
                     let key = column.id;
                     let toggle = |primary: bool, value: bool, name: &'static str| {
-                        Checkbox::new((name, key))
-                            .label(t(name))
-                            .checked(value)
-                            .disabled(self.busy || (!primary && column.primary))
-                            .on_click(cx.listener(move |view, checked: &bool, _, cx| {
-                                if let Some(Dialog::Schema(form)) = &mut view.dialog
-                                    && let Form::Table { columns, .. } = &mut form.form
-                                    && let Some(column) = columns.get_mut(index)
-                                {
-                                    if primary {
-                                        column.primary = *checked;
-                                    } else {
-                                        column.required = *checked;
+                        let enabled = !self.busy && (primary || !column.primary);
+                        crate::ui::chip((name, key), t(name), value, enabled, theme).when(
+                            enabled,
+                            |chip| {
+                                chip.on_click(cx.listener(move |view, _, _, cx| {
+                                    if let Some(Dialog::Schema(form)) = &mut view.dialog
+                                        && let Form::Table { columns, .. } = &mut form.form
+                                        && let Some(column) = columns.get_mut(index)
+                                    {
+                                        if primary {
+                                            column.primary = !value;
+                                        } else {
+                                            column.required = !value;
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
-                                }
-                            }))
+                                }))
+                            },
+                        )
                     };
+                    let flags = [
+                        toggle(true, column.primary, "PK"),
+                        toggle(false, column.primary || column.required, "Required"),
+                    ];
                     rows =
                         rows.child(
                             div()
@@ -992,8 +998,7 @@ impl DatabaseView {
                                     ),
                                 ))
                                 .child(div().w(px(100.)).child(column.kind.clone()))
-                                .child(toggle(true, column.primary, "PK"))
-                                .child(toggle(false, column.primary || column.required, "Required"))
+                                .children(flags)
                                 .when(columns.len() > 1 && !self.busy, |row| {
                                     row.child(
                                         icon_button(

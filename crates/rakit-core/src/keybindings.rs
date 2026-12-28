@@ -141,7 +141,7 @@ pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<S
     // Existing remaps stay usable if they already claim a default added later.
     let new_page_action = matches!(
         action,
-        "notes:sidebar" | "database:find" | "monitor:sidebar" | "monitor:find"
+        "notes:sidebar" | "database:find" | "database:sidebar" | "monitor:sidebar" | "monitor:find"
     );
     let database = scope(action) == Scope::Database;
     let inherited_find = matches!(action, "database:find" | "monitor:find")

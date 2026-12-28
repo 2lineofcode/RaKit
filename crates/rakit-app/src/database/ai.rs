@@ -67,7 +67,6 @@ pub struct SqlAi {
     explain: Entity<TextareaState>,
     search: Entity<InputState>,
     action: Action,
-    expanded: bool,
     tables: Vec<Table>,
     metadata: Option<Task<()>>,
     result: Option<String>,
@@ -295,7 +294,6 @@ impl DatabaseView {
                 explain,
                 search,
                 action: Action::Draft,
-                expanded: false,
                 tables: Vec::new(),
                 metadata: None,
                 result: None,
@@ -407,12 +405,7 @@ impl DatabaseView {
             let instructions = crate::pane::with_instructions(action.instructions(), cx);
             Ok(runtime.spawn(async move {
                 provider
-                    .complete(
-                        &instructions,
-                        &details,
-                        2048,
-                        Duration::from_secs(25),
-                    )
+                    .complete(&instructions, &details, 2048, Duration::from_secs(25))
                     .await
             }))
         });
@@ -517,28 +510,25 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let busy = dialog.abort.is_some();
-        let mut modes = div().flex().gap(px(6.));
+        let mut modes = ui::segmented(theme).self_start();
         for (action, label) in [
             (Action::Draft, "Draft SQL"),
             (Action::Explain, "Explain SQL"),
         ] {
-            let kind = if dialog.action == action {
-                Kind::Primary
-            } else {
-                Kind::Plain
-            };
-            let button = ui::dialog_button(label, t(label), kind, !busy, theme);
-            modes = modes.child(button.on_click(cx.listener(move |view, _, window, cx| {
-                if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog
-                    && dialog.abort.is_none()
-                    && dialog.action != action
-                {
-                    dialog.action = action;
-                    dialog.clear();
-                    dialog.input().focus_handle(cx).focus(window, cx);
-                    cx.notify();
-                }
-            })));
+            let tab = ui::segment(label, t(label), dialog.action == action, theme);
+            modes = modes.child(tab.tab_index(0).on_click(cx.listener(
+                move |view, _, window, cx| {
+                    if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog
+                        && dialog.abort.is_none()
+                        && dialog.action != action
+                    {
+                        dialog.action = action;
+                        dialog.clear();
+                        dialog.input().focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    }
+                },
+            )));
         }
         let small = |text: String| {
             div()
@@ -546,43 +536,27 @@ impl DatabaseView {
                 .text_color(rgb(theme.muted))
                 .child(text)
         };
-        let schema_title = tf("Schema · {0} tables", &[&dialog.tables.len().to_string()]);
         let mut schema = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .p(px(8.))
+            .gap(px(8.))
+            .p(px(10.))
             .rounded(px(ui::CARD_RADIUS))
             .bg(rgb(theme.panel))
             .child(
-                ui::list_row("database-ai-schema", false, theme)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(ui::CONTROL_HEIGHT))
-                    .tab_index(0)
-                    .child(crate::icons::icon(
-                        if dialog.expanded {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        12.,
-                        theme.secondary,
-                    ))
-                    .child(schema_title)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(Dialog::SqlAi(dialog)) = &mut view.dialog {
-                            dialog.expanded = !dialog.expanded;
-                            cx.notify();
-                        }
-                    })),
-            );
-        if dialog.expanded {
-            schema = schema.child(small(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.heading))
+                    .child(tf(
+                        "Schema · {0} tables",
+                        &[&dialog.tables.len().to_string()],
+                    )),
+            )
+            .child(small(
                 t("Your input and selected schema metadata are sent to your AI provider.")
                     .to_owned(),
             ));
+        {
             for (index, table) in dialog.tables.iter().enumerate() {
                 let description = match &table.schema {
                     Some(Ok(metadata)) => {
