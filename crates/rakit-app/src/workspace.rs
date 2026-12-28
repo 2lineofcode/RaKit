@@ -1466,7 +1466,12 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = cx.new(|cx| SettingsPanel::new(window, cx));
+        let aspect = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.views.get(&tab.active))
+            .and_then(|view| view.pane.read(cx).background_aspect());
+        let panel = cx.new(|cx| SettingsPanel::new(window, aspect, cx));
         if let Some(saved) = &self.ui_state.settings {
             panel.update(cx, |panel, cx| {
                 panel.show(&saved.destination, &saved.tab, None, cx)

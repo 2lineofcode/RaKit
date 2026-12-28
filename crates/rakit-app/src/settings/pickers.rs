@@ -40,6 +40,13 @@ pub(super) struct Picker {
     kind: Kind,
     _query: Subscription,
     custom: Option<CustomTheme>,
+    crop: Option<CropDialog>,
+}
+
+struct CropDialog {
+    photo: crate::background::Photo,
+    controls: [(Entity<SliderState>, Subscription); 3],
+    saving: bool,
 }
 
 struct CustomTheme {
@@ -129,6 +136,7 @@ impl SettingsPanel {
             },
             saved: settings,
             custom: None,
+            crop: None,
         });
         self.reveal_choice(cx);
         cx.notify();
@@ -161,6 +169,7 @@ impl SettingsPanel {
             },
             saved: settings,
             custom: None,
+            crop: None,
         });
         self.reveal_choice(cx);
         cx.notify();
@@ -190,6 +199,11 @@ impl SettingsPanel {
     }
 
     pub(super) fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.as_mut().and_then(|p| p.crop.take()).is_some() {
+            self.error = None;
+            cx.notify();
+            return;
+        }
         if let Some(picker) = self.picker.take() {
             discard_preview_photo(&picker.saved, cx);
             cx.global_mut::<Prefs>().settings = picker.saved;
@@ -200,6 +214,10 @@ impl SettingsPanel {
     }
 
     fn apply_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.as_ref().is_some_and(|p| p.crop.is_some()) {
+            self.save_crop(cx);
+            return;
+        }
         if self
             .picker
             .as_ref()
@@ -250,7 +268,7 @@ impl SettingsPanel {
             if let Some(previous) = previous
                 && Prefs::get(cx).settings.background_image.as_ref() != Some(&previous)
             {
-                crate::background::discard(&previous);
+                crate::background::discard(previous, cx);
             }
             let panel = cx.entity();
             cx.defer(move |cx| {
@@ -555,6 +573,9 @@ impl SettingsPanel {
     }
 
     fn pick_photo(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self.picker.as_ref().map(|p| p.query.entity_id()) else {
+            return;
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -568,28 +589,204 @@ impl SettingsPanel {
             let Some(path) = paths.pop() else {
                 return;
             };
-            let imported = cx
-                .background_spawn(async move { crate::background::import(path) })
+            let prepared = cx
+                .background_spawn(async move { crate::background::prepare(path) })
                 .await;
-            let _ = this.update(cx, |this, cx| match imported {
-                Ok(id) => {
-                    if let Some(picker) = &this.picker {
-                        discard_preview_photo(&picker.saved, cx);
-                        let settings = &mut cx.global_mut::<Prefs>().settings;
-                        settings.background_image = Some(id);
-                        settings.background = "custom".into();
-                        this.preview(cx);
-                    } else {
-                        crate::background::discard(&id);
+            let _ = this.update(cx, |this, cx| {
+                let Some(picker) = this
+                    .picker
+                    .as_mut()
+                    .filter(|p| p.query.entity_id() == query)
+                else {
+                    return;
+                };
+                match prepared {
+                    Ok(photo) => {
+                        let controls = [(10., 300., 100.), (0., 100., 50.), (0., 100., 50.)].map(
+                            |(min, max, value)| {
+                                let slider = cx.new(|_| {
+                                    SliderState::new()
+                                        .min(min)
+                                        .max(max)
+                                        .step(1.)
+                                        .default_value(value)
+                                });
+                                let sub =
+                                    cx.subscribe(&slider, |_, _, _: &SliderEvent, cx| cx.notify());
+                                (slider, sub)
+                            },
+                        );
+                        picker.crop = Some(CropDialog {
+                            photo,
+                            controls,
+                            saving: false,
+                        });
+                        this.error = None;
                     }
+                    Err(error) => this.error = Some(error.into()),
                 }
-                Err(error) => {
-                    this.error = Some(error.into());
-                    cx.notify();
-                }
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn crop_rect(aspect: Option<f32>, dialog: &CropDialog, cx: &App) -> crate::background::Crop {
+        dialog.photo.crop(
+            aspect.unwrap_or(1.6),
+            dialog
+                .controls
+                .each_ref()
+                .map(|(slider, _)| slider.read(cx).value().start()),
+        )
+    }
+
+    fn save_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.picker.as_mut().and_then(|p| p.crop.as_mut()) else {
+            return;
+        };
+        if dialog.saving {
+            return;
+        }
+        let crop = Self::crop_rect(self.background_aspect, dialog, cx);
+        let image = dialog.photo.image.clone();
+        let image_id = image.id;
+        let background = Prefs::get(cx).theme.terminal.background;
+        dialog.saving = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut result = cx
+                .background_spawn(
+                    async move { crate::background::save_crop(image, crop, background) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(picker) = &mut this.picker else {
+                    return;
+                };
+                let Some(dialog) = picker
+                    .crop
+                    .as_mut()
+                    .filter(|d| d.photo.image.id == image_id)
+                else {
+                    return;
+                };
+                match &mut result {
+                    Ok(id) => {
+                        discard_preview_photo(&picker.saved, cx);
+                        let settings = &mut cx.global_mut::<Prefs>().settings;
+                        settings.background_image = Some(std::mem::take(id));
+                        settings.background = "custom".into();
+                        picker.crop = None;
+                        this.error = None;
+                        this.preview(cx);
+                    }
+                    Err(error) => {
+                        dialog.saving = false;
+                        this.error = Some((*error).into());
+                        cx.notify();
+                    }
+                }
+            });
+            if let Ok(id) = result
+                && !id.is_empty()
+            {
+                cx.background_spawn(async move { crate::background::remove(&id) })
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn crop_dialog(
+        &self,
+        dialog: &CropDialog,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let crop = Self::crop_rect(self.background_aspect, dialog, cx);
+        let size = window.viewport_size();
+        let scale = ((f32::from(size.width) - 80.).min(520.) / crop.width as f32)
+            .min((f32::from(size.height) - 300.).clamp(40., 360.) / crop.height as f32);
+        let preview = div()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(theme.terminal.background))
+            .w(px(crop.width as f32 * scale))
+            .h(px(crop.height as f32 * scale))
+            .child(
+                img(dialog.photo.image.clone())
+                    .absolute()
+                    .left(px(-(crop.x as f32) * scale))
+                    .top(px(-(crop.y as f32) * scale))
+                    .w(px(dialog.photo.width as f32 * scale))
+                    .h(px(dialog.photo.height as f32 * scale)),
+            );
+        let rows = dialog
+            .controls
+            .iter()
+            .zip([t("Zoom"), t("Horizontal"), t("Vertical")])
+            .map(|((slider, _), label)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().w(px(90.)).child(label))
+                    .child(
+                        div().flex_1().child(
+                            Slider::new(slider)
+                                .bg(rgb(theme.accent))
+                                .text_color(rgb(theme.panel)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .child(format!("{:.0}%", slider.read(cx).value().start())),
+                    )
+            });
+        ui::scrim()
+            .child(
+                ui::dialog(theme)
+                    .w(px(562.))
+                    .child(ui::dialog_header("file-image", t("Crop background"), theme))
+                    .child(div().flex().justify_center().child(preview))
+                    .children(rows)
+                    .children(self.error.clone().map(|error| {
+                        div()
+                            .text_color(rgb(theme.warning))
+                            .child(rakit_core::i18n::translate(&error))
+                    }))
+                    .child(
+                        ui::dialog_footer(theme)
+                            .child(
+                                ui::dialog_button(
+                                    "crop-cancel",
+                                    t("Cancel"),
+                                    ui::Kind::Plain,
+                                    true,
+                                    theme,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.cancel_picker(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                ui::dialog_button(
+                                    "crop-save",
+                                    t("Use as background"),
+                                    ui::Kind::Primary,
+                                    !dialog.saving,
+                                    theme,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.save_crop(cx))),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn theme_body(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -852,6 +1049,9 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(dialog) = &self.picker.as_ref()?.crop {
+            return Some(self.crop_dialog(dialog, theme, window, cx));
+        }
         let themes = matches!(self.picker.as_ref()?.kind, Kind::Themes { .. });
         let (title, body) = if themes {
             (t("Themes"), self.theme_body(theme, window, cx))
@@ -983,6 +1183,6 @@ fn discard_preview_photo(saved: &rakit_core::settings::Settings, cx: &App) {
     if let Some(current) = current
         && saved.background_image.as_ref() != Some(current)
     {
-        crate::background::discard(current);
+        crate::background::discard(current.clone(), cx);
     }
 }

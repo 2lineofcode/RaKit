@@ -694,6 +694,7 @@ pub struct SettingsPanel {
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     confirm_restore: bool,
     confirm_clear_trace: bool,
+    background_aspect: Option<f32>,
     picker: Option<pickers::Picker>,
     /// Opened from the palette for a picker alone.
     picker_only: bool,
@@ -712,7 +713,11 @@ impl Drop for SettingsPanel {
 impl EventEmitter<Event> for SettingsPanel {}
 
 impl SettingsPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        background_aspect: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         #[cfg(target_os = "macos")]
         crate::menu_bar::refresh_hosts(cx);
         let focus = cx.focus_handle();
@@ -862,6 +867,7 @@ impl SettingsPanel {
             bounds: Rc::default(),
             confirm_restore: false,
             confirm_clear_trace: false,
+            background_aspect,
             picker: None,
             picker_only: false,
             shortcuts: shortcuts::Shortcuts::new(window, cx),
@@ -1027,9 +1033,9 @@ impl SettingsPanel {
     fn restore(&mut self, cx: &mut Context<Self>) {
         self.confirm_restore = false;
         let photo = Prefs::get(cx).settings.background_image.clone();
-        self.commit(settings::restore, cx, move |_, _| {
+        self.commit(settings::restore, cx, move |_, cx| {
             if let Some(photo) = photo {
-                crate::background::discard(&photo);
+                crate::background::discard(photo, cx);
             }
         });
     }

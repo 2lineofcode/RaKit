@@ -33,7 +33,7 @@ pub fn resolve(stored: &str) -> &str {
     }
 }
 
-/// The layer behind the terminal, using the configured opacity when content is shown.
+/// The layer behind the terminal, always respecting photo opacity, even in an empty pane.
 pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
     let prefs = Prefs::get(cx);
     let settings = &prefs.settings;
@@ -41,7 +41,7 @@ pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
     if settings.background_opacity == 0 || background == "off" {
         return None;
     }
-    let opacity = if subtle {
+    let opacity = if subtle || background == "custom" {
         settings.background_opacity as f32 / 100.
     } else {
         1.
@@ -85,21 +85,97 @@ fn photo(id: &str) -> Option<PathBuf> {
     )
 }
 
-/// Store a photo as a bounded JPEG and return its id. Blocking; isolated profiles only.
-pub fn import(source: PathBuf) -> Result<String, &'static str> {
-    const FAILED: &str = "Unable to save the terminal background image.";
-    let data = DataDir::from_env().map_err(|_| FAILED)?;
-    if !data.is_writable() {
-        return Err("The RaKit profile is read-only until the port is validated.");
+const FAILED: &str = "Unable to save the terminal background image.";
+
+pub struct Photo {
+    pub image: std::sync::Arc<Image>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Crop {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Photo {
+    pub fn crop(&self, aspect: f32, [zoom, horizontal, vertical]: [f32; 3]) -> Crop {
+        let scale = 100. / zoom;
+        let width = ((self.width as f32).min(self.height as f32 * aspect) * scale).round() as u32;
+        let height = ((self.height as f32).min(self.width as f32 / aspect) * scale).round() as u32;
+        let width = width.max(1);
+        let height = height.max(1);
+        Crop {
+            x: ((self.width as f32 - width as f32) * horizontal / 100.).round() as i32,
+            y: ((self.height as f32 - height as f32) * vertical / 100.).round() as i32,
+            width,
+            height,
+        }
     }
+}
+
+impl Crop {
+    fn render(self, mut photo: image::DynamicImage, background: u32) -> image::DynamicImage {
+        if self.width <= photo.width() && self.height <= photo.height() {
+            return photo.crop(self.x as u32, self.y as u32, self.width, self.height);
+        }
+        // Bound the canvas before allocating padding at low zoom.
+        let scale = (2048. / self.width.max(self.height) as f32).min(1.);
+        let scaled = |n: u32| ((n as f32 * scale).round() as u32).max(1);
+        let [_, r, g, b] = background.to_be_bytes();
+        let mut canvas = image::RgbImage::from_pixel(
+            scaled(self.width),
+            scaled(self.height),
+            image::Rgb([r, g, b]),
+        );
+        if scale < 1. {
+            photo = photo.thumbnail_exact(scaled(photo.width()), scaled(photo.height()));
+        }
+        image::imageops::replace(
+            &mut canvas,
+            &photo.to_rgb8(),
+            (-self.x as f32 * scale).round() as i64,
+            (-self.y as f32 * scale).round() as i64,
+        );
+        image::DynamicImage::ImageRgb8(canvas)
+    }
+}
+
+pub fn prepare(source: PathBuf) -> Result<Photo, &'static str> {
     let metadata = std::fs::metadata(&source).map_err(|_| FAILED)?;
     if !metadata.is_file() || metadata.len() > SOURCE_BYTES {
         return Err(t("Unable to read the image. Choose a file up to 20 MiB."));
     }
+    let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+    let target = dir.path().join("preview.jpg");
+    convert(&source, &target)?;
+    let (width, height) = image::image_dimensions(&target).map_err(|_| FAILED)?;
+    let bytes = std::fs::read(target).map_err(|_| FAILED)?;
+    Ok(Photo {
+        image: std::sync::Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)),
+        width,
+        height,
+    })
+}
+
+pub fn save_crop(
+    image: std::sync::Arc<Image>,
+    crop: Crop,
+    background: u32,
+) -> Result<String, &'static str> {
+    let data = DataDir::from_env().map_err(|_| FAILED)?;
+    if !data.is_writable() {
+        return Err("The RaKit profile is read-only until the port is validated.");
+    }
+    let photo = image::load_from_memory(&image.bytes).map_err(|_| FAILED)?;
+    let cropped = crop.render(photo, background);
     let id = uuid::Uuid::new_v4().to_string();
     let target = data.root().join(format!("terminal-background-{id}.jpg"));
     std::fs::create_dir_all(data.root()).map_err(|_| FAILED)?;
-    if let Err(error) = convert(&source, &target) {
+    if let Err(error) = encode(cropped, &target) {
         let _ = std::fs::remove_file(target);
         return Err(error);
     }
@@ -108,7 +184,7 @@ pub fn import(source: PathBuf) -> Result<String, &'static str> {
 
 #[cfg(target_os = "linux")]
 fn convert(source: &std::path::Path, target: &std::path::Path) -> Result<(), &'static str> {
-    use image::{ImageReader, codecs::jpeg::JpegEncoder};
+    use image::ImageReader;
     const INVALID: &str = "Choose a valid image within the supported size.";
     let mut reader = ImageReader::open(source)
         .and_then(|reader| reader.with_guessed_format())
@@ -118,7 +194,12 @@ fn convert(source: &std::path::Path, target: &std::path::Path) -> Result<(), &'s
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let mut photo = reader.decode().map_err(|_| INVALID)?;
+    encode(reader.decode().map_err(|_| INVALID)?, target)
+}
+
+fn encode(mut photo: image::DynamicImage, target: &std::path::Path) -> Result<(), &'static str> {
+    use image::codecs::jpeg::JpegEncoder;
+    const INVALID: &str = "Choose a valid image within the supported size.";
     for side in [2048, 1024, 512] {
         if photo.width().max(photo.height()) > side {
             photo = photo.thumbnail(side, side);
@@ -168,7 +249,13 @@ fn convert(source: &std::path::Path, target: &std::path::Path) -> Result<(), &'s
 }
 
 /// Delete a stored photo that no setting refers to anymore.
-pub fn discard(id: &str) {
+pub fn discard(id: String, cx: &App) {
+    cx.background_executor()
+        .spawn(async move { remove(&id) })
+        .detach();
+}
+
+pub fn remove(id: &str) {
     if DataDir::from_env().is_ok_and(|data| data.is_writable())
         && let Some(path) = photo(id)
     {
@@ -179,6 +266,43 @@ pub fn discard(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::{JPEG_BYTES, convert, photo, resolve};
+
+    #[test]
+    fn crop_follows_the_selected_edge_and_zoom() {
+        let photo = super::Photo {
+            image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, vec![])),
+            width: 800,
+            height: 1200,
+        };
+        let center = photo.crop(1.6, [100., 50., 50.]);
+        assert_eq!(
+            (center.x, center.y, center.width, center.height),
+            (0, 350, 800, 500)
+        );
+        let bottom = photo.crop(1.6, [200., 100., 100.]);
+        assert_eq!(
+            (bottom.x, bottom.y, bottom.width, bottom.height),
+            (400, 950, 400, 250)
+        );
+        let small = photo.crop(1.6, [25., 50., 50.]);
+        assert_eq!(
+            (small.x, small.y, small.width, small.height),
+            (-1200, -400, 3200, 2000)
+        );
+        let result = small
+            .render(image::DynamicImage::new_rgb8(800, 1200), 0x123456)
+            .into_rgb8();
+        assert_eq!(result.dimensions(), (2048, 1280));
+        assert_eq!(result.get_pixel(0, 0).0, [18, 52, 86]);
+        assert_eq!(result.get_pixel(1024, 640).0, [0, 0, 0]);
+        let wide = super::Photo {
+            width: 1200,
+            height: 800,
+            ..photo
+        };
+        let left = wide.crop(0.5, [100., 0., 50.]);
+        assert_eq!((left.x, left.y, left.width, left.height), (0, 0, 400, 800));
+    }
 
     #[test]
     fn removed_motifs_show_the_first_animation() {

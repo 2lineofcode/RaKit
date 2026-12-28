@@ -213,6 +213,11 @@ pub struct ReconnectSsh;
 impl EventEmitter<ReconnectSsh> for Pane {}
 
 impl Pane {
+    pub fn background_aspect(&self) -> Option<f32> {
+        (self.area.width > px(0.) && self.area.height > px(0.))
+            .then(|| self.area.width / self.area.height)
+    }
+
     /// Mark a long command that has just failed.
     fn note_finished(&mut self) {
         let Some(block) = self.history.blocks.last() else {
