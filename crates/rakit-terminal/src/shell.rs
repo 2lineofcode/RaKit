@@ -367,6 +367,10 @@ fn zsh_startup() -> impl Iterator<Item = (&'static str, String)> {
     [".zshenv", ".zprofile", ".zshrc", ".zlogin"].into_iter().map(|name| {
             let mut script = String::new();
             if name == ".zshenv" {
+                // The composer is the prompt here. Powerlevel10k's instant prompt
+                // captures what the shell prints while starting, which made the
+                // first prompt take most of a minute, and left a dead prompt over SSH.
+                script.push_str("typeset -gi __p9k_instant_prompt_disabled=1\n");
                 script.push_str(
                     "typeset -g _rakit_integration_dir=$ZDOTDIR\n\
                      typeset -g _rakit_user_dotdir=${RAKIT_USER_ZDOTDIR-}\n\
@@ -407,12 +411,7 @@ fn remote_bootstrap(token: &str, agent: &str, cwd: Option<&str>) -> String {
         include_str!("codex/notify-env.sh").replace("RAKIT_NOTIFY_MARKER", agent),
     );
     let bash = format!("{}\n{prompt}", include_str!("ssh-bash-startup.sh"));
-    for (name, mut body) in zsh_startup().chain([("integration.zsh", prompt), ("bashrc", bash)]) {
-        // Powerlevel10k's instant prompt would leave a second, dead prompt in the
-        // connection's block. The composer is the prompt here.
-        if name == ".zshenv" {
-            body.insert_str(0, "typeset -gi __p9k_instant_prompt_disabled=1\n");
-        }
+    for (name, body) in zsh_startup().chain([("integration.zsh", prompt), ("bashrc", bash)]) {
         script.push_str(&format!(
             "cat >\"$dir/{name}\" <<'RAKIT_SCRIPT' || exit 1\n{body}\nRAKIT_SCRIPT\n"
         ));
@@ -831,6 +830,13 @@ fn decode_catalog(frame: &[u8], catalog: &mut Arc<ShellCatalog>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_shell_turns_instant_prompt_off_before_the_user_files() {
+        let (_, zshenv) = super::zsh_startup().next().unwrap();
+        let off = zshenv.find("__p9k_instant_prompt_disabled=1").unwrap();
+        assert!(off < zshenv.find("builtin source").unwrap());
+    }
+
     use super::*;
 
     #[test]
