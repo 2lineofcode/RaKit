@@ -5,7 +5,7 @@ use crate::motion::Motion;
 use crate::prefs::ui_text;
 use crate::{icons::icon, prefs::Prefs};
 use gpui::{prelude::*, *};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 use rakit_core::i18n::t;
 use rakit_terminal::{completion, git};
 use std::{
@@ -227,7 +227,11 @@ impl Pane {
         }
     }
 
-    pub(super) fn render_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_picker(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let picker = self.picker.as_ref()?;
         let theme = Prefs::get(cx).theme;
         let rows = picker
@@ -236,18 +240,15 @@ impl Pane {
             .enumerate()
             .map(|(index, choice)| {
                 let chosen = index == picker.index;
-                let color = if chosen { theme.accent } else { theme.text };
-                div()
-                    .id(("choice", index))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .cursor_pointer()
-                    .text_color(rgb(color))
-                    .when(chosen, |row| row.bg(rgb(theme.accent_soft)))
+                let parent = choice.glyph == "arrow-up";
+                // The current branch keeps its branch icon and is ticked instead.
+                let current = choice.glyph == "check";
+                let glyph = if current { "git-branch" } else { choice.glyph };
+                let row = crate::ui::list_row(("choice", index), chosen, theme)
+                    .h(px(crate::ui::CONTROL_HEIGHT))
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .when(parent, |row| row.text_color(rgb(theme.secondary)))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if let Some(picker) = &mut this.picker
                             && picker.index != index
@@ -257,8 +258,33 @@ impl Pane {
                         }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(index, window, cx)))
-                    .child(icon(choice.glyph, 14., color))
-                    .child(div().min_w_0().truncate().child(choice.label.clone()))
+                    .child(icon(
+                        glyph,
+                        14.,
+                        if chosen { theme.accent } else { theme.muted },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(choice.label.clone()),
+                    )
+                    .children(current.then(|| icon("check", 14., theme.accent)));
+                // A rule sets the way up apart from the folders.
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .px(px(4.))
+                    .pb(px(1.))
+                    .when(parent, |slot| {
+                        slot.mb(px(3.))
+                            .pb(px(4.))
+                            .border_b_1()
+                            .border_color(rgb(theme.line))
+                    })
+                    .child(row)
             })
             .collect::<Vec<_>>();
         let note = |text: String| {
@@ -288,20 +314,14 @@ impl Pane {
             .occlude()
             .flex()
             .flex_col()
-            .w(px(280.))
-            .max_h(px(240.))
+            .w(px(300.))
+            .max_h(px(320.))
             .overflow_hidden()
-            .rounded(px(7.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .shadow(vec![BoxShadow {
-                color: rgba(0x00000066).into(),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(32.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .border_color(rgba((theme.heading << 8) | 0x18))
+            .bg(rgb(theme.surface))
+            .shadow_lg()
             .font_family(".SystemUIFont")
             .text_size(ui_text(12.))
             .line_height(ui_text(17.))
@@ -313,13 +333,18 @@ impl Pane {
                 cx.stop_propagation();
                 this.close_picker(window, cx);
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .child(Input::new(&picker.query).appearance(false)),
-            )
+            .child(div().flex_none().p(px(6.)).child(crate::ui::text_field(
+                &picker.query,
+                match picker.kind {
+                    Kind::Folder => t("Search directories…"),
+                    Kind::Branch => t("Search branches…"),
+                },
+                Some("search"),
+                Vec::new(),
+                window,
+                cx,
+                theme,
+            )))
             .child(
                 div()
                     .id("choices")
@@ -327,6 +352,7 @@ impl Pane {
                     .flex_col()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .pb(px(3.))
                     .track_scroll(&picker.scroll)
                     .children(rows),
             )
@@ -365,7 +391,7 @@ fn folders(
         let name = parent.to_string_lossy().into_owned();
         choices.push(Choice {
             glyph: "arrow-up",
-            label: ".. (Parent folder)".into(),
+            label: t("Parent folder").into(),
             value: name,
         });
     }

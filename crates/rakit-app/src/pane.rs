@@ -791,9 +791,12 @@ impl Pane {
             .children(shell.remote_cwd.as_ref().map(|cwd| {
                 chip("chip-ssh", theme.accent)
                     .max_w(px(320.))
-                    .tooltip({
+                    // The open picker would have the hint lying across it.
+                    .when(self.picker.is_none(), |chip| {
                         let full = SharedString::from(cwd.clone());
-                        move |window, cx| crate::ui::tooltip(full.clone()).build(window, cx)
+                        chip.tooltip(move |window, cx| {
+                            crate::ui::tooltip(full.clone()).build(window, cx)
+                        })
                     })
                     .child(icon("folder", 11., theme.accent))
                     .child(
@@ -810,9 +813,12 @@ impl Pane {
             }))
             .children(shell.cwd.as_ref().map(|cwd| {
                 chip("chip-folder", theme.accent)
-                    .tooltip({
+                    // The open picker would have the hint lying across it.
+                    .when(self.picker.is_none(), |chip| {
                         let full = SharedString::from(cwd.clone());
-                        move |window, cx| crate::ui::tooltip(full.clone()).build(window, cx)
+                        chip.tooltip(move |window, cx| {
+                            crate::ui::tooltip(full.clone()).build(window, cx)
+                        })
                     })
                     .child(icon("folder", 11., theme.accent))
                     .child(div().truncate().child(short_path(cwd)))
@@ -1725,7 +1731,7 @@ impl Render for Pane {
                     .map(|status| self.render_ssh_recovery(status, false, theme, cx)),
             )
             .children(self.render_history(window, cx))
-            .children(self.render_picker(cx))
+            .children(self.render_picker(window, cx))
             .children(self.render_menu(cx))
             .children(self.composer_slot.present().then(|| {
                 // Hint lines after the caret take room below the field, as RaKit's do.
