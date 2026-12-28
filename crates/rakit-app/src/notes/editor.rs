@@ -941,8 +941,8 @@ impl NoteEditor {
             let shown = match with {
                 Replace::Hidden => "",
                 Replace::Bullet => "•",
-                // Room for the box that `paint` draws.
-                Replace::Task(_) => "\u{2003}",
+                // Room for the box that `paint` draws, and air before the label.
+                Replace::Task(_) => "\u{2003}\u{2005}",
             };
             let start = text.len();
             text.push_str(shown);

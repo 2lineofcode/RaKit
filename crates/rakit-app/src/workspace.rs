@@ -1523,6 +1523,30 @@ impl Workspace {
         cx.notify();
     }
 
+    /// ⌘W and ⇧⌘W over a page act on that page, never on the terminal it
+    /// covers. False when the terminal is what's showing.
+    fn close_in_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.monitor_visible {
+            self.close_monitor(window, cx);
+        } else if self.database_visible {
+            self.close_database_tab(window, cx);
+        } else if self.notes_visible {
+            // An open Notes dialog keeps the page, as in Database.
+            if !self
+                .notes
+                .as_ref()
+                .is_some_and(|(notes, _)| notes.read(cx).dialog_open())
+            {
+                self.close_notes(window, cx);
+            }
+        } else if self.network_visible {
+            self.close_network(window, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// ⌘W closes the active database tab, then leaves the empty page.
     fn close_database_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
@@ -2404,18 +2428,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
-                if this.monitor_visible {
-                    this.close_monitor(window, cx);
-                } else if this.database_visible {
-                    this.close_database_tab(window, cx);
-                } else {
+                if !this.close_in_page(window, cx) {
                     this.request_close(false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if this.database_visible {
-                    this.close_database_tab(window, cx);
-                } else {
+                if !this.close_in_page(window, cx) {
                     this.request_close(true, window, cx);
                 }
             }))

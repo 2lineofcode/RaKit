@@ -1767,4 +1767,45 @@ mod phase3_headless {
         assert!(sessions.borrow().shutting_down);
         assert!(sessions.borrow().active.is_empty());
     }
+
+    #[gpui::test]
+    fn close_shortcuts_leave_the_terminal_under_a_page_alone(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        let keys = rakit_core::keybindings::load(&data);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::pane::bind_composer(cx);
+            crate::notes::bind(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+            cx.set_global(History::default());
+            cx.bind_keys(crate::workspace::bindings(&keys, cx));
+        });
+        let sessions = Rc::new(RefCell::new(Sessions::default()));
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(sessions.clone(), data, None, Vec::new(), Default::default(), None, window, cx)
+        });
+        settle(cx);
+        // ⌘W closes Notes and Network Tools. ⇧⌘W is bound to the terminal only.
+        // Neither may close the tab underneath.
+        for open in ["alt-2", "alt-1"] {
+            cx.simulate_keystrokes(open);
+            settle(cx);
+            assert!(view.read_with(cx, |view, _| view.notes_visible || view.network_visible));
+            cx.simulate_keystrokes("cmd-shift-w");
+            settle(cx);
+            assert_eq!(view.read_with(cx, |view, _| view.tabs.len()), 1, "{open}");
+            cx.simulate_keystrokes("cmd-w");
+            settle(cx);
+            view.read_with(cx, |view, _| {
+                assert!(!view.notes_visible && !view.network_visible, "{open}");
+                assert_eq!(view.tabs.len(), 1);
+            });
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.request_quit(window, cx));
+        });
+        settle(cx);
+    }
 }
