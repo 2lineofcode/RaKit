@@ -272,14 +272,10 @@ impl SettingsPanel {
                 .iter()
                 .map(|preset| (preset.id.clone(), preset.name.clone()))
                 .collect(),
-            Kind::Background { .. } => {
-                let mut list = crate::background::choices();
-                list.retain(|(key, _)| key != "custom");
-                if Prefs::get(cx).settings.background_image.is_some() {
-                    list.insert(0, ("custom".into(), t("Custom Image").into()));
-                }
-                list
-            }
+            Kind::Background { .. } => crate::background::choices()
+                .into_iter()
+                .map(|(key, name)| (key.into(), t(name).into()))
+                .collect(),
         };
         all.into_iter()
             .filter(|(_, name)| name.to_lowercase().contains(&query))
@@ -291,7 +287,7 @@ impl SettingsPanel {
         match self.picker.as_ref().map(|picker| &picker.kind) {
             Some(Kind::Themes { dark: true, .. }) => settings.appearance_dark.clone(),
             Some(Kind::Themes { .. }) => settings.appearance_light.clone(),
-            _ => settings.background.clone(),
+            _ => crate::background::resolve(&settings.background).into(),
         }
     }
 
@@ -743,22 +739,31 @@ impl SettingsPanel {
         let art = crate::background::layer(photo, cx);
         let selected = self.selected(cx);
         let list = self.filtered(cx);
-        let current = picker.saved.background.clone();
-        let rows: Vec<_> = list
-            .iter()
-            .enumerate()
-            .map(|(index, (id, name))| {
-                choice_row(index, id.clone(), name.clone(), *id == selected, theme, cx)
-                    .when(*id == current, |row| {
-                        row.child(icon("check", 14., theme.accent))
-                    })
-            })
-            .collect();
+        let current = crate::background::resolve(&picker.saved.background).to_owned();
         let label = if settings.background_image.is_some() {
-            t("Replace Image…")
+            t("Replace")
         } else {
-            t("Choose Image…")
+            t("Choose")
         };
+        let rows: Vec<_> =
+            list.iter()
+                .enumerate()
+                .map(|(index, (id, name))| {
+                    let chosen = *id == selected;
+                    choice_row(index, id.clone(), name.clone(), chosen, theme, cx)
+                        .when(chosen && id == "custom", |row| {
+                            row.child(button("background-photo", label, theme).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pick_photo(cx);
+                                }),
+                            ))
+                        })
+                        .when(*id == current, |row| {
+                            row.child(icon("check", 14., theme.accent))
+                        })
+                })
+                .collect();
         div()
             .flex_1()
             .min_h_0()
@@ -789,12 +794,6 @@ impl SettingsPanel {
                                 .child("/Users/demo"),
                         )
                     }),
-            )
-            .child(
-                div().flex().flex_col().mb(px(12.)).child(
-                    button("background-photo", label, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_photo(cx))),
-                ),
             )
             .child(
                 div()
@@ -940,7 +939,7 @@ fn choice_row(
         .min_h(px(36.))
         .px(px(10.))
         .py(px(6.))
-        .child(div().min_w_0().truncate().child(name))
+        .child(div().flex_1().min_w_0().truncate().child(name))
         .on_click(cx.listener(move |this, _, _, cx| this.choose(id.clone(), cx)))
 }
 

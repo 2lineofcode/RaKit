@@ -59,7 +59,7 @@ Pintasan Terminal, Notes, Database, dan System Monitor mengikuti halaman aktif. 
 | Command Palette dan Recent | 🟨 |
 | Quake: hotkey global, animasi, fullscreen, multi-monitor | 🟨 |
 | Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18); bar agent (D21); status agent, kirim konteks ke agent, dan command agent tambahan | 🟨 |
-| Terminal Background (81 motif, foto), opacity, blur, ligatur, thin strokes | 🟨 |
+| Terminal Background (ASCII Rosette, foto, Off), opacity, blur, ligatur, thin strokes | 🟨 |
 | Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | 🟨 |
 
 ### Implementasi dan selisih di Fase 1 dan 2
@@ -68,7 +68,7 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 
 - Bahasa Indonesia: Settings → General → Language menerapkan kamus terjemahan pada UI Terminal. Teks tanpa entri terjemahan memakai bahasa Inggris. Pemeriksaan visual tiap layar masih terbuka.
 - Quake: Off, Slide, Fade, dan Genie berlaku saat buka dan tutup. Reduce Motion mematikan transisi. Quake masih memakai jendela utama. Selama Quake tampil, tombol window disembunyikan dan jendela utama menjadi panel non-activating (`GPUIPanel`) supaya tetap di atas Space lain dan app fullscreen. Quake menutup sendiri saat fokus pindah ke app lain. Fokus panel, IME, fullscreen Space, dan multi-monitor menunggu verifikasi di jendela macOS.
-- Terminal Background: motif statis.
+- Terminal Background: Custom Image, ASCII Rosette, dan Off (D46). Nilai motif lama menampilkan rosette.
 - Layar awal terminal kosong (D40): sapaan, folder terakhir, host SSH, command tersimpan, dan shortcut. Belum diverifikasi di GUI.
 - Jendela: ukuran minimum 640 × 420 pt. Ukuran, posisi, dan layar jendela normal dipulihkan dari profil aktif saat restart.
 - History menggabungkan riwayat RaKit dan ekor `HISTFILE` lokal di memori. Ctrl+R memakai pencarian fuzzy dan menampilkan direktori, durasi, serta exit code jika tersedia.

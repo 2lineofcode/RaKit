@@ -2615,13 +2615,11 @@ fn overlay(id: &'static str, dialog: Div, cx: &mut Context<SettingsPanel>) -> An
 }
 
 fn background_name(settings: &Settings) -> String {
-    if settings.background == "custom" {
-        return t("Custom Image").into();
-    }
+    let key = crate::background::resolve(&settings.background);
     crate::background::choices()
         .into_iter()
-        .find(|(key, _)| *key == settings.background)
-        .map_or_else(|| settings.background.clone(), |(_, name)| name)
+        .find(|(choice, _)| *choice == key)
+        .map_or_else(|| t("Off").into(), |(_, name)| t(name).into())
 }
 
 impl Render for SettingsPanel {

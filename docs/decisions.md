@@ -287,3 +287,15 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 ## D44. Predictive echo di Terminal
 
 **28 Desember 2026, atas permintaan pemilik proyek.** Saat mengetik langsung ke grid lewat koneksi lambat, huruf digambar bergaris bawah sebelum server menjawab, mengikuti gagasan mosh. Prediksi baru tampil setelah server meng-echo satu huruf di baris yang sama dan delay echo-nya minimal 30 ms, sehingga prompt password tidak pernah menampilkan ketikan. Enter, tombol kontrol, escape sequence, resize, gerak kursor dari output lain, echo yang salah, atau echo lebih dari 3 detik mengulang dari awal. Program layar penuh tidak diprediksi. Deteksi SSH tidak dipakai karena tidak selalu tersedia; shell lokal menjawab terlalu cepat untuk memicunya. Kodenya ada di `crates/rakit-terminal/src/predict.rs`.
+
+## D45. Prototipe background ASCII Rosette
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Terminal Background mendapat satu pilihan beranimasi, ASCII Rosette, sekitar 10 fps. Animasi hanya jalan saat window aktif dan background terlihat; di belakang, saat tersembunyi, atau saat Reduce Motion aktif ia berhenti. Ini pengecualian dari D16 dan dari aturan tanpa animasi terus-menerus. Motif SVG tetap diam. Pilihan ini tetap prototipe sampai biaya CPU dan `phys_footprint` diukur pada build release. Kodenya ada di `crates/rakit-app/src/background/ascii.rs`.
+
+Hasil pilot (release, `ab0da2c` + perubahan lokal, daya AC, satu pane kosong, 3 run, sampel 30 detik): window depan 5,9–6,4% satu core dengan rosette, 0,5–8,9% tanpa (baseline tidak stabil). Window belakang 0,5% untuk keduanya pada run yang fokusnya benar-benar pindah. `phys_footprint` 69–78 MB dengan rosette, 62–75 MB tanpa. `WindowServer` tidak diukur.
+
+## D46. Terminal Background: Custom Image, ASCII Rosette, dan Off
+
+**28 Desember 2026, atas permintaan pemilik proyek.** 81 motif SVG dihapus, sehingga bagian D45 tentang motif SVG diam tidak berlaku lagi. Nilai `backgroundAnimation` lama menampilkan ASCII Rosette tanpa menulis ulang `settings.json`; Off dan opacity 0% tetap menyembunyikan background.
+
+ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps (tick 90 ms, sempat 4 fps), dan berhenti setelah 30 detik tanpa input keyboard atau mouse. Output terminal tidak dihitung sebagai input. Angka CPU di D45 diukur pada 10 fps dan ukuran lama; konfigurasi ini belum diukur ulang.
