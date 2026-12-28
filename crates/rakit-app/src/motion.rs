@@ -1,6 +1,6 @@
-//! Slide-in animations with RaKit's timings. GPUI shows the end state at once
-//! when Reduce Motion is on. Only position moves, never opacity,
-//! except for the menu bar popup, which floats over other apps.
+//! Entrance and exit animations. GPUI shows the end state at once when Reduce
+//! Motion is on. Position moves without opacity (D16), except for the Git dialog
+//! (D37) and the menu bar popup, which floats over other apps.
 
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -21,11 +21,31 @@ pub trait Motion: Styled + IntoElement + Sized + 'static {
         })
     }
 
-    /// List rows slide in from the left, the later ones taking a little longer.
+    /// Git list rows fade up one after another.
     fn row_in(self, id: impl Into<ElementId>, index: usize) -> AnimationElement<Self> {
-        let millis = 140 + index.min(16) as u64 * 18;
-        self.with_animation(id, timing(millis), |element, delta| {
-            element.relative().left(px(-18. * (1. - delta)))
+        let wait = index.min(12) as f32 * 22.;
+        let total = wait + 220.;
+        let animation = Animation::new(Duration::from_millis(total as u64));
+        self.with_animation(id, animation, move |element, delta| {
+            let shown = ease_out_quint()(((delta * total - wait) / 220.).clamp(0., 1.));
+            element
+                .relative()
+                .top(px(10. * (1. - shown)))
+                .opacity(shown)
+        })
+    }
+
+    /// Git content fades in while it settles upwards.
+    fn fade_up(self, id: impl Into<ElementId>) -> AnimationElement<Self> {
+        self.with_animation(id, timing(240), |element, delta| {
+            element.relative().top(px(8. * (1. - delta))).opacity(delta)
+        })
+    }
+
+    /// Git menus fade while they drop from their anchor.
+    fn pop_in(self, id: impl Into<ElementId>) -> AnimationElement<Self> {
+        self.with_animation(id, timing(160), |element, delta| {
+            element.mt(px(-8. * (1. - delta))).opacity(delta)
         })
     }
 

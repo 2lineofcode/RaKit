@@ -685,6 +685,7 @@ impl GitPanel {
                             ElementId::Name(format!("git-diff-{path}").into()),
                             motion::timing(200),
                             move |frame, delta| {
+                                let frame = frame.opacity(delta);
                                 if delta >= 1. {
                                     frame
                                 } else {
@@ -908,7 +909,7 @@ impl GitPanel {
                     .child(chip),
             );
         let mut children = vec![
-            card.drop_in(ElementId::Name(format!("git-card-{}", commit.hash).into()))
+            card.fade_up(ElementId::Name(format!("git-card-{}", commit.hash).into()))
                 .into_any_element(),
         ];
         if let Some(opened) = &self.opened {
@@ -1274,7 +1275,7 @@ impl GitPanel {
                 anchored()
                     .position(position)
                     .snap_to_window_with_margin(px(6.))
-                    .child(menu.menu_in("history-menu")),
+                    .child(menu.pop_in("history-menu")),
             )
             .with_priority(2)
             .into_any_element(),

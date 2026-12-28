@@ -1,7 +1,7 @@
 //! RaKit's Git dialog.
 
 use super::{
-    Ask, COMMIT_KEY_CONTEXT, CommitChanges, Event, GitPanel, Loaded, Menu, Source, Tab, diff_view,
+    Ask, COMMIT_KEY_CONTEXT, CommitChanges, GitPanel, Loaded, Menu, Source, Tab, diff_view,
 };
 use crate::motion::Motion;
 use crate::prefs::ui_text;
@@ -19,6 +19,8 @@ use rakit_terminal::git::{self, Change, DiscardFile};
 use std::ops::Range;
 
 pub(super) const LINE: Pixels = px(18.);
+const ENTER: std::time::Duration = std::time::Duration::from_millis(260);
+pub(super) const LEAVE: std::time::Duration = std::time::Duration::from_millis(150);
 const GROUPS: [(&str, &str); 3] = [
     ("staged", "Staged"),
     ("modified", "Unstaged"),
@@ -665,7 +667,26 @@ impl GitPanel {
                 .child(note)
                 .into_any_element()
         } else if self.rows.is_some() {
-            self.diff_body(width, theme, family, window, cx)
+            let path = match &self.opened {
+                Some(super::Opened {
+                    source: Source::Change { path, group },
+                    ..
+                }) => format!("diff-{group}-{path}"),
+                _ => "diff".into(),
+            };
+            let body = self.diff_body(width, theme, family, window, cx);
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body)
+                .with_animation(
+                    ElementId::Name(path.into()),
+                    crate::motion::timing(200),
+                    |diff, delta| diff.opacity(delta),
+                )
+                .into_any_element()
         } else {
             let lines = self.lines.clone();
             let widest = lines
@@ -1052,7 +1073,7 @@ impl GitPanel {
                         panel.dismiss_action(window, cx);
                     }),
                 )
-                .child(dialog.dialog_in("git-action"))
+                .child(dialog.pop_in("git-action"))
                 .into_any_element(),
         )
     }
@@ -1097,6 +1118,21 @@ impl Render for GitPanel {
                 })
             })
             .flatten();
+        let loading = status.as_deref() == Some(t("Loading…"));
+        let status = status.filter(|_| !loading);
+        let waiting = loading.then(|| {
+            // Quick reads finish before this shows.
+            let animation = Animation::new(std::time::Duration::from_millis(500));
+            div()
+                .absolute()
+                .top(px(14.))
+                .left(px(14.))
+                .text_color(rgb(theme.muted))
+                .child(t("Loading…"))
+                .with_animation("git-loading", animation, |note, delta| {
+                    note.opacity(((delta - 0.4) / 0.6).max(0.))
+                })
+        });
         let cwd = self.target.cwd().unwrap_or_default();
         let location = if remote && cwd.is_empty() {
             "SSH".into()
@@ -1165,18 +1201,22 @@ impl Render for GitPanel {
             })
             .child(
                 icon_button("git-close", "x", t("Close"), theme)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+                    .on_click(cx.listener(|panel, _, _, cx| panel.close(cx))),
             );
-        let tabs = ui::segmented(theme).children(Tab::ALL.into_iter().enumerate().map(
-            |(index, (tab, label))| {
+        let segments = Tab::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, (tab, label))| {
                 ui::segment(("git-tab", index), label, self.tab == tab, theme).on_click(
                     cx.listener(move |panel, _, window, cx| {
                         panel.focus.focus(window, cx);
                         panel.select_tab(tab, window, cx);
                     }),
                 )
-            },
-        ));
+            })
+            .collect();
+        let selected = self.tab.index();
+        let tabs = ui::sliding_segments(&mut self.tab_slide, selected, segments, theme);
         let tree = self.tree;
         let toggle = |id: &'static str, glyph, label, on: bool| {
             small_button(id, glyph, label, theme)
@@ -1470,7 +1510,29 @@ impl Render for GitPanel {
                     .flex_1(),
                 )
         };
+        // Driven by the clock: an animation element would restart what is inside.
+        let now = cx.background_executor().now();
+        let progress = |since: std::time::Instant, length: std::time::Duration| {
+            (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.)
+        };
+        let (shown, rise, moving) = match self.closing_at {
+            _ if cx.reduce_motion() => (1., 0., false),
+            Some(since) => {
+                let gone = progress(since, LEAVE);
+                (1. - gone * gone, 10. * gone * gone, gone < 1.)
+            }
+            None => {
+                let came = progress(self.opened_at, ENTER);
+                let shown = ease_out_quint()(came);
+                (shown, 18. * (1. - shown), came < 1.)
+            }
+        };
+        if moving {
+            window.request_animation_frame();
+        }
         let dialog = div()
+            .opacity(shown)
+            .mt(px(rise))
             .w(width)
             .h(viewport.height * 0.8)
             .flex()
@@ -1494,7 +1556,16 @@ impl Render for GitPanel {
             .child(tab_bar)
             .children(toolbar)
             .when(prompt.is_none(), |dialog| dialog.children(status))
-            .child(content.drop_in(("git-page", self.tab.index())));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(content.fade_up(("git-page", self.tab.index())))
+                    .children(waiting),
+            );
         div()
             .absolute()
             .inset_0()
@@ -1502,7 +1573,7 @@ impl Render for GitPanel {
             .flex()
             .justify_center()
             .items_center()
-            .bg(rgba(0x0000_0044))
+            .bg(rgba((0x44 as f32 * shown) as u32))
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(move |panel, event: &MouseMoveEvent, _, cx| {
                 // A release outside the panel never arrives as a mouse up here.
@@ -1572,7 +1643,7 @@ impl Render for GitPanel {
                     panel.select_tab(Tab::ALL[next].0, window, cx);
                 }
             }))
-            .child(dialog.dialog_in("git-window"))
+            .child(dialog)
             .children(self.context_menu(theme, viewport.height, cx))
             .children(prompt)
     }
@@ -1695,6 +1766,34 @@ mod tests {
             cx.debug_bounds("change-name-4").unwrap().size.width,
             name.size.width
         );
+    }
+
+    #[gpui::test]
+    fn closing_waits_for_the_dialog_to_leave(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+        });
+        let (panel, cx) = cx.add_window_view(GitPanel::new);
+        let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = closed.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event, _| {
+                if matches!(event, crate::git::Event::Close) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        panel.update(cx, |panel, cx| {
+            panel.close(cx);
+            panel.close(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 0);
+        cx.executor().advance_clock(super::LEAVE);
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 1);
     }
 
     #[test]

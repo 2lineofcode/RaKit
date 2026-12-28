@@ -768,10 +768,15 @@ impl GitPanel {
             current.saturating_sub(1)
         };
         self.diff_change = Some(next);
-        self.diff_y = self
+        let to = self
             .diff
             .target(next, self.diff_height.get())
             .min(self.diff_max());
+        if cx.reduce_motion() {
+            self.diff_y = to;
+        } else {
+            self.diff_glide = Some((self.diff_y, to, cx.background_executor().now()));
+        }
         cx.notify();
     }
 
@@ -794,6 +799,16 @@ impl GitPanel {
         let height = self.diff_height.get();
         let code = ((width - BRIDGE - RULER) / 2. - NUMBER).max(px(0.));
         self.diff_x = self.diff_x.min((self.diff_width.get() - code).max(px(0.)));
+        if let Some((from, to, since)) = self.diff_glide {
+            let now = cx.background_executor().now();
+            let done = (now.saturating_duration_since(since).as_secs_f32() / 0.24).min(1.);
+            self.diff_y = from + (to - from) * ease_out_quint()(done);
+            if done < 1. {
+                window.request_animation_frame();
+            } else {
+                self.diff_glide = None;
+            }
+        }
         self.diff_y = self.diff_y.min(self.diff_max());
         let size = ui_text(12.).to_pixels(window.rem_size());
         let text = window.text_system();
@@ -892,6 +907,7 @@ impl GitPanel {
                 let y = (panel.diff_y - delta.y).clamp(px(0.), panel.diff_max());
                 if (x, y) != (panel.diff_x, panel.diff_y) {
                     (panel.diff_x, panel.diff_y) = (x, y);
+                    panel.diff_glide = None;
                     panel.diff_change = None;
                     cx.notify();
                 }
@@ -931,6 +947,7 @@ impl GitPanel {
                         let content = LINE * panel.diff.total as f32;
                         panel.diff_y = (content * at - panel.diff_height.get() / 2.)
                             .clamp(px(0.), panel.diff_max());
+                        panel.diff_glide = None;
                         panel.diff_change = None;
                         cx.notify();
                     });

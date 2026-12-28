@@ -174,6 +174,98 @@ pub fn segmented(theme: Theme) -> Stateful<Div> {
         .bg(rgb(theme.control))
 }
 
+/// Where the segments of a [`sliding_segments`] are, kept between frames.
+#[derive(Default)]
+pub struct Slide {
+    spots: std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    from: usize,
+    to: usize,
+}
+
+/// A [`segmented`] control whose selection slides from the previous segment.
+pub fn sliding_segments(
+    slide: &mut Slide,
+    selected: usize,
+    segments: Vec<Stateful<Div>>,
+    theme: Theme,
+) -> Stateful<Div> {
+    if slide.to != selected {
+        (slide.from, slide.to) = (slide.to, selected);
+    }
+    let spots = slide.spots.borrow().clone();
+    let pill = spots.get(selected).copied().map(|to| {
+        let from = spots.get(slide.from).copied().unwrap_or(to);
+        div()
+            .absolute()
+            .rounded(px(CONTROL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.surface))
+            .with_animation(
+                ("segment-pill", slide.from * 64 + selected),
+                crate::motion::timing(260),
+                move |pill, delta| {
+                    let mix = |a: Pixels, b: Pixels| a + (b - a) * delta;
+                    pill.left(mix(from.left(), to.left()))
+                        .top(mix(from.top(), to.top()))
+                        .w(mix(from.size.width, to.size.width))
+                        .h(mix(from.size.height, to.size.height))
+                },
+            )
+    });
+    let measured = pill.is_some();
+    let count = segments.len();
+    // Prepainted first, so the segments can measure themselves against it.
+    let origin = std::rc::Rc::new(std::cell::Cell::new(Point::default()));
+    let start = origin.clone();
+    segmented(theme)
+        .relative()
+        .child(
+            canvas(
+                move |bounds, _, _| start.set(bounds.origin),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .children(pill)
+        .children(segments.into_iter().enumerate().map(|(index, segment)| {
+            let (spots, origin) = (slide.spots.clone(), origin.clone());
+            segment
+                .relative()
+                // The pill paints the selection once it knows where to be.
+                .when(measured && index == selected, |segment| {
+                    segment
+                        .bg(transparent_black())
+                        .border_color(transparent_black())
+                })
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let mut spots = spots.borrow_mut();
+                            spots.resize(count, Bounds::default());
+                            // The canvas sits inside the segment's one pixel border.
+                            let spot = Bounds::new(
+                                bounds.origin - origin.get() - point(px(1.), px(1.)),
+                                size(bounds.size.width + px(2.), bounds.size.height + px(2.)),
+                            );
+                            if spots[index] != spot {
+                                spots[index] = spot;
+                                window.refresh();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+        }))
+}
+
 pub fn segment(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

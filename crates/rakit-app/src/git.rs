@@ -207,6 +207,13 @@ pub struct GitPanel {
     reveal_job: Option<gpui::Task<()>>,
     /// Where to scroll back to once this change is read again: path, group, offset.
     keep_scroll: Option<(String, String, Pixels)>,
+    /// When the dialog appeared, and when it began to leave.
+    opened_at: std::time::Instant,
+    closing_at: Option<std::time::Instant>,
+    close_job: Option<gpui::Task<()>>,
+    tab_slide: crate::ui::Slide,
+    /// A scroll of the diff under way: from, to and since when.
+    diff_glide: Option<(Pixels, Pixels, std::time::Instant)>,
     diff_x: Pixels,
     diff_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     rows: Arc<Option<Vec<diff_rows::Row>>>,
@@ -419,6 +426,11 @@ impl GitPanel {
             whole: false,
             reveal_job: None,
             keep_scroll: None,
+            opened_at: cx.background_executor().now(),
+            closing_at: None,
+            close_job: None,
+            tab_slide: Default::default(),
+            diff_glide: None,
             diff_x: px(0.),
             diff_width: Default::default(),
             rows: Arc::default(),
@@ -555,6 +567,28 @@ impl GitPanel {
         self.refresh(cx);
     }
 
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing_at.is_some()
+    }
+
+    /// Fade the dialog out, then ask the workspace to drop it.
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        if self.is_closing() {
+            return;
+        }
+        if cx.reduce_motion() {
+            cx.emit(Event::Close);
+            return;
+        }
+        self.closing_at = Some(cx.background_executor().now());
+        let wait = cx.background_executor().timer(view::LEAVE);
+        self.close_job = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |_, cx| cx.emit(Event::Close));
+        }));
+        cx.notify();
+    }
+
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((branch_divider, _, before)) = self.resizing.take() {
             if branch_divider {
@@ -573,7 +607,7 @@ impl GitPanel {
                 self.commit_selection.collapse()
             };
             if !collapsed {
-                cx.emit(Event::Close);
+                self.close(cx);
                 return;
             }
         }
@@ -642,6 +676,7 @@ impl GitPanel {
             ) if path == *open && group == *shown => y,
             _ => px(0.),
         };
+        self.diff_glide = None;
         self.patch = text.into();
         self.whole = false;
         self.reveal_job = None;

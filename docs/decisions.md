@@ -242,3 +242,7 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 - Data yang sudah ada di `~/Documents/RaKit` harus tetap terbaca.
 - Bundle ID tetap `dev.rakit.native.dev`. Lokasi lama `Application Support/RaKit Native` tetap dikenali sebagai sumber migrasi kredensial pada D35.
 - Keputusan lama yang menyebut "RaKit Native" atau "RaKit lama" dibiarkan sebagai sejarah.
+
+## D37. Dialog Git memakai fade dan slide
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Di dialog Git, D16 tidak lagi membatasi gerak ke slide saja. Dialog dan latarnya muncul dengan fade dan geser (260 ms) serta hilang dalam 150 ms. Isi tab, menu, dialog aksi, baris daftar (bergantian), dan diff yang baru dibuka ikut fade. Indikator tab meluncur, dan panah perubahan menggulir halus. Reduce Motion tetap mematikan semuanya. Dialog dan panel lain masih mengikuti D16.

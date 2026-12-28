@@ -1225,7 +1225,12 @@ impl Workspace {
     }
 
     fn toggle_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.git = match self.git {
+        self.git = match self.git.clone() {
+            // The dialog leaves by itself and then reports that it closed.
+            Some(panel) if !panel.read(cx).is_closing() => {
+                panel.update(cx, |panel, cx| panel.close(cx));
+                return;
+            }
             Some(_) => None,
             None => {
                 let panel = cx.new(|cx| GitPanel::new(window, cx));
