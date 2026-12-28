@@ -71,6 +71,11 @@ pub(crate) fn is_presented(window: &Window) -> bool {
     native_window(window).is_some_and(|window| window.level() == NSStatusWindowLevel)
 }
 
+/// Only Linux has windowing systems to tell apart; shared code still asks.
+pub fn x11(_: &App) -> bool {
+    false
+}
+
 pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
     let (Some(native), Ok(manager)) = (native_window(window), GlobalHotKeyManager::new()) else {
         eprintln!("Quake mode is unavailable.");
