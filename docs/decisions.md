@@ -329,3 +329,7 @@ ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps 
 ## D51. Fokus composer sedikit diperhalus
 
 **29 Desember 2026, atas permintaan pemilik proyek.** Border dan glow `accent` saat fokus (D39) tetap ada, tetapi lebih tipis: border sekitar 56% dan glow sekitar 14%.
+
+## D52. Cahaya sekali putar saat composer fokus
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Setiap kali composer mendapat fokus, seberkas cahaya `accent` mengelilingi bordernya sekali (700 ms), lalu diam. Ini pengecualian dari D16. Tidak ada animasi terus-menerus, sehingga D39 tetap berlaku, dan Reduce Motion mematikannya. Biaya CPU belum diukur.

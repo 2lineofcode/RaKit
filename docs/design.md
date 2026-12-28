@@ -115,7 +115,7 @@ Komponen hanya memakai peran `Theme`, sehingga semua tema tetap berlaku ([D26](d
 
 **Jendela utama.** Bingkai `frame` berisi kartu sidebar (bila dibuka) dan kartu isi, celah 6. Traffic light dan ikon mode sidebar berada di kartu sidebar; tab berada di baris atas kartu isi. Status bar di bawah, di atas bingkai.
 
-**Terminal.** Setiap pane satu kartu tanpa garis antar-pane. Header pane hanya ada saat split, berupa teks redup tanpa latar; pegangan pindah dan tombol muncul saat hover. Pane aktif ditandai cincin `accent` tipis. Composer adalah kartu mengambang di dalam kartu pane, dengan border dan glow `accent` saat fokus (D39).
+**Terminal.** Setiap pane satu kartu tanpa garis antar-pane. Header pane hanya ada saat split, berupa teks redup tanpa latar; pegangan pindah dan tombol muncul saat hover. Pane aktif ditandai cincin `accent` tipis. Composer adalah kartu mengambang di dalam kartu pane, dengan border dan glow `accent` saat fokus (D39), dan seberkas cahaya yang mengelilinginya sekali saat fokus datang (D52).
 
 **Settings.** Sidebar `panel` selebar 200 berisi search dan daftar kategori. Kanan: breadcrumb, lalu kelompok setelan.
 
