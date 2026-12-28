@@ -13,6 +13,7 @@ use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
 use num_bigint::BigInt;
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSLocale, NSRange, NSString, NSStringCompareOptions};
 use rakit_core::{
     database::sqlite::{self, Filter, Operator},
@@ -374,6 +375,7 @@ fn local_order(data: &sqlite::Rows, grid: &Grid) -> Vec<usize> {
                 },
             )
             .collect();
+        #[cfg(target_os = "macos")]
         let collator = numeric.is_none().then(|| {
             let code = match language() {
                 Language::English => "en",
@@ -389,6 +391,17 @@ fn local_order(data: &sqlite::Rows, grid: &Grid) -> Vec<usize> {
                 .collect();
             (locale, values)
         });
+        #[cfg(target_os = "linux")]
+        let collator = numeric
+            .is_none()
+            .then(|| {
+                let locale = match rakit_core::i18n::language() {
+                    rakit_core::i18n::Language::English => icu_locale::locale!("en"),
+                    rakit_core::i18n::Language::Indonesian => icu_locale::locale!("id"),
+                };
+                icu_collator::Collator::try_new(locale.into(), Default::default()).ok()
+            })
+            .flatten();
         order.sort_by(|&a, &b| {
             let left = cell(a, &sort.column).and_then(Option::as_deref);
             let right = cell(b, &sort.column).and_then(Option::as_deref);
@@ -400,18 +413,28 @@ fn local_order(data: &sqlite::Rows, grid: &Grid) -> Vec<usize> {
                             .unwrap()
                             .compare(values[b].as_ref().unwrap())
                     } else {
-                        let (locale, values) = collator.as_ref().unwrap();
-                        let left = values[a].as_ref().unwrap();
-                        let right = values[b].as_ref().unwrap();
-                        // The Objective-C API accepts any object, but this call always supplies an NSLocale.
-                        Ordering::from(unsafe {
-                            left.compare_options_range_locale(
-                                right,
-                                NSStringCompareOptions::empty(),
-                                NSRange::new(0, left.length()),
-                                Some(locale.as_ref()),
+                        #[cfg(target_os = "linux")]
+                        {
+                            collator.as_ref().map_or_else(
+                                || left.cmp(&right),
+                                |c| c.compare(left.unwrap(), right.unwrap()),
                             )
-                        })
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let (locale, values) = collator.as_ref().unwrap();
+                            let left = values[a].as_ref().unwrap();
+                            let right = values[b].as_ref().unwrap();
+                            // The Objective-C API accepts any object, but this call always supplies an NSLocale.
+                            Ordering::from(unsafe {
+                                left.compare_options_range_locale(
+                                    right,
+                                    NSStringCompareOptions::empty(),
+                                    NSRange::new(0, left.length()),
+                                    Some(locale.as_ref()),
+                                )
+                            })
+                        }
                     };
                     if sort.descending {
                         order.reverse()

@@ -169,6 +169,10 @@ fn import_publishes_complete_tree_and_preserves_duplicate_markdown() {
     std::fs::write(source.join("A.md"), "# A").unwrap();
     std::fs::write(source.join("A.MD"), "# Other").unwrap();
     // macOS case-insensitive volumes may expose only one file for A.md/A.MD.
+    let mut expected: Vec<_> = std::fs::read_dir(&source)
+        .unwrap()
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect();
     let data = crate::notes::import::scan(&tree.0.join("Docs")).unwrap();
     let mut vault = tree.vault();
     let first = vault.import(&data).unwrap();
@@ -177,10 +181,10 @@ fn import_publishes_complete_tree_and_preserves_duplicate_markdown() {
     assert_eq!(second.notes.len(), data.notes.len() * 2);
     assert!(tree.0.join("notes/Docs/Sub/A.md").exists());
     assert!(tree.0.join("notes/Docs (2)/Sub/A.md").exists());
-    assert_eq!(
-        std::fs::read_to_string(source.join("A.md")).unwrap(),
-        data.notes[0].body
-    );
+    let mut bodies: Vec<_> = data.notes.iter().map(|note| note.body.clone()).collect();
+    expected.sort();
+    bodies.sort();
+    assert_eq!(bodies, expected);
 }
 #[test]
 fn capacity_and_failed_import_do_not_publish_partial_trees() {

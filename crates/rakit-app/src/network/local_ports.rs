@@ -158,7 +158,12 @@ fn scope(entry: &Entry) -> String {
     if entry.address == "*" || ip.is_some_and(|ip| ip.is_unspecified()) {
         t("All interfaces").into()
     } else if ip.is_some_and(|ip| ip.is_loopback()) {
-        t("This Mac").into()
+        t(if cfg!(target_os = "linux") {
+            "This computer"
+        } else {
+            "This Mac"
+        })
+        .into()
     } else {
         entry.family.clone()
     }
@@ -384,7 +389,14 @@ impl Render for LocalPortsPane {
                 ui::empty(
                     "plug",
                     t("No visible bindings"),
-                    Some(t("Only sockets visible to this macOS account are shown.").into()),
+                    Some(
+                        t(if cfg!(target_os = "linux") {
+                            "Only sockets visible to this Linux account are shown."
+                        } else {
+                            "Only sockets visible to this macOS account are shown."
+                        })
+                        .into(),
+                    ),
                     theme,
                 )
             };

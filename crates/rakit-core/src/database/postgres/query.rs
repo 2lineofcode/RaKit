@@ -249,7 +249,7 @@ fn reason(code: Option<&str>) -> &'static str {
 
 pub enum ReadResult {
     Raw(Rows),
-    Projected(ResultPage),
+    Projected(Box<ResultPage>),
 }
 
 pub struct PageRequest {
@@ -691,7 +691,7 @@ pub async fn run(
         result.truncated |= super::clip_page(&mut result.rows, &mut snapshots);
         let more = data.len() > page_size;
         // Rows are bounded by the outer projection and page size.
-        Ok(ReadResult::Projected(ResultPage {
+        Ok(ReadResult::Projected(Box::new(ResultPage {
             postgres: true,
             table,
             size,
@@ -706,7 +706,7 @@ pub async fn run(
                 postgres_writes: writes,
                 snapshots,
             },
-        }))
+        })))
         };
         if target.engine != super::Engine::Postgres {
             return read.await;

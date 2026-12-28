@@ -467,6 +467,17 @@ fn dotdir(files: &[(&str, &str)]) -> tempfile::TempDir {
     folder
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn local_prompt_bypasses_instant_prompt_capture() {
+    let folder = dotdir(&[(
+        ".zshrc",
+        "[[ $POWERLEVEL9K_INSTANT_PROMPT == off ]] || exec >/dev/null\n",
+    )]);
+    let shell = Shell::start(Some(canonical(folder.path())));
+    shell.until(|terminal| terminal.shell_context().prompt_revision > 0);
+}
+
 #[test]
 fn loads_the_users_startup_files_and_hooks() {
     let folder = dotdir(&[

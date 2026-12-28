@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Verify Linux installation and cleanup without touching real builds or profiles."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+
+repo = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    for path in ['scripts/install-linux', 'scripts/clean', 'crates/rakit-app/assets/app-icon.png']:
+        (root / path).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy(repo / path, root / path)
+    subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+    target = root / 'target'
+    binary = target / 'agent/release/rakit-app'
+    binary.parent.mkdir(parents=True)
+    prefix = root / 'prefix with spaces'
+    installed = prefix / 'bin/rakit-app'
+    env = dict(os.environ, INSTALL_DIR=str(prefix))
+    for version in ['first', 'second']:
+        binary.write_text(version)
+        subprocess.run([root / 'scripts/install-linux', 'install'], env=env, check=True)
+        assert installed.read_text() == version and os.access(installed, os.X_OK)
+    installed.write_text('foreign')
+    assert subprocess.run([root / 'scripts/install-linux', 'install'], env=env).returncode
+    assert installed.read_text() == 'foreign'
+    profile = target / 'dev-profile'
+    profile.mkdir()
+    (profile / 'settings.json').write_text('{}')
+    subprocess.run([root / 'scripts/clean'], check=True)
+    assert not binary.exists()
+    assert (profile / 'settings.json').read_text() == '{}'
+
+# Exercise desktop selection without starting another watcher or app.
+with tempfile.TemporaryDirectory() as tmp:
+    import socket
+    root = Path(tmp)
+    (root / 'scripts').mkdir()
+    launcher = root / 'scripts/dev-watch-linux'
+    launcher.write_text((repo / 'scripts/dev-watch-linux').read_text().replace('/tmp/.X11-unix/', './'))
+    with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
+        first.bind(str(root / 'X10'))
+        second.bind(str(root / 'X11'))
+        for name, body in {
+            'xdpyinfo': 'exit 0',
+            'xprop': 'case "$2" in :10) echo 0x123 ;; *) echo "$OTHER" ;; esac',
+            'flock': 'echo "selected=$DISPLAY"; exit 1',
+        }.items():
+            tool = root / name
+            tool.write_text('#!/bin/sh\n' + body + '\n')
+            tool.chmod(0o755)
+        for display, other, expected in [('', '0x0', ':10'), (':11', '0x0', ':11'), ('', '0x456', None)]:
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", DISPLAY=display,
+                       WAYLAND_DISPLAY='', OTHER=other)
+            result = subprocess.run(['bash', launcher], env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True)
+            if expected:
+                assert f'selected={expected}' in result.stdout, result
+            else:
+                assert 'Ada beberapa desktop' in result.stderr, result

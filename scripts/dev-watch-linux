@@ -1,0 +1,78 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+test -x /bin/zsh || { echo 'Pasang zsh terlebih dahulu.' >&2; exit 1; }
+# A terminal outside the desktop (e.g. SSH) may lack the XRDP display.
+if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
+  command -v xdpyinfo >/dev/null || {
+    echo 'Pasang x11-utils atau tetapkan DISPLAY secara manual.' >&2
+    exit 1
+  }
+  displays=()
+  for socket in /tmp/.X11-unix/X*; do
+    [[ -S $socket && -O $socket && ! -L $socket && ${socket##*/} =~ ^X[0-9]+$ ]] || continue
+    display=:${socket##*X}
+    if timeout 2 xdpyinfo -display "$display" >/dev/null 2>&1; then
+      displays+=("$display")
+    fi
+  done
+  case ${#displays[@]} in
+    0) echo 'Tidak ada desktop yang dapat diakses. Buka sesi grafis atau tetapkan DISPLAY.' >&2; exit 1 ;;
+    1) DISPLAY=${displays[0]} ;;
+    *)
+      focused=()
+      for display in "${displays[@]}"; do
+        active=$(LC_ALL=C timeout 2 xprop -display "$display" -root _NET_ACTIVE_WINDOW 2>/dev/null || :)
+        if [[ $active =~ 0x0*[1-9a-fA-F][[:xdigit:]]*$ ]]; then
+          focused+=("$display")
+        fi
+      done
+      if (( ${#focused[@]} == 1 )); then
+        DISPLAY=${focused[0]}
+      elif [[ -t 0 ]]; then
+        PS3='Pilih nomor desktop RaKit: '
+        select display in "${displays[@]}"; do
+          if [[ -n $display ]]; then DISPLAY=$display; break; fi
+        done
+        [[ -n ${DISPLAY:-} ]] || exit 1
+      else
+        echo "Ada beberapa desktop (${displays[*]}). Contoh: DISPLAY=${displays[0]} make run." >&2
+        exit 1
+      fi ;;
+  esac
+  export DISPLAY
+  echo "Desktop X11 terdeteksi di $DISPLAY"
+fi
+mkdir -p target
+exec 9>target/dev-watch.lock
+if ! flock -n 9 || pgrep -u "$UID" -x rakit-app >/dev/null; then
+  echo 'RaKit atau dev-watch sudah berjalan.' >&2
+  exit 1
+fi
+
+app=
+stop_app() {
+  if [[ -n $app ]]; then
+    kill "$app" 2>/dev/null || :
+    wait "$app" 2>/dev/null || :
+    app=
+  fi
+}
+trap stop_app EXIT
+trap 'exit 0' INT TERM HUP
+stamp=
+while true; do
+  now=$(find crates vendor Cargo.toml Cargo.lock rust-toolchain.toml -type f -printf '%T@ %p\0' | cksum)
+  if [[ $stamp != "$now" ]]; then
+    stamp=$now
+    if scripts/cargo-agent build --locked -p rakit-app 9>&-; then
+      stop_app
+      target/agent/debug/rakit-app 9>&- &
+      app=$!
+      echo "RaKit aktif (PID $app). Memantau perubahan. Ctrl+C untuk berhenti."
+    else
+      echo 'Build gagal. Versi sebelumnya tetap berjalan.' >&2
+    fi
+  fi
+  sleep 2 9>&-
+done

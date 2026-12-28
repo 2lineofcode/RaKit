@@ -260,7 +260,7 @@ fn one_search_matches_message_author_hash_and_file_name() {
     expected.sort();
     assert_eq!(both, expected);
     assert_eq!(found("MENTIONS"), [head]);
-    assert_eq!(found("widget"), [root.clone()]);
+    assert_eq!(found("widget"), std::slice::from_ref(&root));
     assert_eq!(found(&root[..8]), [root]);
     assert!(found("../nothing [x]").is_empty());
 }

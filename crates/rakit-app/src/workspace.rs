@@ -482,8 +482,14 @@ impl Sessions {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn key_is_repeating() -> bool {
+    false
+}
+
 /// GPUI actions do not say whether the key is auto-repeating; AppKit's current
 /// event does. Only key events may be asked.
+#[cfg(target_os = "macos")]
 fn key_is_repeating() -> bool {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSEventType};
@@ -494,6 +500,8 @@ fn key_is_repeating() -> bool {
 }
 
 pub struct Workspace {
+    #[cfg(target_os = "linux")]
+    held_shortcut: Option<String>,
     tabs: Vec<Tab>,
     active_tab: usize,
     views: HashMap<EntityId, View>,
@@ -563,8 +571,7 @@ impl Workspace {
     pub fn new(
         sessions: Rc<RefCell<Sessions>>,
         data: DataDir,
-        restored: Option<layout::Workspace>,
-        restored_hosts: Vec<rakit_core::ssh::Host>,
+        (restored, restored_hosts): (Option<layout::Workspace>, Vec<rakit_core::ssh::Host>),
         ui_state: state::State,
         notice: Option<&'static str>,
         window: &mut Window,
@@ -661,6 +668,8 @@ impl Workspace {
             },
         );
         let mut workspace = Self {
+            #[cfg(target_os = "linux")]
+            held_shortcut: None,
             tabs: Vec::new(),
             active_tab: 0,
             views: HashMap::new(),
@@ -1711,14 +1720,17 @@ impl Workspace {
         .detach();
     }
 
+    #[cfg(target_os = "macos")]
     pub fn menu_bar_data(&self) -> DataDir {
         self.data_dir.clone()
     }
 
+    #[cfg(target_os = "macos")]
     pub fn menu_bar_ping(&self, cx: &App) -> std::sync::Arc<rakit_network::ping::Ping> {
         self.network.0.read(cx).ping(cx)
     }
 
+    #[cfg(target_os = "macos")]
     pub fn open_menu_bar_workspace(
         &mut self,
         index: Option<usize>,
@@ -1743,6 +1755,7 @@ impl Workspace {
     }
 
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
         crate::menu_bar::refresh(cx);
         prefs::apply_appearance(window, cx);
         if let Some(error) = crate::quake::apply(cx) {
@@ -2350,7 +2363,38 @@ impl Render for Workspace {
                 );
                 this.finish_pane_drag(window, cx)
             }))
+            .map(|root| {
+                #[cfg(target_os = "linux")]
+                let root = root
+                    .on_modifiers_changed(crate::quake::modifiers)
+                    .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                        if !event.keystroke.modifiers.platform
+                            || this.held_shortcut.as_ref() == Some(&event.keystroke.key)
+                        {
+                            this.held_shortcut = None;
+                        }
+                    }));
+                root
+            })
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                #[cfg(target_os = "linux")]
+                {
+                    if crate::notes::native_menu::key(&event.keystroke.key, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let key = &event.keystroke;
+                    let previous = this.held_shortcut.take();
+                    if key.modifiers.platform {
+                        this.held_shortcut = Some(key.key.clone());
+                    }
+                    if key.modifiers.platform
+                        && (event.is_held || previous.as_ref() == Some(&key.key))
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if event.keystroke.key == "escape" && this.cancel_drag(window, cx) {
                     cx.stop_propagation();
                 }
@@ -2664,6 +2708,11 @@ impl Render for Workspace {
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()))
             .children(self.settings.as_ref().map(|(panel, _)| panel.clone()))
             .children(self.rename_dialog(window, cx))
+            .map(|root| {
+                #[cfg(target_os = "linux")]
+                let root = root.children(crate::notes::native_menu::render(cx));
+                root
+            })
             .children(self.error.map(|error| {
                 div()
                     .px_2()

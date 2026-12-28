@@ -87,7 +87,7 @@ pub enum Dialog {
         _events: Subscription,
     },
     Row(Form),
-    Wizard(Wizard),
+    Wizard(Box<Wizard>),
     Schema(Box<super::schema::Schema>),
     SqlAi(Box<super::ai::SqlAi>),
     Write {
@@ -1126,7 +1126,7 @@ impl DatabaseView {
                 remember,
                 ..
             } => {
-                heading = heading.child(title(tf("Connect to {0}", &[label]).into()));
+                heading = heading.child(title(tf("Connect to {0}", &[label])));
                 actions = actions.child(cancel).child(submit(
                     "database-postgres-connect",
                     "Connect",
@@ -1284,16 +1284,16 @@ impl DatabaseView {
                             if key.modifiers.modified() {
                                 return;
                             }
-                            if matches!(key.key.as_str(), "space" | "enter") {
-                                if let Some(Dialog::Results { format, .. }) = &mut view.dialog {
-                                    *format = option;
-                                    if key.key == "enter" {
-                                        view.submit_dialog(window, cx);
-                                    } else {
-                                        cx.notify();
-                                    }
-                                    cx.stop_propagation();
+                            if matches!(key.key.as_str(), "space" | "enter")
+                                && let Some(Dialog::Results { format, .. }) = &mut view.dialog
+                            {
+                                *format = option;
+                                if key.key == "enter" {
+                                    view.submit_dialog(window, cx);
+                                } else {
+                                    cx.notify();
                                 }
+                                cx.stop_propagation();
                             }
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -1373,8 +1373,18 @@ impl DatabaseView {
             } => {
                 heading = heading.child(title(t("Edit cell").into()));
                 let next = (!*null).then(|| input.read(cx).value().to_string());
-                actions =
-                    actions.child(note(t("⇧↵ adds a new line · ↵ saves").into(), theme).mr_auto());
+                actions = actions.child(
+                    note(
+                        t(if cfg!(target_os = "linux") {
+                            "Shift+Enter adds a new line · Enter saves"
+                        } else {
+                            "⇧↵ adds a new line · ↵ saves"
+                        })
+                        .into(),
+                        theme,
+                    )
+                    .mr_auto(),
+                );
                 let set_null = nullable.then(|| {
                     ui::chip("database-cell-null", "NULL", *null, !self.busy, theme)
                         .tooltip(|window, cx| ui::tooltip(t("Set to NULL")).build(window, cx))
@@ -1801,7 +1811,11 @@ mod tests {
         cx.update(|window, cx| {
             assert!(!gpui_kit::base::TextSelection::selected_text(window, cx).is_empty());
         });
-        cx.simulate_keystrokes("cmd-c");
+        cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+            "ctrl-c"
+        } else {
+            "cmd-c"
+        });
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert!(copied.is_some_and(|text| text.starts_with("selectable")));
         assert!(view.read_with(cx, |view, _| view.dialog.is_some()));

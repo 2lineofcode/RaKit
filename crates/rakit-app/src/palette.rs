@@ -566,7 +566,9 @@ impl Palette {
                 items: [
                     ("ping", "Ping"),
                     ("trace", "Traceroute"),
+                    #[cfg(target_os = "macos")]
                     ("scan", "Port Scan"),
+                    #[cfg(target_os = "macos")]
                     ("ipscan", "IP Scanner"),
                     ("ports", "Local Ports"),
                 ]
@@ -1163,19 +1165,14 @@ impl Palette {
         let actions_hint = label_of("workspace:palette-actions");
         let files_hint = label_of("workspace:palette-files");
         let saved_hint = label_of("workspace:palette-saved");
-        let primary = current.as_ref().map(|item| {
-            let verb = match &item.target {
-                Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
-                    "Fill arguments"
-                }
-                Target::Saved(_) => "Insert",
-                Target::Choice(Choice::Ssh(_) | Choice::Database(_)) => "Connect",
-                Target::NewSaved | Target::Choice(Choice::Action("new-note" | "new-ssh")) => {
-                    "Create"
-                }
-                Target::Choice(_) => "Open",
-            };
-            verb
+        let primary = current.as_ref().map(|item| match &item.target {
+            Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
+                "Fill arguments"
+            }
+            Target::Saved(_) => "Insert",
+            Target::Choice(Choice::Ssh(_) | Choice::Database(_)) => "Connect",
+            Target::NewSaved | Target::Choice(Choice::Action("new-note" | "new-ssh")) => "Create",
+            Target::Choice(_) => "Open",
         });
         let saved = current.and_then(|item| match item.target {
             Target::Saved(entry) => Some(entry),
@@ -1664,7 +1661,7 @@ fn chord_of(keystroke: &Keystroke) -> String {
 /// Settings rows and tabs that name one of the terms.
 fn setting_items(terms: &[&str]) -> Vec<Item> {
     let mut items = Vec::new();
-    for (destination, tab, labels) in SETTINGS {
+    for &(destination, tab, labels) in SETTINGS {
         let section = if tab.is_empty() {
             destination.to_owned()
         } else {

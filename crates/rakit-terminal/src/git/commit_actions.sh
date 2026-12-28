@@ -55,7 +55,10 @@ function _rakit_commit_action_run() {
       : # Deleting a backup never writes the working tree or index.
     elif [ "$action" = reword ] && [ -z "${_rakit_stash_policy-}" ]; then
       # Reword keeps the HEAD tree and index unchanged; unresolved conflicts still block it.
-      _rakit_commit_git diff --no-ext-diff --no-textconv --quiet --diff-filter=U -- >/dev/null 2>&1 || { _rakit_commit_error ongoing; return; }
+      # Older Git porcelain refreshes the index even with --no-optional-locks.
+      local diff_command=diff
+      if [ "$0" = rakit-commit-linux ]; then diff_command=diff-files; fi
+      _rakit_commit_git "$diff_command" --no-ext-diff --no-textconv --quiet --diff-filter=U -- >/dev/null 2>&1 || { _rakit_commit_error ongoing; return; }
     else
       # Other actions still require a clean tree, or an explicitly confirmed stash.
       line=$(_rakit_commit_git status --porcelain --untracked-files=normal 2>/dev/null) || { _rakit_commit_error unavailable; return; }
@@ -106,7 +109,12 @@ function _rakit_commit_action_run() {
     rebase)
       actual=$(_rakit_commit_git rev-parse --verify --end-of-options "${destination}^{commit}" 2>/dev/null) || { _rakit_commit_error destination; return; }
       for id in "${selected[@]}"; do [ "$id" != "$actual" ] || { _rakit_commit_error destination; return; }; done
-      args=(rebase --no-autostash --no-update-refs --no-autosquash --onto "$actual")
+      if [ "$0" = rakit-commit-linux ]; then
+        # Git before 2.38 has no --no-update-refs and ignores this config key.
+        args=(-c rebase.updateRefs=false rebase --no-autostash --no-autosquash --onto "$actual")
+      else
+        args=(rebase --no-autostash --no-update-refs --no-autosquash --onto "$actual")
+      fi
       if [ -n "$parent" ]; then args+=("$parent"); else args+=(--root); fi;;
   esac
   case "$action:$mode" in rebase:*|squash:*|fixup:*|delete:*|reset:hard|stash-apply:*)

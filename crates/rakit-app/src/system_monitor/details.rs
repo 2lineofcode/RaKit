@@ -625,8 +625,22 @@ impl Monitor {
             ("PID", p.pid.to_string()),
             ("CPU %", ratio(p.cpu)),
             ("Memory", detail_bytes(p.memory_bytes)),
-            ("Energy Impact", number(p.energy_impact, 1)),
-            ("CPU Energy Share", ratio(p.power)),
+            (
+                if cfg!(target_os = "linux") {
+                    "Est. CPU W"
+                } else {
+                    "Energy Impact"
+                },
+                number(p.energy_impact, 1),
+            ),
+            (
+                if cfg!(target_os = "linux") {
+                    "CPU time share"
+                } else {
+                    "CPU Energy Share"
+                },
+                ratio(p.power),
+            ),
         ];
         let mut fields = Vec::new();
         let mut paths = Vec::new();
@@ -896,7 +910,11 @@ impl Monitor {
                                 .child(
                                     crate::ui::dialog_button(
                                         "monitor-reveal",
-                                        t("Show in Finder"),
+                                        t(if cfg!(target_os = "linux") {
+                                            "Show in file manager"
+                                        } else {
+                                            "Show in Finder"
+                                        }),
                                         Kind::Plain,
                                         can_reveal,
                                         theme,

@@ -71,7 +71,17 @@ fn tool(
                     "sftp-hidden" => Kbd::global_binding_for_action(&HiddenFiles, window),
                     _ => None,
                 };
-                binding.unwrap_or_else(|| Kbd::label(shortcut))
+                binding.unwrap_or_else(|| {
+                    Kbd::label(if cfg!(target_os = "linux") {
+                        match shortcut {
+                            "⌘F" => "Super+F",
+                            "⌘⇧." => "Super+Shift+.",
+                            _ => shortcut,
+                        }
+                    } else {
+                        shortcut
+                    })
+                })
             });
             crate::ui::tooltip(label).key_binding(key).build(window, cx)
         })

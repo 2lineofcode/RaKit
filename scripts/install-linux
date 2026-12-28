@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Install a user build or stage the same files for dpkg."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+release = root / 'target/agent/release'
+binary = release / 'rakit-app'
+icon = root / 'crates/rakit-app/assets/app-icon.png'
+
+
+def install(prefix, destination):
+    if not prefix.is_absolute() or any(c in str(prefix) for c in '\n\r"\\`$%'):
+        sys.exit('INSTALL_DIR harus berupa path absolut yang valid untuk berkas desktop.')
+    app = destination / 'bin/rakit-app'
+    launcher = destination / 'share/applications/dev.rakit.native.dev.desktop'
+    image = destination / 'share/icons/hicolor/64x64/apps/rakit.png'
+    marker = destination / 'share/rakit/install.sha256'
+    files = (app, launcher, image)
+    for file in (*files, marker):
+        if file.is_symlink() or (file.exists() and not file.is_file()):
+            sys.exit(f'Menolak menimpa {file}.')
+    if any(file.exists() for file in (*files, marker)):
+        if not marker.exists() or not all(file.exists() for file in files) or marker.read_text().splitlines() != [digest(file) for file in files]:
+            sys.exit('Tujuan sudah berisi aplikasi lain atau biner telah berubah.')
+        for exe in Path('/proc').glob('[0-9]*/exe'):
+            try:
+                if exe.samefile(app):
+                    sys.exit('Tutup RaKit sebelum memperbarui aplikasi.')
+            except (FileNotFoundError, PermissionError):
+                continue
+    for file in files:
+        file.parent.mkdir(parents=True, exist_ok=True)
+    # Prepare next to the destination so replacing a running executable is atomic.
+    with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+        staged = Path(tmp) / 'rakit-app'
+        shutil.copyfile(binary, staged)
+        staged.chmod(0o755)
+        shutil.copyfile(icon, image)
+        launcher.write_text(f'''[Desktop Entry]
+Type=Application
+Name=RaKit
+Exec="{prefix / 'bin/rakit-app'}"
+Icon={prefix / image.relative_to(destination)}
+Terminal=false
+Categories=System;TerminalEmulator;
+''')
+        staged.replace(app)
+        if prefix == destination:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(''.join(digest(file) + '\n' for file in files))
+
+
+def digest(path):
+    with path.open('rb') as f:
+        h = hashlib.sha256()
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(block)
+        return h.hexdigest()
+
+
+if sys.argv[1:] == ['install']:
+    prefix = Path(os.environ['INSTALL_DIR'])
+    install(prefix, prefix)
+    print(f'Terpasang di {prefix}/bin/rakit-app')
+elif sys.argv[1:] == ['bundle-linux']:
+    out = release / 'bundle'
+    out.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp) / 'debian/rakit'
+        install(Path('/usr'), stage / 'usr')
+        (stage / 'DEBIAN').mkdir()
+        (Path(tmp) / 'debian/control').write_text('Source: rakit\n')
+        deps = subprocess.check_output(
+            ['dpkg-shlibdeps', '-O', 'debian/rakit/usr/bin/rakit-app'], cwd=tmp, text=True
+        ).strip().split('=', 1)[1]
+        arch = subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()
+        version = next(line.split('"')[1] for line in (root / 'crates/rakit-app/Cargo.toml').read_text().splitlines() if line.startswith('version = '))
+        (stage / 'DEBIAN/control').write_text(f'''Package: rakit
+Version: {version}
+Architecture: {arch}
+Maintainer: RaKit Team <2lineofcode@users.noreply.github.com>
+Depends: {deps}, libvulkan1, zsh, git, openssh-client, xdg-utils, libglib2.0-bin, iproute2, iputils-ping, traceroute, lsof, libnotify-bin
+Description: Terminal dan perkakas pengembang RaKit
+''')
+        deb = Path(tmp) / f'rakit_{version}_{arch}.deb'
+        subprocess.run(['dpkg-deb', '--root-owner-group', '--build', stage, deb], check=True)
+        print(deb.replace(out / deb.name))
+else:
+    sys.exit('Gunakan make install atau make bundle-linux.')

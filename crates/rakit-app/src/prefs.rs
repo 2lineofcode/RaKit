@@ -23,6 +23,30 @@ pub struct Prefs {
 
 impl Global for Prefs {}
 
+#[cfg(target_os = "linux")]
+fn linux_font<'a>(requested: &'a str, installed: &[String]) -> &'a str {
+    [
+        requested,
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Noto Sans Mono",
+        "Ubuntu Mono",
+        "JetBrains Mono",
+        "Fira Code",
+    ]
+    .into_iter()
+    .find(|name| installed.iter().any(|family| family == name))
+    .unwrap_or(requested)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn terminal_keeps_installed_fonts_and_replaces_missing_ones() {
+    let fonts = ["DejaVu Sans Mono".into(), "JetBrains Mono".into()];
+    assert_eq!(linux_font("Fira Code", &fonts), "DejaVu Sans Mono");
+    assert_eq!(linux_font("JetBrains Mono", &fonts), "JetBrains Mono");
+}
+
 impl Prefs {
     pub fn new(settings: Settings) -> Self {
         i18n::set_language(i18n::Language::from_code(&settings.language));
@@ -36,6 +60,23 @@ impl Prefs {
 
     pub fn get(cx: &App) -> &Self {
         cx.global::<Self>()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn fonts(cx: &App) -> &'static [String] {
+        static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        FONTS.get_or_init(|| cx.text_system().all_font_names())
+    }
+
+    pub fn terminal_font(&self, _cx: &App) -> String {
+        let family = &self.settings.font_family;
+        #[cfg(target_os = "linux")]
+        {
+            let fonts = Self::fonts(_cx);
+            linux_font(family, fonts).to_owned()
+        }
+        #[cfg(not(target_os = "linux"))]
+        family.clone()
     }
 
     pub fn font_size(&self) -> Pixels {
@@ -105,6 +146,7 @@ pub fn ui_text(points: f32) -> gpui::Rems {
 
 /// Blur what is behind the window by `radius` points, as RaKit does. AppKit has
 /// no numeric backdrop radius, so the WindowServer call is found at runtime.
+#[cfg(target_os = "macos")]
 fn set_background_blur(window: &Window, radius: i32) {
     type Connection = unsafe extern "C" fn() -> i32;
     type SetBlur = unsafe extern "C" fn(i32, i32, i32) -> i32;
@@ -149,15 +191,19 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     let font_size = px(16. * settings.ui_font_scale as f32 / 100.);
     window.set_background_appearance(if settings.window_opacity >= 100 {
         WindowBackgroundAppearance::Opaque
+    } else if cfg!(target_os = "linux") && settings.window_blur_radius > 0 {
+        WindowBackgroundAppearance::Blurred
     } else {
         // GPUI's blurred backdrop has one fixed strength; the radius is set below.
         WindowBackgroundAppearance::Transparent
     });
+    #[cfg(target_os = "macos")]
     let radius = if settings.window_opacity >= 100 {
         0
     } else {
         settings.window_blur_radius
     };
+    #[cfg(target_os = "macos")]
     set_background_blur(window, radius as i32);
     let blink = settings.cursor_blink;
     let mode = if theme.dark {

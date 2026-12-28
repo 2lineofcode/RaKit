@@ -501,6 +501,17 @@ pub fn rename(cwd: &str, path: &str, name: &str, expected: &str) -> Result<(), S
     };
     let (source, target) = (c_path(&source)?, c_path(&target)?);
     // Both strings are NUL terminated and live for the duration of the call.
+    #[cfg(target_os = "linux")]
+    let renamed = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
     let renamed = unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
     if renamed == 0 {
         Ok(())
@@ -518,6 +529,11 @@ pub fn trash(cwd: &str, path: &str, expected: &str, stopped: &AtomicBool) -> Res
     if stamp(&target)?.0 != expected {
         return Err(STALE.into());
     }
+    #[cfg(target_os = "linux")]
+    let mut command = std::process::Command::new("/usr/bin/gio");
+    #[cfg(target_os = "linux")]
+    command.args(["trash", "--"]);
+    #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("/usr/bin/trash");
     // The path is absolute. /usr/bin/trash has no `--`: it takes it for a file and fails.
     command.arg(target);

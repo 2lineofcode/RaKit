@@ -867,6 +867,7 @@ impl NotesView {
         let Some((position, menu)) = self.explorer.menu.take() else {
             return;
         };
+        #[cfg(target_os = "macos")]
         let Some(native_view) = super::native_menu::view(window) else {
             return;
         };
@@ -876,7 +877,11 @@ impl NotesView {
         let version = self.version;
         let editing = matches!(menu, Menu::Editor);
         cx.spawn_in(window, async move |view, cx| {
-            if let Some(index) = super::native_menu::popup(&native_view, position, &items) {
+            #[cfg(target_os = "macos")]
+            let selected_item = super::native_menu::popup(&native_view, position, &items);
+            #[cfg(target_os = "linux")]
+            let selected_item = super::native_menu::popup(cx, position, &items).await;
+            if let Some(index) = selected_item {
                 let _ = view.update_in(cx, |view, window, cx| {
                     if view.visible
                         && !view.busy()

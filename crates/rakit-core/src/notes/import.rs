@@ -63,11 +63,11 @@ pub(super) fn names(dir: &File) -> Result<Vec<OsString>, String> {
     let mut names = Vec::new();
     loop {
         unsafe {
-            *libc::__error() = 0;
+            *__error() = 0;
         }
         let entry = unsafe { libc::readdir(stream.0) };
         if entry.is_null() {
-            if unsafe { *libc::__error() } != 0 {
+            if unsafe { *__error() } != 0 {
                 return Err("Unable to read selected folder.".into());
             }
             break;
@@ -251,3 +251,8 @@ pub fn scan(path: &Path) -> Result<Data, String> {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(target_os = "linux")]
+use libc::__errno_location as __error;
+#[cfg(target_os = "macos")]
+use libc::__error;

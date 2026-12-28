@@ -204,11 +204,10 @@ pub fn format(sql: &str) -> Option<String> {
                 result.push('\n');
                 result.push_str(indent);
                 align(&mut result);
-            } else if previous == "UNION" && matches!(current, "ALL" | "DISTINCT") {
-                result.push(' ');
-            } else if current == "("
-                && gap.is_empty()
-                && (previous == "IN" || pragma || cte_levels.last() == Some(&depth))
+            } else if (previous == "UNION" && matches!(current, "ALL" | "DISTINCT"))
+                || (current == "("
+                    && gap.is_empty()
+                    && (previous == "IN" || pragma || cte_levels.last() == Some(&depth)))
             {
                 result.push(' ');
             } else if !offset_break || gap.contains('\n') {

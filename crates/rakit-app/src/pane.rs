@@ -157,7 +157,12 @@ pub struct Pane {
     record: Option<Record>,
 }
 
-/// `3409` as `3,409`, as RaKit's locale writes it.
+#[cfg(target_os = "linux")]
+fn option_as_meta(mode: &str) -> bool {
+    crate::quake::meta(mode)
+}
+
+#[cfg(target_os = "macos")]
 fn option_as_meta(mode: &str) -> bool {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
@@ -176,6 +181,7 @@ fn option_as_meta(mode: &str) -> bool {
         .is_some_and(|event| event.modifierFlags().bits() & side != 0)
 }
 
+/// `3409` as `3,409`, as RaKit's locale writes it.
 fn grouped(number: impl ToString) -> String {
     let digits = number.to_string();
     let mut out = String::new();
@@ -1093,7 +1099,13 @@ impl Pane {
             cx.stop_propagation();
             return;
         }
-        if key.modifiers.platform {
+        if key.modifiers.platform
+            || (cfg!(target_os = "linux")
+                && key.modifiers.control
+                && key.modifiers.shift
+                && !key.modifiers.alt
+                && matches!(key.key.as_str(), "c" | "v"))
+        {
             match key.key.as_str() {
                 "a" if self.showing_blocks() => self.select_all(cx),
                 "c" => {
@@ -1300,7 +1312,7 @@ impl Render for Pane {
             } else {
                 FontFeatures::disable_ligatures()
             },
-            ..font(prefs.settings.font_family.clone())
+            ..font(prefs.terminal_font(cx))
         };
         let background = theme.terminal.background;
         let foreground = theme.terminal.foreground;

@@ -59,6 +59,7 @@ impl Dropdown {
         self
     }
 
+    #[cfg(target_os = "macos")]
     pub fn action(mut self) -> Self {
         self.action = true;
         self

@@ -1083,7 +1083,7 @@ impl GitPanel {
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
-        let family = Prefs::get(cx).settings.font_family.clone();
+        let family = Prefs::get(cx).terminal_font(cx);
         let viewport = window.viewport_size();
         let remote = self.target.is_remote();
         let rows = match self.tab {
@@ -1615,7 +1615,6 @@ impl Render for GitPanel {
                     cx.stop_propagation();
                     panel.escape(window, cx);
                 } else if panel.ask.is_some() {
-                    return;
                 } else if !panel.focus.is_focused(window) {
                     panel.list_key(event, window, cx);
                 } else if !key.modifiers.modified() {

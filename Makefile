@@ -1,6 +1,54 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
+ifeq ($(shell uname -s),Linux)
+INSTALL_DIR ?= $(HOME)/.local
+export INSTALL_DIR
+
+.PHONY: help deps run run-isolated build install bundle-linux check test clean doctor
+help:
+	@printf '%s\n' \
+	  'RaKit — Linux' \
+	  '  make deps          Unduh crate sesuai Cargo.lock' \
+	  '  make run           Jalankan app dev dengan rebuild otomatis' \
+	  '  make run-isolated  Jalankan dengan profil di target/dev-profile' \
+	  '  make build         Build release di target/agent/release/rakit-app' \
+	  '  make install       Pasang aplikasi dan pintasan di ~/.local' \
+	  '  make bundle-linux  Buat paket .deb di target/agent/release/bundle' \
+	  '  make check         Cek format dan Clippy' \
+	  '  make test          Jalankan tes Rust dengan profil terpisah' \
+	  '  make clean         Hapus hasil build, pertahankan profil dev' \
+	  '  make doctor        Cek toolchain dan dependensi lokal' \
+	  '' 'Ganti lokasi pasang: make install INSTALL_DIR="/path/absolut"'
+
+deps:
+	scripts/cargo-agent fetch --locked
+
+run-isolated: export RAKIT_DATA_DIR := $(CURDIR)/target/dev-profile
+run run-isolated:
+	@scripts/dev-watch-linux
+
+build:
+	scripts/cargo-agent build --locked --release -p rakit-app
+
+install bundle-linux: build
+	@scripts/install-linux $@
+
+check:
+	scripts/cargo-agent fmt --all -- --check
+	scripts/cargo-agent clippy --workspace --all-targets --locked -- -D warnings
+
+test:
+	@scripts/test-linux
+	@set -eu; profile=$$(mktemp -d); trap 'rm -rf -- "$$profile"' EXIT; \
+	RAKIT_DATA_DIR="$$profile" ZDOTDIR="$$profile" scripts/cargo-agent test --workspace --locked
+
+clean:
+	@scripts/clean
+
+doctor:
+	@scripts/doctor-linux
+else
 INSTALL_DIR ?= /Applications
 BUNDLE_DIR := $(CURDIR)/target/release/bundle
 APP_BUNDLE := $(BUNDLE_DIR)/RaKit.app
@@ -98,3 +146,4 @@ doctor: macos
 	probe 'Xcode developer directory' xcode-select -p; \
 	probe 'macOS SDK' xcrun --sdk macosx --show-sdk-path; \
 	exit "$$status"
+endif

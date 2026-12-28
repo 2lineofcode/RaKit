@@ -6,7 +6,13 @@ use std::{
 };
 
 pub(super) fn probe(host: &str, cancel: &AtomicBool) -> Result<Option<Option<f64>>, String> {
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("/usr/bin/ping");
+    #[cfg(target_os = "macos")]
     let mut command = Command::new("/sbin/ping");
+    #[cfg(target_os = "linux")]
+    command.args(["-n", "-c", "1", "-W", "1", "-w", "2", host]);
+    #[cfg(target_os = "macos")]
     command.args(["-n", "-c", "1", "-W", "1000", "-t", "2", host]);
     let result = run_prepared(command, cancel, Duration::from_secs(4));
     if cancel.load(Ordering::Acquire) {
@@ -37,7 +43,10 @@ pub(crate) fn parse_output(text: &str) -> Result<Option<f64>, String> {
         "1" => {
             let summary = text
                 .lines()
-                .find(|line| line.starts_with("round-trip "))
+                .find(|line| {
+                    line.starts_with("round-trip ")
+                        || cfg!(target_os = "linux") && line.starts_with("rtt ")
+                })
                 .and_then(|line| line.split_once(" = "))
                 .map(|(_, value)| value)
                 .ok_or("Ping reply has no latency measurement.")?;

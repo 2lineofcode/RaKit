@@ -269,6 +269,19 @@ fn collect(
     }
 }
 fn trace(host: &str, cancel: &AtomicBool, data: &Mutex<Snapshot>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let address: std::net::Ipv4Addr = {
+        let mut command = Command::new("/usr/bin/getent");
+        command.args(["ahostsv4", "--", host]);
+        let result = crate::process_wait::run_prepared(command, cancel, Duration::from_secs(4))?;
+        result
+            .stdout
+            .split_whitespace()
+            .next()
+            .and_then(|ip| ip.parse().ok())
+            .ok_or("No IPv4 address was found for this host.")?
+    };
+    #[cfg(target_os = "macos")]
     let Some(address) = crate::port_scan::resolve(host, cancel)? else {
         return Ok(());
     };
@@ -284,7 +297,21 @@ fn trace(host: &str, cancel: &AtomicBool, data: &Mutex<Snapshot>) -> Result<(), 
         let state = data.lock().map_err(|_| "Traceroute state lock failed.")?;
         (state.max_hops, state.wait_seconds)
     };
-    let child = Command::new("/usr/sbin/traceroute")
+    #[cfg(target_os = "linux")]
+    let program = {
+        let system = std::path::PathBuf::from("/usr/bin/traceroute");
+        if system.is_file() {
+            system
+        } else {
+            std::env::home_dir()
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".local/bin/traceroute"))
+                .unwrap_or(system)
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let program = "/usr/sbin/traceroute";
+    let child = Command::new(program)
         .args([
             "-n",
             "-m",
@@ -391,6 +418,22 @@ pub fn run(
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_traceroute_reaches_loopback() {
+        if !std::path::Path::new("/usr/bin/traceroute").is_file()
+            && !std::env::home_dir()
+                .is_some_and(|home| home.join(".local/bin/traceroute").is_file())
+        {
+            return;
+        }
+        let data = Mutex::new(Snapshot {
+            max_hops: 1,
+            ..Default::default()
+        });
+        trace("127.0.0.1", &AtomicBool::new(false), &data).unwrap();
+        assert!(reached(&data.lock().unwrap()));
+    }
     #[test]
     fn collects_multi_router_hops_and_keeps_complete_hops_on_parser_failure() {
         let data = Mutex::new(Snapshot::default());

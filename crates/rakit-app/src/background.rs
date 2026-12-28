@@ -118,6 +118,36 @@ pub fn import(source: PathBuf) -> Result<String, &'static str> {
     Ok(id)
 }
 
+#[cfg(target_os = "linux")]
+fn convert(source: &std::path::Path, target: &std::path::Path) -> Result<(), &'static str> {
+    use image::{ImageReader, codecs::jpeg::JpegEncoder};
+    const INVALID: &str = "Choose a valid image within the supported size.";
+    let mut reader = ImageReader::open(source)
+        .and_then(|reader| reader.with_guessed_format())
+        .map_err(|_| INVALID)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut photo = reader.decode().map_err(|_| INVALID)?;
+    for side in [2048, 1024, 512] {
+        if photo.width().max(photo.height()) > side {
+            photo = photo.thumbnail(side, side);
+        }
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 80)
+            .encode_image(&photo.to_rgb8())
+            .map_err(|_| INVALID)?;
+        if bytes.len() as u64 <= JPEG_BYTES {
+            return std::fs::write(target, bytes)
+                .map_err(|_| "Unable to save the terminal background image.");
+        }
+    }
+    Err(INVALID)
+}
+
+#[cfg(target_os = "macos")]
 /// Write a JPEG no larger than RaKit accepts, shrinking a detailed photo until it fits.
 fn convert(source: &std::path::Path, target: &std::path::Path) -> Result<(), &'static str> {
     for side in ["2048", "1024", "512"] {

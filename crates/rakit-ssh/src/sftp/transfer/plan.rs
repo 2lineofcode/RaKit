@@ -19,6 +19,31 @@ impl Files<'_> {
     ) -> Result<FileVersion, String> {
         let digest = match self.remote.as_mut() {
             Some(client) => Some(remote_digest(client, path, entry.size, deadline)?),
+            // Linux can reuse the same ctime tick for two writes of equal size.
+            #[cfg(target_os = "linux")]
+            None => {
+                use std::io::Read;
+                let mut file = self.local.unwrap().open(path)?;
+                let mut remaining = entry.size.ok_or("Destination size cannot be verified.")?;
+                let mut digest = Sha256::new();
+                let mut buffer = [0; 65536];
+                loop {
+                    if Instant::now() >= deadline {
+                        return Err("Destination verification timed out.".into());
+                    }
+                    let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+                    if n == 0 && remaining == 0 {
+                        break;
+                    }
+                    if n == 0 || n as u64 > remaining {
+                        return Err("Destination changed during transfer. Try again.".into());
+                    }
+                    remaining -= n as u64;
+                    digest.update(&buffer[..n]);
+                }
+                Some(digest.finalize().into())
+            }
+            #[cfg(not(target_os = "linux"))]
             None => None,
         };
         Ok(FileVersion { entry, digest })

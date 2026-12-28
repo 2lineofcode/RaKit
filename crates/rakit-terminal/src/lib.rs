@@ -1194,6 +1194,9 @@ fn run_shell(
             let mut shell = CommandBuilder::new("/bin/zsh");
             shell.args(["-l", "-i"]);
             shell.env("SHELL", "/bin/zsh");
+            // Instant Prompt buffers and scans our large OSC catalog before delivering ready.
+            #[cfg(target_os = "linux")]
+            shell.env("POWERLEVEL9K_INSTANT_PROMPT", "off");
             #[cfg(test)]
             {
                 shell.env_remove("HISTFILE");

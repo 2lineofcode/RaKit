@@ -9,7 +9,11 @@ pub(super) const COLUMNS: [&str; 6] = [
     "Process",
     "Memory",
     "CPU %",
-    "Energy Impact",
+    if cfg!(target_os = "linux") {
+        "Est. CPU W"
+    } else {
+        "Energy Impact"
+    },
     "PID",
     "Status",
 ];
@@ -179,6 +183,7 @@ mod tests {
             power: None,
             energy_impact: None,
             status: None,
+            #[cfg(target_os = "macos")]
             icon: None,
         }
     }

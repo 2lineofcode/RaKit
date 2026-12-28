@@ -37,7 +37,7 @@ const RESULT: f32 = 230.;
 
 enum Outcome {
     Raw(sqlite::Outcome),
-    Projected(sqlite::projected::ResultPage),
+    Projected(Box<sqlite::projected::ResultPage>),
 }
 
 struct ConnectionQuery {
@@ -247,10 +247,9 @@ impl Query {
         });
         self.editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(self.completion.clone());
-            if let Some((size, offset)) = page_from_select(
-                &table_statement(engine, old, 0, 0),
-                &editor.value().to_string(),
-            ) {
+            if let Some((size, offset)) =
+                page_from_select(&table_statement(engine, old, 0, 0), editor.value().as_ref())
+            {
                 editor.set_value(table_statement(engine, new, size, offset), window, cx);
             }
         });
@@ -797,7 +796,7 @@ impl DatabaseView {
                         query.postgres_run = None;
                         query.grid.offset = page.offset;
                         query.grid.reset_rows();
-                        query.projected = Some(page);
+                        query.projected = Some(*page);
                         cx.notify();
                     }
                 } else {
@@ -843,7 +842,7 @@ impl DatabaseView {
                             cancel.clone(),
                         )?
                     {
-                        return Ok(Outcome::Projected(page));
+                        return Ok(Outcome::Projected(Box::new(page)));
                     }
                     sqlite::run(&path, &sql, write, &own_store, cancel).map(Outcome::Raw)
                 })
@@ -1024,7 +1023,7 @@ impl DatabaseView {
                 grid.size = page.size;
                 grid.offset = page.offset;
                 query.rows = None;
-                query.projected = Some(page);
+                query.projected = Some(*page);
             }
             Ok(Outcome::Raw(sqlite::Outcome::Rows(rows))) => {
                 let grid = &mut query.grid;
@@ -1244,7 +1243,16 @@ impl DatabaseView {
                     .tooltip({
                         let hint = "Run statement or selection";
                         move |window, cx| {
-                            crate::ui::tooltip(format!("{} ⌘↩", t(hint))).build(window, cx)
+                            crate::ui::tooltip(format!(
+                                "{} {}",
+                                t(hint),
+                                if cfg!(target_os = "linux") {
+                                    "Ctrl+Enter"
+                                } else {
+                                    "⌘↩"
+                                }
+                            ))
+                            .build(window, cx)
                         }
                     })
                     .when(run_blocked, |button| button.opacity(0.35))
@@ -1983,7 +1991,11 @@ mod tests {
             });
         });
         settle(cx);
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+            "ctrl-enter"
+        } else {
+            "cmd-enter"
+        });
         settle(cx);
         let id = view.read_with(cx, |view, _| view.active.unwrap());
         cx.update(|window, cx| {
@@ -2035,7 +2047,11 @@ mod tests {
             });
         });
         settle(cx);
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+            "ctrl-enter"
+        } else {
+            "cmd-enter"
+        });
         settle(cx);
         let changed: String = db
             .query_row("SELECT name FROM items WHERE id=13", [], |row| row.get(0))

@@ -7,7 +7,6 @@ rust-version.workspace = true
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform = { version = "=0.3.0", features = ["test-support"] }
-gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 rusqlite = "0.41"
 
 [dependencies]
@@ -20,11 +19,6 @@ num-bigint = "0.4"
 async-channel = "2"
 futures-lite = "2"
 uuid = { version = "1", features = ["v4"] }
-global-hotkey = "0.8"
-raw-window-handle = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
-objc2-app-kit = { version = "0.3", features = ["NSAnimation", "NSAnimationContext", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -43,6 +37,27 @@ unicode-segmentation = "1"
 rakit-core = { path = "../rakit-core" }
 rakit-ssh = { path = "../rakit-ssh" }
 rakit-network = { path = "../rakit-network" }
-rakit-platform = { path = "../rakit-platform" }
 rakit-terminal = { path = "../rakit-terminal" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rakit-platform = { path = "../rakit-platform" }
+global-hotkey = "0.8"
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSAnimation", "NSAnimationContext", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp", "gif", "tiff"] }
+global-hotkey = "0.8"
+raw-window-handle = "0.6"
+x11rb = "0.13"
+ksni = { version = "0.3", default-features = false, features = ["async-io"] }
+icu_collator = "2"
+icu_locale = "2"
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }

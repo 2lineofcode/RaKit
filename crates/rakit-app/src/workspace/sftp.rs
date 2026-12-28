@@ -1332,6 +1332,7 @@ impl SftpView {
         let epoch = panel.epoch;
         let names = panel.items();
         panel.list.focus(window, cx);
+        #[cfg(target_os = "macos")]
         let Some(native_view) = crate::notes::native_menu::view(window) else {
             return;
         };
@@ -1375,7 +1376,11 @@ impl SftpView {
         add(t("Refresh"), true, MenuCommand::Refresh, true);
 
         cx.spawn_in(window, async move |view, cx| {
-            if let Some(choice) = crate::notes::native_menu::popup(&native_view, position, &items) {
+            #[cfg(target_os = "macos")]
+            let selected_item = crate::notes::native_menu::popup(&native_view, position, &items);
+            #[cfg(target_os = "linux")]
+            let selected_item = crate::notes::native_menu::popup(cx, position, &items).await;
+            if let Some(choice) = selected_item {
                 let _ = view.update_in(cx, |view, window, cx| {
                     if !view.visible
                         || view.modal.is_some()

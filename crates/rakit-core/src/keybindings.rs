@@ -330,11 +330,23 @@ pub fn format_chord(chord: &str) -> String {
     let mut parts: Vec<&str> = chord.split('+').collect();
     let key = parts.pop().unwrap_or_default();
     let plus = parts.contains(&"shift") && matches!(key, "=" | "plus");
+    #[cfg(target_os = "linux")]
+    let mut label: String = [
+        ("cmd", "Super+"),
+        ("ctrl", "Ctrl+"),
+        ("alt", "Alt+"),
+        ("shift", "Shift+"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| parts.contains(&key).then_some(label))
+    .collect();
+    #[cfg(not(target_os = "linux"))]
     let order = if plus {
         ["cmd", "ctrl", "alt", "shift"]
     } else {
         ["shift", "cmd", "ctrl", "alt"]
     };
+    #[cfg(not(target_os = "linux"))]
     let mut label: String = order
         .into_iter()
         .filter(|modifier| parts.contains(modifier))
@@ -435,8 +447,16 @@ mod shortcut_tests {
     #[test]
     fn applies_rakit_rules() {
         assert_eq!(actions()[0].0, "workspace:menu");
-        assert_eq!(format_chord("cmd+shift+d"), "⇧⌘D");
-        assert_eq!(format_chord("cmd+shift+="), "⌘⇧+");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(format_chord("cmd+shift+d"), "Super+Shift+D");
+            assert_eq!(format_chord("cmd+shift+="), "Super+Shift++");
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(format_chord("cmd+shift+d"), "⇧⌘D");
+            assert_eq!(format_chord("cmd+shift+="), "⌘⇧+");
+        }
         // The bundled defaults are free of conflicts.
         assert_eq!(validate(&Overrides::new()), Ok(()));
         for bad in [

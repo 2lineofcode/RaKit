@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// RaKit's settings that exist here, searched here and in the palette.
-pub const SETTINGS: [(&str, &str, &[&str]); 12] = [
+pub const SETTINGS: &[(&str, &str, &[&str])] = &[
     (
         "General",
         "Appearance",
@@ -43,6 +43,13 @@ pub const SETTINGS: [(&str, &str, &[&str]); 12] = [
             "Notes font size",
         ],
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "General",
+        "System Tray",
+        &["Show tray icon", "Close to tray", "Hide from taskbar"],
+    ),
+    #[cfg(target_os = "macos")]
     (
         "General",
         "Menu Bar",
@@ -87,7 +94,11 @@ pub const SETTINGS: [(&str, &str, &[&str]); 12] = [
         &[
             "Input type",
             "Pair quotes and brackets",
-            "Option as Meta",
+            if cfg!(target_os = "linux") {
+                "Alt as Meta"
+            } else {
+                "Option as Meta"
+            },
             "Autosuggestions",
             "Tab key behavior",
             "Completions while typing",
@@ -169,6 +180,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 12] = [
             "Trace history",
         ],
     ),
+    #[cfg(target_os = "macos")]
     (
         "Network Tools",
         "Port Scan",
@@ -318,6 +330,14 @@ fn switch(pointer: &'static str, value: bool) -> Choice {
     )
 }
 
+#[cfg(target_os = "linux")]
+const MODIFIERS: [(&str, &str); 4] = [
+    ("Ctrl+Alt", "Ctrl+Alt"),
+    ("Ctrl+Alt+Shift", "Ctrl+Alt+Shift"),
+    ("Ctrl+Super", "Ctrl+Super"),
+    ("Super+Shift", "Super+Shift"),
+];
+#[cfg(not(target_os = "linux"))]
 const MODIFIERS: [(&str, &str); 4] = [
     ("Ctrl+Alt", "⌃⌥"),
     ("Ctrl+Alt+Shift", "⌃⌥⇧"),
@@ -342,11 +362,17 @@ fn choices(cx: &App) -> Vec<Choice> {
     let quake = s
         .quake_enabled
         .unwrap_or_else(|| DataDir::from_env().is_ok_and(|data| !data.is_isolated()));
+    #[cfg(target_os = "linux")]
+    let quake = s.quake_enabled.unwrap_or(quake && crate::quake::x11(cx));
     let (modifier, key) = s
         .quake_shortcut
         .rsplit_once('+')
         .unwrap_or(("Super+Shift", "X"));
     let menu = s.menu_bar;
+    #[cfg(target_os = "linux")]
+    let fonts = Prefs::fonts(cx);
+    #[cfg(not(target_os = "linux"))]
+    let fonts: &[String] = &[];
     let mut choices = vec![
         switch(SHOW_TERMINAL_SHORTCUTS, s.show_terminal_shortcuts),
         switch("/general/closeToTray", menu.close_to_tray),
@@ -393,9 +419,12 @@ fn choices(cx: &App) -> Vec<Choice> {
         Choice {
             id: "/terminal/fontFamily",
             pointer: "/terminal/fontFamily",
-            value: s.font_family.clone().into(),
+            value: prefs.terminal_font(cx).into(),
             options: FONTS
                 .iter()
+                .filter(|name| {
+                    !cfg!(target_os = "linux") || fonts.iter().any(|font| font == **name)
+                })
                 .map(|name| (json!(name), (*name).to_owned()))
                 .collect(),
         },
@@ -454,6 +483,34 @@ fn choices(cx: &App) -> Vec<Choice> {
                 (json!("vertical"), t("Vertical")),
             ],
         ),
+        #[cfg(target_os = "linux")]
+        if crate::quake::x11(cx) {
+            choice(
+                "/terminal/optionAsMeta",
+                s.option_as_meta_mode.clone(),
+                [
+                    (json!("none"), t("None")),
+                    (json!("left"), t("Left Alt")),
+                    (json!("right"), t("Right Alt")),
+                    (json!("both"), t("Both Alt keys")),
+                ],
+            )
+        } else {
+            choice(
+                "/terminal/optionAsMeta",
+                if s.option_as_meta_mode == "none" {
+                    "none"
+                } else {
+                    "both"
+                }
+                .to_string(),
+                [
+                    (json!("none"), t("None")),
+                    (json!("both"), t("Both Alt keys")),
+                ],
+            )
+        },
+        #[cfg(not(target_os = "linux"))]
         choice(
             "/terminal/optionAsMeta",
             s.option_as_meta_mode.clone(),
@@ -518,6 +575,9 @@ fn choices(cx: &App) -> Vec<Choice> {
         ),
     ];
     ai::append_choices(&mut choices, &s.ai, &s.ai_features, cx);
+    #[cfg(target_os = "linux")]
+    let hosts: &[(i64, String)] = &[];
+    #[cfg(target_os = "macos")]
     let hosts = if cx.has_global::<crate::menu_bar::MenuBarState>() {
         &cx.global::<crate::menu_bar::MenuBarState>().hosts[..]
     } else {
@@ -653,6 +713,7 @@ impl EventEmitter<Event> for SettingsPanel {}
 
 impl SettingsPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "macos")]
         crate::menu_bar::refresh_hosts(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -1766,7 +1827,7 @@ impl SettingsPanel {
                         })
                         .child(
                             div()
-                                .font_family(SharedString::from(settings.font_family.clone()))
+                                .font_family(SharedString::from(Prefs::get(cx).terminal_font(cx)))
                                 .text_size(px(f32::from(settings.font_size)))
                                 .text_color(rgb(theme.muted))
                                 .child(if settings.shell_input {
@@ -1842,6 +1903,40 @@ impl SettingsPanel {
                 vec![section(theme, "server", t(tab), rows)]
             }
             ("AI", _) => self.ai_page(choices, theme, window, cx),
+            #[cfg(target_os = "linux")]
+            ("General", "System Tray") => {
+                let icon = self.check(choices, "/systray/showIcon", theme, cx);
+                let close = self.check(choices, "/general/closeToTray", theme, cx);
+                let hide = self.check(choices, "/general/hideFromDock", theme, cx);
+                vec![section(
+                    theme,
+                    "dock",
+                    t("System Tray"),
+                    vec![
+                        self.row(
+                            theme,
+                            t("Show tray icon"),
+                            t("Requires a StatusNotifier host."),
+                            icon,
+                            cx,
+                        ),
+                        self.row(
+                            theme,
+                            t("Close to tray"),
+                            "",
+                            disabled(close, !settings.menu_bar.show_icon),
+                            cx,
+                        ),
+                        self.row(
+                            theme,
+                            t("Hide from taskbar"),
+                            t("Requires X11."),
+                            disabled(hide, !settings.menu_bar.show_icon || !crate::quake::x11(cx)),
+                            cx,
+                        ),
+                    ],
+                )]
+            }
             ("General", "Menu Bar") => {
                 let rows = [
                     (
@@ -1924,7 +2019,9 @@ impl SettingsPanel {
                         cx,
                     ),
                 ];
+                #[cfg_attr(target_os = "linux", allow(unused_mut))]
                 let mut menu = section(theme, "dock", t("Menu Bar"), rows);
+                #[cfg(target_os = "macos")]
                 if cx.has_global::<crate::menu_bar::MenuBarState>()
                     && cx.global::<crate::menu_bar::MenuBarState>().failed
                 {
@@ -1972,15 +2069,19 @@ impl SettingsPanel {
                 rows.push(self.row(theme, t("Accent color"), t(note), swatches, cx));
                 let opacity = self.range(&self.opacity, "%", theme, cx);
                 rows.push(self.row(theme, t("Window opacity"), "", opacity, cx));
-                let blur = self.range(&self.blur, " px", theme, cx);
-                let opaque = settings.window_opacity >= 100;
-                let note = if opaque {
-                    "Lower the window opacity to use blur."
-                } else {
-                    ""
-                };
-                let blur = disabled(blur, opaque);
-                rows.push(self.row(theme, t("Window blur radius"), t(note), blur, cx));
+                {
+                    let blur = self.range(&self.blur, " px", theme, cx);
+                    let opaque = settings.window_opacity >= 100;
+                    let note = if opaque {
+                        "Lower the window opacity to use blur."
+                    } else if cfg!(target_os = "linux") {
+                        "The compositor controls blur strength. Zero disables blur."
+                    } else {
+                        ""
+                    };
+                    let blur = disabled(blur, opaque);
+                    rows.push(self.row(theme, t("Window blur radius"), t(note), blur, cx));
+                }
                 let scale = self.number(UI_FONT_SCALE, t("UI font size"), theme, window, cx);
                 rows.push(self.row(theme, t("UI font size"), "", scale, cx));
                 let language = self.select(choices, "/general/language", 166., theme, cx);
@@ -2045,7 +2146,11 @@ impl SettingsPanel {
                     self.row(
                         theme,
                         t("Terminal font"),
-                        t("Fira Code and JetBrains Mono must be installed on this Mac."),
+                        t(if cfg!(target_os = "linux") {
+                            "Unavailable fonts use an installed monospace fallback."
+                        } else {
+                            "Fira Code and JetBrains Mono must be installed on this Mac."
+                        }),
                         font,
                         cx,
                     ),
@@ -2099,8 +2204,16 @@ impl SettingsPanel {
                     self.row(theme, t("Pair quotes and brackets"), "", pair, cx),
                     self.row(
                         theme,
-                        t("Option as Meta"),
-                        t("Option keys send Meta shortcuts."),
+                        t(if cfg!(target_os = "linux") {
+                            "Alt as Meta"
+                        } else {
+                            "Option as Meta"
+                        }),
+                        t(if cfg!(target_os = "linux") {
+                            "Choose which Alt keys send Meta shortcuts."
+                        } else {
+                            "Option keys send Meta shortcuts."
+                        }),
                         meta,
                         cx,
                     ),
@@ -2159,7 +2272,13 @@ impl SettingsPanel {
                     .flex()
                     .flex_none()
                     .gap(px(6.))
-                    .child(self.select(choices, "quake-modifiers", 72., theme, cx))
+                    .child(self.select(
+                        choices,
+                        "quake-modifiers",
+                        if cfg!(target_os = "linux") { 124. } else { 72. },
+                        theme,
+                        cx,
+                    ))
                     .child(self.select(choices, "quake-key", 66., theme, cx))
                     .into_any_element();
                 let animation = self.select(choices, "/terminal/quake/animation", 166., theme, cx);
@@ -2177,7 +2296,15 @@ impl SettingsPanel {
                     window,
                     cx,
                 );
-                let off = settings.quake_enabled != Some(true);
+                let off = if cfg!(target_os = "linux") {
+                    !settings.quake_enabled.unwrap_or_else(|| {
+                        crate::quake::x11(cx) && {
+                            DataDir::from_env().is_ok_and(|data| !data.is_isolated())
+                        }
+                    })
+                } else {
+                    settings.quake_enabled != Some(true)
+                };
                 let (hotkey, animation, width, height) = (
                     disabled(hotkey, off),
                     disabled(animation, off),
@@ -2186,7 +2313,17 @@ impl SettingsPanel {
                 );
                 let rows = vec![
                     self.row(theme, t("Quake mode"), "", enabled, cx),
-                    self.row(theme, t("Global hotkey"), "", hotkey, cx),
+                    self.row(
+                        theme,
+                        t("Global hotkey"),
+                        if cfg!(target_os = "linux") {
+                            t("Wayland requires permission from the desktop portal.")
+                        } else {
+                            ""
+                        },
+                        hotkey,
+                        cx,
+                    ),
                     self.row(theme, t("Quake animation"), "", animation, cx),
                     self.row(theme, t("Quake width"), "", width, cx),
                     self.row(theme, t("Quake height"), "", height, cx),

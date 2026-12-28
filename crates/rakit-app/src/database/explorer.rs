@@ -1758,7 +1758,7 @@ impl DatabaseView {
                     empty(&rakit_core::i18n::translate(error), theme).text_color(rgb(theme.error)),
                 ),
                 Details::Ready(structure) => {
-                    self.relation_details(profile, &name, structure, depth, theme, window, cx)
+                    self.relation_details((profile, &name), structure, depth, theme, window, cx)
                 }
             });
         }
@@ -1767,8 +1767,7 @@ impl DatabaseView {
 
     fn relation_details(
         &self,
-        profile: i64,
-        relation: &str,
+        (profile, relation): (i64, &str),
         structure: &sqlite::Structure,
         depth: usize,
         theme: Theme,

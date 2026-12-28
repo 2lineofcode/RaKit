@@ -130,6 +130,9 @@ impl Monitor {
                 reading.details = vec![
                     ("Chip", text(chip)),
                     ("Memory", gib(ram)),
+                    #[cfg(target_os = "linux")]
+                    ("Linux", text(system.and_then(|s| s.kernel))),
+                    #[cfg(target_os = "macos")]
                     ("macOS", text(system.and_then(|s| s.macos_version))),
                     (
                         "Uptime",
@@ -138,6 +141,7 @@ impl Monitor {
                             .map(uptime)
                             .unwrap_or_else(|| "—".into()),
                     ),
+                    #[cfg(target_os = "macos")]
                     ("macOS thermal state", reading.value.clone()),
                 ];
             }

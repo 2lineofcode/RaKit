@@ -613,7 +613,11 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+            "ctrl-a"
+        } else {
+            "cmd-a"
+        });
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.open_snippets(view.active.unwrap(), window, cx);

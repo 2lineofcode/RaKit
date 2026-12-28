@@ -379,6 +379,28 @@ pub fn list(repo: Repository, request: &Request, stopped: &AtomicBool) -> Result
         )?,
         &anchor,
     )?;
+    // Git 2.34 drops HEAD when --decorate-refs filters are active.
+    #[cfg(target_os = "linux")]
+    if !page.commits.is_empty()
+        && !page
+            .commits
+            .iter()
+            .any(|c| c.refs.iter().any(|r| r.kind == "head"))
+    {
+        let head = repo.run(None, &["rev-parse", "--revs-only", "HEAD"], stopped)?;
+        if let Some(commit) = page.commits.iter_mut().find(|c| c.hash == head.trim()) {
+            if commit.refs.len() >= 64 {
+                return Err("Unsupported Git history refs.".into());
+            }
+            commit.refs.insert(
+                0,
+                Reference {
+                    kind: "head".into(),
+                    name: "HEAD".into(),
+                },
+            );
+        }
+    }
     page.has_more |= more;
     Ok(page)
 }
@@ -455,7 +477,7 @@ fn matching(
         .lines()
         .filter_map(|line| {
             let (time, hash) = line.split_once(' ')?;
-            Some((time.parse().ok()?, hash)).filter(|_| valid_hash(hash))
+            valid_hash(hash).then_some((time.parse().ok()?, hash))
         })
         .collect();
     found.sort_unstable_by(|a, b| b.cmp(a));
@@ -534,7 +556,12 @@ pub fn diff(
             "--no-show-signature",
             "--no-notes",
             "--format=",
-            "--diff-merges=first-parent",
+            // A path filter on older Git can otherwise simplify away a merge.
+            if cfg!(target_os = "linux") && matches!(repo, Repository::Local(_)) {
+                "--first-parent"
+            } else {
+                "--diff-merges=first-parent"
+            },
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",

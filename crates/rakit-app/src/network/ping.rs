@@ -1277,7 +1277,12 @@ impl Render for PingPane {
                 .any(|row| row.snapshot.notification_error.is_some())
         {
             messages.push(
-                "Unable to send Ping notification. Check macOS notification settings.".into(),
+                if cfg!(target_os = "linux") {
+                    "Unable to send Ping notification. Check notify-send and desktop notifications."
+                } else {
+                    "Unable to send Ping notification. Check macOS notification settings."
+                }
+                .into(),
             );
         }
         if selected.is_none() {
@@ -1566,6 +1571,27 @@ fn clock(at: u64) -> String {
         .to_owned()
 }
 
+#[cfg(target_os = "linux")]
+fn deliver_alert(event: Alert, host: &str) -> Result<(), String> {
+    let title = match event {
+        Alert::NoReply => t("Ping: No reply"),
+        Alert::Recovered => t("Ping: Recovered"),
+    };
+    let mut command = std::process::Command::new("/usr/bin/notify-send");
+    command.args(["--", title, host]);
+    let output = rakit_core::process_wait::run_prepared(
+        command,
+        &std::sync::atomic::AtomicBool::new(false),
+        Duration::from_secs(3),
+    )?;
+    if output.success {
+        Ok(())
+    } else {
+        Err("Unable to send notification.".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[allow(deprecated)]
 fn deliver_alert(event: Alert, host: &str) -> Result<(), String> {
     use objc2_foundation::{NSBundle, NSString, NSUserNotification, NSUserNotificationCenter};

@@ -248,10 +248,11 @@ impl DatabaseView {
     }
 
     pub(super) fn settle_query_quit(&mut self, cx: &mut Context<Self>) {
-        if self.documents.quit.is_some() && !self.flush_query_drafts(cx) {
-            if let Some(done) = self.documents.quit.take() {
-                let _ = done.try_send(());
-            }
+        if self.documents.quit.is_some()
+            && !self.flush_query_drafts(cx)
+            && let Some(done) = self.documents.quit.take()
+        {
+            let _ = done.try_send(());
         }
     }
 
@@ -734,10 +735,10 @@ impl DatabaseView {
             .unwrap_or(source.owner);
         let next_id = self.next_id;
         self.open_query(profile, normalized(&note.body), window, cx);
-        if self.next_id != next_id {
-            if let Some(id) = self.active {
-                self.install_file(id, source, note, cx);
-            }
+        if self.next_id != next_id
+            && let Some(id) = self.active
+        {
+            self.install_file(id, source, note, cx);
         }
     }
 
@@ -876,9 +877,8 @@ impl DatabaseView {
         &mut self,
         source: Source,
         change: Change,
-        title: &'static str,
+        (title, description): (&'static str, Option<String>),
         name: Option<String>,
-        description: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -951,9 +951,8 @@ impl DatabaseView {
                 self.file_form(
                     source,
                     Change::Create { folder, tab },
-                    "New query",
+                    ("New query", None),
                     Some(String::new()),
-                    None,
                     window,
                     cx,
                 );
@@ -962,9 +961,8 @@ impl DatabaseView {
                 self.file_form(
                     source,
                     Change::Folder(parent),
-                    "New folder",
+                    ("New folder", None),
                     Some(String::new()),
-                    None,
                     window,
                     cx,
                 );
@@ -976,9 +974,8 @@ impl DatabaseView {
                 self.file_form(
                     source,
                     Change::Rename(entry),
-                    "Rename",
+                    ("Rename", None),
                     Some(name),
-                    None,
                     window,
                     cx,
                 );
@@ -987,8 +984,7 @@ impl DatabaseView {
                 self.file_form(
                     source,
                     Change::Move(item),
-                    "Move to…",
-                    None,
+                    ("Move to…", None),
                     None,
                     window,
                     cx,
@@ -1002,9 +998,8 @@ impl DatabaseView {
                 self.file_form(
                     source,
                     Change::Trash(entry),
-                    "Move to Trash",
+                    ("Move to Trash", Some(description)),
                     None,
-                    Some(description),
                     window,
                     cx,
                 );
@@ -1025,8 +1020,7 @@ impl DatabaseView {
                 self.file_form(
                     source,
                     Change::Unlink,
-                    "Unlink folder",
-                    None,
+                    ("Unlink folder", None),
                     None,
                     window,
                     cx,
@@ -1436,7 +1430,7 @@ impl DatabaseView {
             .unzip();
         let select = cx.new(|cx| {
             let mut dropdown = crate::dropdown::Dropdown::new(Vec::new(), "Folder", 0., cx);
-            dropdown.items = labels.into_iter().map(Into::into).collect();
+            dropdown.items = labels.into_iter().collect();
             dropdown.selected = selected;
             dropdown
         });

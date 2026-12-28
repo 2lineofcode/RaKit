@@ -181,7 +181,11 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
         })
     });
     settle(cx);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+        "ctrl-enter"
+    } else {
+        "cmd-enter"
+    });
     settle(cx);
     let edited: String = rusqlite::Connection::open(&path)
         .unwrap()
@@ -211,7 +215,11 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
         })
     });
     settle(cx);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+        "ctrl-enter"
+    } else {
+        "cmd-enter"
+    });
     settle(cx);
     assert_eq!(
         view.read_with(cx, |view, cx| {

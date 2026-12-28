@@ -1,0 +1,33 @@
+#!/bin/sh
+set -u
+export PATH="$PATH:$HOME/.cargo/bin"
+status=0
+probe() {
+  label=$1; shift
+  if detail=$("$@" 2>&1); then
+    printf '[OK] %s %s\n' "$label" "$detail"
+  else
+    printf '[GAGAL] %s %s\n' "$label" "$detail"
+    status=1
+  fi
+}
+probe Rust rustc --version
+probe Cargo scripts/cargo-agent --version
+probe rustfmt rustfmt --version
+probe Clippy clippy-driver --version
+for tool in git python3 flock pgrep cc pkg-config dpkg-deb dpkg-shlibdeps /bin/zsh; do
+  probe "$tool" command -v "$tool"
+done
+for lib in openssl xkbcommon wayland-client fontconfig libbsd; do
+  probe "$lib" pkg-config --modversion "$lib"
+done
+if [ ! -e target/agent/native/libxkbcommon-x11.so ]; then
+  probe xkbcommon-x11 pkg-config --modversion xkbcommon-x11
+fi
+for tool in ip resolvectl ssh gio xdg-open notify-send lsof ping traceroute /usr/lib/openssh/sftp-server; do
+  command -v "$tool" >/dev/null || echo "[OPSIONAL] $tool belum tersedia"
+done
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  echo '[INFO] Jalankan aplikasi dari sesi X11 atau Wayland.'
+fi
+exit "$status"

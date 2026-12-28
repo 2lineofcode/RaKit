@@ -790,22 +790,31 @@ impl Workspace {
             .as_ref()
             .is_some_and(|drag| drag.target == PaneTarget::Insert(end));
         let full = self.sessions.borrow().active.len() >= super::MAX_PANES;
-        icon_button("new-terminal", "plus", t("New terminal tab (⌘T)"), theme)
-            .border_1()
-            .border_color(if target {
-                rgb(theme.accent).into()
+        icon_button(
+            "new-terminal",
+            "plus",
+            t(if cfg!(target_os = "linux") {
+                "New terminal tab (Super+T)"
             } else {
-                transparent_black()
-            })
-            .when(full, |plus| plus.opacity(0.35))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragPane>, _, cx| {
-                if event.bounds.contains(&event.event.position) {
-                    this.pane_over_end();
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
+                "New terminal tab (⌘T)"
+            }),
+            theme,
+        )
+        .border_1()
+        .border_color(if target {
+            rgb(theme.accent).into()
+        } else {
+            transparent_black()
+        })
+        .when(full, |plus| plus.opacity(0.35))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragPane>, _, cx| {
+            if event.bounds.contains(&event.event.position) {
+                this.pane_over_end();
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
     }
 
     fn tab_key(
@@ -1141,7 +1150,10 @@ impl Workspace {
             .items_center()
             // Full screen and Quake have no traffic lights to clear.
             .pl(px(
-                if window.is_fullscreen() || crate::quake::is_presented(window) {
+                if cfg!(target_os = "linux")
+                    || window.is_fullscreen()
+                    || crate::quake::is_presented(window)
+                {
                     0.
                 } else {
                     82.
@@ -1171,7 +1183,14 @@ impl Workspace {
                         16.,
                         theme.secondary,
                     ))
-                    .tooltip(tooltip("Toggle Explorer (⌘B)".into()))
+                    .tooltip(tooltip(
+                        if cfg!(target_os = "linux") {
+                            "Toggle Explorer (Super+B)"
+                        } else {
+                            "Toggle Explorer (⌘B)"
+                        }
+                        .into(),
+                    ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_explorer(window, cx)))
             }))
@@ -1211,10 +1230,19 @@ impl Workspace {
                     }))
             }))
             .children(terminal.then(|| {
-                icon_button("app-menu", "apps", "Workspace menu (⌥`)", theme)
-                    .when(menu_open, |trigger| trigger.bg(rgb(theme.accent_soft)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx)))
+                icon_button(
+                    "app-menu",
+                    "apps",
+                    if cfg!(target_os = "linux") {
+                        "Workspace menu (Alt+`)"
+                    } else {
+                        "Workspace menu (⌥`)"
+                    },
+                    theme,
+                )
+                .when(menu_open, |trigger| trigger.bg(rgb(theme.accent_soft)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_app_menu(window, cx)))
             }))
     }
 
@@ -1259,26 +1287,46 @@ impl Workspace {
         let Some((id, _)) = menu.tab else {
             return vec![
                 Entry {
-                    shortcut: "⌥1".into(),
+                    shortcut: if cfg!(target_os = "linux") {
+                        "Alt+1"
+                    } else {
+                        "⌥1"
+                    }
+                    .into(),
                     icon: Some("menu-network"),
                     ..entry(t("Network Tools"), |this, window, cx| {
                         this.open_network(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: "⌥2".into(),
+                    shortcut: if cfg!(target_os = "linux") {
+                        "Alt+2"
+                    } else {
+                        "⌥2"
+                    }
+                    .into(),
                     icon: Some("file-text"),
                     ..entry(t("Notes"), |this, window, cx| this.open_notes(window, cx))
                 },
                 Entry {
-                    shortcut: "⌥3".into(),
+                    shortcut: if cfg!(target_os = "linux") {
+                        "Alt+3"
+                    } else {
+                        "⌥3"
+                    }
+                    .into(),
                     icon: Some("menu-ssh"),
                     ..entry(t("SSH workspace"), |this, window, cx| {
                         this.open_ssh(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: "⌥4".into(),
+                    shortcut: if cfg!(target_os = "linux") {
+                        "Alt+4"
+                    } else {
+                        "⌥4"
+                    }
+                    .into(),
                     icon: Some("database"),
                     ..entry(t("Database workspace"), |this, window, cx| {
                         this.open_database(window, cx)
@@ -1303,7 +1351,12 @@ impl Workspace {
                     })
                 },
                 Entry {
-                    shortcut: "⌘P".into(),
+                    shortcut: if cfg!(target_os = "linux") {
+                        "Super+P"
+                    } else {
+                        "⌘P"
+                    }
+                    .into(),
                     icon: Some("list-selection"),
                     separated: true,
                     ..entry(t("Command Palette"), |this, window, cx| {
@@ -1311,7 +1364,12 @@ impl Workspace {
                     })
                 },
                 Entry {
-                    shortcut: "⌘,".into(),
+                    shortcut: if cfg!(target_os = "linux") {
+                        "Super+,"
+                    } else {
+                        "⌘,"
+                    }
+                    .into(),
                     icon: Some("menu-settings"),
                     ..entry(t("Settings"), |this, window, cx| {
                         this.open_settings(window, cx)

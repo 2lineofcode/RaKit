@@ -992,7 +992,13 @@ impl Workspace {
                         } else {
                             "screen-full"
                         },
-                        if maximized {
+                        if cfg!(target_os = "linux") {
+                            if maximized {
+                                "Restore pane layout (Super+Shift+Enter)"
+                            } else {
+                                "Maximize pane (Super+Shift+Enter)"
+                            }
+                        } else if maximized {
                             "Restore pane layout (⇧⌘↩)"
                         } else {
                             "Maximize pane (⇧⌘↩)"
@@ -1268,8 +1274,7 @@ mod preview_tests {
             Workspace::new(
                 sessions.clone(),
                 data.clone(),
-                None,
-                vec![],
+                (None, vec![]),
                 Default::default(),
                 None,
                 window,

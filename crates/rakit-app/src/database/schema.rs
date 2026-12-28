@@ -60,7 +60,7 @@ enum Form {
         name: Entity<InputState>,
         query: Entity<TextareaState>,
     },
-    Edit(Edit),
+    Edit(Box<Edit>),
 }
 
 struct NewColumn {
@@ -675,7 +675,7 @@ impl DatabaseView {
             &selector,
             window,
             |view, selector, _: &Picked, window, cx| {
-                let index = selected(&selector, cx);
+                let index = selected(selector, cx);
                 let Some(Dialog::Schema(form)) = &mut view.dialog else {
                     return;
                 };
@@ -715,7 +715,7 @@ impl DatabaseView {
                 profile,
                 destination,
                 table: name,
-                form: Form::Edit(edit),
+                form: Form::Edit(Box::new(edit)),
                 _changes: Vec::new(),
             })),
             cx,

@@ -590,9 +590,11 @@ impl SettingsPanel {
             let url = self.ai.inputs[1].read(cx).value();
             let note = match &self.ai.key_saved {
                 Some((saved, true)) if url.trim() == saved => t("A key is saved for this server."),
-                Some((saved, false)) if url.trim() == saved => {
-                    t("Optional. Saved in a private file on this Mac for this server.")
-                }
+                Some((saved, false)) if url.trim() == saved => t(if cfg!(target_os = "linux") {
+                    "Optional. Saved in a private file on this computer for this server."
+                } else {
+                    "Optional. Saved in a private file on this Mac for this server."
+                }),
                 _ => t("Enter a valid server URL first."),
             };
             let removable =

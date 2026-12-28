@@ -3,6 +3,8 @@ pub mod history;
 pub mod i18n;
 pub mod keybindings;
 pub mod layout;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod notes;
 pub mod process_wait;
 pub mod saved;

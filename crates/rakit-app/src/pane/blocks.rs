@@ -1372,7 +1372,11 @@ impl Pane {
             }
             if !remote {
                 item(
-                    t("Show in Finder"),
+                    t(if cfg!(target_os = "linux") {
+                        "Show in file manager"
+                    } else {
+                        "Show in Finder"
+                    }),
                     true,
                     false,
                     Box::new(move |_, _, cx| cx.reveal_path(&shown)),

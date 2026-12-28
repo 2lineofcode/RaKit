@@ -1,6 +1,9 @@
 mod host_input;
+#[cfg(target_os = "macos")]
 mod ip_scanner;
 mod local_ports;
+#[cfg(target_os = "linux")]
+mod neighbors;
 mod ping;
 mod port_scan;
 mod traceroute;
@@ -11,6 +14,11 @@ use crate::{prefs::Prefs, workspace::ClosePane};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::Escape;
 use rakit_core::{DataDir, i18n::t};
+
+#[cfg(target_os = "macos")]
+const TAB_IDS: &[usize] = &[0, 1, 2, 3, 4];
+#[cfg(target_os = "linux")]
+const TAB_IDS: &[usize] = &[0, 1, 3, 4];
 
 /// Name, icon, and what the tool answers.
 const TABS: [(&str, &str, &str); 5] = [
@@ -25,14 +33,30 @@ const TABS: [(&str, &str, &str); 5] = [
         "radio-tower",
         "Find open TCP ports on one host.",
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "Local Devices",
+        "search",
+        "Cached neighbors only. A cached address does not imply an online device.",
+    ),
+    #[cfg(target_os = "macos")]
     ("IP Scanner", "search", "Discover devices on your network."),
-    ("Local Ports", "plug", "See what listens on this Mac."),
+    (
+        "Local Ports",
+        "plug",
+        if cfg!(target_os = "linux") {
+            "See what listens on this computer."
+        } else {
+            "See what listens on this Mac."
+        },
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum HostTool {
     Ping,
     Traceroute,
+    #[cfg(target_os = "macos")]
     PortScan,
     Ssh,
 }
@@ -49,8 +73,12 @@ pub struct NetworkTools {
     visible: bool,
     ping: Entity<ping::PingPane>,
     traceroute: Option<Entity<traceroute::TraceroutePane>>,
+    #[cfg(target_os = "macos")]
     port_scan: Option<Entity<port_scan::PortScanPane>>,
+    #[cfg(target_os = "macos")]
     ip_scanner: Option<Entity<ip_scanner::IpScannerPane>>,
+    #[cfg(target_os = "linux")]
+    neighbors: Option<Entity<neighbors::Neighbors>>,
     local_ports: Option<Entity<local_ports::LocalPortsPane>>,
 }
 
@@ -73,12 +101,17 @@ impl NetworkTools {
             visible: false,
             ping,
             traceroute: None,
+            #[cfg(target_os = "macos")]
             port_scan: None,
+            #[cfg(target_os = "macos")]
             ip_scanner: None,
+            #[cfg(target_os = "linux")]
+            neighbors: None,
             local_ports: None,
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn ping(&self, cx: &App) -> std::sync::Arc<rakit_network::ping::Ping> {
         self.ping.read(cx).service()
     }
@@ -90,14 +123,22 @@ impl NetworkTools {
                 let pane = self.traceroute.clone().unwrap();
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             }
+            #[cfg(target_os = "macos")]
             2 => {
                 let pane = self.port_scan.clone().unwrap();
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             }
+            #[cfg(target_os = "macos")]
             3 => {
                 let pane = self.ip_scanner.clone().unwrap();
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
             }
+            #[cfg(target_os = "linux")]
+            3 => self
+                .neighbors
+                .as_ref()
+                .unwrap()
+                .update(cx, |pane, cx| pane.focus(window, cx)),
             4 => {
                 let pane = self.local_ports.clone().unwrap();
                 pane.update(cx, |pane, cx| pane.focus(window, cx));
@@ -114,7 +155,7 @@ impl NetworkTools {
     }
 
     pub fn show_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if tab < TABS.len() {
+        if TAB_IDS.contains(&tab) {
             self.select(tab, window, cx);
         }
     }
@@ -153,15 +194,21 @@ impl NetworkTools {
                 pane.set_visible(visible && self.tab == 1, cx)
             });
         }
+        #[cfg(target_os = "macos")]
         if let Some(pane) = &self.port_scan {
             pane.update(cx, |pane, cx| {
                 pane.set_visible(visible && self.tab == 2, cx)
             });
         }
+        #[cfg(target_os = "macos")]
         if let Some(pane) = &self.ip_scanner {
             pane.update(cx, |pane, cx| {
                 pane.set_visible(visible && self.tab == 3, cx)
             });
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pane) = &self.neighbors {
+            pane.update(cx, |pane, cx| pane.set_active(visible && self.tab == 3, cx));
         }
         if let Some(pane) = &self.local_ports {
             pane.update(cx, |pane, cx| pane.set_active(visible && self.tab == 4, cx));
@@ -176,15 +223,22 @@ impl NetworkTools {
                     cx.new(|cx| traceroute::TraceroutePane::new(data.clone(), cx))
                 });
             }
+            #[cfg(target_os = "macos")]
             2 => {
                 self.port_scan.get_or_insert_with(|| {
                     cx.new(|cx| port_scan::PortScanPane::new(data.clone(), cx))
                 });
             }
+            #[cfg(target_os = "macos")]
             3 => {
                 self.ip_scanner.get_or_insert_with(|| {
                     cx.new(|cx| ip_scanner::IpScannerPane::new(data.clone(), cx))
                 });
+            }
+            #[cfg(target_os = "linux")]
+            3 => {
+                self.neighbors
+                    .get_or_insert_with(|| cx.new(neighbors::Neighbors::new));
             }
             4 => {
                 self.local_ports.get_or_insert_with(|| {
@@ -221,6 +275,7 @@ impl NetworkTools {
                     .unwrap()
                     .update(cx, |pane, cx| pane.offer_host(&action.1, window, cx));
             }
+            #[cfg(target_os = "macos")]
             HostTool::PortScan => {
                 self.select(2, window, cx);
                 self.port_scan
@@ -252,9 +307,10 @@ impl NetworkTools {
                 if event.keystroke.modifiers.modified() {
                     return;
                 }
+                let i = TAB_IDS.iter().position(|&id| id == index).unwrap();
                 let next = match event.keystroke.key.as_str() {
-                    "left" => (index + TABS.len() - 1) % TABS.len(),
-                    "right" => (index + 1) % TABS.len(),
+                    "left" => TAB_IDS[(i + TAB_IDS.len() - 1) % TAB_IDS.len()],
+                    "right" => TAB_IDS[(i + 1) % TAB_IDS.len()],
                     "home" => 0,
                     "end" => TABS.len() - 1,
                     _ => return,
@@ -271,8 +327,12 @@ impl Render for NetworkTools {
         let theme = Prefs::get(cx).theme;
         let pane: AnyView = match self.tab {
             1 => self.traceroute.as_ref().unwrap().clone().into(),
+            #[cfg(target_os = "macos")]
             2 => self.port_scan.as_ref().unwrap().clone().into(),
+            #[cfg(target_os = "macos")]
             3 => self.ip_scanner.as_ref().unwrap().clone().into(),
+            #[cfg(target_os = "linux")]
+            3 => self.neighbors.as_ref().unwrap().clone().into(),
             4 => self.local_ports.as_ref().unwrap().clone().into(),
             _ => self.ping.clone().into(),
         };
@@ -283,7 +343,9 @@ impl Render for NetworkTools {
             .py(px(12.))
             .text_color(rgb(theme.muted))
             .child(t(about));
-        let tabs: Vec<_> = (0..TABS.len())
+        let tabs: Vec<_> = TAB_IDS
+            .iter()
+            .copied()
             .map(|index| self.nav_item(index, cx))
             .collect();
         div()

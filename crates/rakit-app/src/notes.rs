@@ -7,6 +7,7 @@ mod ai;
 mod document;
 mod editor;
 mod explorer;
+#[cfg_attr(target_os = "linux", path = "notes/menu_linux.rs")]
 pub(crate) mod native_menu;
 mod rich;
 mod table;
@@ -1306,7 +1307,15 @@ impl NotesView {
                     }
                 })),
         )
-        .child(div().text_size(ui_text(11.)).child("⌘N"))
+        .child(
+            div()
+                .text_size(ui_text(11.))
+                .child(if cfg!(target_os = "linux") {
+                    "Super+N"
+                } else {
+                    "⌘N"
+                }),
+        )
     }
 
     fn dialog_view(

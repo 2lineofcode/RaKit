@@ -198,7 +198,7 @@ impl DatabaseView {
             search.focus_handle(cx).focus(window, cx);
         }
         self.show(
-            Dialog::Wizard(Wizard {
+            Dialog::Wizard(Box::new(Wizard {
                 previous,
                 step: usize::from(editing),
                 search,
@@ -214,7 +214,7 @@ impl DatabaseView {
                 path: None,
                 tested: false,
                 _events: events,
-            }),
+            })),
             cx,
         );
     }
@@ -548,7 +548,11 @@ impl DatabaseView {
                         let detail = if engine.is_some() {
                             "Connect to a server over the network"
                         } else {
-                            "Open a database file on this Mac"
+                            if cfg!(target_os = "linux") {
+                                "Open a local database file"
+                            } else {
+                                "Open a database file on this Mac"
+                            }
                         };
                         list = list.child(
                         ui::choice_card_with(

@@ -22,7 +22,10 @@ fn unowned_socket_peers_are_rejected() {
     let value = info(pid).unwrap();
     assert!(!authorized(
         &stream,
-        Some((pid, value.pbi_start_tvsec, value.pbi_start_tvusec))
+        #[cfg(target_os = "macos")]
+        Some((pid, value.pbi_start_tvsec, value.pbi_start_tvusec)),
+        #[cfg(target_os = "linux")]
+        Some((pid, value.start, 0))
     ));
 }
 #[test]

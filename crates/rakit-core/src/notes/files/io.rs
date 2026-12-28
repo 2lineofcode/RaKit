@@ -83,12 +83,12 @@ pub(super) fn rename(
     let source = name(source)?;
     let target = name(target)?;
     let result = unsafe {
-        libc::renameatx_np(
+        renameatx_np(
             from.as_raw_fd(),
             source.as_ptr(),
             to.as_raw_fd(),
             target.as_ptr(),
-            if exclusive { libc::RENAME_EXCL } else { 0 },
+            if exclusive { RENAME_EXCL } else { 0 },
         )
     };
     if result != 0 {
@@ -232,3 +232,13 @@ pub(super) fn unique(dir: &File, title: &str, extension: Option<&str>) -> Result
     }
     Err(IO_ERROR.into())
 }
+
+#[cfg(target_os = "linux")]
+use libc::renameat2 as renameatx_np;
+#[cfg(target_os = "macos")]
+use libc::renameatx_np;
+
+#[cfg(target_os = "macos")]
+use libc::RENAME_EXCL;
+#[cfg(target_os = "linux")]
+use libc::RENAME_NOREPLACE as RENAME_EXCL;

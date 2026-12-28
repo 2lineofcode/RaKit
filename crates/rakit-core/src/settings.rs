@@ -34,6 +34,21 @@ static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 pub(crate) static SETTINGS_WRITE_TEST: Mutex<()> = Mutex::new(());
 
+#[cfg(target_os = "linux")]
+pub const FONTS: [&str; 11] = [
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Ubuntu Mono",
+    "Noto Sans Mono",
+    "Fira Code",
+    "JetBrains Mono",
+    "Menlo",
+    "Monaco",
+    "SF Mono",
+    "Andale Mono",
+    "Courier New",
+];
+#[cfg(not(target_os = "linux"))]
 pub const FONTS: [&str; 7] = [
     "Menlo",
     "Monaco",

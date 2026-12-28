@@ -216,7 +216,11 @@ pub fn local(
                 include_str!("commit_actions.sh"),
                 "\n_rakit_commit_action \"$1\" \"$2\" \"$3\"\n"
             ),
-            "rakit-commit",
+            if cfg!(target_os = "linux") {
+                "rakit-commit-linux"
+            } else {
+                "rakit-commit"
+            },
             payload,
             "/usr/bin/git",
         ])
@@ -405,10 +409,12 @@ mod tests {
                 .contains("HEAD changed")
         );
         fixture.git(&["switch", "main"]);
+        fixture.git(&["config", "rebase.updateRefs", "true"]);
         fixture
             .action("rebase", &captured, "refs/heads/destination", "")
             .unwrap();
         assert_eq!(fixture.git(&["rev-parse", "HEAD~2"]), destination);
+        assert_eq!(fixture.git(&["rev-parse", "other"]), new);
         assert_eq!(fixture.git(&["status", "--porcelain"]), "");
     }
 

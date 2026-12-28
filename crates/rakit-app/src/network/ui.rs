@@ -515,6 +515,7 @@ pub(super) fn notice(messages: Vec<String>, theme: Theme) -> Option<Div> {
     })
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn progress(value: Option<f32>, label: String, theme: Theme) -> Div {
     div()
         .flex_none()
@@ -640,6 +641,7 @@ pub(super) fn host_actions(
             [
                 (HostTool::Ping, "Ping"),
                 (HostTool::Traceroute, "Traceroute"),
+                #[cfg(target_os = "macos")]
                 (HostTool::PortScan, "Port Scan"),
                 (HostTool::Ssh, "SSH"),
             ]

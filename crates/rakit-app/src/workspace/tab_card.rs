@@ -10,13 +10,15 @@ use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::AgentStatus;
 
+type GitSummary = (String, usize, Option<(u64, u64)>);
+
 /// A snapshot taken when the pointer arrives.
 pub(super) struct TabCard {
     glyph: &'static str,
     title: String,
     shortcut: Option<usize>,
     path: Option<String>,
-    git: Option<(String, usize, Option<(u64, u64)>)>,
+    git: Option<GitSummary>,
     agent: Option<(&'static str, Option<AgentStatus>)>,
     busy: bool,
     exit: Option<u8>,

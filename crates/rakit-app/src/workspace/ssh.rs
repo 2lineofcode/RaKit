@@ -1203,6 +1203,7 @@ impl Vault {
                                     [
                                         (HostTool::Ping, "Ping"),
                                         (HostTool::Traceroute, "Traceroute"),
+                                        #[cfg(target_os = "macos")]
                                         (HostTool::PortScan, "Port Scan"),
                                     ]
                                     .into_iter()
@@ -1693,8 +1694,7 @@ mod phase3_headless {
             Workspace::new(
                 Rc::new(RefCell::new(Sessions::default())),
                 data,
-                None,
-                Vec::new(),
+                (None, Vec::new()),
                 saved,
                 None,
                 window,
@@ -1728,8 +1728,7 @@ mod phase3_headless {
             Workspace::new(
                 sessions.clone(),
                 data,
-                None,
-                Vec::new(),
+                (None, Vec::new()),
                 Default::default(),
                 None,
                 window,
@@ -1821,8 +1820,7 @@ mod phase3_headless {
             Workspace::new(
                 sessions.clone(),
                 data,
-                None,
-                Vec::new(),
+                (None, Vec::new()),
                 Default::default(),
                 None,
                 window,

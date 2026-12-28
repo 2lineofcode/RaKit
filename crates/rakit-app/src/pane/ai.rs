@@ -46,6 +46,11 @@ struct Scope {
     cwd: String,
 }
 
+#[cfg(target_os = "linux")]
+const LOCAL_TERMINAL: &str = "Local Linux terminal.\n";
+#[cfg(target_os = "macos")]
+const LOCAL_TERMINAL: &str = "Local macOS terminal.\n";
+
 /// Paragraphs sit close, so an answer reads like terminal output rather than a
 /// web page.
 fn answer_style() -> TextViewStyle {
@@ -70,7 +75,7 @@ impl Scope {
 
     fn environment(&self) -> &'static str {
         if self.remote == 0 {
-            "Local macOS terminal.\n"
+            LOCAL_TERMINAL
         } else {
             "Remote SSH terminal; host OS is unknown.\n"
         }
@@ -451,7 +456,7 @@ impl Pane {
         let mut details = if request.remote {
             "Remote SSH terminal; host OS is unknown.\n".to_owned()
         } else {
-            "Local macOS terminal.\n".to_owned()
+            LOCAL_TERMINAL.to_owned()
         };
         if request.project.is_some() {
             for (command, exit) in self.ai.recent.iter().rev().take(4) {
@@ -665,7 +670,7 @@ impl Pane {
                 .as_ref()
                 .is_some_and(|result| result.as_ref().map_or(true, |answer| answer.truncated));
         let prefs = Prefs::get(cx);
-        let mono = prefs.settings.font_family.clone();
+        let mono = prefs.terminal_font(cx);
         let mono_size = prefs.font_size();
         let answer = ask.result.as_ref().and_then(|result| result.as_ref().ok());
         let mut actions = div().flex().flex_none().items_center();

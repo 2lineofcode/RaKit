@@ -216,7 +216,11 @@ impl Client {
     }
     #[cfg(test)]
     pub(super) fn fixture(root: &std::path::Path, cancel: Arc<AtomicBool>) -> Result<Self, String> {
-        let mut cmd = Command::new("/usr/libexec/sftp-server");
+        let mut cmd = Command::new(if cfg!(target_os = "linux") {
+            "/usr/lib/openssh/sftp-server"
+        } else {
+            "/usr/libexec/sftp-server"
+        });
         cmd.args(["-d"]).arg(root);
         Self::spawn(cmd, None, cancel)
     }

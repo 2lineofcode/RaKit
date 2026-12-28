@@ -1,3 +1,19 @@
+#[cfg(target_os = "linux")]
+mod identity {
+    pub fn identity(pid: i32) -> Option<(u64, u64)> {
+        Some((rakit_core::linux::process(pid)?.start, 0))
+    }
+    pub fn verified_executable(pid: i32, started: (u64, u64)) -> Option<String> {
+        if identity(pid)? != started {
+            return None;
+        }
+        let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let path = path.to_str()?;
+        (identity(pid)? == started && path.starts_with('/') && !path.chars().any(char::is_control))
+            .then(|| path.to_owned())
+    }
+}
+#[cfg(target_os = "macos")]
 mod identity;
 mod model;
 use crate::process_wait::{CollectError, collect_child};
@@ -205,6 +221,17 @@ fn collect(child: Child, cancelled: &AtomicBool, timeout: Duration) -> Result<Sn
         .as_millis() as u64;
     Ok(result)
 }
+#[cfg(target_os = "linux")]
+fn process_lifetimes(cancelled: &AtomicBool, deadline: Instant) -> HashMap<i32, (u64, u64)> {
+    rakit_core::linux::pids()
+        .into_iter()
+        .flatten()
+        .take(65536)
+        .take_while(|_| !cancelled.load(Ordering::Acquire) && Instant::now() < deadline)
+        .filter_map(|pid| Some((pid, identity::identity(pid)?)))
+        .collect()
+}
+#[cfg(target_os = "macos")]
 fn process_lifetimes(cancelled: &AtomicBool, deadline: Instant) -> HashMap<i32, (u64, u64)> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -228,14 +255,18 @@ fn scan_ports(
     cancelled: &AtomicBool,
     timeout: Duration,
 ) -> Result<Snapshot, String> {
-    let child = Command::new("/usr/sbin/lsof")
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "Unable to start local port inspection.")?;
+    let child = Command::new(if cfg!(target_os = "linux") {
+        "/usr/bin/lsof"
+    } else {
+        "/usr/sbin/lsof"
+    })
+    .args(args)
+    .env("LC_ALL", "C")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|_| "Unable to start local port inspection.")?;
     collect(child, cancelled, timeout)
 }
 pub(crate) fn listening_for(pid: i32) -> Result<Vec<String>, String> {
@@ -283,6 +314,9 @@ pub fn inspect(cancelled: &AtomicBool) -> Result<Snapshot, String> {
         return Err("Local port inspection timed out.".into());
     }
     let mut result = scan_ports(
+        #[cfg(target_os = "linux")]
+        &["-nP", "-iTCP", "-iUDP", "-F0pcftPnT"],
+        #[cfg(target_os = "macos")]
         &["-nP", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-F0pcftPnT"],
         cancelled,
         deadline.saturating_duration_since(Instant::now()),

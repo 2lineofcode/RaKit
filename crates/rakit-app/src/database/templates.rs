@@ -290,7 +290,10 @@ mod tests {
             }));
         }
         assert_eq!(session.fields[0], [7..9, 30..32]);
-        assert_eq!(session.fields[1], [15..20]);
+        assert_eq!(
+            session.fields[1].as_slice(),
+            std::slice::from_ref(&(15..20))
+        );
         assert_eq!(session.end, 33);
     }
 }

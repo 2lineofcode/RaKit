@@ -666,7 +666,7 @@ impl FilePreview {
         }
         self.editor = tab
             .and_then(|tab| tab.editor.take())
-            .filter(|editor| editor.read(cx).value().to_string() == text);
+            .filter(|editor| editor.read(cx).value() == text);
         if self.editor.is_none() {
             self.show_editor(&path, text, window, cx);
         }
@@ -823,10 +823,10 @@ impl FilePreview {
                     if result.is_ok() {
                         Self::acknowledge_draft_save(&mut this.drafts, &key, &expected, saved);
                         cx.emit(Event::Saved);
-                    } else if let Err(error) = result {
-                        if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.key == key) {
-                            tab.save_error = Some(error);
-                        }
+                    } else if let Err(error) = result
+                        && let Some(tab) = this.tabs.iter_mut().find(|tab| tab.key == key)
+                    {
+                        tab.save_error = Some(error);
                     }
                     cx.notify();
                     return;
@@ -1415,7 +1415,7 @@ impl FilePreview {
         div()
             .flex_1()
             .min_h_0()
-            .font_family(Prefs::get(cx).settings.font_family.clone())
+            .font_family(Prefs::get(cx).terminal_font(cx))
             .text_size(Prefs::get(cx).font_size())
             .child(
                 Editor::new(editor)
@@ -1586,7 +1586,10 @@ mod tests {
     #[test]
     fn preview_tabs_reuse_paths_and_close_individually() {
         let mut cx = HeadlessAppContext::with_platform(
+            #[cfg(target_os = "macos")]
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            #[cfg(target_os = "linux")]
+            gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::icons::Assets),
             gpui_platform::current_headless_renderer,
         );
@@ -1673,7 +1676,10 @@ mod tests {
             std::fs::write(file, "original").unwrap();
         }
         let mut cx = HeadlessAppContext::with_platform(
+            #[cfg(target_os = "macos")]
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            #[cfg(target_os = "linux")]
+            gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::icons::Assets),
             gpui_platform::current_headless_renderer,
         );
@@ -1738,7 +1744,10 @@ mod tests {
         }
 
         let mut cx = HeadlessAppContext::with_platform(
+            #[cfg(target_os = "macos")]
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            #[cfg(target_os = "linux")]
+            gpui_platform::current_platform(true).text_system(),
             Arc::new(crate::icons::Assets),
             gpui_platform::current_headless_renderer,
         );

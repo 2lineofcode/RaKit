@@ -4,6 +4,23 @@ Daftar ini menjelaskan cakupan RaKit dan status verifikasinya. Sebuah baris sele
 
 Status: ⬜ belum · 🟨 sebagian · ✅ terverifikasi
 
+## Linux
+- Shell lokal Linux menonaktifkan Instant Prompt Powerlevel10k agar pesan autocomplete dan prompt pertama langsung sampai ke terminal. Tema tetap dimuat.
+- Bilah tab mengikuti tepi kiri jendela. Terminal memilih font monospace yang tersedia bila font pilihan tidak terpasang, tanpa mengubah preferensi tersimpan.
+
+🟨 Dukungan eksperimental. Build debug dan pembukaan jendela X11 diuji pada Ubuntu 22.04 x86_64 dengan profil terpisah. Terminal menjalankan Zsh, lalu aplikasi keluar normal. Backend Wayland ikut dikompilasi, tetapi belum diuji di sesi Wayland. Status fitur di bawah tetap merujuk ke macOS.
+
+- Tes lokal mencakup PTY, resize, penghentian proses anak, Notes, Explorer, SFTP lokal, askpass, pratinjau file, Ping loopback, dan Local Ports. SSH ke server nyata belum diverifikasi.
+- System Monitor membaca CPU, RAM, swap, tekanan memori (PSI), penyimpanan, jaringan, waktu mulai proses dan jumlah byte baca/tulis dari Linux. PSI memakai persentase waktu tunggu selama sepuluh detik terakhir dengan ambang peringatan 1% dan kritis 10%. Penghentian proses menggunakan pidfd dan dibatasi ke proses pengguna sendiri.
+- System Monitor mengelompokkan aplikasi dan mengambil ikon dari jendela X11 yang menyediakan PID dan ikon. Lokasi executable dapat dibuka di pengelola file. Di Linux dengan glibc, RaKit juga dapat mengembalikan memori bebas ke sistem.
+- Sensor bergantung pada sysfs dan, untuk NVIDIA, `nvidia-smi`. Kolom tanpa sumber data tetap kosong. CPU time share menunjukkan porsi waktu CPU di antara proses yang terlihat. Est. CPU W membagi daya CPU menurut porsi itu. Angka ini perkiraan dan tidak setara dengan Energy Impact macOS.
+- Quake memakai hotkey global X11, posisi tengah atas dan ukuran sesuai pengaturan. Di Wayland, aktifkan secara manual dan izinkan pintasan melalui portal GlobalShortcuts jika tersedia. Kompositor mengatur posisi jendela dan dukungan blur. RaKit membaca preferensi animasi GNOME saat dibuka.
+- Baki sistem memakai StatusNotifier melalui D-Bus. Menu menampilkan statistik CPU, memori dan jaringan. Saat baki aktif, X11 mendukung sembunyikan dari taskbar dan tutup ke baki. Di Wayland, RaKit meminta jendela diminimalkan. Ikon baki dan aktivasi hotkey belum diuji langsung.
+- Menu konteks Notes dan SFTP mendukung navigasi keyboard. Hasil kueri memakai pengurutan teks ICU sesuai bahasa. Pengaturan font menyaring pilihan yang tidak terpasang. X11 mendukung pilihan Alt kiri atau kanan, sedangkan Wayland memperlakukan keduanya sama. RaKit mencegah pengulangan pintasan Super. Input database memakai Ctrl+A, Ctrl+C dan Ctrl+Enter.
+- **Network Tools → Perangkat Lokal** menampilkan entri ARP dan Neighbor IPv6 dari `iproute2`, termasuk alamat IP, MAC, antarmuka dan status kernel. Nama berasal dari `/etc/hosts` atau pencarian balik cache mDNS melalui `resolvectl --network=no` untuk 256 entri pertama. Daftar diperbarui tiap lima detik selama tab terlihat. Perangkat yang belum tercatat tidak akan muncul dan entri lama tidak membuktikan perangkat masih aktif. **Local Ports** menampilkan soket TCP/UDP komputer sendiri.
+- Traceroute memakai paket sistem atau `~/.local/bin/traceroute`. IP Scanner dan Port Scan belum tersedia di Linux.
+- Target Linux mencakup pemantau perubahan, instalasi per pengguna, dan paket Debian melalui `make bundle-linux`. Tes Git Linux mencakup rebase, perlindungan indeks konflik, penanda HEAD dan diff merge pada Git 2.34.1. Pengujian riwayat remote memakai simulasi lokal. Saat unduhan SFTP akan menimpa file lokal di Linux, isi tujuan diperiksa saat pratinjau dan sebelum penggantian.
+
 ## Fase 0
 
 Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. Uji awal mencakup input zsh, vim, less, htop, peluncuran Claude Code, cleanup, dead key, aksen, reflow, seleksi, dan pencarian. Pengujian CJK serta benchmark resmi masuk tahap validasi.

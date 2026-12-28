@@ -378,8 +378,14 @@ impl SettingsPanel {
                 }
                 keybindings::save(&data, None, &Overrides::new())?;
             }
-            std::process::Command::new("/usr/bin/open")
-                .arg("-t")
+            let mut command = std::process::Command::new(if cfg!(target_os = "linux") {
+                "/usr/bin/xdg-open"
+            } else {
+                "/usr/bin/open"
+            });
+            #[cfg(target_os = "macos")]
+            command.arg("-t");
+            command
                 .arg(path)
                 .status()
                 .ok()

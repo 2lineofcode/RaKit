@@ -681,7 +681,11 @@ impl Explorer {
         }
         let path = PathBuf::from(&entry.path);
         item(
-            t("Reveal in Finder"),
+            t(if cfg!(target_os = "linux") {
+                "Show in file manager"
+            } else {
+                "Reveal in Finder"
+            }),
             usable && !self.ssh_context,
             false,
             Box::new(move |_, _, cx| cx.reveal_path(&path)),

@@ -131,12 +131,12 @@ impl Local {
         let (a, n) = self.parent(old)?;
         let (b, m) = self.parent(new)?;
         if unsafe {
-            libc::renameatx_np(
+            renameatx_np(
                 a.as_raw_fd(),
                 c(&n)?.as_ptr(),
                 b.as_raw_fd(),
                 c(&m)?.as_ptr(),
-                if replace { 0 } else { libc::RENAME_EXCL },
+                if replace { 0 } else { RENAME_EXCL },
             )
         } < 0
         {
@@ -231,7 +231,7 @@ fn names(dir: &File) -> Result<Vec<String>, String> {
     let _guard = Guard(ptr);
     let mut out = Vec::new();
     loop {
-        unsafe { *libc::__error() = 0 };
+        unsafe { *__error() = 0 };
         let item = unsafe { libc::readdir(ptr) };
         if item.is_null() {
             if io::Error::last_os_error().raw_os_error() != Some(0) {
@@ -256,3 +256,18 @@ fn names(dir: &File) -> Result<Vec<String>, String> {
 #[cfg(test)]
 #[path = "tests/local_tests.rs"]
 mod tests;
+
+#[cfg(target_os = "linux")]
+use libc::__errno_location as __error;
+#[cfg(target_os = "macos")]
+use libc::__error;
+
+#[cfg(target_os = "linux")]
+use libc::renameat2 as renameatx_np;
+#[cfg(target_os = "macos")]
+use libc::renameatx_np;
+
+#[cfg(target_os = "macos")]
+use libc::RENAME_EXCL;
+#[cfg(target_os = "linux")]
+use libc::RENAME_NOREPLACE as RENAME_EXCL;

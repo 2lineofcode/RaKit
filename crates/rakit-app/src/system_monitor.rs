@@ -1,4 +1,6 @@
 mod details;
+#[cfg(target_os = "linux")]
+mod linux_apps;
 mod metrics;
 mod table;
 mod tree;
@@ -212,10 +214,13 @@ impl Monitor {
         self.timer = None;
         self.sampling = true;
         let epoch = self.sample_epoch;
-        let previous_icons = self.images.clone();
-        let known: HashSet<_> = previous_icons.keys().cloned().collect();
+        let known: HashSet<_> = self.images.keys().cloned().collect();
+
         let job = cx.background_spawn(async move {
             let mut snapshot = dashboard.sample(0);
+            #[cfg(target_os = "linux")]
+            let icons = linux_apps::collect(&mut snapshot, &known);
+            #[cfg(target_os = "macos")]
             let icons = snapshot
                 .system
                 .processes
@@ -499,6 +504,9 @@ impl Render for Monitor {
         let system = self.snapshot.as_ref().map(|s| &s.system);
         let device = [
             system.and_then(|s| s.chip).map(str::to_owned),
+            #[cfg(target_os = "linux")]
+            system.and_then(|s| s.kernel).map(|v| format!("Linux {v}")),
+            #[cfg(target_os = "macos")]
             system
                 .and_then(|s| s.macos_version)
                 .map(|v| format!("macOS {v}")),

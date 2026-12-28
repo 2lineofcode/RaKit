@@ -1,6 +1,7 @@
 // Enumerate only PIDs, then kill members of this PTY's POSIX session, including
 // foreground/background job groups. Never signal the application's own session.
 // shortcut: deliberately detached sessions escape cleanup, add explicit task supervision if needed.
+#[cfg(target_os = "macos")]
 #[link(name = "proc")]
 unsafe extern "C" {
     fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
@@ -11,22 +12,28 @@ pub fn kill_session(sid: u32) -> Result<(), String> {
     if sid <= 1 || sid == unsafe { libc::getsid(0) } {
         return Err("Unsafe process session identity.".into());
     }
-    let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
-    if count <= 0 {
-        return Err("Unable to inspect session processes.".into());
-    }
-    let mut pids = vec![0 as libc::pid_t; count as usize + 1024];
-    let count = unsafe {
-        proc_listallpids(
-            pids.as_mut_ptr().cast(),
-            std::mem::size_of_val(pids.as_slice()) as i32,
-        )
+    #[cfg(target_os = "linux")]
+    let pids = rakit_core::linux::pids().map_err(|_| "Unable to inspect session processes.")?;
+    #[cfg(target_os = "macos")]
+    let pids = {
+        let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+        if count <= 0 {
+            return Err("Unable to inspect session processes.".into());
+        }
+        let mut pids = vec![0 as libc::pid_t; count as usize + 1024];
+        let count = unsafe {
+            proc_listallpids(
+                pids.as_mut_ptr().cast(),
+                std::mem::size_of_val(pids.as_slice()) as i32,
+            )
+        };
+        if count <= 0 || count as usize >= pids.len() {
+            return Err("The session process list is incomplete.".into());
+        }
+        pids.into_iter().take(count as usize)
     };
-    if count <= 0 || count as usize >= pids.len() {
-        return Err("The session process list is incomplete.".into());
-    }
     let mut failed = false;
-    for pid in pids.into_iter().take(count as usize) {
+    for pid in pids {
         if pid > 1 && pid != sid && unsafe { libc::getsid(pid) } == sid {
             let result = unsafe { libc::kill(pid, libc::SIGKILL) };
             failed |=
@@ -130,7 +137,11 @@ impl ChildGuard {
                 return Err("Failed to inspect the shell.".into());
             }
         }
-        Ok(info.si_pid != 0)
+        #[cfg(target_os = "linux")]
+        let pid = unsafe { info.si_pid() };
+        #[cfg(target_os = "macos")]
+        let pid = info.si_pid;
+        Ok(pid != 0)
     }
 }
 

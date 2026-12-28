@@ -54,15 +54,15 @@ pub(in crate::database) struct Pair {
 
 pub(in crate::database) fn diagram(initial: Vec<TableId>, mut pairs: Vec<Pair>) -> Diagram {
     let mut truncated = initial.len() > TABLE_LIMIT as usize || pairs.len() > PAIR_LIMIT as usize;
-    if pairs.len() > PAIR_LIMIT as usize {
-        if let Some(extra) = pairs.pop() {
-            // Never present part of a composite foreign key as the complete constraint.
-            while pairs
-                .last()
-                .is_some_and(|pair| pair.id == extra.id && pair.from == extra.from)
-            {
-                pairs.pop();
-            }
+    if pairs.len() > PAIR_LIMIT as usize
+        && let Some(extra) = pairs.pop()
+    {
+        // Never present part of a composite foreign key as the complete constraint.
+        while pairs
+            .last()
+            .is_some_and(|pair| pair.id == extra.id && pair.from == extra.from)
+        {
+            pairs.pop();
         }
     }
     let mut tables: BTreeMap<_, _> = initial

@@ -9,6 +9,7 @@ mod git;
 mod history;
 mod icons;
 mod memory;
+#[cfg(target_os = "macos")]
 mod menu_bar;
 mod motion;
 mod network;
@@ -17,6 +18,7 @@ mod palette;
 mod pane;
 mod prefs;
 mod preview;
+#[cfg_attr(target_os = "linux", path = "quake_linux.rs")]
 mod quake;
 mod settings;
 mod settings_writer;
@@ -79,15 +81,37 @@ fn main() {
             .ok(),
     };
     let native_application = gpui_platform::application();
+    #[cfg(target_os = "macos")]
     native_application.on_reopen(menu_bar::reopen);
     native_application
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             cx.set_app_identity("dev.rakit.native.dev", "RaKit");
+            #[cfg(target_os = "macos")]
             cx.set_reduce_motion(
                 objc2_app_kit::NSWorkspace::sharedWorkspace()
                     .accessibilityDisplayShouldReduceMotion(),
             );
+            #[cfg(target_os = "linux")]
+            cx.spawn(async move |cx| {
+                let reduced = cx
+                    .background_executor()
+                    .spawn(async {
+                        let mut cmd = std::process::Command::new("/usr/bin/gsettings");
+                        cmd.args(["get", "org.gnome.desktop.interface", "enable-animations"]);
+                        rakit_core::process_wait::run_prepared(
+                            cmd,
+                            &std::sync::atomic::AtomicBool::new(false),
+                            Duration::from_secs(2),
+                        )
+                        .is_ok_and(|v| v.success && v.stdout.trim() == "false")
+                    })
+                    .await;
+                if reduced {
+                    cx.update(|cx| cx.set_reduce_motion(true));
+                }
+            })
+            .detach();
             gpui_kit::init(cx);
             pane::bind_composer(cx);
             notes::bind(cx);
@@ -191,8 +215,7 @@ fn main() {
                                 Workspace::new(
                                     sessions,
                                     frame_data,
-                                    restored,
-                                    restored_hosts,
+                                    (restored, restored_hosts),
                                     ui_state,
                                     notice,
                                     window,
@@ -207,18 +230,25 @@ fn main() {
                                 }
                             })
                             .detach();
-                            let ping = workspace.read(cx).menu_bar_ping(cx);
-                            let data = workspace.read(cx).menu_bar_data();
-                            menu_bar::start(main, workspace.downgrade(), ping, data, cx);
+                            #[cfg(target_os = "macos")]
+                            {
+                                let ping = workspace.read(cx).menu_bar_ping(cx);
+                                let data = workspace.read(cx).menu_bar_data();
+                                menu_bar::start(main, workspace.downgrade(), ping, data, cx);
+                            }
                             let weak = workspace.downgrade();
                             window.on_window_should_close(cx, move |window, cx| {
+                                #[cfg(target_os = "linux")]
+                                if quake::hide(cx) {
+                                    return false;
+                                }
+                                #[cfg(target_os = "macos")]
                                 if menu_bar::can_hide(cx) {
                                     menu_bar::hide_main(window, cx);
-                                } else {
-                                    let _ = weak.update(cx, |workspace, cx| {
-                                        workspace.request_quit(window, cx)
-                                    });
+                                    return false;
                                 }
+                                let _ = weak
+                                    .update(cx, |workspace, cx| workspace.request_quit(window, cx));
                                 false
                             });
                             let weak = workspace.downgrade();

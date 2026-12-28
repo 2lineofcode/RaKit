@@ -1,30 +1,33 @@
+#[cfg(target_os = "macos")]
 use super::{
     HostTool,
     host_input::{HostInput, Submit},
     ui::{self, Col, Tone},
 };
+#[cfg(target_os = "macos")]
 use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
+use rakit_core::i18n::t;
+#[cfg(target_os = "macos")]
 use rakit_core::{
     DataDir,
-    i18n::{t, tf, translate},
+    i18n::{tf, translate},
 };
+#[cfg(target_os = "macos")]
 use rakit_network::{
     host_history,
     port_scan::{self, Snapshot},
 };
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
+#[cfg(target_os = "macos")]
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 pub(super) struct ScanJob<S> {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub state: Arc<Mutex<S>>,
     pub cancel: Arc<AtomicBool>,
     finished: async_channel::Receiver<()>,
@@ -80,6 +83,7 @@ pub(super) fn field<V: 'static>(
     (input, subscription)
 }
 
+#[cfg(target_os = "macos")]
 const COLUMNS: [(&str, Col, bool); 4] = [
     ("Port", Col::Flex(12.), false),
     ("Status", Col::Flex(18.), false),
@@ -87,6 +91,7 @@ const COLUMNS: [(&str, Col, bool); 4] = [
     ("Details", Col::Flex(48.), false),
 ];
 
+#[cfg(target_os = "macos")]
 pub(super) struct PortScanPane {
     data: DataDir,
     input: Option<Entity<HostInput>>,
@@ -102,6 +107,7 @@ pub(super) struct PortScanPane {
     error: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
 impl PortScanPane {
     pub(super) fn new(data: DataDir, cx: &mut Context<Self>) -> Self {
         let quit = cx.on_app_quit(|pane, _| {
@@ -268,6 +274,7 @@ impl PortScanPane {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Render for PortScanPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;

@@ -24,6 +24,12 @@ use zeroize::Zeroizing;
 
 const SOCKET_ENV: &str = "RAKIT_NATIVE_SSH_ASKPASS_SOCKET";
 type Client = (i32, u64, u64);
+#[cfg(target_os = "linux")]
+fn info(pid: i32) -> Option<rakit_core::linux::Process> {
+    rakit_core::linux::process(pid)
+}
+
+#[cfg(target_os = "macos")]
 fn info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let mut value = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -41,6 +47,35 @@ fn info(pid: i32) -> Option<libc::proc_bsdinfo> {
     }
     Some(unsafe { value.assume_init() })
 }
+#[cfg(target_os = "linux")]
+fn authorized(stream: &UnixStream, client: Option<Client>) -> bool {
+    let Some((pid, start, _)) = client else {
+        return false;
+    };
+    let mut peer = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut size = std::mem::size_of_val(&peer) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),
+            &mut size,
+        )
+    };
+    result == 0
+        && size as usize == std::mem::size_of_val(&peer)
+        && peer.uid == unsafe { libc::geteuid() }
+        && info(peer.pid).is_some_and(|child| child.parent == pid)
+        && unsafe { libc::getsid(peer.pid) } == pid
+        && info(pid).is_some_and(|parent| parent.start == start)
+}
+
+#[cfg(target_os = "macos")]
 fn authorized(stream: &UnixStream, client: Option<Client>) -> bool {
     let Some((pid, seconds, micros)) = client else {
         return false;
@@ -168,11 +203,14 @@ impl Broker {
     }
     pub fn set_client(&self, pid: u32) -> Result<(), String> {
         let value = info(pid as i32).ok_or("SSH process identity is unavailable.")?;
+        #[cfg(target_os = "macos")]
+        let identity = (pid as i32, value.pbi_start_tvsec, value.pbi_start_tvusec);
+        #[cfg(target_os = "linux")]
+        let identity = (pid as i32, value.start, 0);
         *self
             .client
             .lock()
-            .map_err(|_| "SSH authentication state is unavailable.")? =
-            Some((pid as i32, value.pbi_start_tvsec, value.pbi_start_tvusec));
+            .map_err(|_| "SSH authentication state is unavailable.")? = Some(identity);
         Ok(())
     }
 }
@@ -207,6 +245,7 @@ fn stored_password(socket: PathBuf) -> Option<Zeroizing<Vec<u8>>> {
     stream.read_exact(&mut password).ok()?;
     Some(password)
 }
+#[cfg_attr(target_os = "linux", link(name = "bsd"))]
 unsafe extern "C" {
     fn readpassphrase(
         prompt: *const libc::c_char,

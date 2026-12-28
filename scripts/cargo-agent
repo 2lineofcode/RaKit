@@ -9,6 +9,15 @@ common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
 lock="$common/cargo-agent.lock"
 export CARGO_TARGET_DIR="$PWD/target/agent"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+if [ "$(uname -s)" = Linux ]; then
+  if ! command -v cargo >/dev/null; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  fi
+  if [ -d "$CARGO_TARGET_DIR/native" ]; then
+    export LIBRARY_PATH="$CARGO_TARGET_DIR/native${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  fi
+  exec flock "$lock" cargo "$@"
+fi
 if ! /usr/bin/lockf -k -s -t 0 "$lock" true; then
   echo "cargo-agent: waiting for another agent's cargo to finish" >&2
 fi
