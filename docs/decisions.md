@@ -299,3 +299,8 @@ Hasil pilot (release, `ab0da2c` + perubahan lokal, daya AC, satu pane kosong, 3 
 **28 Desember 2026, atas permintaan pemilik proyek.** 81 motif SVG dihapus, sehingga bagian D45 tentang motif SVG diam tidak berlaku lagi. Nilai `backgroundAnimation` lama menampilkan ASCII Rosette tanpa menulis ulang `settings.json`; Off dan opacity 0% tetap menyembunyikan background.
 
 ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps (tick 90 ms, sempat 4 fps), dan berhenti setelah 30 detik tanpa input keyboard atau mouse. Output terminal tidak dihitung sebagai input. Angka CPU di D45 diukur pada 10 fps dan ukuran lama; konfigurasi ini belum diukur ulang.
+
+## D47. 35 animasi ASCII
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Terminal Background menawarkan 35 animasi ASCII, ASCII Rosette salah satunya, selain Custom Image dan Off. Semuanya memakai timer, ukuran, dan aturan berhenti yang sama (D46). Tiap animasi adalah fungsi murni dari waktu di `crates/rakit-app/src/background/patterns.rs`, tanpa state tersimpan. Biaya CPU per animasi belum diukur; pola yang mengisi banyak sel, seperti Plasma dan Clouds, kemungkinan lebih berat daripada Rosette.
+

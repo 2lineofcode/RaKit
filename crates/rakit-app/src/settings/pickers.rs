@@ -267,7 +267,7 @@ impl SettingsPanel {
             return Vec::new();
         };
         let query = picker.query.read(cx).value().trim().to_lowercase();
-        let all: Vec<(String, String)> = match &picker.kind {
+        let mut all: Vec<(String, String)> = match &picker.kind {
             Kind::Themes { presets, .. } => presets
                 .iter()
                 .map(|preset| (preset.id.clone(), preset.name.clone()))
@@ -277,6 +277,16 @@ impl SettingsPanel {
                 .map(|(key, name)| (key.into(), t(name).into()))
                 .collect(),
         };
+        // A to Z, with RaKit's own theme and the photo first, and Off last.
+        all.sort_by_cached_key(|(id, name)| {
+            let rank = match id.as_str() {
+                "custom" => 0,
+                "off" => 2,
+                _ if name.starts_with("RaKit") => 0,
+                _ => 1,
+            };
+            (rank, name.to_lowercase())
+        });
         all.into_iter()
             .filter(|(_, name)| name.to_lowercase().contains(&query))
             .collect()

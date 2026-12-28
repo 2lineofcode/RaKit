@@ -1,11 +1,13 @@
-//! Terminal background: the chosen photo, or the animated ASCII rosette.
+//! Terminal background: the chosen photo, or an ASCII animation.
 //!
-//! The rosette moves only in the active window.
+//! An animation moves only in the active window.
 
 mod ascii;
+mod patterns;
 
 use crate::prefs::Prefs;
 use gpui::{prelude::*, *};
+use patterns::PRESETS;
 use rakit_core::DataDir;
 use rakit_core::i18n::t;
 use std::path::PathBuf;
@@ -13,21 +15,21 @@ use std::path::PathBuf;
 const SOURCE_BYTES: u64 = 20 * 1024 * 1024;
 const JPEG_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Picker keys and names. The photo is listed only once one is stored.
-pub fn choices() -> [(&'static str, &'static str); 3] {
-    [
-        ("custom", "Custom Image"),
-        (ascii::KEY, "ASCII Rosette"),
-        ("off", "Off"),
-    ]
+/// Picker keys and names: the photo, every animation, then off.
+pub fn choices() -> Vec<(&'static str, &'static str)> {
+    std::iter::once(("custom", "Custom Image"))
+        .chain(PRESETS.iter().map(|&(key, name, _)| (key, name)))
+        .chain([("off", "Off")])
+        .collect()
 }
 
-/// The background a stored value shows. Removed motifs fall back to the rosette,
-/// and the old "off" value still hides the layer. The file is not rewritten.
+/// The background a stored value shows. Unknown values, such as removed motifs,
+/// fall back to the first animation. The file is not rewritten.
 pub fn resolve(stored: &str) -> &str {
-    match stored {
-        "custom" | "off" => stored,
-        _ => ascii::KEY,
+    if matches!(stored, "custom" | "off") || PRESETS.iter().any(|preset| preset.0 == stored) {
+        stored
+    } else {
+        PRESETS[0].0
     }
 }
 
@@ -50,7 +52,9 @@ pub fn layer(subtle: bool, cx: &mut App) -> Option<AnyElement> {
             .size_full()
             .into_any_element()
     } else {
-        ascii::Rosette {
+        let &(_, _, pattern) = PRESETS.iter().find(|preset| preset.0 == background)?;
+        ascii::Animation {
+            pattern,
             color: prefs.theme.accent,
         }
         .into_any_element()
@@ -174,11 +178,12 @@ pub fn discard(id: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{JPEG_BYTES, ascii, convert, photo, resolve};
+    use super::{JPEG_BYTES, convert, photo, resolve};
 
     #[test]
-    fn removed_motifs_show_the_rosette() {
-        assert_eq!(resolve("tunnel"), ascii::KEY);
+    fn removed_motifs_show_the_first_animation() {
+        assert_eq!(resolve("tunnel"), "ascii-rosette");
+        assert_eq!(resolve("ascii-donut"), "ascii-donut");
         assert_eq!(resolve("custom"), "custom");
         assert_eq!(resolve("off"), "off");
     }

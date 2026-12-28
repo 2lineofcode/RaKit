@@ -1,6 +1,6 @@
 //! Opening the Command Palette and carrying out its choice.
 
-use super::Workspace;
+use super::{ClosePane, Maximize, NewTab, SplitDown, SplitRight, Workspace};
 use crate::palette::{Choice, Event, Palette};
 use gpui::{prelude::*, *};
 
@@ -113,6 +113,21 @@ impl Workspace {
                     self.close_notes(window, cx);
                     self.close_database(window, cx);
                     self.close_monitor(window, cx);
+                }
+                "new-tab" | "split-right" | "split-down" | "maximize-pane" | "close-pane" => {
+                    // These act on the terminal, so bring it to the front.
+                    self.close_network(window, cx);
+                    self.close_notes(window, cx);
+                    self.close_database(window, cx);
+                    self.close_monitor(window, cx);
+                    let action: Box<dyn Action> = match name {
+                        "new-tab" => Box::new(NewTab),
+                        "split-right" => Box::new(SplitRight),
+                        "split-down" => Box::new(SplitDown),
+                        "maximize-pane" => Box::new(Maximize),
+                        _ => Box::new(ClosePane),
+                    };
+                    window.dispatch_action(action, cx);
                 }
                 "notes" => self.open_notes(window, cx),
                 "database" => self.open_database(window, cx),

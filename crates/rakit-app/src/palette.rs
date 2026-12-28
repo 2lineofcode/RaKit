@@ -577,6 +577,38 @@ impl Palette {
                 })
                 .into(),
             });
+            let chorded = |key, label, glyph, shortcut: &str| {
+                let chord = keybindings::shortcut_label(&self.shortcuts, shortcut);
+                Item {
+                    shortcut: (!chord.is_empty()).then_some(chord),
+                    ..action(key, label, glyph)
+                }
+            };
+            groups.push(Group {
+                label: t("Terminal"),
+                items: vec![
+                    chorded("new-tab", "New Tab", "plus", "terminal:new-tab"),
+                    chorded(
+                        "split-right",
+                        "Split Right",
+                        "terminal",
+                        "terminal:split-right",
+                    ),
+                    chorded(
+                        "split-down",
+                        "Split Down",
+                        "terminal",
+                        "terminal:split-down",
+                    ),
+                    chorded(
+                        "maximize-pane",
+                        "Maximize Pane",
+                        "screen-full",
+                        "terminal:maximize",
+                    ),
+                    chorded("close-pane", "Close Pane", "terminal", "workspace:close"),
+                ],
+            });
             groups.push(Group {
                 label: t("Appearance"),
                 items: vec![

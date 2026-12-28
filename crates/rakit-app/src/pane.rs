@@ -105,6 +105,8 @@ pub struct Pane {
     history: BlockList,
     /// Set while the user types straight into the idle shell, which hides the blocks.
     raw: bool,
+    /// This is its tab's only pane, as the workspace last drew it.
+    pub(crate) alone: bool,
     /// Input goes to the shell's own prompt; no composer or blocks.
     shell_mode: bool,
     ssh_startup: ssh_startup::StartupDisplay,
@@ -636,6 +638,7 @@ impl Pane {
             attachment_upload: None,
             history: BlockList::default(),
             raw: false,
+            alone: false,
             shell_mode,
             ssh_startup: Default::default(),
             prompt_revision: 0,
@@ -1156,7 +1159,7 @@ impl Pane {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        use crate::workspace::{OpenPalette, OpenSettings, TERMINAL_CONTEXT, ToggleExplorer};
+        use crate::workspace::{OpenPalette, OpenSettings, ToggleExplorer};
 
         let actions: [(_, _, Box<dyn Action>); 3] = [
             ("Command Palette", "list-selection", Box::new(OpenPalette)),
@@ -1179,21 +1182,7 @@ impl Pane {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let rows = actions.into_iter().map(|(name, glyph, action)| {
-            // While rendering there is no key context, so name the terminal's.
-            let shortcut = KeyContext::parse(TERMINAL_CONTEXT)
-                .ok()
-                .and_then(|context| {
-                    window
-                        .highest_precedence_binding_for_action_in_context(action.as_ref(), context)
-                })
-                .map(|binding| {
-                    binding
-                        .keystrokes()
-                        .iter()
-                        .map(|key| key.display(OperatingSystem::Mac).to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
+            let shortcut = shortcut_of(action.as_ref(), window);
             row(name, glyph, shortcut).on_click(cx.listener(move |pane, _, window, cx| {
                 pane.input_focus(cx).focus(window, cx);
                 window.dispatch_action(action.boxed_clone(), cx);
@@ -1291,6 +1280,72 @@ impl Pane {
                     ),
             )
     }
+}
+
+/// The keys bound to `action` in a terminal. While rendering there is no key
+/// context, so this names the terminal's.
+fn shortcut_of(action: &dyn Action, window: &Window) -> Option<String> {
+    let context = KeyContext::parse(crate::workspace::TERMINAL_CONTEXT).ok()?;
+    let binding = window.highest_precedence_binding_for_action_in_context(action, context)?;
+    Some(
+        binding
+            .keystrokes()
+            .iter()
+            .map(|key| key.display(OperatingSystem::Mac).to_string())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Split actions, in the corner of a tab's only pane.
+fn split_hint(theme: Theme, window: &Window, cx: &Context<Pane>) -> Div {
+    use crate::workspace::{SplitDown, SplitRight};
+
+    let actions: [(_, Box<dyn Action>); 2] = [
+        ("Split Right", Box::new(SplitRight)),
+        ("Split Down", Box::new(SplitDown)),
+    ];
+    div()
+        .absolute()
+        .top(px(8.))
+        .right(px(8.))
+        .flex()
+        .flex_col()
+        .text_size(ui_text(11.))
+        .text_color(rgb(theme.secondary))
+        .children(actions.into_iter().map(|(name, action)| {
+            let shortcut = shortcut_of(action.as_ref(), window);
+            // Faint until the pointer is on it, so it stays out of the way.
+            let faint = |content: AnyElement| {
+                div()
+                    .opacity(0.55)
+                    .group_hover(name, |content| content.opacity(1.))
+                    .child(content)
+            };
+            crate::ui::list_row(name, false, theme)
+                .group(name)
+                .role(Role::Button)
+                .aria_label(t(name))
+                .tab_index(0)
+                .focus_visible(move |row| row.bg(rgb(theme.raised)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(8.))
+                .py(px(3.))
+                .child(faint(t(name).into_any_element()))
+                .children(
+                    shortcut.map(|shortcut| {
+                        faint(crate::ui::keycap(shortcut, theme).into_any_element())
+                    }),
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.input_focus(cx).focus(window, cx);
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }))
+        }))
 }
 
 impl Render for Pane {
@@ -1419,8 +1474,8 @@ impl Render for Pane {
         // grid is left unpainted then, so the list needs no opaque backdrop.
         let covered = blocks.is_some() && below.is_none();
         let show_background = !self.terminal.alternate_screen() && self.detected_agent().is_none();
-        let show_shortcuts = Prefs::get(cx).settings.show_terminal_shortcuts
-            && show_background
+        // Nothing typed or printed yet, so the pane has room for help.
+        let blank = show_background
             && status.is_none()
             && message.is_none()
             && shell.ssh_startup.is_none()
@@ -1429,6 +1484,8 @@ impl Render for Pane {
             && self.history.blocks.is_empty()
             && self.history.asks.is_empty()
             && (covered || self.terminal.screen_is_blank());
+        let show_shortcuts = blank && Prefs::get(cx).settings.show_terminal_shortcuts;
+        let split_hint = (blank && self.alone).then(|| split_hint(theme, window, cx));
         if show_shortcuts {
             self.load_start(cx);
         }
@@ -1751,6 +1808,7 @@ impl Render for Pane {
                     )
                     .children(blocks)
                     .children(show_shortcuts.then(|| self.empty_shortcuts(theme, window, cx)))
+                    .children(split_hint)
                     .children(ssh_overlay)
                     .children(self.render_flash(theme))
                     .children(

@@ -901,6 +901,7 @@ impl Workspace {
         let tab = self.tab_of(pane);
         let split = tab.is_some_and(|tab| tab.layout.panes().len() > 1);
         let maximized = tab.is_some_and(|tab| tab.maximized);
+        content.update(cx, |pane, _| pane.alone = !split);
         let focused = tab.is_some_and(|tab| tab.active == pane);
         let group = SharedString::from(format!("pane-{pane}"));
         let header = split.then(|| {
