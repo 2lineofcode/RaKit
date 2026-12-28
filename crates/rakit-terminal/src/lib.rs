@@ -9,6 +9,7 @@ pub mod completion;
 pub mod explorer;
 pub mod git;
 mod mouse;
+mod predict;
 mod process_wait;
 mod remote_history;
 mod remote_tools;
@@ -170,6 +171,8 @@ struct Shared {
     /// Draft submitted from the composer that has not finished yet.
     command: Mutex<Option<String>>,
     ssh_submission: Mutex<Option<SshSubmission>>,
+    /// Lock after `grid`.
+    predictor: Mutex<predict::Predictor>,
 }
 
 #[derive(Clone)]
@@ -352,6 +355,7 @@ impl Terminal {
             blocks: Mutex::new(blocks),
             command: Mutex::new(None),
             ssh_submission: Mutex::new(None),
+            predictor: Mutex::default(),
         });
         let terminal = Self {
             shared: shared.clone(),
@@ -545,9 +549,23 @@ impl Terminal {
         if text.len() > 64 * 1024 || self.input.try_send(text.to_vec()).is_err() {
             return false;
         }
+        self.predict(text);
         self.scroll(Scroll::Bottom);
         let _ = self.shared.poller.notify();
         true
+    }
+
+    /// Remember typing, so a slow echo can be drawn before it arrives. A local
+    /// shell answers too quickly for that to happen, so SSH needs no detection.
+    fn predict(&self, text: &[u8]) {
+        let term = self.shared.grid.lock().unwrap();
+        let mut predictor = self.shared.predictor.lock().unwrap();
+        // Full-screen programs do not echo where the cursor is.
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            predictor.reset();
+            return;
+        }
+        predictor.typed(text, cursor_at(&term), term.columns(), Instant::now());
     }
 
     /// Note a Ctrl+C sent to a working agent; confirm it after `CANCEL_WINDOW`.
@@ -662,6 +680,7 @@ impl Terminal {
 
     pub fn resize(&self, size: Size) {
         if size.pty().is_ok() {
+            self.shared.predictor.lock().unwrap().reset();
             *self.shared.size.lock().unwrap() = Some(size);
             let _ = self.shared.poller.notify();
         }
@@ -978,6 +997,20 @@ impl Terminal {
             CursorShape::Underline => Some(Caret::Underline),
             _ => Some(Caret::Block),
         };
+        // Typing the server has not echoed yet, drawn underlined after the cursor.
+        let predicted = self
+            .shared
+            .predictor
+            .lock()
+            .unwrap()
+            .visible(Instant::now())
+            .filter(|_| !visible.mode.contains(TermMode::ALT_SCREEN));
+        let mut point = point;
+        if let Some((line, col, typed)) = &predicted
+            && point.line.0 == *line
+        {
+            point.column = Column(col + typed.len());
+        }
         let row = point.line.0 + offset;
         let cursor = caret
             .filter(|_| (0..term.screen_lines() as i32).contains(&row))
@@ -1011,12 +1044,22 @@ impl Terminal {
             } else {
                 1
             };
+            let guess = predicted.as_ref().and_then(|(line, start, typed)| {
+                let at = col.checked_sub(*start)?;
+                (cell.point.line.0 == *line)
+                    .then(|| typed.get(at).copied())
+                    .flatten()
+            });
             let c = if flags.contains(Flags::HIDDEN) {
                 ' '
             } else {
-                cell.c
+                guess.unwrap_or(cell.c)
             };
-            let underline = flags.intersects(Flags::ALL_UNDERLINES);
+            // A suggestion's grey must not color what was typed.
+            if guess.is_some() {
+                fg = palette.foreground;
+            }
+            let underline = guess.is_some() || flags.intersects(Flags::ALL_UNDERLINES);
             let strikeout = flags.contains(Flags::STRIKEOUT);
             if c == ' ' && bg == palette.background && !underline && !strikeout {
                 continue;
@@ -1072,6 +1115,20 @@ impl Terminal {
             caret_cell,
         }
     }
+}
+
+/// The cursor as screen line and column.
+fn cursor_at<T>(term: &Term<T>) -> (i32, usize) {
+    let point = term.grid().cursor.point;
+    (point.line.0, point.column.0)
+}
+
+fn reconcile(shared: &Shared, term: &Term<Replies>) {
+    shared.predictor.lock().unwrap().output(
+        cursor_at(term),
+        |line, col| term.grid()[Line(line)][Column(col)].c,
+        Instant::now(),
+    );
 }
 
 fn visible_point<T>(term: &Term<T>, row: usize, col: usize) -> Point {
@@ -1347,6 +1404,7 @@ fn run_shell(
                             shared.search.lock().unwrap().take();
                             let cursor = grid.grid().cursor.point;
                             parser.advance(&mut *grid, &bytes[..count]);
+                            reconcile(shared, &grid);
                             if grid.grid().cursor.point != cursor || bytes[..count].contains(&b'\n')
                             {
                                 // Without prompt hooks, only the first PTY output is observable.
@@ -1438,6 +1496,7 @@ fn run_shell(
                             },
                             &mut context,
                         );
+                        reconcile(shared, &grid);
                         if startup_output
                             && !context.remote
                             && context

@@ -283,3 +283,7 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 ## D43. Tombol lompat Terminal meluncur dan menggulir halus
 
 **28 Desember 2026, atas permintaan pemilik proyek.** Tombol "Jump to command start" dan "Jump to bottom" menjadi pill yang meluncur masuk dan keluar (180 ms, tanpa fade, sesuai D16). Klik keduanya menggulir daftar block dengan halus (280 ms) sampai tujuan; jarak yang lebih dari satu setengah layar dilompati lebih dulu. Scroll manual membatalkan gerak, dan Reduce Motion membuatnya langsung. Ini pengecualian D16 untuk daftar block; grid live tetap tanpa animasi.
+
+## D44. Predictive echo di Terminal
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Saat mengetik langsung ke grid lewat koneksi lambat, huruf digambar bergaris bawah sebelum server menjawab, mengikuti gagasan mosh. Prediksi baru tampil setelah server meng-echo satu huruf di baris yang sama dan delay echo-nya minimal 30 ms, sehingga prompt password tidak pernah menampilkan ketikan. Enter, tombol kontrol, escape sequence, resize, gerak kursor dari output lain, echo yang salah, atau echo lebih dari 3 detik mengulang dari awal. Program layar penuh tidak diprediksi. Deteksi SSH tidak dipakai karena tidak selalu tersedia; shell lokal menjawab terlalu cepat untuk memicunya. Kodenya ada di `crates/rakit-terminal/src/predict.rs`.

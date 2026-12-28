@@ -1046,7 +1046,12 @@ impl Pane {
         }
         let scrolled = self.terminal.is_scrolled();
         let busy = !self.terminal.send(bytes);
-        if scrolled || busy != self.input_busy {
+        // Over a slow connection, typing is drawn before the server echoes it.
+        if scrolled
+            || busy != self.input_busy
+            || self.in_ssh()
+            || self.terminal.shell_context().busy
+        {
             self.input_busy = busy;
             cx.notify();
         }
