@@ -1152,7 +1152,8 @@ impl Render for GitPanel {
             px(200.)
         };
         let preferred = self.widths[self.tab.index()]
-            .or_else(|| (self.tab == Tab::Changes).then(|| changes_width(inner)));
+            .or_else(|| (self.tab == Tab::Changes).then(|| changes_width(inner)))
+            .or_else(|| (self.tab == Tab::History).then(|| (inner * 0.34).min(px(440.))));
         let sidebar_width = pane_width(preferred, inner, reserve);
         let history_available = inner - sidebar_width - px(5.);
         let branch_width = pane_width(self.branch_commits_width, history_available, px(200.));

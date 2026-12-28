@@ -4,6 +4,7 @@ use super::selection::Row;
 use super::{Ask, GitPanel, Loaded, Menu, Picked, Source, Tab, date, diff_rows, graph, view};
 use crate::motion::{self, Motion};
 use crate::prefs::ui_text;
+use crate::ui;
 use crate::{explorer::view::file_icon, icons::icon};
 use gpui::{prelude::*, *};
 use rakit_core::i18n::t;
@@ -66,6 +67,43 @@ fn ref_badge(text: &str, kind: &str, theme: Theme) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .truncate()
         .child(text.to_owned())
+}
+
+/// `feat(git): subject` as its type and the rest.
+fn conventional(subject: &str) -> Option<(&str, &str)> {
+    const TYPES: [&str; 11] = [
+        "feat", "fix", "chore", "docs", "refactor", "test", "perf", "build", "ci", "style",
+        "revert",
+    ];
+    let (head, rest) = subject.split_once(": ")?;
+    let name = head.trim_end_matches('!');
+    let name = match name.split_once('(') {
+        Some((name, scope)) if scope.ends_with(')') => name,
+        Some(_) => return None,
+        None => name,
+    };
+    let rest = rest.trim_start();
+    (TYPES.contains(&name) && !rest.is_empty()).then_some((head, rest))
+}
+
+fn kind_chip(kind: String, theme: Theme) -> Div {
+    let color = match kind.split(['(', '!']).next() {
+        Some("feat") => theme.success,
+        Some("fix" | "revert") => theme.warning,
+        Some("refactor" | "perf") => theme.accent,
+        _ => theme.secondary,
+    };
+    div()
+        .min_w_0()
+        .truncate()
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(rgba((color << 8) | 0x22))
+        .text_color(rgb(color))
+        .text_size(ui_text(10.))
+        .line_height(ui_text(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(kind)
 }
 
 /// The first letter of the author in a tinted circle.
@@ -255,6 +293,74 @@ impl GitPanel {
                 .find(|reference| reference.name != "HEAD")
                 .or_else(|| commit.refs.first());
             let menu = picked.clone();
+            let (kind, subject) = match conventional(&subject) {
+                Some((kind, rest)) if base.is_none() => (Some(kind.to_owned()), rest.to_owned()),
+                _ => (None, subject),
+            };
+            let hint: SharedString = format!(
+                "{}\n{} · {}",
+                commit.subject,
+                commit.author,
+                date::long(commit.timestamp)
+            )
+            .into();
+            let meta =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(16.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(ui_text(11.))
+                    .text_color(rgb(theme.secondary))
+                    .child(avatar(&commit.author).size(px(15.)).text_size(ui_text(9.)))
+                    .child(div().min_w_0().truncate().child(author))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .overflow_hidden()
+                            .children(kind.map(|kind| kind_chip(kind, theme)))
+                            .children(base.map(|(branch, _)| ref_badge(branch, "branch", theme)))
+                            .children(visible_ref.map(|reference| {
+                                ref_badge(&reference.name, &reference.kind, theme)
+                            }))
+                            .when(commit.refs.len() > 1, |refs| {
+                                refs.child(
+                                    div()
+                                        .flex_none()
+                                        .child(format!("+{}", commit.refs.len() - 1)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(theme.muted))
+                            .child(date::day(commit.timestamp)),
+                    );
+            // Only the card is tinted, so the graph beside it stays whole.
+            let card = ui::list_row(("commit-card", index), selected, theme)
+                .flex_1()
+                .min_w_0()
+                .h(px(ROW - 4.))
+                .px(px(8.))
+                .flex_col()
+                .items_stretch()
+                .justify_center()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.heading))
+                        .child(subject),
+                )
+                .child(meta);
             rows.push(
                 div()
                     .id(("commit", index))
@@ -262,73 +368,13 @@ impl GitPanel {
                     .h(px(ROW))
                     .flex()
                     .items_center()
-                    .gap(px(4.))
                     .mx(px(6.))
-                    .pr(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .map(|row| {
-                        if selected {
-                            row.bg(rgb(theme.accent_soft))
-                        } else {
-                            row.hover(move |row| row.bg(rgb(theme.control)))
-                        }
-                    })
+                    .tooltip(move |window, cx| ui::tooltip(hint.clone()).build(window, cx))
                     .map(|row| match graph_rows.next() {
                         Some(graph) => row.child(lanes(graph, lanes_width, selected, theme)),
-                        None => row.pl(px(10.)),
+                        None => row,
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(subject),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_size(ui_text(11.))
-                                    .text_color(rgb(theme.secondary))
-                                    .child(div().min_w_0().truncate().child(author))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .overflow_hidden()
-                                            .children(base.map(|(branch, _)| {
-                                                ref_badge(branch, "branch", theme)
-                                            }))
-                                            .children(visible_ref.map(|reference| {
-                                                ref_badge(&reference.name, &reference.kind, theme)
-                                            }))
-                                            .when(commit.refs.len() > 1, |refs| {
-                                                refs.child(
-                                                    div().flex_none().child(format!(
-                                                        "+{}",
-                                                        commit.refs.len() - 1
-                                                    )),
-                                                )
-                                            }),
-                                    )
-                                    .child(div().flex_none().child(date::short(commit.timestamp))),
-                            ),
-                    )
+                    .child(card)
                     .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
                         panel.select_row(
                             Row::Commit(picked.clone()),
@@ -1309,4 +1355,26 @@ fn unified(rows: &[diff_rows::Row]) -> Vec<(Option<u32>, Option<u32>, String, u8
     }
     lines.append(&mut added);
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::conventional;
+
+    #[test]
+    fn splits_only_conventional_subjects() {
+        assert_eq!(
+            conventional("chore(docs): update"),
+            Some(("chore(docs)", "update"))
+        );
+        assert_eq!(conventional("feat!: drop it"), Some(("feat!", "drop it")));
+        for other in [
+            "Merge branch: main",
+            "fix(: broken",
+            "feat: ",
+            "plain subject",
+        ] {
+            assert_eq!(conventional(other), None, "{other}");
+        }
+    }
 }

@@ -35,15 +35,10 @@ pub fn heading(timestamp: i64) -> String {
     format!("{} {}", month(&parts), parts.tm_year + 1900)
 }
 
-/// "12/24/26".
-pub fn short(timestamp: i64) -> String {
+/// "Dec 24", under a heading that names the year.
+pub fn day(timestamp: i64) -> String {
     let parts = local(timestamp);
-    format!(
-        "{}/{}/{:02}",
-        parts.tm_mon + 1,
-        parts.tm_mday,
-        (parts.tm_year + 1900) % 100
-    )
+    format!("{} {}", &month(&parts)[..3], parts.tm_mday)
 }
 
 /// "Dec 24, 2026, 4:05 PM".
