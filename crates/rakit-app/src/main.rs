@@ -86,7 +86,8 @@ fn main() {
     native_application
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
-            cx.set_app_identity("dev.rakit.native.dev", "RaKit");
+            const APP_ID: &str = "dev.rakit.native.dev";
+            cx.set_app_identity(APP_ID, "RaKit");
             #[cfg(target_os = "macos")]
             cx.set_reduce_motion(
                 objc2_app_kit::NSWorkspace::sharedWorkspace()
@@ -185,6 +186,12 @@ fn main() {
                 if cx
                     .open_window(
                         WindowOptions {
+                            #[cfg(target_os = "linux")]
+                            app_id: Some(APP_ID.into()),
+                            #[cfg(target_os = "linux")]
+                            icon: image::load_from_memory(include_bytes!("../assets/app-icon.png"))
+                                .ok()
+                                .map(|icon| icon.into_rgba8().into()),
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
                             window_min_size: Some(window_frame::minimum_size()),
                             display_id,

@@ -45,6 +45,7 @@ def install(prefix, destination):
         launcher.write_text(f'''[Desktop Entry]
 Type=Application
 Name=RaKit
+StartupWMClass={launcher.stem}
 Exec="{prefix / 'bin/rakit-app'}"
 Icon={prefix / image.relative_to(destination)}
 Terminal=false

@@ -5,6 +5,7 @@ Daftar ini menjelaskan cakupan RaKit dan status verifikasinya. Sebuah baris sele
 Status: ⬜ belum · 🟨 sebagian · ✅ terverifikasi
 
 ## Linux
+- Jendela Linux memakai ID yang sama dengan peluncur desktop. Pada X11, ikon RaKit 64×64 dan WM_CLASS sudah diverifikasi melalui `xprop` saat `make run`. Tes instalasi memeriksa ikon dan StartupWMClass. Tampilan dock Wayland belum diverifikasi.
 - Shell lokal Linux menonaktifkan Instant Prompt Powerlevel10k agar pesan autocomplete dan prompt pertama langsung sampai ke terminal. Tema tetap dimuat.
 - Bilah tab mengikuti tepi kiri jendela. Terminal memilih font monospace yang tersedia bila font pilihan tidak terpasang, tanpa mengubah preferensi tersimpan.
 

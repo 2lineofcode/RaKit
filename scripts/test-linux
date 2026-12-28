@@ -22,6 +22,12 @@ with tempfile.TemporaryDirectory() as tmp:
     for version in ['first', 'second']:
         binary.write_text(version)
         subprocess.run([root / 'scripts/install-linux', 'install'], env=env, check=True)
+        desktop = prefix / 'share/applications/dev.rakit.native.dev.desktop'
+        entries = desktop.read_text().splitlines()
+        assert f'StartupWMClass={desktop.stem}' in entries
+        icon = prefix / 'share/icons/hicolor/64x64/apps/rakit.png'
+        assert f'Icon={icon}' in entries
+        assert icon.read_bytes() == (repo / 'crates/rakit-app/assets/app-icon.png').read_bytes()
         assert installed.read_text() == version and os.access(installed, os.X_OK)
     installed.write_text('foreign')
     assert subprocess.run([root / 'scripts/install-linux', 'install'], env=env).returncode
