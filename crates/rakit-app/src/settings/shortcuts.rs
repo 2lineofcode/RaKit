@@ -21,8 +21,16 @@ struct Editing {
     _keys: Subscription,
 }
 
+struct KeySearch {
+    chord: Option<String>,
+    /// Takes keys before any binding does.
+    _keys: Subscription,
+}
+
 pub(super) struct Shortcuts {
     query: Entity<InputState>,
+    /// Filtering by a pressed shortcut instead of by text.
+    keys: Option<KeySearch>,
     /// The file as last read; `None` until it is read.
     text: Option<Option<String>>,
     overrides: Overrides,
@@ -44,6 +52,7 @@ impl Shortcuts {
         });
         Self {
             query,
+            keys: None,
             text: None,
             overrides: Overrides::new(),
             problem: None,
@@ -105,6 +114,15 @@ impl Shortcuts {
 
     pub(super) fn stop_editing(&mut self) {
         self.editing = None;
+    }
+
+    /// Read the file again, to pick up edits made outside RaKit.
+    pub(super) fn reload(&mut self, cx: &mut Context<SettingsPanel>) {
+        self._load = Self::load(cx);
+    }
+
+    pub(super) fn stop_key_search(&mut self) {
+        self.keys = None;
     }
 
     fn proposal(&self, action: &str, binding: Option<Option<String>>) -> Overrides {
@@ -198,6 +216,45 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    fn toggle_key_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Point::default());
+        cx.notify();
+        if self.shortcuts.keys.take().is_some() {
+            self.shortcuts.query.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        let panel = cx.entity().downgrade();
+        let home = window.window_handle();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            // Interceptors see every window.
+            if window.window_handle() != home {
+                return;
+            }
+            let keystroke = event.keystroke.clone();
+            let _ = panel.update(cx, |this, cx| {
+                // The recorder dialog takes its own keys.
+                if this.shortcuts.editing.is_some() {
+                    return;
+                }
+                cx.stop_propagation();
+                if keystroke.key == "escape" {
+                    this.toggle_key_search(window, cx);
+                } else if let Some(pressed) = chord(&keystroke)
+                    && let Some(search) = &mut this.shortcuts.keys
+                {
+                    search.chord = Some(pressed);
+                    this.scroll.set_offset(Point::default());
+                    cx.notify();
+                }
+            });
+        });
+        self.shortcuts.keys = Some(KeySearch {
+            chord: None,
+            _keys: keys,
+        });
+        self.focus.focus(window, cx);
+    }
+
     fn record(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let plain = !keystroke.modifiers.platform
             && !keystroke.modifiers.control
@@ -261,7 +318,7 @@ impl SettingsPanel {
                 Ok((data.clone(), expected.clone(), next.clone()))
             }
             (Some(data), _) if !data.is_writable() => Err(READ_ONLY.to_owned()),
-            _ => Err(t("Reload keybindings before editing.").to_owned()),
+            _ => Err(t("Reopen Keyboard Shortcuts before editing.").to_owned()),
         };
         let written = prepared.and_then(|(data, expected, next)| {
             crate::settings_writer::submit(None, move || {
@@ -356,35 +413,81 @@ impl SettingsPanel {
             .gap(px(8.))
             .px(px(20.))
             .pt(px(8.))
-            .child(
-                ui::text_field(
-                    &self.shortcuts.query,
-                    t("Search shortcuts"),
-                    Some("search"),
-                    Vec::new(),
-                    window,
-                    cx,
+            .child({
+                let toggle = ui::icon_toggle(
+                    "keybindings-by-key",
+                    "keyboard",
+                    t("Search by keys"),
+                    self.shortcuts.keys.is_some(),
                     theme,
                 )
-                .flex_1()
-                .min_w_0(),
-            )
+                .size(px(ui::COMPACT_HEIGHT))
+                .tab_index(0)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_key_search(window, cx)))
+                .into_any_element();
+                match &self.shortcuts.keys {
+                    None => ui::text_field(
+                        &self.shortcuts.query,
+                        t("Search shortcuts"),
+                        Some("search"),
+                        vec![toggle],
+                        window,
+                        cx,
+                        theme,
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                    Some(search) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(ui::CONTROL_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .pl(px(8.))
+                        .pr(px(3.))
+                        .rounded(px(ui::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(rgb(theme.accent))
+                        .bg(rgb(theme.terminal.background))
+                        .text_size(ui_text(12.))
+                        .child(crate::icons::icon("search", 14., theme.muted))
+                        .children(
+                            search
+                                .chord
+                                .as_ref()
+                                .map(|chord| ui::keycap(keybindings::format_chord(chord), theme)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme.muted))
+                                .child(if search.chord.is_some() {
+                                    t("Press Esc to exit.")
+                                } else {
+                                    t("Press a shortcut to search. Press Esc to exit.")
+                                }),
+                        )
+                        .child(toggle),
+                }
+            })
             .child(
                 icon_button("keybindings-open", "file-code", t("Open file"), theme)
                     .tab_index(0)
                     .on_click(cx.listener(|this, _, _, cx| this.open_keybindings(cx))),
             )
-            .child(
-                icon_button("keybindings-reload", "refresh", t("Reload"), theme)
-                    .tab_index(0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.shortcuts._load = Shortcuts::load(cx);
-                    })),
-            )
     }
 
     pub(super) fn shortcuts_page(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcuts.query.read(cx).value().trim().to_lowercase();
+        // `Some` while searching by keys; `Some(None)` before the first press.
+        let pressed = self
+            .shortcuts
+            .keys
+            .as_ref()
+            .map(|search| search.chord.as_deref().map(keybindings::format_chord));
         let visible: Vec<_> = keybindings::actions()
             .into_iter()
             .filter_map(|(id, label, defaults)| {
@@ -395,10 +498,14 @@ impl SettingsPanel {
                     .map(|chord| keybindings::format_chord(chord))
                     .collect();
                 shown.dedup();
-                format!("{label} {id} {} {}", shown.join(", "), chords.join(" "))
-                    .to_lowercase()
-                    .contains(&query)
-                    .then_some((id, label, shown))
+                let found = match &pressed {
+                    Some(Some(pressed)) => shown.contains(pressed),
+                    Some(None) => true,
+                    None => format!("{label} {id} {} {}", shown.join(", "), chords.join(" "))
+                        .to_lowercase()
+                        .contains(&query),
+                };
+                found.then_some((id, label, shown))
             })
             .collect();
         let groups = [

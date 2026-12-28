@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// RaKit's settings that exist here, searched here and in the palette.
-pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
+pub const SETTINGS: [(&str, &str, &[&str]); 12] = [
     (
         "General",
         "Appearance",
@@ -35,13 +35,12 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
             "Appearance mode",
             "Color theme",
             "Accent color",
-            "Language",
-            "Show shortcuts in empty terminals",
-            "Close to menu bar",
-            "Hide from Dock",
             "Window opacity",
-            "Window Blur Radius",
+            "Window blur radius",
             "UI font size",
+            "Language",
+            "Match terminal font size",
+            "Notes font size",
         ],
     ),
     (
@@ -54,6 +53,8 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
             "Network speed",
             "Network speed update interval",
             "Menu bar font size",
+            "Close to menu bar",
+            "Hide from Dock",
             "Top Processes",
             "Ping Workspaces",
             "SSH Workspaces",
@@ -65,20 +66,18 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
         "Terminal",
         "Appearance",
         &[
-            "Input type",
-            "Terminal tab layout",
-            "Terminal Background",
             "Terminal font",
             "Font weight",
             "Font size",
             "Line height",
-            "Match terminal font size",
-            "Notes font size",
             "Thin strokes",
             "Show ligatures in terminal",
             "Cursor type",
             "Blinking cursor",
+            "Terminal tab layout",
+            "Terminal Background",
             "Show sticky command headers",
+            "Show shortcuts in empty terminals",
             "Scrollback",
         ],
     ),
@@ -86,6 +85,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
         "Terminal",
         "Input",
         &[
+            "Input type",
             "Pair quotes and brackets",
             "Option as Meta",
             "Autosuggestions",
@@ -94,6 +94,28 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
             "Smart Select",
             "Word characters",
         ],
+    ),
+    (
+        "Terminal",
+        "Agents",
+        &[
+            "Show the agent bar",
+            "Extra agent commands",
+            "Agent notifications",
+            "Status over SSH",
+            "Claude Code status hooks",
+            "Codex status hooks",
+            "Gemini CLI status hooks",
+            "Antigravity status hooks",
+            "Copilot CLI status hooks",
+            "Droid status hooks",
+            "Amp status plugin",
+        ],
+    ),
+    (
+        "Terminal",
+        "Notifications",
+        &["Long command notifications", "Minimum command duration"],
     ),
     (
         "Terminal",
@@ -107,23 +129,6 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
         ],
     ),
     (
-        "Terminal",
-        "Notifications",
-        &[
-            "Agent notifications",
-            "Status over SSH",
-            "Claude Code status hooks",
-            "Codex status hooks",
-            "Gemini CLI status hooks",
-            "Antigravity status hooks",
-            "Copilot CLI status hooks",
-            "Droid status hooks",
-            "Amp status plugin",
-            "Long command notifications",
-            "Minimum command duration",
-        ],
-    ),
-    (
         "AI",
         "",
         &[
@@ -133,10 +138,10 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
             "Available models",
             "Command suggestions",
             "Ask AI and Explain error",
+            "AI commit messages",
             "AI in Notes",
             "AI in the SQL editor",
             "Custom instructions",
-            "Name",
             "Server URL",
             "Model",
             "Reasoning effort",
@@ -150,7 +155,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
         &[
             "Ping interval",
             "Ping notifications",
-            "Consecutive misses",
+            "Notify after missed replies",
             "Resume Ping on startup",
         ],
     ),
@@ -161,7 +166,7 @@ pub const SETTINGS: [(&str, &str, &[&str]); 11] = [
             "Maximum hops",
             "Probe timeout",
             "Save trace history",
-            "Clear history",
+            "Trace history",
         ],
     ),
     (
@@ -852,6 +857,10 @@ impl SettingsPanel {
             .find(|known| Some(**known) == label)
             .map(|label| (*label, true));
         self.menu = None;
+        self.shortcuts.stop_key_search();
+        if destination == "Keyboard Shortcuts" {
+            self.shortcuts.reload(cx);
+        }
         self.scroll.set_offset(Point::default());
         cx.notify();
     }
@@ -1789,7 +1798,11 @@ impl SettingsPanel {
                     "Ping" => &[
                         ("Ping interval", "/ping/intervalSeconds", false),
                         ("Ping notifications", "/ping/notifications", true),
-                        ("Consecutive misses", "/ping/notificationMisses", false),
+                        (
+                            "Notify after missed replies",
+                            "/ping/notificationMisses",
+                            false,
+                        ),
                         ("Resume Ping on startup", "/ping/resumeOnStartup", true),
                     ],
                     "Traceroute" => &[
@@ -1810,6 +1823,10 @@ impl SettingsPanel {
                         } else {
                             self.number(path, t(label), theme, window, cx)
                         };
+                        let control = disabled(
+                            control,
+                            path == "/ping/notificationMisses" && !settings.ping_notifications,
+                        );
                         self.row(theme, t(label), "", control, cx)
                     })
                     .collect();
@@ -1827,7 +1844,12 @@ impl SettingsPanel {
             ("AI", _) => self.ai_page(choices, theme, window, cx),
             ("General", "Menu Bar") => {
                 let rows = [
-                    ("Show menu bar icon", "/systray/showIcon", "", true),
+                    (
+                        "Show menu bar icon",
+                        "/systray/showIcon",
+                        "Latency and network speed stay visible without the icon.",
+                        true,
+                    ),
                     (
                         "Menu bar latency",
                         "/systray/latencyHostId",
@@ -1861,8 +1883,13 @@ impl SettingsPanel {
                     } else {
                         self.select(choices, path, 166., theme, cx)
                     };
-                    let unused = path == "/systray/latencyDisplay"
-                        && settings.menu_bar.latency_host.is_none();
+                    let menu = &settings.menu_bar;
+                    let unused = match path {
+                        "/systray/latencyDisplay" => menu.latency_host.is_none(),
+                        "/systray/networkSpeedUpdateSeconds" => !menu.network_speed,
+                        "/systray/fontSize" => menu.latency_host.is_none() && !menu.network_speed,
+                        _ => false,
+                    };
                     let control = disabled(control, unused);
                     self.row(theme, t(label), t(description), control, cx)
                 })
@@ -1874,6 +1901,29 @@ impl SettingsPanel {
                         self.row(theme, t(label), "", toggle, cx)
                     })
                     .collect();
+                let bar = &settings.menu_bar;
+                // Without an item in the menu bar there is nothing to come back from.
+                let no_item = !bar.show_icon && bar.latency_host.is_none() && !bar.network_speed;
+                let close = self.check(choices, "/general/closeToTray", theme, cx);
+                let close = disabled(close, no_item);
+                let dock = self.check(choices, "/general/hideFromDock", theme, cx);
+                let dock = disabled(dock, no_item && !bar.hide_from_dock);
+                let window_rows = vec![
+                    self.row(
+                        theme,
+                        t("Close to menu bar"),
+                        t("Keep running when the window closes."),
+                        close,
+                        cx,
+                    ),
+                    self.row(
+                        theme,
+                        t("Hide from Dock"),
+                        t("Open RaKit from the menu bar."),
+                        dock,
+                        cx,
+                    ),
+                ];
                 let mut menu = section(theme, "dock", t("Menu Bar"), rows);
                 if cx.has_global::<crate::menu_bar::MenuBarState>()
                     && cx.global::<crate::menu_bar::MenuBarState>().failed
@@ -1889,7 +1939,11 @@ impl SettingsPanel {
                         cx,
                     ));
                 }
-                vec![menu, section(theme, "list", t("Popup sections"), sections)]
+                vec![
+                    menu,
+                    section(theme, "window", t("Window"), window_rows),
+                    section(theme, "list", t("Popup sections"), sections),
+                ]
             }
             ("General", _) => {
                 let preset = if theme.dark {
@@ -1908,47 +1962,45 @@ impl SettingsPanel {
                     self.row(theme, t("Color theme"), "", picker, cx),
                 ];
                 // RaKit's accent applies to its own two palettes only.
-                if preset.starts_with("rakit-") {
-                    let swatches = self.swatches(theme, cx);
-                    rows.push(self.row(theme, t("Accent color"), "", swatches, cx));
-                }
+                let own = preset.starts_with("rakit-");
+                let swatches = disabled(self.swatches(theme, cx), !own);
+                let note = if own {
+                    ""
+                } else {
+                    "Only for the RaKit themes."
+                };
+                rows.push(self.row(theme, t("Accent color"), t(note), swatches, cx));
                 let opacity = self.range(&self.opacity, "%", theme, cx);
                 rows.push(self.row(theme, t("Window opacity"), "", opacity, cx));
                 let blur = self.range(&self.blur, " px", theme, cx);
-                rows.push(self.row(theme, t("Window Blur Radius"), "", blur, cx));
+                let opaque = settings.window_opacity >= 100;
+                let note = if opaque {
+                    "Lower the window opacity to use blur."
+                } else {
+                    ""
+                };
+                let blur = disabled(blur, opaque);
+                rows.push(self.row(theme, t("Window blur radius"), t(note), blur, cx));
                 let scale = self.number(UI_FONT_SCALE, t("UI font size"), theme, window, cx);
                 rows.push(self.row(theme, t("UI font size"), "", scale, cx));
                 let language = self.select(choices, "/general/language", 166., theme, cx);
-                let close = self.check(choices, "/general/closeToTray", theme, cx);
-                let dock = self.check(choices, "/general/hideFromDock", theme, cx);
-                let shortcuts = self.check(choices, SHOW_TERMINAL_SHORTCUTS, theme, cx);
-                let app = vec![
-                    self.row(theme, t("Language"), "", language, cx),
-                    self.row(
-                        theme,
-                        t("Show shortcuts in empty terminals"),
-                        "",
-                        shortcuts,
-                        cx,
-                    ),
-                    self.row(
-                        theme,
-                        t("Close to menu bar"),
-                        t("Keep running when the window closes."),
-                        close,
-                        cx,
-                    ),
-                    self.row(
-                        theme,
-                        t("Hide from Dock"),
-                        t("Open RaKit from the menu bar."),
-                        dock,
-                        cx,
-                    ),
+                rows.push(self.row(theme, t("Language"), "", language, cx));
+                let notes_match = self.check(choices, "/terminal/notesMatchTerminal", theme, cx);
+                let notes_size = self.number(
+                    "/terminal/notesFontSize",
+                    t("Notes font size"),
+                    theme,
+                    window,
+                    cx,
+                );
+                let notes_size = disabled(notes_size, settings.notes_match_terminal);
+                let notes = vec![
+                    self.row(theme, t("Match terminal font size"), "", notes_match, cx),
+                    self.row(theme, t("Notes font size"), "", notes_size, cx),
                 ];
                 vec![
                     section(theme, "color-mode", t("Appearance"), rows),
-                    section(theme, "window", t("App"), app),
+                    section(theme, "pencil", t("Notes"), notes),
                 ]
             }
             ("Terminal", "Appearance") => {
@@ -1960,14 +2012,24 @@ impl SettingsPanel {
                 let sticky = self.check(choices, "/terminal/stickyHeaders", theme, cx);
                 let scrollback =
                     self.number("/terminal/scrollback", t("Scrollback"), theme, window, cx);
-                let appearance = vec![
+                let shortcuts = self.check(choices, SHOW_TERMINAL_SHORTCUTS, theme, cx);
+                let layout_rows = vec![
                     self.row(theme, t("Terminal tab layout"), "", layout, cx),
                     self.row(theme, t("Terminal Background"), "", background, cx),
+                ];
+                let output = vec![
                     self.row(theme, t("Show sticky command headers"), "", sticky, cx),
                     self.row(
                         theme,
+                        t("Show shortcuts in empty terminals"),
+                        "",
+                        shortcuts,
+                        cx,
+                    ),
+                    self.row(
+                        theme,
                         t("Scrollback"),
-                        t("Reducing this discards older lines."),
+                        t("Lines of live output. Reducing this discards older lines."),
                         scrollback,
                         cx,
                     ),
@@ -1977,15 +2039,6 @@ impl SettingsPanel {
                 let size = self.number("/terminal/fontSize", t("Font size"), theme, window, cx);
                 let height =
                     self.number("/terminal/lineHeight", t("Line height"), theme, window, cx);
-                let notes_match = self.check(choices, "/terminal/notesMatchTerminal", theme, cx);
-                let notes_size = self.number(
-                    "/terminal/notesFontSize",
-                    t("Notes font size"),
-                    theme,
-                    window,
-                    cx,
-                );
-                let notes_size = disabled(notes_size, settings.notes_match_terminal);
                 let strokes = self.select(choices, "/terminal/thinStrokes", 166., theme, cx);
                 let ligatures = self.check(choices, "/terminal/fontLigatures", theme, cx);
                 let typography = vec![
@@ -1999,14 +2052,6 @@ impl SettingsPanel {
                     self.row(theme, t("Font weight"), "", weight, cx),
                     self.row(theme, t("Font size"), "", size, cx),
                     self.row(theme, t("Line height"), "", height, cx),
-                    self.row(
-                        theme,
-                        t("Match terminal font size"),
-                        t("Applies to Notes."),
-                        notes_match,
-                        cx,
-                    ),
-                    self.row(theme, t("Notes font size"), "", notes_size, cx),
                     self.row(
                         theme,
                         t("Thin strokes"),
@@ -2028,6 +2073,16 @@ impl SettingsPanel {
                     self.row(theme, t("Cursor type"), "", style, cx),
                     self.row(theme, t("Blinking cursor"), "", blink, cx),
                 ];
+                vec![
+                    section(theme, "hierarchy", t("Typography"), typography),
+                    section(theme, "cursor", t("Cursor"), cursor),
+                    section(theme, "window", t("Window"), layout_rows),
+                    section(theme, "terminal", t("Output"), output),
+                ]
+            }
+            ("Terminal", "Input") => {
+                // The shell's own prompt replaces the composer and its helpers.
+                let shell = settings.shell_input;
                 let kind = self.select(choices, "/terminal/inputType", 166., theme, cx);
                 let mut input = vec![self.row(
                     theme,
@@ -2037,15 +2092,8 @@ impl SettingsPanel {
                     cx,
                 )];
                 input.extend(self.input_example(theme, cx));
-                vec![
-                    section(theme, "color-mode", t("Appearance"), appearance),
-                    section(theme, "hierarchy", t("Typography"), typography),
-                    section(theme, "cursor", t("Cursor"), cursor),
-                    section(theme, "pencil", t("Input"), input),
-                ]
-            }
-            ("Terminal", "Input") => {
                 let pair = self.check(choices, "/terminal/pairBrackets", theme, cx);
+                let pair = disabled(pair, shell);
                 let meta = self.select(choices, "/terminal/optionAsMeta", 166., theme, cx);
                 let editing = vec![
                     self.row(theme, t("Pair quotes and brackets"), "", pair, cx),
@@ -2066,6 +2114,11 @@ impl SettingsPanel {
                 } else {
                     tf("Open completions with {0}.", &[&completions])
                 };
+                let (suggestions, tab, typing) = (
+                    disabled(suggestions, shell),
+                    disabled(tab, shell),
+                    disabled(typing, shell),
+                );
                 let suggestions = vec![
                     self.row(theme, t("Autosuggestions"), "", suggestions, cx),
                     self.row(theme, "Tab key behavior", note, tab, cx),
@@ -2076,7 +2129,6 @@ impl SettingsPanel {
                     .flex_none()
                     .w(px(166.))
                     .on_mouse_down_out(self.blur_on_press(&self.words))
-                    .when(settings.smart_select, |words| words.opacity(0.55).occlude())
                     .into_any_element();
                 let selection = vec![
                     self.row(
@@ -2089,30 +2141,14 @@ impl SettingsPanel {
                     self.row(
                         theme,
                         t("Word characters"),
-                        t("Used when Smart Select is off."),
+                        t("For double-click in live output, and everywhere when Smart Select is off."),
                         words,
                         cx,
                     ),
                 ];
-                let bar = self.check(choices, "/terminal/agentBar", theme, cx);
-                let commands = field(&self.agents, t("Extra agent commands"), theme, window, cx)
-                    .flex_none()
-                    .w(px(166.))
-                    .on_mouse_down_out(self.blur_on_press(&self.agents))
-                    .into_any_element();
-                let agents = vec![
-                    self.row(theme, t("Show the agent bar"), "", bar, cx),
-                    self.row(
-                        theme,
-                        t("Extra agent commands"),
-                        t("Command names to treat as CLI agents, separated by spaces."),
-                        commands,
-                        cx,
-                    ),
-                ];
                 vec![
+                    section(theme, "pencil", t("Input"), input),
                     section(theme, "pencil", t("Editing"), editing),
-                    section(theme, "terminal", t("CLI agents"), agents),
                     section(theme, "lightbulb", t("Suggestions"), suggestions),
                     section(theme, "case-sensitive", t("Selection"), selection),
                 ]
@@ -2141,6 +2177,13 @@ impl SettingsPanel {
                     window,
                     cx,
                 );
+                let off = settings.quake_enabled != Some(true);
+                let (hotkey, animation, width, height) = (
+                    disabled(hotkey, off),
+                    disabled(animation, off),
+                    disabled(width, off),
+                    disabled(height, off),
+                );
                 let rows = vec![
                     self.row(theme, t("Quake mode"), "", enabled, cx),
                     self.row(theme, t("Global hotkey"), "", hotkey, cx),
@@ -2150,7 +2193,7 @@ impl SettingsPanel {
                 ];
                 vec![section(theme, "dock", "Quake", rows)]
             }
-            _ => {
+            ("Terminal", "Agents") => {
                 let setup = match self.codex {
                     None => t("Checking…"),
                     Some(true) => t("Configured"),
@@ -2183,16 +2226,34 @@ impl SettingsPanel {
                 } else {
                     ""
                 };
-                let long = self.check(choices, "/terminal/notifications/longCommands", theme, cx);
-                let seconds = self.number(
-                    "/terminal/notifications/longCommandSeconds",
-                    t("Minimum command duration"),
-                    theme,
-                    window,
-                    cx,
-                );
+                let bar = self.check(choices, "/terminal/agentBar", theme, cx);
+                let commands = field(&self.agents, t("Extra agent commands"), theme, window, cx)
+                    .flex_none()
+                    .w(px(166.))
+                    .on_mouse_down_out(self.blur_on_press(&self.agents))
+                    .into_any_element();
+                let agents = vec![
+                    self.row(theme, t("Show the agent bar"), "", bar, cx),
+                    self.row(
+                        theme,
+                        t("Extra agent commands"),
+                        t("Command names to treat as CLI agents, separated by spaces."),
+                        commands,
+                        cx,
+                    ),
+                ];
                 let mut rows = vec![
-                    self.row(theme, t("Agent notifications"), note, codex, cx),
+                    self.row(
+                        theme,
+                        t("Agent notifications"),
+                        if note.is_empty() {
+                            t("Applies to every CLI agent.")
+                        } else {
+                            note
+                        },
+                        codex,
+                        cx,
+                    ),
                     self.row(
                         theme,
                         t("Status over SSH"),
@@ -2205,10 +2266,25 @@ impl SettingsPanel {
                     let controls = self.hook_controls(index, theme, cx);
                     rows.push(self.row(theme, label, t(note), controls, cx));
                 }
-                rows.extend([
+                vec![
+                    section(theme, "terminal", t("CLI agents"), agents),
+                    section(theme, "bell", t("Notifications"), rows),
+                ]
+            }
+            _ => {
+                let long = self.check(choices, "/terminal/notifications/longCommands", theme, cx);
+                let seconds = self.number(
+                    "/terminal/notifications/longCommandSeconds",
+                    t("Minimum command duration"),
+                    theme,
+                    window,
+                    cx,
+                );
+                let seconds = disabled(seconds, !settings.notify_long_commands);
+                let rows = vec![
                     self.row(theme, t("Long command notifications"), "", long, cx),
                     self.row(theme, t("Minimum command duration"), "", seconds, cx),
-                ]);
+                ];
                 vec![section(theme, "bell", t("Notifications"), rows)]
             }
         }
@@ -2415,7 +2491,7 @@ impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Prefs::get(cx).theme;
         let needs_preview = self.destination == "Terminal"
-            && self.tab == "Appearance"
+            && self.tab == "Input"
             && Prefs::get(cx).settings.shell_input
             && self.search.read(cx).value().is_empty();
         if needs_preview && self.prompt_preview.is_none() {

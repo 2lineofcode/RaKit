@@ -504,7 +504,8 @@ impl GitPanel {
                     && changes.iter().all(|c| c.group != "conflicts"));
         let generating = self.commit_ai.is_some();
         let can_generate = generating || self.can_draft_commit(cx);
-        let ai = Prefs::get(cx).settings.ai.enabled;
+        let settings = &Prefs::get(cx).settings;
+        let ai = settings.ai.enabled && settings.ai_features.commit;
         div()
             .flex_none()
             .flex()

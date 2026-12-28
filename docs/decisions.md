@@ -246,3 +246,13 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 ## D37. Dialog Git memakai fade dan slide
 
 **28 Desember 2026, atas permintaan pemilik proyek.** Di dialog Git, D16 tidak lagi membatasi gerak ke slide saja. Dialog dan latarnya muncul dengan fade dan geser (260 ms) serta hilang dalam 150 ms. Isi tab, menu, dialog aksi, baris daftar (bergantian), dan diff yang baru dibuka ikut fade. Indikator tab meluncur, dan panah perubahan menggulir halus. Reduce Motion tetap mematikan semuanya. Dialog dan panel lain masih mengikuti D16.
+
+## D38. Settings dirapikan menurut fungsinya
+
+**28 Desember 2026, atas permintaan pemilik proyek.**
+
+- Terminal mendapat tab Agents: agent bar, perintah agent tambahan, notifikasi agent, relay SSH, dan hook status. Ini memindahkan agent bar dan perintah tambahan dari Terminal → Input (D22). Tab Notifications hanya berisi notifikasi command panjang.
+- Input type pindah ke Terminal → Input. Close to menu bar dan Hide from Dock pindah ke General → Menu Bar. Pengaturan font Notes pindah ke General → Appearance.
+- Field Name pada AI dihapus dari UI. Key `/ai/name` tetap dibaca dan ditulis preset, jadi format data tidak berubah.
+- Key baru `/nativeAi/commit` (default aktif) mengatur draf pesan commit AI di Git.
+- Kontrol yang sedang tidak berpengaruh tampil nonaktif. Dock tidak disembunyikan bila menu bar tidak punya item.

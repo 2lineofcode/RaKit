@@ -396,7 +396,7 @@ pub fn save(
     let path = data.root().join("keybindings.json");
     let current = read(data);
     if current.as_deref() != expected || current.is_none() && path.exists() {
-        return Err("Reload keybindings before editing.".into());
+        return Err("Reopen Keyboard Shortcuts before editing.".into());
     }
     let document: serde_json::Map<String, Value> = overrides
         .iter()

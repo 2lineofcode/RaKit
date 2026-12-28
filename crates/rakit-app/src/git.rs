@@ -1352,8 +1352,9 @@ impl GitPanel {
             cx.notify();
             return;
         }
-        let settings = &crate::prefs::Prefs::get(cx).settings.ai;
-        if !settings.enabled || !self.can_draft_commit(cx) {
+        let all = &crate::prefs::Prefs::get(cx).settings;
+        let settings = &all.ai;
+        if !settings.enabled || !all.ai_features.commit || !self.can_draft_commit(cx) {
             return;
         }
         let Some(Loaded::Changes(files)) = &self.data else {

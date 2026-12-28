@@ -415,6 +415,19 @@ pub fn icon_button(
         .tooltip(move |window, cx| crate::ui::tooltip(label.clone()).build(window, cx))
 }
 
+/// An [`icon_button`] that stays highlighted while its mode is on.
+pub fn icon_toggle(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    on: bool,
+    theme: Theme,
+) -> Stateful<Div> {
+    icon_button(id, name, label, theme)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .when(on, |button| button.bg(rgb(theme.accent_soft)))
+}
+
 pub fn icon_button_base(
     id: impl Into<ElementId>,
     name: &'static str,

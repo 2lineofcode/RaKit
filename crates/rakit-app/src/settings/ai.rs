@@ -3,8 +3,8 @@
 use super::*;
 use gpui_kit::component::input::InputEvent;
 use rakit_core::settings::{
-    AI_ASK, AI_INSTRUCTIONS, AI_INSTRUCTIONS_LIMIT, AI_NOTES, AI_SQL, AI_SUGGESTIONS, AiFeatures,
-    AiSettings,
+    AI_ASK, AI_COMMIT, AI_INSTRUCTIONS, AI_INSTRUCTIONS_LIMIT, AI_NOTES, AI_SQL, AI_SUGGESTIONS,
+    AiFeatures, AiSettings,
 };
 
 const FIELDS: [(&str, &str, usize); 3] = [
@@ -173,6 +173,7 @@ pub(super) fn append_choices(
         switch(AI_ASK, features.ask),
         switch(AI_NOTES, features.notes),
         switch(AI_SQL, features.sql),
+        switch(AI_COMMIT, features.commit),
         switch("/ai/enabled", settings.enabled),
         choice(
             "/ai/provider",
@@ -514,7 +515,7 @@ impl SettingsPanel {
             self.row(
                 theme,
                 t("Enable AI integration"),
-                t("Use your AI provider in Terminal, Notes, and the SQL editor."),
+                t("Use your AI provider in Terminal, Notes, Git, and the SQL editor."),
                 self.check(choices, "/ai/enabled", theme, cx),
                 cx,
             ),
@@ -547,11 +548,12 @@ impl SettingsPanel {
             provider.push(self.row(
                 theme,
                 t("Preset"),
-                t("Fills in the name and server address."),
+                t("Fills in the server address."),
                 self.select(choices, PRESET, wide, theme, cx),
                 cx,
             ));
-            for ((label, _, _), input) in FIELDS.iter().take(2).zip(self.ai.inputs.clone()) {
+            for ((label, _, _), input) in FIELDS.iter().zip(self.ai.inputs.clone()).skip(1).take(1)
+            {
                 let label = t(label);
                 let control = field(&input, label, theme, window, cx)
                     .w(px(wide))
@@ -593,7 +595,8 @@ impl SettingsPanel {
                 }
                 _ => t("Enter a valid server URL first."),
             };
-            let removable = matches!(&self.ai.key_saved, Some((saved, true)) if url.trim() == saved);
+            let removable =
+                matches!(&self.ai.key_saved, Some((saved, true)) if url.trim() == saved);
             let remove = removable
                 .then(|| {
                     crate::ui::icon_button(
@@ -654,6 +657,11 @@ impl SettingsPanel {
                 "Ask AI and Explain error",
                 "Questions about the terminal and its output.",
             ),
+            (
+                AI_COMMIT,
+                "AI commit messages",
+                "Draft a commit message from staged changes in Git.",
+            ),
             (AI_NOTES, "AI in Notes", "Write and rewrite note text."),
             (AI_SQL, "AI in the SQL editor", "Write and explain queries."),
         ]
@@ -661,6 +669,11 @@ impl SettingsPanel {
         .map(|(path, label, note)| {
             let toggle = self.check(choices, path, theme, cx);
             let toggle = disabled(toggle, !settings.enabled);
+            let note = if path == AI_SUGGESTIONS && !Prefs::get(cx).settings.autosuggestions {
+                "Turn on Autosuggestions in Terminal › Input."
+            } else {
+                note
+            };
             self.row(theme, t(label), t(note), toggle, cx)
         })
         .collect();

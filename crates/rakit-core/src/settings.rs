@@ -15,10 +15,11 @@ pub const AI_SUGGESTIONS: &str = "/nativeAi/suggestions";
 pub const AI_ASK: &str = "/nativeAi/ask";
 pub const AI_NOTES: &str = "/nativeAi/notes";
 pub const AI_SQL: &str = "/nativeAi/sql";
+pub const AI_COMMIT: &str = "/nativeAi/commit";
 pub const AI_INSTRUCTIONS: &str = "/nativeAi/instructions";
 /// Longest custom instruction, in bytes.
 pub const AI_INSTRUCTIONS_LIMIT: usize = 500;
-const NATIVE_KEYS: [&str; 8] = [
+const NATIVE_KEYS: [&str; 9] = [
     "/terminal/agentBar",
     "/terminal/agentCommands",
     SHOW_TERMINAL_SHORTCUTS,
@@ -26,6 +27,7 @@ const NATIVE_KEYS: [&str; 8] = [
     AI_ASK,
     AI_NOTES,
     AI_SQL,
+    AI_COMMIT,
     AI_INSTRUCTIONS,
 ];
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
@@ -166,6 +168,7 @@ pub struct AiFeatures {
     pub ask: bool,
     pub notes: bool,
     pub sql: bool,
+    pub commit: bool,
     /// Added to the instructions of questions, Notes and SQL requests.
     pub instructions: String,
 }
@@ -177,6 +180,7 @@ impl Default for AiFeatures {
             ask: true,
             notes: true,
             sql: true,
+            commit: true,
             instructions: String::new(),
         }
     }
@@ -544,6 +548,7 @@ impl Settings {
             (AI_ASK, &mut features.ask),
             (AI_NOTES, &mut features.notes),
             (AI_SQL, &mut features.sql),
+            (AI_COMMIT, &mut features.commit),
         ] {
             if let Some(on) = flag(pointer) {
                 *field = on;
@@ -795,6 +800,7 @@ mod tests {
             (AI_ASK, json!(false)),
             (AI_NOTES, json!(false)),
             (AI_SQL, json!(false)),
+            (AI_COMMIT, json!(false)),
             (AI_INSTRUCTIONS, json!("Jawab dalam Bahasa Indonesia.")),
         ];
         let profile = tempfile::tempdir().unwrap();

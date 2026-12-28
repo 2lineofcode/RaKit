@@ -165,9 +165,11 @@ pub fn start(
                 sampler.reset_speed();
             }
             let retry = matches!(event, Some(Event::Refresh));
-            if (retry || previous.is_none()) && dock != Some(menu.hide_from_dock) {
-                let success = rakit_platform::menu_bar::dock_visible(!menu.hide_from_dock, mtm);
-                dock = success.then_some(menu.hide_from_dock);
+            // Hiding both the Dock icon and every menu bar item would strand the app.
+            let hide = menu.hide_from_dock && enabled(menu);
+            if (retry || previous.is_none()) && dock != Some(hide) {
+                let success = rakit_platform::menu_bar::dock_visible(!hide, mtm);
+                dock = success.then_some(hide);
             }
             if enabled(menu) {
                 if status.is_none() && retry {
@@ -487,11 +489,7 @@ fn set_title(
         description,
         ..
     } = &next;
-    let base = if dev {
-        "RaKit (Dev)"
-    } else {
-        "RaKit"
-    };
+    let base = if dev { "RaKit (Dev)" } else { "RaKit" };
     let spoken = [
         base,
         if dot.is_some() { description } else { latency },

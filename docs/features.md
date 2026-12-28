@@ -70,7 +70,7 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 - Seret satu tab ke tepi untuk memisahkannya atau ke tengah maupun baris tab preview lain untuk menggabungkannya. Tunggu penyimpanan selesai sebelum memindahkan satu tab ke pane lain. Seret pembatas untuk mengubah ukuran dan klik ganda pada header untuk memperbesar atau mengembalikan pane.
 - Preview file: mode Source memakai lipatan dari parser editor dan shortcut Cmd+Option+[ / Cmd+Option+]. Preview gambar lokal dan SSH menampilkan dimensi piksel, Fit, dan 100%, termasuk format BMP dan ICO. Warna sintaks mengikuti tema. Mermaid dan rumus LaTeX di Markdown tampil sebagai teks (D33).
 - Shell lokal: setelah shell yang sudah siap keluar, pane yang sama memulai PTY baru setelah cleanup. Draft dan blok tetap berada di pane. Output command tanpa prompt akhir disimpan di memori dengan status Unknown.
-- Notifikasi: command panjang dan event Codex memakai notifikasi sistem GPUI. Event Codex dari tab lain memberi badge serta toast saat jendela aktif. Settings → Terminal → Notifications menyediakan salin konfigurasi relay untuk SSH.
+- Notifikasi: command panjang dan event Codex memakai notifikasi sistem GPUI. Event Codex dari tab lain memberi badge serta toast saat jendela aktif. Settings → Terminal → Agents menyediakan salin konfigurasi relay untuk SSH.
 - Tab: tab bisa difokus dan diurutkan melalui keyboard. Saat drag, pratinjau seukuran tab mengikuti pointer, target diberi garis, dan strip menggulir di tepinya. Escape membatalkan drag. Preview dan draft melekat pada pane. Menutup pane, tab, jendela, atau aplikasi meminta konfirmasi jika ada draft file.
 
 ### Validasi fase 1 dan 2 (26 Desember 2026)
