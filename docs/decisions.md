@@ -279,3 +279,7 @@ File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa f
 ## D42. Gerak di popup menu bar
 
 **28 Desember 2026, atas permintaan pemilik proyek.** Saat dibuka dan ditutup, seluruh window popup (termasuk bayangannya) fade sambil turun atau naik 10 pt lewat animasi AppKit (220 ms masuk, 160 ms keluar). Popup dibuka dengan data terakhir supaya tidak terisi bertahap. Angka CPU, GPU, dan RAM, grafik batang, serta meter RAM bergerak ke nilai baru tiap sampel. Bagian yang dibuka ikut fade dan chevron-nya berputar. Tidak ada animasi terus-menerus, dan Reduce Motion tetap mematikan semuanya.
+
+## D43. Tombol lompat Terminal meluncur dan menggulir halus
+
+**28 Desember 2026, atas permintaan pemilik proyek.** Tombol "Jump to command start" dan "Jump to bottom" menjadi pill yang meluncur masuk dan keluar (180 ms, tanpa fade, sesuai D16). Klik keduanya menggulir daftar block dengan halus (280 ms) sampai tujuan; jarak yang lebih dari satu setengah layar dilompati lebih dulu. Scroll manual membatalkan gerak, dan Reduce Motion membuatnya langsung. Ini pengecualian D16 untuk daftar block; grid live tetap tanpa animasi.

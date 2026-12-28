@@ -436,6 +436,42 @@ pub fn icon_button(
         .tooltip(move |window, cx| crate::ui::tooltip(label.clone()).build(window, cx))
 }
 
+/// A named action floating over content, such as a jump in the terminal. The
+/// caller places it and attaches the click.
+pub fn floating_pill(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .occlude()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .h(px(COMPACT_HEIGHT))
+        .pl(px(8.))
+        .pr(px(10.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba((theme.heading << 8) | 0x18))
+        .bg(rgb(theme.surface))
+        .shadow_md()
+        .cursor_pointer()
+        .font_family(".SystemUIFont")
+        .text_size(ui_text(11.))
+        .line_height(ui_text(16.))
+        .text_color(rgb(theme.secondary))
+        .hover(move |pill| pill.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
+        .child(crate::icons::icon(name, 12., theme.secondary))
+        .child(label)
+}
+
 /// An [`icon_button`] that stays highlighted while its mode is on.
 pub fn icon_toggle(
     id: impl Into<ElementId>,

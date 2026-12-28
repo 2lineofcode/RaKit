@@ -133,6 +133,47 @@ impl Reveal {
     }
 }
 
+/// A floating control that slides into view and back out. The caller clips it.
+#[derive(Default)]
+pub struct Peek {
+    shown: bool,
+    turn: usize,
+    since: Option<std::time::Instant>,
+}
+
+impl Peek {
+    pub fn set(&mut self, shown: bool) {
+        if shown != self.shown {
+            self.shown = shown;
+            self.turn += 1;
+            self.since = Some(std::time::Instant::now());
+        }
+    }
+
+    fn moving(&self) -> bool {
+        self.since.is_some_and(|since| since.elapsed() < REVEAL)
+    }
+
+    /// Whether to draw the content: it stays while it slides away.
+    pub fn present(&self) -> bool {
+        self.shown || self.moving()
+    }
+
+    /// `hidden` is how far down (negative: up) the content sits when gone.
+    pub fn wrap(&self, content: Stateful<Div>, hidden: Pixels) -> AnyElement {
+        let content = content.relative();
+        if !self.moving() {
+            return content.into_any_element();
+        }
+        let shown = self.shown;
+        content
+            .with_animation(("peek", self.turn), timing(180), move |content, delta| {
+                content.top(hidden * if shown { 1. - delta } else { delta })
+            })
+            .into_any_element()
+    }
+}
+
 /// A panel that grows from and shrinks into the bottom edge, such as the composer.
 #[derive(Default)]
 pub struct Slot {

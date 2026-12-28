@@ -9,11 +9,12 @@ use super::{
 };
 use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
+use crate::ui::floating_pill;
 use crate::{
     icons::{icon, icon_button, short_home, short_path},
     prefs::Prefs,
 };
-use gpui::{prelude::*, *};
+use gpui::{ease_out_quint, prelude::*, *};
 use rakit_core::i18n::t;
 use rakit_core::theme::Theme;
 use rakit_terminal::{Block, OutputLine};
@@ -287,8 +288,25 @@ impl BlockScroll {
     }
 }
 
+/// A click on a jump button scrolls there instead of cutting to it.
+#[derive(Clone, Copy)]
+struct Glide {
+    /// The block to put at the top, or the bottom of the list.
+    to: Option<u64>,
+    /// Where it started, taken from the first frame.
+    from: Option<Pixels>,
+    since: std::time::Instant,
+}
+
+const GLIDE: std::time::Duration = std::time::Duration::from_millis(280);
+
 #[derive(Default)]
 pub(super) struct BlockList {
+    glide: Option<Glide>,
+    /// The pointer is on the pinned header, or on the button under it.
+    pin_hover: [bool; 2],
+    pin_peek: crate::motion::Peek,
+    bottom_peek: crate::motion::Peek,
     pub(super) blocks: Vec<Arc<Block>>,
     revision: u64,
     pub(super) asks: Vec<super::ai::Entry>,
@@ -535,6 +553,61 @@ impl BlockList {
         if !self.away.get() {
             self.scroll.scroll_to_bottom();
         }
+    }
+
+    /// Scroll smoothly to a block's first line, or to the bottom.
+    fn glide(&mut self, to: Option<u64>, still: bool) {
+        match (still, to) {
+            (true, Some(id)) => self.scroll_to(id),
+            (true, None) => self.jump_to_bottom(),
+            (false, _) => {
+                // Following the output would cut the movement short.
+                self.away.set(true);
+                self.glide = Some(Glide {
+                    to,
+                    from: None,
+                    since: std::time::Instant::now(),
+                });
+            }
+        }
+    }
+
+    /// Move one frame along the glide. Returns whether another is due.
+    fn advance_glide(&mut self) -> bool {
+        let Some(mut glide) = self.glide else {
+            return false;
+        };
+        let row = match glide.to {
+            Some(id) => self
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Meta(block) if self.blocks[*block].id == id)),
+            None => None,
+        };
+        if glide.to.is_some() && row.is_none() {
+            self.glide = None;
+            return false;
+        }
+        let max = self.scroll.max_top();
+        let target = row.map_or(max, |row| self.scroll.span(row, row).0.min(max));
+        // A long way is mostly skipped, so the glide stays readable.
+        let reach = self.scroll.list.viewport_bounds().size.height * 1.5;
+        let from = *glide
+            .from
+            .get_or_insert_with(|| self.scroll.top().clamp(target - reach, target + reach));
+        let delta = glide.since.elapsed().as_secs_f32() / GLIDE.as_secs_f32();
+        if delta < 1. {
+            self.scroll
+                .scroll_to(from + (target - from) * ease_out_quint()(delta));
+            self.glide = Some(glide);
+            return true;
+        }
+        self.glide = None;
+        match row {
+            Some(row) => self.scroll.scroll_to_item(row, ScrollStrategy::Top),
+            None => self.jump_to_bottom(),
+        }
+        true
     }
 
     pub(super) fn jump_to_bottom(&self) {
@@ -1453,7 +1526,7 @@ impl Pane {
             t("Jump to command start"),
             true,
             false,
-            Box::new(move |this, _, _| this.history.scroll_to(id)),
+            Box::new(move |this, _, cx| this.history.glide(Some(id), cx.reduce_motion())),
         );
         let saved = chosen
             .first()
@@ -2147,10 +2220,14 @@ impl Pane {
         first: usize,
         line_height: Pixels,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let theme = Prefs::get(cx).theme;
         let panel = div()
-            .group("pinned")
+            .id("pinned-panel")
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.history.pin_hover[0] = *hovered;
+                cx.notify();
+            }))
             .absolute()
             .top_0()
             .left_0()
@@ -2235,34 +2312,36 @@ impl Pane {
                         )
                         .children(filtering.then(|| self.render_filter(id, cx)).flatten()),
                 )
-                .children(jumpable.then(|| {
+                .children((jumpable && self.history.pin_peek.present()).then(|| {
+                    let pill = floating_pill(
+                        "block-jump",
+                        "chevron-up",
+                        t("Jump to command start"),
+                        theme,
+                    )
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        this.history.pin_hover[1] = *hovered;
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.history.glide(Some(id), cx.reduce_motion());
+                        cx.notify();
+                    }));
+                    // The pill comes out from under the header's edge.
                     div()
                         .absolute()
-                        .bottom(px(-9.))
+                        .bottom(px(-34.))
                         .left_0()
                         .w_full()
                         .flex()
                         .justify_center()
-                        .invisible()
-                        .group_hover("pinned", |button| button.visible())
                         .child(
-                            icon_button(
-                                "block-jump",
-                                "chevron-up",
-                                t("Jump to command start"),
-                                theme,
-                            )
-                            .w(px(28.))
-                            .h(px(18.))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .bg(rgb(theme.panel))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.history.scroll_to(id);
-                                    cx.notify();
-                                },
-                            )),
+                            div()
+                                .h(px(34.))
+                                .px(px(8.))
+                                .pt(px(4.))
+                                .overflow_hidden()
+                                .child(self.history.pin_peek.wrap(pill, px(-34.))),
                         )
                 })),
         )
@@ -2302,10 +2381,19 @@ impl Pane {
         if !self.history.away.get() {
             scroll.scroll_to_bottom();
         }
+        if self.history.advance_glide() {
+            window.request_animation_frame();
+        }
+        let scroll = &self.history.scroll;
         let top = scroll.top();
         let offset = scroll.row_at(top);
         let first = offset.item_ix.min(count.saturating_sub(1));
-        let jump = self.history.away.get() && !scroll.at_bottom();
+        let jump = self.history.away.get()
+            && !scroll.at_bottom()
+            && self.history.glide.is_none_or(|glide| glide.to.is_some());
+        self.history.bottom_peek.set(jump);
+        let hover = self.history.pin_hover;
+        self.history.pin_peek.set(hover[0] || hover[1]);
         let header_above = match self.history.rows.get(first) {
             None | Some(Row::Gap(_) | Row::Ask(_) | Row::LiveGap) => false,
             Some(Row::Meta(_) | Row::LiveMeta) => offset.offset_in_item > px(0.),
@@ -2314,6 +2402,10 @@ impl Pane {
         let sticky = (pin && top > px(0.) && header_above)
             .then(|| self.pinned_header(first, line_height, cx))
             .flatten();
+        if sticky.is_none() {
+            self.history.pin_hover = [false; 2];
+        }
+        let scroll = &self.history.scroll;
         // Unless pinned, the filter bar lies over the rows kept for it.
         let pinned_block = sticky
             .is_some()
@@ -2353,6 +2445,8 @@ impl Pane {
             // The list's scroll state becomes readable after this callback returns.
             cx.defer(move |cx| {
                 let _ = pane.update(cx, |pane, cx| {
+                    // Scrolling by hand takes over from a glide.
+                    pane.history.glide = None;
                     pane.history.away.set(!pane.history.at_bottom());
                     cx.notify();
                 });
@@ -2452,39 +2546,22 @@ impl Pane {
             .line_height(line_height)
             .child(list)
             .children(sticky)
-            .children(jump.then(|| {
-                div()
-                    .id("jump-bottom")
-                    .absolute()
-                    .right(px(16.))
-                    .bottom(px(10.))
-                    .occlude()
-                    .cursor_pointer()
-                    .h(px(28.))
-                    .px(px(9.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.panel))
-                    .shadow(vec![BoxShadow {
-                        color: rgba(0x00000033).into(),
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(10.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .font_family(".SystemUIFont")
-                    .text_size(ui_text(12.))
-                    .text_color(rgb(theme.secondary))
-                    .hover(move |button| button.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
+            .children(self.history.bottom_peek.present().then(|| {
+                let pill = floating_pill("jump-bottom", "chevron-down", t("Jump to bottom"), theme)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.history.jump_to_bottom();
+                        this.history.glide(None, cx.reduce_motion());
                         cx.notify();
-                    }))
-                    .child("Jump to bottom ↓")
-                    .rise_in("jump-bottom-slide")
+                    }));
+                // Clipped at the bottom edge, which it slides out of.
+                div()
+                    .absolute()
+                    .right(px(8.))
+                    .bottom_0()
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .pb(px(10.))
+                    .overflow_hidden()
+                    .child(self.history.bottom_peek.wrap(pill, px(40.)))
             }))
             .into_any_element()
     }
