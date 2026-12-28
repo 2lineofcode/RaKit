@@ -325,3 +325,7 @@ ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps 
 - Jawaban hanya disimpan di memori, diteruskan ke OpenSSH lewat askpass, dan tidak ditulis ke disk. Password yang diketik di dialog disimpan sementara di memori. Bila login berhasil, tawaran D48 mengisikannya (tersamar) ke form host, juga untuk host tersimpan yang belum punya password. Password baru ditulis ke disk saat pengguna menyimpan form.
 - Batal (atau Escape) mengakhiri percobaan login.
 - Jalur yang tidak memakai dialog tetap bertanya di terminal: jump host, `ssh` dengan `RemoteCommand` atau multiplexing kustom, `command ssh`, SFTP, dan Port Forwarding.
+
+## D51. Fokus composer sedikit diperhalus
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Border dan glow `accent` saat fokus (D39) tetap ada, tetapi lebih tipis: border sekitar 56% dan glow sekitar 14%.

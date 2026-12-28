@@ -726,7 +726,11 @@ pub const COMPOSER_MARGIN: f32 = 10.;
 /// accent color while it has the keyboard.
 pub fn composer_card(focused: bool, theme: Theme) -> Div {
     let (border, shadow, blur) = if focused {
-        (rgb(theme.accent), rgba((theme.accent << 8) | 0x40), 9.)
+        (
+            rgba((theme.accent << 8) | 0x90),
+            rgba((theme.accent << 8) | 0x24),
+            8.,
+        )
     } else {
         (rgb(theme.line), rgba(0x0000_0014), 6.)
     };
