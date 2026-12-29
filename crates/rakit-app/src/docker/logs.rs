@@ -191,6 +191,7 @@ impl DockerView {
         if let Some((search, _)) = &self.search {
             search.update(cx, |search, cx| search.set_value("", window, cx));
         }
+        self.inspecting = None;
         self.overlay = Overlay::Logs(Box::new(Logs::new(title, sources, cx)));
         self.restart_logs(cx);
         self.focus.focus(window, cx);

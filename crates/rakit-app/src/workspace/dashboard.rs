@@ -489,7 +489,7 @@ impl Workspace {
                     .children(d.filters.clone()),
             )
             .when(empty, |page| {
-                page.child(ui::empty_state(
+                let state = ui::empty_state(
                     "terminal",
                     if counts[0] == 0 {
                         t("No active CLI agents.")
@@ -497,7 +497,12 @@ impl Workspace {
                         t("No matches")
                     },
                     theme,
-                ))
+                );
+                page.child(state.when(counts[0] == 0, |state| {
+                    state.child(div().text_color(rgb(theme.secondary)).child(t(
+                        "Run a CLI agent such as claude or codex in a terminal and it shows up here.",
+                    )))
+                }))
             })
             .when(!empty, |page| {
                 page.child(

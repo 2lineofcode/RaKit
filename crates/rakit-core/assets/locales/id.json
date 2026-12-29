@@ -1,4 +1,6 @@
 {
+  "Select a container to see its actions.": "Pilih container untuk melihat aksinya.",
+  "Run a CLI agent such as claude or codex in a terminal and it shows up here.": "Jalankan agen CLI seperti claude atau codex di terminal, lalu agennya muncul di sini.",
 "Agent Dashboard": "Dasbor Agen",
 "Active agents": "Agen aktif",
 "Waiting for you": "Menunggu masukan",

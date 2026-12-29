@@ -31,9 +31,18 @@ impl Pane {
         let command = block.command.trim();
         !command.is_empty()
             && command.len() <= 64 * 1024
-            && !command
-                .split_whitespace()
-                .any(|word| super::attach::agent_named(word, None).is_some())
+            && !command.split(['\n', ';', '|', '&']).any(|part| {
+                part.split_whitespace()
+                    .find(|word| {
+                        !word.contains('=')
+                            && !word.starts_with('-')
+                            && !matches!(
+                                *word,
+                                "env" | "nohup" | "exec" | "command" | "npx" | "bunx"
+                            )
+                    })
+                    .is_some_and(|program| super::attach::agent_named(program, None).is_some())
+            })
             && super::attach::custom_agent(
                 command,
                 &crate::prefs::Prefs::get(cx).settings.agent_commands,

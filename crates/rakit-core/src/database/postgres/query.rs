@@ -716,7 +716,7 @@ pub async fn run(
             let mut bytes = result.columns.len();
             for index in 0..result.columns.len() {
                 let value: Option<&str> = row.try_get(index).map_err(failed)?;
-                bytes += value.map_or(0, str::len);
+                bytes += value.map_or(0, |v| v.len().min(crate::database::sqlite::ROW_CELL_COST));
                 values.push(value.map(str::to_owned));
             }
             if bytes > remaining {

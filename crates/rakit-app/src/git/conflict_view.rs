@@ -979,7 +979,13 @@ impl GitPanel {
         let compact = width < NARROW || window.viewport_size().height < SHORT;
         let current = resolver.current;
 
-        let counter = if total == 0 {
+        let unreadable = total == 0
+            && resolver.editors[RESULT]
+                .as_ref()
+                .is_some_and(|editor| has_markers(&editor.read(cx).value()));
+        let counter = if unreadable {
+            t("The result still has lines that look like conflict markers.").to_owned()
+        } else if total == 0 {
             t("No marked conflicts").to_owned()
         } else {
             tf(
@@ -1295,7 +1301,7 @@ impl GitPanel {
             let height = window.viewport_size().height * 0.8;
             let split = resolver
                 .split
-                .unwrap_or(height * 0.32)
+                .unwrap_or(height * 0.22)
                 .clamp(px(80.), (height - px(330.)).max(px(80.)));
             let base = resolver.show_base && conflict.versions[0] != Version::Missing;
             let line = || div().flex_none().w(px(1.)).h_full().bg(rgb(theme.line));

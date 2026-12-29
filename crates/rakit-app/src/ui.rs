@@ -1181,7 +1181,7 @@ pub fn shortcut_hint(
     action: &dyn Action,
     context: &str,
     window: &Window,
-    cx: &App,
+    _cx: &App,
 ) -> String {
     KeyContext::parse(context)
         .ok()
@@ -1190,15 +1190,7 @@ pub fn shortcut_hint(
         })
         .map_or_else(
             || label.to_owned(),
-            |binding| {
-                let keys = binding
-                    .keystrokes()
-                    .iter()
-                    .map(|key| key.display(cx.platform_info().os).to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!("{label} ({keys})")
-            },
+            |binding| format!("{label} ({})", shortcut(binding)),
         )
 }
 

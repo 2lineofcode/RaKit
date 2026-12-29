@@ -565,11 +565,11 @@ impl Pane {
     /// Wheel and trackpad. Agents over SSH scroll RaKit's history first, as in RaKit.
     fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let mut moved = event.delta.pixel_delta(self.line).y / self.line;
-        self.report_scroll(moved, cx);
         let agent = self.detected_agent().is_some();
         if agent && event.delta.precise() {
             moved *= 0.5;
         }
+        self.report_scroll(moved, cx);
         self.scroll_remainder += moved;
         let lines = self.scroll_remainder.trunc() as i32;
         if lines == 0 {

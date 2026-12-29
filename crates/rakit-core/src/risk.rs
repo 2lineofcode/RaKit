@@ -55,7 +55,12 @@ pub fn looks_destructive(command: &str) -> bool {
                 .split_whitespace()
                 .map(|word| word.trim_matches(['\'', '"']))
                 // Assignments before a program belong to its environment.
-                .skip_while(|word| word.contains('=') && !word.starts_with('-'));
+                .skip_while(|word| {
+                    matches!(
+                        *word,
+                        "do" | "then" | "else" | "elif" | "{" | "!" | "command"
+                    ) || word.contains('=') && !word.starts_with('-')
+                });
             let Some(program) = words.next() else {
                 return false;
             };
@@ -68,6 +73,9 @@ pub fn looks_destructive(command: &str) -> bool {
                 || WITH.iter().any(|(name, risky)| {
                     *name == program && arguments.iter().any(|word| risky.contains(word))
                 })
+                || program == "git"
+                    && arguments.first() == Some(&"checkout")
+                    && arguments.iter().any(|word| matches!(*word, "." | "--"))
         })
         || overwrites(command)
 }
@@ -119,6 +127,11 @@ mod tests {
             "find . -name '*.o' -delete",
             "psql -c 'DROP TABLE users'",
             "echo hi > notes.txt",
+            "for f in *.log; do rm \"$f\"; done",
+            "if true; then rm a; fi",
+            "{ rm a; }",
+            "git checkout -- .",
+            "git checkout .",
             "sudo make install",
         ] {
             assert!(looks_destructive(command), "{command}");
@@ -127,6 +140,7 @@ mod tests {
             "ls -la",
             "git status",
             "git push origin main",
+            "git checkout main",
             "make test 2>&1 | tee log",
             "echo hi >> notes.txt",
             "cargo build > /dev/null",

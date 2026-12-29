@@ -447,11 +447,26 @@ impl DockerView {
             .size_full()
             .into_any_element()
         };
-        let selection = self.selection_bar(theme, cx);
+        let selection = self
+            .selection_bar(theme, cx)
+            .unwrap_or_else(|| self.selection_hint(theme));
         ui::page(theme)
             .child(toolbar)
-            .children(selection)
+            .child(selection)
             .child(ui::table(ui::table_head(&columns, theme), body, theme))
+    }
+
+    /// Holds the selection bar's place, so the clicked row does not move away
+    /// from under the pointer when the actions appear.
+    fn selection_hint(&self, theme: Theme) -> Div {
+        ui::results_toolbar().child(
+            div()
+                .h(px(crate::ui::CONTROL_HEIGHT))
+                .flex()
+                .items_center()
+                .text_color(rgb(theme.secondary))
+                .child(t("Select a container to see its actions.")),
+        )
     }
 
     /// What can be done with the clicked container.

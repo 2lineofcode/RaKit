@@ -405,6 +405,11 @@ impl DockerView {
     }
 
     fn apply(&mut self, loaded: Loaded, tab: Tab, cx: &mut Context<Self>) {
+        // A slow CLI reports no contexts at all. Keep the ones on screen.
+        if matches!(loaded.result, Err(docker::Error::Timeout)) && self.data.is_some() {
+            self.notice = Some(t("Docker did not answer in time.").into());
+            return;
+        }
         self.contexts = loaded.contexts;
         let names: Vec<SharedString> = self
             .contexts

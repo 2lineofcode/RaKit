@@ -26,6 +26,8 @@ use std::{
 const COLUMNS: usize = 128;
 const MAX_ROWS: usize = 200;
 const MAX_RESULT_BYTES: usize = 512 * 1024;
+/// What one cell of a raw result counts for when deciding how many rows fit.
+pub(super) const ROW_CELL_COST: usize = 256;
 const MAX_VALUE_BYTES: i32 = 8 * 1024 * 1024;
 const MAX_SQL_BYTES: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -991,7 +993,9 @@ pub fn run(
             .map_err(failed)?;
         let bytes: usize = values
             .iter()
-            .map(|value| 6 + value.as_ref().map_or(0, String::len))
+            // `limit_values` trims long cells afterwards, so they cost no more
+            // than this and do not push later rows out.
+            .map(|value| 6 + value.as_ref().map_or(0, |v| v.len().min(ROW_CELL_COST)))
             .sum();
         if result.rows.len() == MAX_ROWS || bytes > budget {
             result.truncated = true;

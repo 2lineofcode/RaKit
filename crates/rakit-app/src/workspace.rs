@@ -458,6 +458,8 @@ struct View {
     preview: Entity<crate::preview::PreviewGroup>,
     _preview: [Subscription; 2],
     ssh: Option<rakit_core::ssh::Host>,
+    /// Runs one program, such as a container shell, instead of a login shell.
+    program: bool,
     /// The server folder to return to if a reconnect fails once.
     resume: Option<PathBuf>,
     /// The keyboard focus of the pane's move handle.
@@ -985,7 +987,14 @@ impl Workspace {
             id: tab.id,
             layout: self.node(&tab.layout),
             active_pane: self.views[&tab.active].id,
-            name: tab.name.clone(),
+            // A program is not started again: its pane comes back as an ordinary
+            // shell on this computer, which must not keep the program's name.
+            name: tab.name.clone().filter(|_| {
+                !tab.layout
+                    .panes()
+                    .iter()
+                    .any(|id| self.views.get(id).is_some_and(|view| view.program))
+            }),
             pinned: tab.pinned,
             color: tab.color.clone(),
             zoomed: tab.maximized,
@@ -1136,6 +1145,7 @@ impl Workspace {
         if sessions.shutting_down || sessions.active.len() + sessions.retired.len() >= MAX_PANES {
             return None;
         }
+        let runs_program = program.is_some();
         let session = match &ssh {
             Some(_) if disconnected => Terminal::disconnected_ssh(FIRST_SIZE),
             Some(host) => crate::ssh_passwords::target(host, &self.data_dir)
@@ -1336,6 +1346,7 @@ impl Workspace {
                 preview,
                 _preview: [preview_changed, preview_saved],
                 ssh,
+                program: runs_program,
                 resume: None,
                 handle: cx.focus_handle(),
                 _focus: focus,

@@ -1219,7 +1219,7 @@ impl Pane {
         let index = self.search_index.min(results.len().saturating_sub(1));
         results
             .get(index)
-            .is_some_and(|found| found.host == self.current_host(scope))
+            .is_some_and(|found| runs_on(scope, &found.host, &self.current_host(scope)))
     }
 
     /// The command highlighted in history, which ⌘S saves.
@@ -1456,12 +1456,16 @@ impl Pane {
                     .and_then(|found| found.longest_ms)
                     .map(milliseconds);
                 // Another computer's command is named, and can't be forgotten here.
-                let elsewhere = stats.filter(|found| found.host != current).map(|found| {
-                    found
-                        .host
-                        .as_ref()
-                        .map_or_else(|| t("Local").to_owned(), HistoryHost::label)
-                });
+                let elsewhere = stats
+                    .filter(|found| {
+                        !scope.is_some_and(|scope| runs_on(scope, &found.host, &current))
+                    })
+                    .map(|found| {
+                        found
+                            .host
+                            .as_ref()
+                            .map_or_else(|| t("Local").to_owned(), HistoryHost::label)
+                    });
                 // The row stays quiet; everything recorded is in its tooltip.
                 let details = [
                     elsewhere.clone(),
@@ -1958,6 +1962,12 @@ fn matched(line: &str, query: &str) -> Vec<(std::ops::Range<usize>, HighlightSty
         .filter(|(index, _)| indices.binary_search(index).is_ok())
         .map(|(_, (byte, c))| (byte..byte + c.len_utf8(), bold))
         .collect()
+}
+
+/// Whether a command recorded on `found` belongs to the computer the pane is on.
+/// A server whose name is not known yet is not this one.
+fn runs_on(scope: Scope, found: &Option<HistoryHost>, current: &Option<HistoryHost>) -> bool {
+    found == current && (matches!(scope, Scope::Local) || current.is_some())
 }
 
 #[cfg(test)]
