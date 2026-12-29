@@ -38,7 +38,9 @@ impl Pane {
 
     /// Wheel over the finished blocks, which the block list moves itself.
     pub(super) fn blocks_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let rows = event.delta.pixel_delta(self.line).y / self.line;
+        // GPUI's list moves a wheel notch by 20 px lines, not by terminal rows.
+        // Report the distance it really moves so the other panes keep up.
+        let rows = event.delta.pixel_delta(px(20.)).y / self.line;
         self.report_scroll(rows, cx);
     }
 
