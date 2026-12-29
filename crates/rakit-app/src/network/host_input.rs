@@ -195,6 +195,10 @@ impl Render for HostInput {
                     div()
                         .id("host-suggestions")
                         .occlude()
+                        // Keep the field focused, or the list closes before the
+                        // click. Before anything inside: the remove button would
+                        // take the focus itself.
+                        .capture_any_mouse_down(|_, window, _| window.prevent_default())
                         .absolute()
                         .top(px(38.))
                         .left_0()
@@ -229,10 +233,6 @@ impl Render for HostInput {
                             .h(px(controls::CONTROL_HEIGHT))
                             .gap(px(8.))
                             .px(px(8.))
-                            // Keep the field focused, or the list closes before the click.
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.choose(chosen.clone(), window, cx)
                             }))
@@ -251,6 +251,7 @@ impl Render for HostInput {
                                     }),
                                 )
                                 .size(px(controls::COMPACT_HEIGHT))
+                                .debug_selector(move || format!("host-remove-{index}"))
                                 .invisible()
                                 .group_hover("suggestion", |button| button.visible()),
                             )
@@ -258,5 +259,55 @@ impl Render for HostInput {
                         .menu_in("host-suggestions-in"),
                 ))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named, so gpui's `test` macro does not shadow the built-in one.
+    use super::HostInput;
+    use crate::prefs::Prefs;
+    use gpui::{AppContext as _, Modifiers, TestAppContext};
+    use rakit_core::DataDir;
+    use rakit_network::host_history;
+
+    #[gpui::test]
+    fn removing_a_recent_host_keeps_the_list_open(cx: &mut TestAppContext) {
+        let profile = tempfile::tempdir().unwrap();
+        let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
+        host_history::remember(&data, "google.com").unwrap();
+        host_history::remember(&data, "z").unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+        });
+        cx.executor().allow_parking();
+        let mut field = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| HostInput::new(data.clone(), window, cx));
+            field = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let field = field.unwrap();
+        // Without an active window, losing focus goes unnoticed.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.open = true;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("host-remove-0").expect("remove button");
+        cx.simulate_mouse_move(button.center(), None, Modifiers::default());
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+        field.read_with(cx, |field, _| {
+            assert!(field.open);
+            assert_eq!(field.history, ["google.com"]);
+        });
+        assert_eq!(host_history::load(&data).unwrap(), ["google.com"]);
     }
 }
