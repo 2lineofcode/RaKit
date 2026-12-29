@@ -50,7 +50,8 @@ Pintasan Terminal, Notes, Database, dan System Monitor mengikuti halaman aktif. 
 
 | Fitur | Status |
 | --- | --- |
-| Mode input Shell (PS1) | 🟨 |
+| Shell (PS1) dengan editor di samping prompt asli | 🟨 Tes GPUI di Linux mencakup ⌘Delete, hapus ke kanan, seleksi, Shift+Enter, potong/tempel, undo/redo, Ctrl+R dan peralihan ke program interaktif. Tampilan macOS, IME dan SSH nyata belum diverifikasi. |
+| Shell (Raw) untuk plugin dan pemetaan tombol shell | 🟨 Pilihan profil diuji. Input langsung ke PTY. |
 | History SQLite, prefix ↑/↓, Ctrl+R, autosuggestion | 🟨 |
 | Completion: Fig statis, path, Git, Makefile, variabel, alias | 🟨 |
 | Find, filter blok, bookmark, Command Timeline | 🟨 |
@@ -83,6 +84,7 @@ Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan val
 - Kotak pesan commit di Git Changes dapat membuat draf dengan provider AI yang dipilih. Permintaan berisi nama dan status hingga 32 file, dengan prioritas file staged. Draf dapat diedit sebelum pengguna menjalankan commit.
 - Command Palette: fallback fuzzy memakai skor Skim. Grup SSH menampilkan host tersimpan beserta endpoint dan mendukung koneksi serta Recent. Grup Notes membuka catatan dan grup Database membuka profil koneksi. Profil yang bisa ditulis juga menyediakan aksi New SSH host dan New note. Grup Terminal berisi New Tab, Split Right, Split Down, Maximize Pane, dan Close Pane beserta shortcutnya. Tab dengan satu pane yang masih kosong menampilkan petunjuk split di pojok kanan atas, yang bisa diklik untuk membelah pane. Keduanya belum diperiksa di jendela native.
 - Output block: baris logis panjang mengikuti lebar pane hingga batas retensi blok. Find menuju baris visual yang memuat hasil. Command yang sedang berjalan memakai grid terminal. Tautan HTTP(S) teks dan OSC 8 dapat dibuka dari klik atau menu konteks.
+- **Settings → Terminal → Input** berlaku untuk tab dan koneksi baru. **Shell (PS1)** menampilkan prompt asli di grid. Saat prompt terintegrasi siap, editor memakai fitur composer untuk seleksi, navigasi kata dan subkata, riwayat, saran, completion, warna sintaks dan pasangan tanda baca. ⌘Delete menghapus ke awal baris, Fn+⌘Delete ke akhir baris. Shift+Enter membuat baris baru. Saat melihat riwayat output di atas prompt, Enter pertama menampilkan kembali draf tanpa menjalankannya. Perintah yang dikirim mengikuti aturan riwayat composer. **Shell (Raw)** meneruskan ketikan langsung agar widget dan completion shell dapat mengolahnya. Kedua mode mempertahankan output di grid.
 - Composer: shortcut Ctrl+R dan Ctrl+Space mengikuti override. Option+. mengambil argumen terakhir saat Option as Meta aktif. Smart Select berlaku di composer dan output blok. Home/End menuju batas draft. Shift+End, Cmd+Shift+→, Ctrl+E, Cmd+Backspace, dan Cmd+Delete memakai batas baris logis. Ctrl+U dan Ctrl+K memotong baris logis untuk Ctrl+Y. Saran inline tampil di semua baris dan membungkus dari kiri; composer ikut membesar. Lebar bungkus dan saran yang tampil dari riwayat SSH belum diuji langsung. Composer menyusut dan naik kembali saat command berjalan dan selesai.
 - Explorer: Enter membuka preview file yang dipilih dari hasil ⌘F. Drop dari Finder ke folder menyalin file ke situ sebagai tambahan native.
 - Completion: heredoc menahan completion pada delimiter dan isi. Command substitution, backtick, dan process substitution memakai konteks perintah terdalam. Host untuk `ssh` diambil dari profil tersimpan, `~/.ssh/config` dan `known_hosts` di Mac ini. Di composer SSH, target Makefile dan alias Git dibaca dari server.

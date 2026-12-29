@@ -221,7 +221,7 @@ impl Pane {
     pub fn change_directory(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer_ready() {
             self.run_command(&format!("builtin cd -- {}", quoted(path)), window, cx);
-        } else if self.shell_mode && self.remote_tools().is_some_and(|remote| remote.idle()) {
+        } else if self.shell_mode() && self.remote_tools().is_some_and(|remote| remote.idle()) {
             self.focus.focus(window, cx);
             self.input(format!("builtin cd -- {}\r", quoted(path)).as_bytes(), cx);
         }

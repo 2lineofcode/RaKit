@@ -477,6 +477,13 @@ impl Pane {
         if action.shift || action.secondary || editor.is_composing() {
             return;
         }
+        // Reveal a draft hidden by scrollback before allowing Enter to run it.
+        if self.shell_mode() && self.terminal.is_scrolled() {
+            self.terminal.follow_prompt();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let value = editor.value().to_string();
         let cursor = editor.cursor();
         // A list still catching up with the draft takes nothing. One that typing
@@ -686,11 +693,16 @@ impl Pane {
                             .on_click(cx.listener(|this, _, _, cx| this.close_menu(cx))),
                     ),
             );
+        let (anchor, y) = if self.shell_mode() && caret.top() - self.origin.y < px(190.) {
+            (Anchor::TopLeft, caret.bottom() + px(4.))
+        } else {
+            (Anchor::BottomLeft, caret.top() - px(4.))
+        };
         Some(
             deferred(
                 anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .position(point(caret.left(), caret.top() - px(4.)))
+                    .anchor(anchor)
+                    .position(point(caret.left(), y))
                     .snap_to_window_with_margin(px(8.))
                     .child(popup.menu_in("completion-menu")),
             )

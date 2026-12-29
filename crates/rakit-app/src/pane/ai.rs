@@ -378,7 +378,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = if self.shell_mode || self.terminal.is_ssh() && !shell.remote {
+        let scope = if self.shell_mode() || self.terminal.is_ssh() && !shell.remote {
             None
         } else {
             Scope::from_shell(shell)

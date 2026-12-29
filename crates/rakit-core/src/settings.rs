@@ -60,6 +60,13 @@ pub const FONTS: [&str; 7] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TerminalInput {
+    Rakit,
+    Ps1,
+    Raw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cursor {
     Bar,
     Block,
@@ -133,8 +140,7 @@ pub struct Settings {
     pub vertical_tabs: bool,
     pub vertical_tabs_collapsed: bool,
     pub explorer_show_hidden: bool,
-    /// Type straight into the shell's own prompt instead of the composer.
-    pub shell_input: bool,
+    pub terminal_input: TerminalInput,
     pub notify_long_commands: bool,
     pub window_opacity: u64,
     pub ui_font_scale: u64,
@@ -247,7 +253,7 @@ impl Default for Settings {
             vertical_tabs: false,
             vertical_tabs_collapsed: false,
             explorer_show_hidden: false,
-            shell_input: false,
+            terminal_input: TerminalInput::Rakit,
             notify_long_commands: true,
             window_opacity: 100,
             language: "en".into(),
@@ -454,7 +460,11 @@ impl Settings {
         if let Some(height @ 1..=100) = number("/terminal/quake/heightPercent") {
             settings.quake_height = height;
         }
-        settings.shell_input = string("/terminal/inputType") == Some("shell");
+        settings.terminal_input = match string("/terminal/inputType") {
+            Some("shell") => TerminalInput::Ps1,
+            Some("raw") => TerminalInput::Raw,
+            _ => TerminalInput::Rakit,
+        };
         if let Some(enabled) = value
             .pointer("/terminal/notifications/longCommands")
             .and_then(Value::as_bool)
@@ -745,6 +755,18 @@ fn write(data: &DataDir, name: &str, root: &Value) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shell_profiles_keep_ps1_and_raw_is_opt_in() {
+        for (kind, expected) in [
+            ("rakit", TerminalInput::Rakit),
+            ("shell", TerminalInput::Ps1),
+            ("raw", TerminalInput::Raw),
+        ] {
+            let settings = Settings::parse(&json!({"terminal":{"inputType":kind}}).to_string());
+            assert_eq!(settings.terminal_input, expected);
+        }
+    }
 
     /// Every preference the Settings dialog writes must be read back.
     #[test]

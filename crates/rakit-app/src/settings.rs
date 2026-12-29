@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use rakit_core::i18n::{self, t, tf};
 use rakit_core::{
     DataDir,
-    settings::{self, FONTS, POPUP_SECTIONS, SHOW_TERMINAL_SHORTCUTS, Settings},
+    settings::{self, FONTS, POPUP_SECTIONS, SHOW_TERMINAL_SHORTCUTS, Settings, TerminalInput},
     theme::Theme,
 };
 use rakit_terminal::agent::hooks;
@@ -465,10 +465,15 @@ fn choices(cx: &App) -> Vec<Choice> {
         switch("/terminal/cursorBlink", s.cursor_blink),
         choice(
             "/terminal/inputType",
-            if s.shell_input { "shell" } else { "rakit" },
+            match s.terminal_input {
+                TerminalInput::Rakit => "rakit",
+                TerminalInput::Ps1 => "shell",
+                TerminalInput::Raw => "raw",
+            },
             [
                 (json!("rakit"), "RaKit"),
                 (json!("shell"), t("Shell (PS1)")),
+                (json!("raw"), t("Shell (Raw)")),
             ],
         ),
         choice(
@@ -1821,7 +1826,7 @@ impl SettingsPanel {
                         .border_1()
                         .border_color(rgb(theme.line))
                         .bg(rgb(theme.panel))
-                        .when(!settings.shell_input, |sample| {
+                        .when(settings.terminal_input == TerminalInput::Rakit, |sample| {
                             sample.child(
                                 div()
                                     .flex()
@@ -1836,7 +1841,7 @@ impl SettingsPanel {
                                 .font_family(SharedString::from(Prefs::get(cx).terminal_font(cx)))
                                 .text_size(px(f32::from(settings.font_size)))
                                 .text_color(rgb(theme.muted))
-                                .child(if settings.shell_input {
+                                .child(if settings.terminal_input != TerminalInput::Rakit {
                                     self.prompt_preview
                                         .as_ref()
                                         .and_then(|(_, text)| text.clone())
@@ -2192,8 +2197,7 @@ impl SettingsPanel {
                 ]
             }
             ("Terminal", "Input") => {
-                // The shell's own prompt replaces the composer and its helpers.
-                let shell = settings.shell_input;
+                let raw = settings.terminal_input == TerminalInput::Raw;
                 let kind = self.select(choices, "/terminal/inputType", 166., theme, cx);
                 let mut input = vec![self.row(
                     theme,
@@ -2204,7 +2208,7 @@ impl SettingsPanel {
                 )];
                 input.extend(self.input_example(theme, cx));
                 let pair = self.check(choices, "/terminal/pairBrackets", theme, cx);
-                let pair = disabled(pair, shell);
+                let pair = disabled(pair, raw);
                 let meta = self.select(choices, "/terminal/optionAsMeta", 166., theme, cx);
                 let editing = vec![
                     self.row(theme, t("Pair quotes and brackets"), "", pair, cx),
@@ -2234,9 +2238,9 @@ impl SettingsPanel {
                     tf("Open completions with {0}.", &[&completions])
                 };
                 let (suggestions, tab, typing) = (
-                    disabled(suggestions, shell),
-                    disabled(tab, shell),
-                    disabled(typing, shell),
+                    disabled(suggestions, raw),
+                    disabled(tab, raw),
+                    disabled(typing, raw),
                 );
                 let suggestions = vec![
                     self.row(theme, t("Autosuggestions"), "", suggestions, cx),
@@ -2633,7 +2637,7 @@ impl Render for SettingsPanel {
         let theme = Prefs::get(cx).theme;
         let needs_preview = self.destination == "Terminal"
             && self.tab == "Input"
-            && Prefs::get(cx).settings.shell_input
+            && Prefs::get(cx).settings.terminal_input != TerminalInput::Rakit
             && self.search.read(cx).value().is_empty();
         if needs_preview && self.prompt_preview.is_none() {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

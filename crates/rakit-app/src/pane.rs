@@ -42,7 +42,7 @@ use gpui_kit::component::{
     input::{Copy, InputEvent, InputState, Textarea, TextareaState},
 };
 use rakit_core::i18n::t;
-use rakit_core::settings::SHOW_TERMINAL_SHORTCUTS;
+use rakit_core::settings::{SHOW_TERMINAL_SHORTCUTS, TerminalInput};
 use rakit_core::{history::Record, theme::Theme};
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
 use std::cell::Cell;
@@ -110,8 +110,8 @@ pub struct Pane {
     raw: bool,
     /// This is its tab's only pane, as the workspace last drew it.
     pub(crate) alone: bool,
-    /// Input goes to the shell's own prompt; no composer or blocks.
-    shell_mode: bool,
+    terminal_input: TerminalInput,
+    inline_height: Pixels,
     ssh_startup: ssh_startup::StartupDisplay,
     ssh_offer: ssh_save::SshOffer,
     ssh_prompt: Option<ssh_prompt::PromptDialog>,
@@ -295,8 +295,8 @@ impl Pane {
     ) {
         self.cancel_preview(window, cx);
         Prefs::get(cx).configure(&terminal);
-        self.shell_mode = Prefs::get(cx).settings.shell_input;
-        terminal.set_shell_mode(self.shell_mode);
+        self.terminal_input = Prefs::get(cx).settings.terminal_input;
+        terminal.set_shell_mode(self.shell_mode());
         self.terminal = terminal;
         self.running = None;
         self.ai = Default::default();
@@ -361,7 +361,7 @@ impl Pane {
     }
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
-        if self.shell_mode
+        if self.shell_mode() && !self.composer_ready()
             || self.terminal.is_ssh() && self.terminal.shell_context().remote_cwd.is_none()
         {
             return self.focus.clone();
@@ -369,10 +369,18 @@ impl Pane {
         self.composer.focus_handle(cx)
     }
 
+    fn shell_mode(&self) -> bool {
+        self.terminal_input != TerminalInput::Rakit
+    }
+
     /// The shell is waiting at a prompt, so typed text belongs to the composer.
     fn composer_ready(&self) -> bool {
-        !self.shell_mode
-            && !self.terminal.shell_context().busy
+        let shell = self.terminal.shell_context();
+        !shell.busy
+            && (!self.shell_mode()
+                || self.terminal_input == TerminalInput::Ps1
+                    && !self.raw
+                    && integrated_prompt(&shell, self.terminal.is_ssh()))
             && self.terminal.status().is_none()
             && !self.terminal.alternate_screen()
     }
@@ -492,8 +500,8 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         // As in RaKit, the input type applies to a shell when it opens.
-        let shell_mode = Prefs::get(cx).settings.shell_input;
-        terminal.set_shell_mode(shell_mode);
+        let terminal_input = Prefs::get(cx).settings.terminal_input;
+        terminal.set_shell_mode(terminal_input != TerminalInput::Rakit);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 // RaKit caps the editor at 140px.
@@ -510,7 +518,15 @@ impl Pane {
                     secondary: false,
                 } => {
                     let draft = composer.read(cx).value();
+                    if this.shell_mode() && !this.composer_ready() {
+                        return;
+                    }
                     if draft.trim().is_empty() {
+                        if this.shell_mode() {
+                            this.input(b"\r", cx);
+                            this.focus.focus(window, cx);
+                            composer.update(cx, |editor, cx| editor.set_value("", window, cx));
+                        }
                         return;
                     }
                     if this.ask_ai(&draft, window, cx) {
@@ -533,6 +549,9 @@ impl Pane {
                     this.cancel_ai_hint();
                     this.composer_error = None;
                     this.clear_selection(cx);
+                    if this.shell_mode() {
+                        this.terminal.follow_prompt();
+                    }
                     this.draft_edited(window, cx);
                     this.draft_changed(cx);
                 }
@@ -649,7 +668,8 @@ impl Pane {
             history: BlockList::default(),
             raw: false,
             alone: false,
-            shell_mode,
+            terminal_input,
+            inline_height: px(0.),
             ssh_startup: Default::default(),
             ssh_offer: Default::default(),
             ssh_prompt: None,
@@ -933,10 +953,10 @@ impl Pane {
         // A saved host that disconnected or exited keeps its output, whatever the
         // session left on the screen.
         if self.terminal.status().is_some() {
-            return !self.shell_mode && self.terminal.is_ssh() && !self.history.blocks.is_empty();
+            return !self.shell_mode() && self.terminal.is_ssh() && !self.history.blocks.is_empty();
         }
         let shell = self.terminal.shell_context();
-        !self.shell_mode
+        !self.shell_mode()
             && (shell.busy
                 || !self.raw && (!self.history.blocks.is_empty() || shell.prompt_revision > 0))
             && !self.terminal.alternate_screen()
@@ -955,7 +975,7 @@ impl Pane {
     }
 
     fn heads_blocks(&self) -> bool {
-        !self.shell_mode && !self.terminal.alternate_screen()
+        !self.shell_mode() && !self.terminal.alternate_screen()
     }
 
     /// A command is running inside the block list.
@@ -1157,7 +1177,7 @@ impl Pane {
             let meta =
                 key.modifiers.alt && option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode);
             let application = self.terminal.application_cursor();
-            let Some(bytes) = keys::encode(key, application, meta, self.shell_mode) else {
+            let Some(bytes) = keys::encode(key, application, meta, self.shell_mode()) else {
                 return;
             };
             self.input(&bytes, cx);
@@ -1360,6 +1380,16 @@ fn split_hint(theme: Theme, window: &Window, cx: &Context<Pane>) -> Div {
         }))
 }
 
+fn integrated_prompt(shell: &rakit_terminal::ShellContext, ssh: bool) -> bool {
+    shell.prompt_revision > 0
+        && shell.ssh_startup.is_none()
+        && if ssh || shell.remote {
+            shell.remote && shell.remote_session != 0 && shell.remote_cwd.is_some()
+        } else {
+            shell.cwd.is_some()
+        }
+}
+
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.arm_blink(window, cx);
@@ -1394,8 +1424,11 @@ impl Render for Pane {
         let composer_font = base_font.clone();
         let ghost_font = composer_font.family.clone();
         // RaKit's editor rows are looser than the terminal grid.
-        let composer_line =
-            px((f32::from(prefs.settings.font_size) * 1.4 * prefs.settings.line_height).round());
+        let composer_line = if self.shell_mode() {
+            line_height
+        } else {
+            px((f32::from(prefs.settings.font_size) * 1.4 * prefs.settings.line_height).round())
+        };
         let border = if self.focus.is_focused(window) {
             rgba((theme.accent << 8) | 0x20)
         } else {
@@ -1437,7 +1470,10 @@ impl Render for Pane {
             self.refresh_git(shell.cwd.clone(), cx);
             self.start.load = None;
             self.raw = false;
-            if std::mem::take(&mut self.return_to_composer) && self.focus.is_focused(window) {
+            if std::mem::take(&mut self.return_to_composer)
+                && !self.shell_mode()
+                && self.focus.is_focused(window)
+            {
                 self.composer.focus_handle(cx).focus(window, cx);
             }
         }
@@ -1463,18 +1499,25 @@ impl Render for Pane {
         let live_rows = (self.live() && self.live_rows > 0).then_some(self.live_rows);
         let below = live_rows.map(|rows| line_height * rows as f32 + LIVE_BOTTOM);
         // A full-screen program takes the space at once, as in RaKit.
-        let composer_visible = !self.shell_mode && !composer_hidden && ssh_failure.is_none();
-        if ssh_failure.is_some() && self.composer.focus_handle(cx).is_focused(window) {
+        let composer_visible = !self.shell_mode() && !composer_hidden && ssh_failure.is_none();
+        let inline = self.shell_mode() && self.composer_ready();
+        if inline && self.focus.is_focused(window) && self.marked.is_empty() {
+            self.composer.focus_handle(cx).focus(window, cx);
+        }
+        if (ssh_failure.is_some() || self.shell_mode() && !inline)
+            && self.composer.focus_handle(cx).is_focused(window)
+        {
             self.focus.focus(window, cx);
         }
         self.composer_slot.set(
             composer_visible,
-            !self.shell_mode && !self.terminal.alternate_screen() && ssh_failure.is_none(),
+            !self.shell_mode() && !self.terminal.alternate_screen() && ssh_failure.is_none(),
         );
         // As in RaKit, a suggestion for an empty draft takes the placeholder's place.
-        let hidden = self.composer.read(cx).value().is_empty()
-            && self.composer.focus_handle(cx).is_focused(window)
-            && self.ghost(cx).is_some();
+        let hidden = self.shell_mode()
+            || self.composer.read(cx).value().is_empty()
+                && self.composer.focus_handle(cx).is_focused(window)
+                && self.ghost(cx).is_some();
         if hidden != self.placeholder_hidden {
             self.placeholder_hidden = hidden;
             let text = if hidden { "" } else { t("Enter a command…") };
@@ -1489,7 +1532,8 @@ impl Render for Pane {
         let covered = blocks.is_some() && below.is_none();
         let show_background = !self.terminal.alternate_screen() && self.detected_agent().is_none();
         // Nothing typed or printed yet, so the pane has room for help.
-        let blank = show_background
+        let blank = !inline
+            && show_background
             && status.is_none()
             && message.is_none()
             && shell.ssh_startup.is_none()
@@ -1499,6 +1543,102 @@ impl Render for Pane {
             && self.history.asks.is_empty()
             && (covered || self.terminal.screen_is_blank());
         let show_shortcuts = blank && Prefs::get(cx).settings.show_terminal_shortcuts;
+        let mut field = (inline || self.composer_slot.present()).then(|| {
+            // Hint lines after the caret take room below the field, as RaKit's do.
+            let hint_rows = self
+                .ghost(cx)
+                .zip(Some(self.composer.read(cx).value().to_string()))
+                .and_then(|(command, draft)| {
+                    command
+                        .strip_prefix(draft.as_str())
+                        .map(|rest| rest.split('\n').count().saturating_sub(1))
+                })
+                .unwrap_or(0)
+                .min(composer::MAX_HINT_LINES);
+            div()
+                .relative()
+                // Line the text up with the chips despite the input's own padding.
+                .when(!inline, |field| field.mx(px(-4.)).py(px(3.)).min_h(px(30.)))
+                .font(composer_font)
+                .text_size(font_size)
+                .line_height(composer_line)
+                .key_context(COMPOSER_KEYS)
+                .capture_action(cx.listener(Self::search_shortcut))
+                .capture_action(cx.listener(Self::completion_shortcut))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::composer_double_click))
+                .capture_action(cx.listener(Self::composer_up))
+                .capture_action(cx.listener(Self::composer_down))
+                .capture_action(cx.listener(Self::composer_escape))
+                .capture_action(cx.listener(Self::completion_tab))
+                .capture_action(cx.listener(Self::completion_back_tab))
+                .capture_action(cx.listener(Self::completion_enter))
+                .capture_action(cx.listener(Self::accept_suggestion))
+                .capture_action(cx.listener(Self::accept_at_end))
+                .capture_action(cx.listener(Self::accept_word))
+                .capture_action(cx.listener(Self::composer_line))
+                .capture_action(cx.listener(Self::composer_paste))
+                .capture_action(cx.listener(Self::composer_top))
+                // After ⌥→ has had the chance to take a suggested word.
+                .map(|field| self.with_word_actions(field, cx))
+                .capture_key_down(cx.listener(Self::composer_key))
+                .child(
+                    Textarea::new(&self.composer)
+                        .xsmall()
+                        .text_size(font_size)
+                        .line_height(composer_line)
+                        .appearance(false)
+                        .disabled(shell.busy)
+                        .aria_label(t("Terminal command")),
+                )
+                .when(hint_rows > 0, |composer| {
+                    composer.child(div().h(composer_line * hint_rows as f32))
+                })
+                .child(self.render_overlay(ghost_font, cx))
+        });
+        // Leave room to type even when the prompt ends at the right edge.
+        let (row, col) = self.caret_cell;
+        let mut x = self.cell * col as f32;
+        let mut y = line_height * row as f32;
+        if x + self.cell * 8. > self.area.width - PAD * 2. {
+            x = px(0.);
+            y += line_height;
+        }
+        let scrolled = inline && self.terminal.is_scrolled();
+        let lift = if inline && !scrolled {
+            // Move the grid and editor together without resizing the PTY.
+            (PAD * 2. + y + self.inline_height - self.area.height).max(px(0.))
+        } else {
+            px(0.)
+        };
+        let inline_field = inline.then(|| {
+            let pane = cx.entity();
+            div()
+                .absolute()
+                .left(PAD + x - px(4.))
+                .right(PAD)
+                .top(if scrolled {
+                    self.area.height
+                } else {
+                    PAD + y - lift
+                })
+                .on_children_prepainted(move |bounds, _, cx| {
+                    if let Some(bounds) = bounds.first() {
+                        pane.update(cx, |pane, cx| {
+                            if pane.inline_height != bounds.size.height {
+                                pane.inline_height = bounds.size.height;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|event, _, cx| {
+                    if event.pressed_button.is_some() {
+                        cx.stop_propagation();
+                    }
+                })
+                .children(field.take())
+        });
         let split_hint = (blank && self.alone).then(|| split_hint(theme, window, cx));
         if show_shortcuts {
             self.load_start(cx);
@@ -1513,9 +1653,17 @@ impl Render for Pane {
             .on_drop(cx.listener(Self::drop_external))
             .on_drop(cx.listener(Self::drop_explorer))
             // Cmd+C in the composer copies the output selection when the draft has none.
-            .capture_action(cx.listener(|this, _: &Copy, _, cx| {
-                if this.composer.read(cx).selected_range().is_empty() && this.copy_selection(cx) {
-                    cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &Copy, window, cx| {
+                if this.composer.read(cx).selected_range().is_empty() {
+                    if this.copy_selection(cx) {
+                        cx.stop_propagation();
+                    } else if this.shell_mode()
+                        && this.composer.focus_handle(cx).is_focused(window)
+                        && let Some(text) = this.terminal.copy()
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .children(self.render_find(cx))
@@ -1686,7 +1834,7 @@ impl Render for Pane {
                                             - LIVE_BOTTOM
                                             - line_height * rows.min(size.rows as usize) as f32,
                                     ),
-                                    None => bounds.origin + point(PAD, PAD),
+                                    None => bounds.origin + point(PAD, PAD - lift),
                                 };
                                 let (frame, marked, focus) = pane.update(cx, |pane, cx| {
                                     if pane.area != bounds.size {
@@ -1698,6 +1846,9 @@ impl Render for Pane {
                                         cx.notify();
                                     }
                                     pane.origin = origin;
+                                    if inline && pane.cell != cell {
+                                        cx.notify();
+                                    }
                                     pane.cell = cell;
                                     if size != pane.size {
                                         pane.size = size;
@@ -1705,6 +1856,9 @@ impl Render for Pane {
                                     }
                                     let frame = pane.terminal.frame();
                                     pane.cursor = frame.cursor;
+                                    if inline && pane.caret_cell != frame.caret_cell {
+                                        cx.notify();
+                                    }
                                     pane.caret_cell = frame.caret_cell;
                                     (frame, pane.marked.clone(), pane.focus.clone())
                                 });
@@ -1763,7 +1917,7 @@ impl Render for Pane {
                                     }
                                 }
                                 let blinked = pane.read(cx).blinked;
-                                let cursor = frame.cursor.filter(|_| !blinked);
+                                let cursor = frame.cursor.filter(|_| !blinked && !inline);
                                 if !marked.is_empty() {
                                     let (row, col) = frame.caret_cell;
                                     let start =
@@ -1821,6 +1975,7 @@ impl Render for Pane {
                         )
                         .size_full(),
                     )
+                    .children(inline_field)
                     .children(blocks)
                     .children(show_shortcuts.then(|| self.empty_shortcuts(theme, window, cx)))
                     .children(split_hint)
@@ -1843,66 +1998,10 @@ impl Render for Pane {
             .children(self.render_ssh_offer(theme, cx))
             .children(self.render_menu(cx))
             .children(self.composer_slot.present().then(|| {
-                // Hint lines after the caret take room below the field, as RaKit's do.
-                let hint_rows = self
-                    .ghost(cx)
-                    .zip(Some(self.composer.read(cx).value().to_string()))
-                    .and_then(|(command, draft)| {
-                        command
-                            .strip_prefix(draft.as_str())
-                            .map(|rest| rest.split('\n').count().saturating_sub(1))
-                    })
-                    .unwrap_or(0)
-                    .min(composer::MAX_HINT_LINES);
                 let focused = self.composer.focus_handle(cx).is_focused(window);
                 let composer = crate::ui::composer_card(focused, theme)
                     .child(self.context_row(&shell, message, theme, cx))
-                    .child(
-                        div()
-                            .relative()
-                            // Line the text up with the chips despite the input's own padding.
-                            .mx(px(-4.))
-                            .py(px(3.))
-                            .min_h(px(30.))
-                            .font(composer_font)
-                            .text_size(font_size)
-                            .line_height(composer_line)
-                            .key_context(COMPOSER_KEYS)
-                            .capture_action(cx.listener(Self::search_shortcut))
-                            .capture_action(cx.listener(Self::completion_shortcut))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(Self::composer_double_click),
-                            )
-                            .capture_action(cx.listener(Self::composer_up))
-                            .capture_action(cx.listener(Self::composer_down))
-                            .capture_action(cx.listener(Self::composer_escape))
-                            .capture_action(cx.listener(Self::completion_tab))
-                            .capture_action(cx.listener(Self::completion_back_tab))
-                            .capture_action(cx.listener(Self::completion_enter))
-                            .capture_action(cx.listener(Self::accept_suggestion))
-                            .capture_action(cx.listener(Self::accept_at_end))
-                            .capture_action(cx.listener(Self::accept_word))
-                            .capture_action(cx.listener(Self::composer_line))
-                            .capture_action(cx.listener(Self::composer_paste))
-                            .capture_action(cx.listener(Self::composer_top))
-                            // After ⌥→ has had the chance to take a suggested word.
-                            .map(|field| self.with_word_actions(field, cx))
-                            .capture_key_down(cx.listener(Self::composer_key))
-                            .child(
-                                Textarea::new(&self.composer)
-                                    .xsmall()
-                                    .text_size(font_size)
-                                    .line_height(composer_line)
-                                    .appearance(false)
-                                    .disabled(shell.busy)
-                                    .aria_label(t("Terminal command")),
-                            )
-                            .when(hint_rows > 0, |composer| {
-                                composer.child(div().h(composer_line * hint_rows as f32))
-                            })
-                            .child(self.render_overlay(ghost_font, cx)),
-                    );
+                    .children(field.take());
                 // The margin keeps the card's glow inside the slot's clip.
                 let composer = div()
                     .px(px(crate::ui::COMPOSER_MARGIN))
@@ -1916,7 +2015,7 @@ impl Render for Pane {
             .children(self.render_ai(theme, window, cx))
             .children(self.render_agent_bar(self.live_place(&shell), theme, cx))
             .children(self.render_ssh_prompt(theme, window, cx))
-            .children(message.filter(|_| self.shell_mode).map(|message| {
+            .children(message.filter(|_| self.shell_mode()).map(|message| {
                 div()
                     .px(px(14.))
                     .py(px(4.))
@@ -2046,5 +2145,117 @@ impl EntityInputHandler for Pane {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Instant, Pane, Prefs, Size, Terminal, bind_composer};
+
+    #[test]
+    fn ps1_requires_a_confirmed_prompt_for_the_current_session() {
+        let mut shell = rakit_terminal::ShellContext::default();
+        shell.cwd = Some("/tmp".into());
+        assert!(!super::integrated_prompt(&shell, false));
+        shell.prompt_revision = 1;
+        assert!(super::integrated_prompt(&shell, false));
+        assert!(!super::integrated_prompt(&shell, true));
+        shell.remote = true;
+        shell.remote_session = 2;
+        assert!(!super::integrated_prompt(&shell, false));
+        shell.remote_cwd = Some("/srv".into());
+        assert!(super::integrated_prompt(&shell, true));
+    }
+
+    #[gpui::test]
+    fn ps1_edits_inline_and_returns_after_interactive_input(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let size = Size { cols: 80, rows: 24 };
+        let (terminal, _events, worker) =
+            Terminal::start(size, Some(dir.path().to_owned()), || Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while terminal.shell_context().prompt_revision == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_composer(cx);
+            cx.set_global(Prefs::new(rakit_core::settings::Settings {
+                terminal_input: super::TerminalInput::Ps1,
+                completions_while_typing: false,
+                ..Default::default()
+            }));
+            cx.set_global(crate::history::History::default());
+            cx.bind_keys(crate::workspace::bindings(
+                &rakit_core::keybindings::parse(None),
+                cx,
+            ));
+        });
+        cx.executor().allow_parking();
+        let (pane, cx) = cx.add_window_view(|window, cx| Pane::new(terminal, size, window, cx));
+        pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
+        cx.run_until_parked();
+        let draft = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |pane, cx| pane.composer.read(cx).value().to_string())
+        };
+        pane.read_with(cx, |pane, _| {
+            assert!(pane.inline_height > gpui::px(0.));
+            assert!(!pane.composer_slot.present());
+        });
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("left cmd-backspace");
+        assert_eq!(draft(cx), "c");
+        cx.simulate_keystrokes("cmd-delete shift-enter");
+        assert_eq!(draft(cx), "\n");
+        cx.simulate_keystrokes("cmd-backspace");
+        assert_eq!(draft(cx), "");
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("shift-left");
+        cx.simulate_input("d");
+        assert_eq!(draft(cx), "abd");
+        cx.simulate_keystrokes("cmd-backspace");
+        cx.simulate_input("printf '\\n%.0s' {1..320}; read answer");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |pane, _| pane.composer_ready()));
+        cx.simulate_input("ok");
+        cx.simulate_keystrokes("enter");
+        while !pane.read_with(cx, |pane, _| pane.composer_ready()) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pane.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.simulate_input("true");
+        pane.update(cx, |pane, cx| {
+            pane.terminal.scroll_lines(5);
+            assert!(pane.terminal.is_scrolled());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(draft(cx), "true");
+        assert!(!pane.read_with(cx, |pane, _| pane.terminal.is_scrolled()));
+        cx.simulate_keystrokes("cmd-backspace");
+        cx.simulate_input("next");
+        assert_eq!(draft(cx), "next");
+        let mac = cfg!(target_os = "macos");
+        cx.simulate_keystrokes(if mac { "cmd-a cmd-x" } else { "ctrl-a ctrl-x" });
+        assert_eq!(draft(cx), "");
+        cx.simulate_keystrokes(if mac { "cmd-v" } else { "ctrl-v" });
+        assert_eq!(draft(cx), "next");
+        cx.simulate_keystrokes(if mac { "cmd-z" } else { "ctrl-z" });
+        assert_eq!(draft(cx), "");
+        cx.simulate_keystrokes(if mac { "cmd-shift-z" } else { "ctrl-shift-z" });
+        assert_eq!(draft(cx), "next");
+        cx.simulate_keystrokes("ctrl-r");
+        assert!(pane.read_with(cx, |pane, _| pane.search_open));
+        pane.update(cx, |pane, _| {
+            pane.terminal_input = super::TerminalInput::Raw;
+            assert!(!pane.composer_ready());
+        });
+
+        worker.join();
     }
 }

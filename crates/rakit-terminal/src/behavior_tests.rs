@@ -504,6 +504,12 @@ fn shell_input_keeps_the_prompt_and_output_in_the_grid() {
     assert!(screen().contains("from-shell"));
     assert_eq!(shell.0.shell_context().exit_status, Some(1));
     assert_eq!(shell.0.shell_context().cwd.as_deref(), cwd.to_str());
+    let before = shell.0.shell_context().prompt_revision;
+    shell.0.submit("printf 'inline-%s\\n' \\\n'ok'").unwrap();
+    shell.until(|terminal| {
+        let context = terminal.shell_context();
+        !context.busy && context.prompt_revision > before && screen().contains("inline-ok")
+    });
     assert!(shell.0.blocks().is_empty());
 }
 

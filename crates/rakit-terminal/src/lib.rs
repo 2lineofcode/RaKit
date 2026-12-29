@@ -684,7 +684,9 @@ impl Terminal {
         }
         context.busy = true;
         drop(context);
-        *self.shared.command.lock().unwrap() = Some(draft.to_owned());
+        if !self.shared.shell_mode.load(Ordering::Acquire) {
+            *self.shared.command.lock().unwrap() = Some(draft.to_owned());
+        }
         if self.send(bytes.as_bytes()) {
             Ok(receipt)
         } else {
@@ -701,6 +703,13 @@ impl Terminal {
             *self.shared.size.lock().unwrap() = Some(size);
             let _ = self.shared.poller.notify();
         }
+    }
+
+    /// Editing a local draft should follow the prompt just like typing into the PTY.
+    pub fn follow_prompt(&self) {
+        let mut term = self.shared.grid.lock().unwrap();
+        term.selection = None;
+        term.scroll_display(Scroll::Bottom);
     }
 
     pub fn is_scrolled(&self) -> bool {

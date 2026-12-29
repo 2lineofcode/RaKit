@@ -1467,11 +1467,16 @@ impl Pane {
             return None;
         };
         // A zero-height anchor above the composer; the panel grows upwards over the output.
-        // Lined up with the composer card below.
+        // Keep history above a prompt near the bottom, or below one near the top.
+        let bottom = if self.shell_mode() && self.caret_cell.0 >= usize::from(self.size.rows) / 2 {
+            self.inline_height + super::PAD
+        } else {
+            px(2.)
+        };
         let inset = px(crate::ui::COMPOSER_MARGIN);
         let anchor = div()
             .absolute()
-            .bottom(px(2.))
+            .bottom(bottom)
             .left(inset)
             .right(inset)
             .h_0()

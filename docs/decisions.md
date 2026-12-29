@@ -333,3 +333,9 @@ ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps 
 ## D52. Cahaya sekali putar saat composer fokus
 
 **29 Desember 2026, atas permintaan pemilik proyek.** Setiap kali composer mendapat fokus, seberkas cahaya `accent` mengelilingi bordernya sekali (700 ms), lalu diam. Ini pengecualian dari D16. Tidak ada animasi terus-menerus, sehingga D39 tetap berlaku, dan Reduce Motion mematikannya. Biaya CPU belum diukur.
+
+## D53. Shell (PS1) menggunakan editor composer di samping prompt
+
+**29 Desember 2026, atas permintaan pemilik proyek.** RaKit mempertahankan prompt dan output asli di grid. Saat shell terintegrasi siap, editor composer muncul di posisi kursor tanpa kartu D39. Editor berbagi pintasan dan jalur pengiriman dengan composer biasa. Program interaktif, layar alternatif, dan sesi tanpa penanda prompt tetap menerima input PTY. Perlakuan khusus agent di D21 tetap berlaku.
+
+Profil dengan nilai `shell` memakai editor ini. Pilihan Shell (Raw) memakai nilai `raw` pada pengaturan yang sama untuk pengguna yang membutuhkan pemrosesan setiap ketikan oleh shell. Pendekatan ini mengikuti pemisahan prompt dan editor di Warp. Implementasi memakai komponen RaKit sendiri.

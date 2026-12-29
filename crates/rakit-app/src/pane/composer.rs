@@ -30,6 +30,12 @@ pub(super) enum ComposerLine {
 pub(crate) fn bind(cx: &mut App) {
     let context = Some(super::COMPOSER_INPUT_KEYS);
     cx.bind_keys([
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("ctrl-shift-z", gpui_kit::component::input::Redo, context),
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("ctrl-shift-c", gpui_kit::component::input::Copy, context),
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("ctrl-shift-v", Paste, context),
         KeyBinding::new("home", MoveToStart, context),
         KeyBinding::new("end", MoveToEnd, context),
         KeyBinding::new("ctrl-e", ComposerLine::MoveEnd, context),
@@ -249,6 +255,8 @@ impl Pane {
         let cursor = editor.cursor();
         let selection = editor.selected_range();
         match key.key.as_str() {
+            #[cfg(target_os = "linux")]
+            "c" if control && (!selection.is_empty() || modifiers.shift) => return,
             // Ctrl+C drops the draft and interrupts.
             "c" if control => {
                 self.terminal.send(b"\x03");

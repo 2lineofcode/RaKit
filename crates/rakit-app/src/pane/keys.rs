@@ -129,6 +129,7 @@ mod tests {
 
     #[test]
     fn cursor_function_and_editing_keys_follow_modes_and_modifiers() {
+        assert_eq!(bytes("alt-left", false, false, true).unwrap(), b"\x1b[1;3D");
         assert_eq!(plain("up").as_deref(), Some("\x1b[A"));
         assert_eq!(bytes("up", true, false, false).unwrap(), b"\x1bOA");
         assert_eq!(bytes("home", true, false, false).unwrap(), b"\x1bOH");
