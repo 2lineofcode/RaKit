@@ -1,14 +1,18 @@
 use super::Workspace;
 use crate::{
     dropdown::{Dropdown, Picked},
-    network::ui::{Tone, stats},
+    icons::{icon, short_path},
     palette::Choice,
+    pane::agent_icon,
     prefs::{Prefs, ui_text},
     ui,
 };
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState};
-use rakit_core::i18n::t;
+use rakit_core::{
+    i18n::{t, tf},
+    theme::Theme,
+};
 use rakit_terminal::{AgentStatus as Status, ShellContext, git};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -25,7 +29,7 @@ const STATES: [(Option<Status>, &str); 6] = [
     (Some(Status::Done), "Done"),
     (Some(Status::Failed), "Failed"),
     (Some(Status::Cancelled), "Cancelled"),
-    (None, "Unknown"),
+    (None, "Active"),
 ];
 
 pub(super) struct Session {
@@ -128,7 +132,10 @@ impl Snapshot {
 
 pub(super) struct Dashboard {
     search: Entity<InputState>,
-    filters: [Entity<Dropdown>; 3],
+    /// Zero shows every session; otherwise one past the index in `STATES`.
+    state: usize,
+    /// Agent and project.
+    filters: [Entity<Dropdown>; 2],
     _subscriptions: Vec<Subscription>,
     _clock: Task<()>,
     paths: BTreeSet<String>,
@@ -164,7 +171,7 @@ impl Workspace {
             input.set_placeholder(t("Search agents or directories"), window, cx)
         });
         let mut subscriptions = vec![cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())];
-        let filters = ["All statuses", "All agents", "All projects"].map(|label| {
+        let filters = ["All agents", "All projects"].map(|label| {
             let filter = cx.new(|cx| Dropdown::new(vec![label], label, 168., cx));
             subscriptions.push(cx.subscribe(&filter, |_, _, _: &Picked, cx| cx.notify()));
             filter
@@ -187,6 +194,7 @@ impl Workspace {
         });
         self.dashboard = Some(Dashboard {
             search,
+            state: 0,
             filters,
             _subscriptions: subscriptions,
             _clock: clock,
@@ -240,11 +248,7 @@ impl Workspace {
             .filter_map(|s| d.snapshot.project(s))
             .collect::<BTreeSet<_>>();
         for (filter, (label, values)) in d.filters.iter().zip([
-            (
-                "All statuses",
-                STATES.iter().map(|(_, label)| t(label)).collect::<Vec<_>>(),
-            ),
-            ("All agents", names.into_iter().collect()),
+            ("All agents", names.into_iter().collect::<Vec<_>>()),
             ("All projects", projects.into_iter().collect()),
         ]) {
             filter.update(cx, |f, cx| {
@@ -266,8 +270,9 @@ impl Workspace {
         let d = self.dashboard.as_ref().unwrap();
         let theme = Prefs::get(cx).theme;
         let query = d.search.read(cx).value().trim().to_lowercase();
-        let [state, name, project] = d.filters.each_ref().map(|f| f.read(cx));
-        let mut counts = [0usize; 4];
+        let [name, project] = d.filters.each_ref().map(|f| f.read(cx));
+        let mut total = 0;
+        let mut counts = [0usize; STATES.len()];
         let mut rows = Vec::new();
         for (tab_index, tab) in self.tabs.iter().enumerate() {
             for (pane_index, id) in tab.layout.panes().into_iter().enumerate() {
@@ -277,39 +282,14 @@ impl Workspace {
                 let Some(s) = &view.agent_session else {
                     continue;
                 };
-                counts[0] += 1;
-                match s.status {
-                    Some(Status::Blocked) => counts[1] += 1,
-                    Some(Status::Done) => counts[2] += 1,
-                    Some(Status::Failed) => counts[3] += 1,
-                    _ => {}
+                total += 1;
+                if let Some(i) = STATES.iter().position(|(status, _)| *status == s.status) {
+                    counts[i] += 1;
                 }
                 let root = d.snapshot.project(s);
-                if !s.matches(
-                    &query,
-                    state.selected,
-                    selected(name),
-                    selected(project),
-                    root,
-                ) {
+                if !s.matches(&query, d.state, selected(name), selected(project), root) {
                     continue;
                 }
-                let (label, color) = match s.status {
-                    None => (t("Unknown"), theme.muted),
-                    Some(Status::Working) => (t("Running"), theme.accent),
-                    status => super::tab_card::agent_state(status, theme),
-                };
-                let secs = s.since.elapsed().as_secs();
-                let location = format!(
-                    "{} {} · {} {} · {:02}:{:02}:{:02}",
-                    t("Tab"),
-                    tab_index + 1,
-                    t("Pane"),
-                    pane_index + 1,
-                    secs / 3600,
-                    secs / 60 % 60,
-                    secs % 60
-                );
                 let local_root = s
                     .cwd
                     .as_ref()
@@ -320,185 +300,179 @@ impl Workspace {
                 } else {
                     local_root.and_then(|p| d.snapshot.summaries.get(p)?.as_ref())
                 };
-                let git = summary.map(|g| {
-                    let lines = g
-                        .lines
-                        .as_ref()
-                        .map(|n| format!(" · +{} −{}", n.added, n.removed))
-                        .unwrap_or_default();
-                    format!(
-                        "{} · {} · {} {}{}",
-                        t("Worktree total"),
-                        g.branch,
-                        g.files,
-                        t("files"),
-                        lines
-                    )
-                });
-                let cwd = format!(
-                    "{}{}",
-                    if s.remote {
-                        "SSH · "
-                    } else if local_root == s.cwd.as_ref() && local_root.is_some() {
-                        "Worktree · "
-                    } else {
-                        ""
-                    },
-                    s.cwd.as_deref().unwrap_or("—")
+                let location = format!(
+                    "{} {} · {} {}",
+                    t("Tab"),
+                    tab_index + 1,
+                    t("Pane"),
+                    pane_index + 1,
                 );
-                let info = div()
+                let manage = local_root.map(|_| {
+                    ui::icon_button(("manage", id), "list-tree", t("Worktree Manager"), theme)
+                        .debug_selector(move || format!("dashboard-manage-{id}"))
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            // The card below would only focus the pane.
+                            cx.stop_propagation();
+                            if !ws.views.contains_key(&id) {
+                                return;
+                            }
+                            ws.run_choice(Choice::AgentPane(id), window, cx);
+                            ws.toggle_git(window, cx);
+                            if let Some(panel) = &ws.git {
+                                panel.update(cx, |p, cx| p.manage_worktrees(window, cx));
+                            }
+                        }))
+                });
+                let card = agent_card(("agent", id), s, root, summary, location, theme)
+                    .debug_selector(move || format!("dashboard-{tab_index}-{pane_index}"))
+                    .children(manage)
+                    .child(icon("chevron-right", 16., theme.muted))
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.run_choice(Choice::AgentPane(id), window, cx)
+                    }));
+                rows.push((urgency(s.status), card));
+            }
+        }
+        // What needs the user comes first; ties keep tab and pane order.
+        rows.sort_by_key(|(urgency, _)| *urgency);
+
+        let waiting = STATES
+            .iter()
+            .zip(counts)
+            .find(|((status, _), _)| *status == Some(Status::Blocked))
+            .map_or(0, |(_, n)| n);
+        let unreported = STATES
+            .iter()
+            .zip(counts)
+            .any(|((status, _), n)| status.is_none() && n > 0);
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(2.))
                     .child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_color(rgb(theme.heading))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(s.name),
-                            )
-                            .child(ui::badge(
-                                if s.status == Some(Status::Blocked) {
-                                    format!("! {label}")
-                                } else {
-                                    label.into()
-                                },
-                                Some(color),
-                                theme,
-                            ))
-                            .child(location),
-                    )
-                    .child(div().truncate().child(cwd))
-                    .children(
-                        local_root
-                            .filter(|p| Some(*p) != s.cwd.as_ref())
-                            .map(|p| div().truncate().child(format!("Worktree · {p}"))),
-                    )
-                    .children(git.map(|text| div().truncate().child(text)));
-                let row = ui::list_row(("agent", id), false, theme)
-                    .debug_selector(move || format!("dashboard-{tab_index}-{pane_index}"))
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(10.))
-                    .child(info)
-                    .on_click(cx.listener(move |ws, _, window, cx| {
-                        ws.run_choice(Choice::AgentPane(id), window, cx)
-                    }));
-                rows.push(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .child(row)
-                        .when(local_root.is_some(), |row| {
-                            row.child(
-                                ui::button(("manage", id), t("Worktree Manager"), theme).on_click(
-                                    cx.listener(move |ws, _, window, cx| {
-                                        if !ws.views.contains_key(&id) {
-                                            return;
-                                        }
-                                        ws.run_choice(Choice::AgentPane(id), window, cx);
-                                        ws.toggle_git(window, cx);
-                                        if let Some(panel) = &ws.git {
-                                            panel
-                                                .update(cx, |p, cx| p.manage_worktrees(window, cx));
-                                        }
-                                    }),
-                                ),
-                            )
-                        }),
-                );
-            }
-        }
-        let empty = rows.is_empty();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .py(px(16.))
-            .text_size(ui_text(13.))
-            .text_color(rgb(theme.secondary))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(20.))
-                    .child(
-                        div()
-                            .flex_1()
                             .text_size(ui_text(18.))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme.heading))
                             .child(t("Agent Dashboard")),
                     )
-                    .child(
-                        ui::button("refresh-agents", t("Refresh Git"), theme).on_click(
-                            cx.listener(|ws, _, _, cx| {
-                                if let Some(d) = &mut ws.dashboard {
-                                    d.paths.clear();
-                                }
-                                ws.sync_dashboard(cx);
-                            }),
-                        ),
-                    )
-                    .child(ui::button("inbox", t("Agent Inbox"), theme).on_click(
-                        cx.listener(|ws, _, window, cx| ws.open_palette("agents:", window, cx)),
-                    )),
-            )
-            .child(stats(
-                vec![
-                    ("Active agents", counts[0].to_string(), Tone::Accent),
-                    ("Waiting for you", counts[1].to_string(), Tone::Warning),
-                    ("Done", counts[2].to_string(), Tone::Success),
-                    ("Failed", counts[3].to_string(), Tone::Error),
-                ],
-                theme,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .px(px(20.))
-                    .child(
-                        ui::text_field(
-                            &d.search,
-                            t("Search agents or directories"),
-                            Some("search"),
-                            vec![],
-                            window,
-                            cx,
-                            theme,
+                    .when(total > 0, |title| {
+                        title.child(
+                            div()
+                                .text_size(ui_text(12.))
+                                .text_color(rgb(if waiting > 0 {
+                                    theme.warning
+                                } else {
+                                    theme.muted
+                                }))
+                                .child(if waiting > 0 {
+                                    tf("{0} waiting for you", &[&waiting.to_string()])
+                                } else {
+                                    tf("{0} active", &[&total.to_string()])
+                                }),
                         )
-                        .flex_1()
-                        .min_w(px(180.)),
-                    )
-                    .children(d.filters.clone()),
+                    }),
             )
+            .child(
+                ui::icon_button("refresh-agents", "refresh", t("Refresh Git"), theme).on_click(
+                    cx.listener(|ws, _, _, cx| {
+                        if let Some(d) = &mut ws.dashboard {
+                            d.paths.clear();
+                        }
+                        ws.sync_dashboard(cx);
+                    }),
+                ),
+            )
+            .child(
+                ui::action_button("inbox", "bell", t("Agent Inbox"), theme.secondary, theme)
+                    .on_click(
+                        cx.listener(|ws, _, window, cx| ws.open_palette("agents:", window, cx)),
+                    ),
+            );
+        // Only states that have agents, so the row never reads as a wall of zeros.
+        let chips = std::iter::once((0, "All", total))
+            .chain(
+                STATES
+                    .iter()
+                    .zip(counts)
+                    .enumerate()
+                    .map(|(i, ((_, label), n))| (i + 1, *label, n)),
+            )
+            .filter(|(i, _, n)| *i == 0 || *n > 0 || *i == d.state)
+            .map(|(i, label, n)| {
+                ui::chip(
+                    ("agent-state", i),
+                    format!("{}  {n}", t(label)),
+                    d.state == i,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    if let Some(d) = &mut ws.dashboard {
+                        d.state = i;
+                        cx.notify();
+                    }
+                }))
+            })
+            .collect::<Vec<_>>();
+        let search = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                ui::text_field(
+                    &d.search,
+                    t("Search agents or directories"),
+                    Some("search"),
+                    vec![],
+                    window,
+                    cx,
+                    theme,
+                )
+                .flex_1()
+                .min_w(px(200.)),
+            )
+            // A filter with a single choice filters nothing.
+            .children(
+                d.filters
+                    .iter()
+                    .filter(|f| {
+                        let f = f.read(cx);
+                        f.items.len() > 2 || f.selected > 0
+                    })
+                    .cloned(),
+            );
+        let empty = rows.is_empty();
+        let column = div()
+            .size_full()
+            .max_w(px(880.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .px(px(20.))
+            .child(header)
+            .child(search)
+            .when(total > 0, |page| {
+                page.child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            })
             .when(empty, |page| {
                 let state = ui::empty_state(
                     "terminal",
-                    if counts[0] == 0 {
+                    if total == 0 {
                         t("No active CLI agents.")
                     } else {
                         t("No matches")
                     },
                     theme,
                 );
-                page.child(state.when(counts[0] == 0, |state| {
+                page.child(state.when(total == 0, |state| {
                     state.child(div().text_color(rgb(theme.secondary)).child(t(
                         "Run a CLI agent such as claude or codex in a terminal and it shows up here.",
                     )))
@@ -510,12 +484,195 @@ impl Workspace {
                         .id("agent-rows")
                         .flex_1()
                         .min_h_0()
-                        .px(px(20.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
                         .overflow_y_scroll()
-                        .children(rows),
+                        .children(rows.into_iter().map(|(_, card)| card))
+                        .when(unreported, |list| {
+                            list.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .text_size(ui_text(12.))
+                                    .text_color(rgb(theme.muted))
+                                    .child(t(
+                                        "Waiting and finished states need the agent's status hooks.",
+                                    ))
+                                    .child(
+                                        ui::button("status-hooks", t("Set up status hooks"), theme)
+                                            .on_click(cx.listener(|ws, _, window, cx| {
+                                                ws.run_choice(
+                                                    Choice::Settings("Terminal", "Agents", None),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })),
+                                    ),
+                            )
+                        }),
                 )
-            })
+            });
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .py(px(16.))
+            .text_size(ui_text(13.))
+            .text_color(rgb(theme.secondary))
+            .child(column)
     }
+}
+
+/// Lower sorts first.
+fn urgency(status: Option<Status>) -> u8 {
+    match status {
+        Some(Status::Blocked) => 0,
+        Some(Status::Failed) => 1,
+        Some(Status::Working) | None => 2,
+        Some(Status::Done) => 3,
+        Some(Status::Cancelled) => 4,
+    }
+}
+
+fn elapsed(secs: u64) -> String {
+    match (secs / 3600, secs / 60 % 60, secs % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s:02}s"),
+        (h, m, _) => format!("{h}h {m:02}m"),
+    }
+}
+
+/// One session: its logo, state, project and worktree, then where it runs. The
+/// caller adds the actions and the click.
+fn agent_card(
+    id: impl Into<ElementId>,
+    s: &Session,
+    root: Option<&str>,
+    summary: Option<&git::Summary>,
+    location: String,
+    theme: Theme,
+) -> Stateful<Div> {
+    let (label, color) = match s.status {
+        None => (t("Active"), theme.accent),
+        Some(Status::Working) => (t("Running"), theme.accent),
+        status => super::tab_card::agent_state(status, theme),
+    };
+    let line = || div().flex().items_center().gap(px(6.)).min_w_0();
+    let project = root
+        .and_then(|root| root.trim_end_matches('/').rsplit('/').next())
+        .filter(|name| !name.is_empty());
+    let path = s.cwd.as_deref().map_or_else(
+        || "—".into(),
+        |cwd| {
+            if s.remote {
+                cwd.to_owned()
+            } else {
+                short_path(cwd)
+            }
+        },
+    );
+    let git = summary.map(|g| {
+        line()
+            .text_size(ui_text(12.))
+            .child(icon("git-branch", 13., theme.muted))
+            .child(div().truncate().child(g.branch.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(theme.muted))
+                    .child(format!(
+                        "· {}: {} {}",
+                        t("Worktree total"),
+                        g.files,
+                        t("files")
+                    )),
+            )
+            .children(g.lines.as_ref().map(|n| {
+                line()
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_color(rgb(theme.success))
+                            .child(format!("+{}", n.added)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(theme.error))
+                            .child(format!("−{}", n.removed)),
+                    )
+            }))
+    });
+    let info = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            line()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_color(rgb(theme.heading))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(s.name),
+                )
+                .child(ui::badge(label.into(), Some(color), theme).text_size(ui_text(11.)))
+                .when(s.remote, |row| {
+                    row.child(ui::badge("SSH".into(), None, theme).text_size(ui_text(11.)))
+                }),
+        )
+        .child(
+            line()
+                .children(project.map(|name| {
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme.text))
+                        .child(name.to_owned())
+                }))
+                .child(div().truncate().text_color(rgb(theme.muted)).child(path)),
+        )
+        .children(git);
+    ui::grid_card(id, theme)
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(12.))
+        .cursor_pointer()
+        .when(s.status == Some(Status::Blocked), |card| {
+            card.border_color(rgb(theme.warning))
+        })
+        .child(
+            div()
+                .flex_none()
+                .size(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(ui::CARD_RADIUS))
+                .bg(rgb(theme.control))
+                .child(icon(agent_icon(s.name), 18., theme.heading)),
+        )
+        .child(info)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(4.))
+                .text_size(ui_text(12.))
+                .child(
+                    line()
+                        .child(icon("clock", 13., theme.muted))
+                        .child(elapsed(s.since.elapsed().as_secs())),
+                )
+                .child(div().text_color(rgb(theme.muted)).child(location)),
+        )
 }
 
 impl Dashboard {
@@ -673,7 +830,7 @@ mod tests {
         }
         let (stop, search) = view.read_with(cx, |ws, cx| {
             let d = ws.dashboard.as_ref().unwrap();
-            assert_eq!(d.filters[1].read(cx).items.len(), 2);
+            assert_eq!(d.filters[0].read(cx).items.len(), 2);
             (d.stop.clone(), d.search.downgrade())
         });
         let second = cx.debug_bounds("dashboard-0-1").unwrap();
@@ -709,7 +866,7 @@ mod tests {
             ws.close(&ids[1..], false, window, cx);
             let d = ws.dashboard.as_ref().unwrap();
             assert!(d.paths.is_empty() && d.job.is_none());
-            assert_eq!(d.filters[1].read(cx).items.len(), 1);
+            assert_eq!(d.filters[0].read(cx).items.len(), 1);
             ws.close_dashboard(window, cx);
         });
         cx.update(|_, cx| sessions.borrow_mut().shutdown(cx).detach());

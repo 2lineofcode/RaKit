@@ -158,7 +158,7 @@ pub(super) fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'
 }
 
 /// The logo the original RaKit shows for an agent, or the terminal icon.
-fn agent_icon(agent: &str) -> &'static str {
+pub(crate) fn agent_icon(agent: &str) -> &'static str {
     match agent {
         "Codex" => "agent-codex",
         "Claude Code" => "agent-claude",

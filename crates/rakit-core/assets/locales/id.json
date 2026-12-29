@@ -4101,5 +4101,9 @@
   "{0} services": "{0} service",
   "{0} variables": "{0} variabel",
   "Freeze": "Tahan",
-  "View frozen": "Tampilan ditahan"
+  "View frozen": "Tampilan ditahan",
+  "Active": "Aktif",
+  "{0} waiting for you": "{0} menunggu kamu",
+  "Waiting and finished states need the agent's status hooks.": "Status menunggu dan selesai memerlukan hook status agen.",
+  "Set up status hooks": "Atur hook status"
 }

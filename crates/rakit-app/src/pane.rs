@@ -6,7 +6,7 @@ pub(crate) use ai::{
 };
 mod attach;
 
-pub(crate) use attach::is_agent_executable;
+pub(crate) use attach::{agent_icon, is_agent_executable};
 mod block_tools;
 mod blocks;
 mod rerun;
