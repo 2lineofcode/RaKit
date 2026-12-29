@@ -192,7 +192,7 @@ impl DockerView {
             }
             _ => ui::loading(t("Loading…"), theme).into_any_element(),
         };
-        let copy = path.clone();
+        let copy = path;
         let chips = picker.into_iter().flatten();
         ui::page(theme)
             .gap(px(8.))
@@ -200,8 +200,16 @@ impl DockerView {
                 ui::results_toolbar()
                     .gap_x(px(6.))
                     .children(chips)
-                    .child(detail(path, theme).flex_1().min_w(px(80.)))
-                    .child(detail(t("Read only").into(), theme))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("compose-read-only")
+                            .aria_label(t("Read only"))
+                            .child(crate::icons::icon("lock", 14., theme.secondary))
+                            .tooltip(|window, cx| {
+                                controls::tooltip(t("Read only")).build(window, cx)
+                            }),
+                    )
                     .child(ui::icon_button(
                         "compose-path",
                         "copy",

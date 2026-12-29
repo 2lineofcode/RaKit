@@ -99,7 +99,7 @@ Compose connects projects to containers with tree lines. Use filter pills in the
 
 Click a project name to open it or its arrow to collapse it. Click a container row to open its page. On both detail pages, breadcrumbs replace the header title. Keep identity and summary within two lines and place filters or container actions to the right of the underlined tabs. Container properties use two plain columns with monospaced values.
 
-Structure places service cards in columns by startup order. The diagram scrolls from the top left. Compose file uses a read-only editor. Logs wrap by default and use level colors regardless of the output stream. With Wrap off, logs scroll horizontally using `ui::sideways_list`. Inspect uses the same control and replaces the page contents. Back, breadcrumbs and Escape return one level.
+Structure places service cards in columns by startup order. The diagram scrolls from the top left. Compose file uses a read-only editor. Its toolbar shows a lock beside Copy path and omits the full path. Logs wrap by default and use level colors regardless of the output stream. With Wrap off, logs scroll horizontally using `ui::sideways_list`. Inspect uses the same control and replaces the page contents. Back, breadcrumbs and Escape return one level.
 
 ## Toasts
 

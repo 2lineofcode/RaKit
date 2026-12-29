@@ -38,6 +38,7 @@ pub const SETTINGS: &[(&str, &str, &[&str])] = &[
             "Window opacity",
             "Window blur radius",
             "UI font size",
+            "Code editor font size",
             "Language",
             "Match terminal font size",
             "Notes font size",
@@ -207,7 +208,9 @@ struct Number {
 
 const UI_FONT_SCALE: &str = "/general/uiFontScale";
 
-const NUMBERS: [Number; 14] = [
+const CODE_EDITOR_FONT_SIZE: &str = "/general/codeEditorFontSize";
+const NUMBERS: [Number; 15] = [
+    number(CODE_EDITOR_FONT_SIZE, "px", 10., 24.),
     number(UI_FONT_SCALE, "%", 90., 120.),
     number("/terminal/scrollback", "lines", 100., 20_000.),
     number("/terminal/fontSize", "px", 10., 24.),
@@ -245,6 +248,7 @@ const fn number(pointer: &'static str, unit: &'static str, min: f64, max: f64) -
 impl Number {
     fn text(&self, settings: &Settings) -> String {
         match self.pointer {
+            CODE_EDITOR_FONT_SIZE => settings.code_editor_font_size.to_string(),
             UI_FONT_SCALE => settings.ui_font_scale.to_string(),
             "/terminal/scrollback" => settings.scrollback.to_string(),
             "/terminal/fontSize" => settings.font_size.to_string(),
@@ -2087,6 +2091,9 @@ impl SettingsPanel {
                 }
                 let scale = self.number(UI_FONT_SCALE, t("UI font size"), theme, window, cx);
                 rows.push(self.row(theme, t("UI font size"), "", scale, cx));
+                let label = t("Code editor font size");
+                let size = self.number(CODE_EDITOR_FONT_SIZE, label, theme, window, cx);
+                let editor = vec![self.row(theme, label, "", size, cx)];
                 let language = self.select(choices, "/general/language", 166., theme, cx);
                 rows.push(self.row(theme, t("Language"), "", language, cx));
                 let notes_match = self.check(choices, "/terminal/notesMatchTerminal", theme, cx);
@@ -2104,6 +2111,7 @@ impl SettingsPanel {
                 ];
                 vec![
                     section(theme, "color-mode", t("Appearance"), rows),
+                    section(theme, "code", t("Code Editor"), editor),
                     section(theme, "pencil", t("Notes"), notes),
                 ]
             }

@@ -208,6 +208,7 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     };
     #[cfg(target_os = "macos")]
     set_background_blur(window, radius as i32);
+    let editor_size = px(f32::from(settings.code_editor_font_size));
     let blink = settings.cursor_blink;
     let mode = if theme.dark {
         ThemeMode::Dark
@@ -218,6 +219,7 @@ pub fn apply_appearance(window: &Window, cx: &mut App) {
     // Kit controls, the code editor and Markdown follow RaKit's colors.
     let kit = KitTheme::global_mut(cx);
     kit.font_size = font_size;
+    kit.mono_font_size = editor_size;
     // RaKit's caret stops blinking after five one-second cycles.
     kit.cursor_blink = if blink {
         CursorBlink::default().with_idle_timeout(std::time::Duration::from_secs(5))

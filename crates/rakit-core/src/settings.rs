@@ -143,6 +143,7 @@ pub struct Settings {
     pub terminal_input: TerminalInput,
     pub notify_long_commands: bool,
     pub window_opacity: u64,
+    pub code_editor_font_size: u16,
     pub ui_font_scale: u64,
     pub window_blur: bool,
     pub window_blur_radius: u64,
@@ -258,6 +259,7 @@ impl Default for Settings {
             window_opacity: 100,
             language: "en".into(),
             show_terminal_shortcuts: true,
+            code_editor_font_size: 13,
             ui_font_scale: 100,
             window_blur: false,
             window_blur_radius: 0,
@@ -406,6 +408,9 @@ impl Settings {
         }
         if let Some(language @ ("en" | "id")) = string("/general/language") {
             settings.language = language.into();
+        }
+        if let Some(size @ 10..=24) = number("/general/codeEditorFontSize") {
+            settings.code_editor_font_size = size as u16;
         }
         if let Some(scale @ 90..=120) = number("/general/uiFontScale") {
             settings.ui_font_scale = scale;
@@ -781,6 +786,7 @@ mod tests {
             ("/general/hideFromDock", json!(true)),
             ("/general/windowOpacity", json!(80)),
             ("/general/windowBlurRadius", json!(22)),
+            ("/general/codeEditorFontSize", json!(17)),
             ("/general/uiFontScale", json!(110)),
             ("/systray/showIcon", json!(true)),
             ("/systray/latencyHostId", json!(3)),
@@ -931,6 +937,7 @@ mod tests {
 
         let saved = Settings::load(&data);
         assert_eq!(saved.ui_font_scale, 120);
+        assert_eq!(saved.code_editor_font_size, 13);
         assert_eq!(saved.font_size, 18);
         let json: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(json["general"]["language"], "id");
@@ -949,6 +956,8 @@ mod tests {
         let reset = Settings::parse(DEFAULTS);
         assert_eq!(fresh.accent, reset.accent);
         assert_eq!(fresh.appearance_dark, reset.appearance_dark);
+        assert_eq!(fresh.appearance_light, reset.appearance_light);
+        assert_eq!(fresh.code_editor_font_size, reset.code_editor_font_size);
         assert_eq!(fresh.line_height, reset.line_height);
         assert_eq!(fresh.thin_strokes, reset.thin_strokes);
         assert_eq!(fresh.cursor, reset.cursor);
@@ -966,6 +975,8 @@ mod tests {
             ("/general/theme", Value::from("other")),
             ("/general/windowOpacity", 69.into()),
             ("/general/windowBlurRadius", 101.into()),
+            ("/general/codeEditorFontSize", 9.into()),
+            ("/general/codeEditorFontSize", 25.into()),
             ("/general/uiFontScale", 121.into()),
             ("/terminal/fontSize", 25.into()),
             ("/terminal/scrollback", 99.into()),

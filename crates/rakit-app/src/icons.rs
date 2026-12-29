@@ -48,6 +48,7 @@ assets![
     "database",
     "driver-sqlite",
     "key",
+    "lock",
     "keyboard",
     "list-flat",
     "references",

@@ -14,11 +14,12 @@
     "windowOpacity": 100,
     "windowBlurRadius": 0,
     "uiFontScale": 100,
+    "codeEditorFontSize": 13,
     "closeToTray": true,
     "hideFromDock": false,
     "appearance": {
-      "dark": "catppuccin-mocha",
-      "light": "rakit-light",
+      "dark": "rose-pine",
+      "light": "alabaster",
       "customDark": null,
       "customLight": null
     }
