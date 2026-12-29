@@ -139,6 +139,26 @@ pub struct Container {
     pub service: String,
     /// Kiri's own image builder, which Kiri keeps out of its lists.
     pub internal: bool,
+    /// Services Compose starts before this one.
+    pub depends_on: Vec<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct MountPoint {
+    pub source: String,
+    pub target: String,
+    pub writable: bool,
+}
+
+/// Read only for an open container page. It holds secrets, so it has no `Debug`
+/// and is never written anywhere.
+#[derive(Clone, PartialEq)]
+pub struct Detail {
+    pub command: String,
+    pub working_dir: String,
+    pub user: String,
+    pub env: Vec<(String, String)>,
+    pub mounts: Vec<MountPoint>,
 }
 
 impl Container {

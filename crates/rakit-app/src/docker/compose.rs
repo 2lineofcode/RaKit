@@ -11,7 +11,7 @@ use rakit_core::{i18n::translate, theme::Theme};
 
 const FILTER_LABELS: [&str; 3] = ["All", "Running", "Stopped"];
 
-const COLUMNS: [(&str, Col, bool); 5] = [
+pub(super) const COLUMNS: [(&str, Col, bool); 5] = [
     ("Name", Col::Flex(1.), false),
     ("Status", Col::Fixed(88.), false),
     ("Ports", Col::Fixed(104.), false),
@@ -88,7 +88,7 @@ pub(super) fn branch(last: bool, theme: Theme) -> Div {
 }
 
 impl DockerView {
-    fn compose_action(
+    pub(super) fn compose_action(
         &mut self,
         verb: ComposeVerb,
         label: &'static str,
@@ -253,6 +253,8 @@ impl DockerView {
             let idle = !self.busy();
             let remote = self.remote();
             let now = docker::now();
+            let (arriving, unfolding) = (self.arriving(), self.unfolding());
+            let turn = self.entered.2;
             uniform_list("docker-tree", count, move |range, _, _| {
                 // Headings are numbered among themselves, for tests.
                 let mut projects = rows[..range.start]
@@ -260,37 +262,44 @@ impl DockerView {
                     .filter(|row| matches!(row, Row::Project { .. }))
                     .count();
                 range
-                    .map(|index| match &rows[index] {
-                        Row::Project {
-                            project,
-                            running,
-                            total,
-                            folded,
-                            checked,
-                        } => {
-                            projects += 1;
-                            project_row(
-                                projects - 1,
+                    .map(|index| {
+                        // Children of a project just unfolded arrive too.
+                        let opened = matches!(&rows[index], Row::Container { container, .. }
+                            if container.project.as_ref().map(|p| &p.name) == unfolding.as_ref());
+                        let enter = arriving.or(opened.then_some(turn));
+                        let row = match &rows[index] {
+                            Row::Project {
                                 project,
-                                (*running, *total, *folded, idle),
-                                checked.as_ref(),
+                                running,
+                                total,
+                                folded,
+                                checked,
+                            } => {
+                                projects += 1;
+                                project_row(
+                                    projects - 1,
+                                    project,
+                                    (*running, *total, *folded, idle),
+                                    checked.as_ref(),
+                                    weak.clone(),
+                                    theme,
+                                )
+                            }
+                            Row::Container {
+                                container,
+                                ordinal,
+                                stats,
+                                last,
+                            } => service_row(
+                                *ordinal,
+                                container,
+                                stats.as_ref(),
+                                (*last, idle, remote, now),
                                 weak.clone(),
                                 theme,
-                            )
-                        }
-                        Row::Container {
-                            container,
-                            ordinal,
-                            stats,
-                            last,
-                        } => service_row(
-                            *ordinal,
-                            container,
-                            stats.as_ref(),
-                            (*last, idle, remote, now),
-                            weak.clone(),
-                            theme,
-                        ),
+                            ),
+                        };
+                        arrive(row, enter, index)
                     })
                     .collect()
             })
@@ -316,6 +325,11 @@ impl DockerView {
                 .map(|c| (c.id.clone(), c.name.clone()))
                 .collect();
             let name = project.name.clone();
+            let opened = name.clone();
+            items.push((
+                "Open project",
+                Box::new(move |view, window, cx| view.open_project(opened.clone(), window, cx)),
+            ));
             items.push((
                 "Project logs",
                 Box::new(move |view, window, cx| {
@@ -325,7 +339,7 @@ impl DockerView {
             if matches!(data.projects.get(&menu.key), Some(None)) && !self.busy() {
                 let project = project.clone();
                 items.push((
-                    "Restart",
+                    "Restart all",
                     Box::new(move |view, window, cx| {
                         view.compose_action(ComposeVerb::Restart, "Restart", &project, window, cx)
                     }),
@@ -349,6 +363,10 @@ impl DockerView {
             items.push((
                 "Logs",
                 Box::new(move |view, window, cx| {
+                    // From a project page, its logs belong to the container's own.
+                    if view.page.project.is_some() {
+                        view.open_container(logs.0.clone(), window, cx);
+                    }
                     view.open_logs(logs.1.clone(), vec![logs.clone()], window, cx)
                 }),
             ));
@@ -408,7 +426,7 @@ impl DockerView {
                 anchored()
                     .position(menu.at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(list.menu_in("docker-row-menu")),
+                    .child(list.pop_in("docker-row-menu")),
             )
             .with_priority(2),
         )
@@ -453,6 +471,7 @@ fn project_row(
     let (target, view) = (project.clone(), weak.clone());
     let key = name.clone();
     let toggle = weak.clone();
+    let (open, opened) = (weak.clone(), name.clone());
     ui::resource_row(("compose-project", index), theme)
         .debug_selector(move || format!("docker-project-{index}"))
         .h(px(58.))
@@ -464,15 +483,30 @@ fn project_row(
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(crate::icons::icon(
-                    if folded {
-                        "chevron-right"
-                    } else {
-                        "chevron-down"
-                    },
-                    14.,
-                    theme.secondary,
-                ))
+                .child(
+                    controls::icon_button(
+                        ("project-fold", index),
+                        if folded {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        t(if folded { "Expand" } else { "Collapse" }),
+                        theme,
+                    )
+                    .debug_selector(move || format!("docker-fold-{index}"))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = toggle.update(cx, |view, cx| {
+                            if view.collapsed_projects.remove(&key) {
+                                view.unfolded = Some((key.clone(), std::time::Instant::now()));
+                            } else {
+                                view.collapsed_projects.insert(key.clone());
+                            }
+                            cx.notify();
+                        });
+                    }),
+                )
                 .child(tile("docker-compose", theme.secondary, theme))
                 .child(
                     div()
@@ -531,17 +565,12 @@ fn project_row(
                     theme,
                 )),
         )
-        .on_click(move |_, _, cx| {
-            let _ = toggle.update(cx, |view, cx| {
-                if !view.collapsed_projects.remove(&key) {
-                    view.collapsed_projects.insert(key.clone());
-                }
-                cx.notify();
-            });
+        .on_click(move |_, window, cx| {
+            let _ = open.update(cx, |view, cx| view.open_project(opened.clone(), window, cx));
         })
 }
 
-fn service_row(
+pub(super) fn service_row(
     index: usize,
     c: &Container,
     stats: Option<&Stats>,

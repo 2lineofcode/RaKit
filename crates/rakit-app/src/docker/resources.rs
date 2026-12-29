@@ -260,7 +260,7 @@ impl DockerView {
         let query = self.query(cx);
         let items = self.items(kind);
         let all = items.len();
-        let items: Vec<Item> = items
+        let mut items: Vec<Item> = items
             .into_iter()
             .filter(|item| {
                 query.is_empty()
@@ -269,6 +269,8 @@ impl DockerView {
                         .any(|field| field.to_lowercase().contains(&query))
             })
             .collect();
+        // Unused first, with Docker's own networks after the removable ones.
+        items.sort_by_key(|item| (!item.users.is_empty(), item.builtin));
         let visible: Vec<String> = items
             .iter()
             .filter(|item| !item.builtin)
@@ -322,11 +324,12 @@ impl DockerView {
             let idle = !self.busy();
             let now = docker::now();
             let font: SharedString = Prefs::get(cx).terminal_font(cx).into();
+            let arriving = self.arriving();
             uniform_list(list, items.len(), move |range, _, _| {
                 range
                     .map(|index| {
                         let item = &items[index];
-                        resource_row(
+                        let row = resource_row(
                             index,
                             item,
                             (kind, glyph, &columns),
@@ -334,7 +337,8 @@ impl DockerView {
                             font.clone(),
                             weak.clone(),
                             theme,
-                        )
+                        );
+                        arrive(row, arriving, index)
                     })
                     .collect()
             })

@@ -41,6 +41,15 @@ pub fn day(timestamp: i64) -> String {
     format!("{} {}", &month(&parts)[..3], parts.tm_mday)
 }
 
+/// "16:05:09".
+pub fn clock(timestamp: i64) -> String {
+    let parts = local(timestamp);
+    format!(
+        "{:02}:{:02}:{:02}",
+        parts.tm_hour, parts.tm_min, parts.tm_sec
+    )
+}
+
 /// "Dec 24, 2026, 4:05 PM".
 pub fn long(timestamp: i64) -> String {
     let parts = local(timestamp);

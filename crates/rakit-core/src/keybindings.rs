@@ -112,6 +112,7 @@ pub enum Scope {
     Notes,
     Database,
     Monitor,
+    Docker,
     Palette,
 }
 
@@ -121,6 +122,7 @@ pub fn scope(action: &str) -> Scope {
         Some("notes") => Scope::Notes,
         Some("database") => Scope::Database,
         Some("monitor") => Scope::Monitor,
+        Some("docker") => Scope::Docker,
         _ if action == "workspace:palette-actions" => Scope::Palette,
         _ => Scope::Workspace,
     }
@@ -141,7 +143,12 @@ pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<S
     // Existing remaps stay usable if they already claim a default added later.
     let new_page_action = matches!(
         action,
-        "notes:sidebar" | "database:find" | "database:sidebar" | "monitor:sidebar" | "monitor:find"
+        "notes:sidebar"
+            | "database:find"
+            | "database:sidebar"
+            | "monitor:sidebar"
+            | "monitor:find"
+            | "docker:sidebar"
     );
     let database = scope(action) == Scope::Database;
     let inherited_find = matches!(action, "database:find" | "monitor:find")
@@ -559,7 +566,12 @@ mod shortcut_tests {
     #[test]
     fn newly_configurable_page_shortcuts_preserve_existing_remaps() {
         let defaults = parse(None);
-        for action in ["terminal:explorer", "notes:sidebar", "monitor:sidebar"] {
+        for action in [
+            "terminal:explorer",
+            "notes:sidebar",
+            "monitor:sidebar",
+            "docker:sidebar",
+        ] {
             assert_eq!(defaults[action], ["cmd-b"]);
         }
         for action in ["terminal:find", "database:find", "monitor:find"] {

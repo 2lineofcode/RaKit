@@ -27,7 +27,10 @@ version)
   echo '{"Client":{"Version":"1.0"},"Server":{"Version":"2.0"}}' ;;
 info) echo '4 8589934592' ;;
 ps) case "$*" in *--filter*) ;; *) echo aaaaaaaaaaaa; echo bbbbbbbbbbbb ;; esac ;;
-inspect) cat "$dir/containers" ;;
+inspect) case "$*" in
+  *entrypoint*) echo '{"entrypoint":null,"command":["serve"],"workdir":"/app","user":"1000","env":["TOKEN=hunter2"],"mounts":[]}' ;;
+  *) cat "$dir/containers" ;;
+  esac ;;
 stats) cat "$dir/stats" ;;
 images) cat "$dir/images" ;;
 volume) case "$2" in
@@ -430,22 +433,66 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| view.update(cx, |view, cx| view.open_container(id, window, cx)));
     cx.run_until_parked();
+    // Secrets are read for this page only and stay hidden until asked for.
+    view.read_with(cx, |view, _| {
+        let (_, read) = view.page.detail.as_ref().expect("details");
+        assert!(read.as_ref().is_ok_and(|read| read.env[0].0 == "TOKEN"));
+        assert!(!view.page.reveal_all && view.page.revealed.is_empty());
+    });
+    click("docker-secret-1", cx);
+    view.read_with(cx, |view, _| assert!(view.page.revealed.contains(&1)));
     cx.update(|window, cx| view.update(cx, |view, cx| view.escape(window, cx)));
-    view.read_with(cx, |view, _| assert!(view.selected.is_none()));
+    view.read_with(cx, |view, _| {
+        assert!(view.selected.is_none() && view.page.detail.is_none());
+    });
+    // A narrow window has no room to choose; a wide one can go small and back.
+    assert!(cx.debug_bounds("docker-sidebar").is_none());
+    cx.simulate_resize(gpui::size(gpui::px(1040.), gpui::px(720.)));
+    click("docker-sidebar", cx);
+    view.read_with(cx, |view, _| assert!(view.mini));
+    assert!(cx.debug_bounds("docker-nav-0").is_some());
+    cx.dispatch_action(super::ToggleSidebar);
+    view.read_with(cx, |view, _| assert!(!view.mini));
     click("docker-nav-2", cx);
-    click("docker-project-0", cx);
+    click("docker-fold-0", cx);
     view.read_with(cx, |view, _| {
         assert!(view.collapsed_projects.contains("shop"))
     });
-    click("docker-project-0", cx);
+    click("docker-fold-0", cx);
     view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
+    // The name opens the project's page and its tabs.
+    click("docker-project-0", cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.page.project.as_deref(), Some("shop"))
+    });
+    // Structure comes first; a card in the diagram opens its container and the
+    // breadcrumb returns.
+    click("docker-node-0", cx);
+    view.read_with(cx, |view, _| assert!(view.selected.is_some()));
+    click("crumb-project", cx);
+    view.read_with(cx, |view, _| assert!(view.selected.is_none()));
+    click("project-tab-1", cx);
+    view.read_with(cx, |view, _| assert_eq!(view.page.section, 1));
+    // The services table takes the height left under the tabs.
+    assert!(cx.debug_bounds("docker-more-0").is_some());
+    click("project-show-2", cx);
+    view.read_with(cx, |view, _| assert_eq!(view.page.show, 2));
+    click("project-show-0", cx);
+    click("project-tab-3", cx);
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.overlay, Overlay::Logs(_)))
+    });
+    click("crumb-root", cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.page.project.is_none() && matches!(view.overlay, Overlay::None));
+    });
     click("docker-compose-filter-2", cx);
     view.read_with(cx, |view, _| assert_eq!(view.compose_filter, 2));
     click("docker-compose-filter-0", cx);
     // The row menu acts on its project.
     click("docker-project-more-0", cx);
     view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
-    click("docker-menu-0", cx);
+    click("docker-menu-1", cx);
     view.read_with(cx, |view, _| {
         assert!(view.menu.is_none() && matches!(view.overlay, Overlay::Logs(_)));
     });

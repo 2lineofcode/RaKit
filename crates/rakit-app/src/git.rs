@@ -1,7 +1,7 @@
 //! Git Tools for the active pane's working tree.
 
 mod conflict_view;
-mod date;
+pub(crate) mod date;
 mod diff_rows;
 mod diff_view;
 mod graph;

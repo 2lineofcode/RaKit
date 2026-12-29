@@ -83,7 +83,7 @@ A conflicted file replaces the diff with the resolver: Current and Incoming (Bas
 
 ### Docker
 
-Navigasi Docker memakai `list_row` di samping kiri dengan jumlah tiap resource, dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI.
+Navigasi Docker memakai `list_row` di samping kiri dengan jumlah tiap resource, dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Tombol `panel-left` di kiri judul (atau ⌘B) memperkecil menu samping menjadi ikon saja dan membesarkannya lagi; di jendela sempit menu selalu kecil dan tombolnya disembunyikan. Gerak halaman ini mengikuti D60. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI.
 
 Dashboard memakai kartu kapasitas CPU dan memori, filter status bertitik warna, lalu pohon container yang sama dengan halaman Compose; filter status bekerja di tempat. Halaman Containers hanya berisi container di luar Compose, dan bila semuanya milik Compose menampilkan tautan ke halaman Compose. Project Compose bisa dilipat; container di luar Compose tampil setelahnya tanpa garis pohon. Tiap baris menampilkan port yang dipublikasikan sebagai link, image tanpa digest, memori dan CPU, aksi Restart dan Start/Stop/Resume, serta menu ⋯.
 
@@ -91,7 +91,11 @@ Compose menampilkan project sebagai pohon dengan garis penghubung ke tiap contai
 
 Images, Volumes dan Networks memakai tabel dengan checkbox, pill tag, aksi bergaris tepi (Run, Pull, Remove) dan bar pilihan di toolbar.
 
-Klik baris membuka halaman container: aksi lengkap, CPU, memori, uptime dan propertinya. Log dan Inspect menggantikan isi halaman. Tombol kembali dan Escape mundur satu tingkat.
+Nama project membuka halaman project; panah di kirinya melipat. Pada halaman project dan container, breadcrumb menggantikan judul di header, identitas dan ringkasan cukup dua baris, dan aksi tab (filter atau tombol container) ada di kanan tab bergaris bawah. Daftar properti container berupa dua kolom polos dengan nilai monospace.
+
+Tab Structure menggambar kartu per service dalam kolom urutan mulai; diagram mulai dari kiri atas dan bisa digulir. Tab Compose file memakai editor hanya baca. Baris log membungkus secara default; tanpa Wrap daftar bergeser ke samping dengan `ui::sideways_list`. Warna baris log mengikuti level, bukan stderr.
+
+Klik baris membuka halaman container. Inspect menggantikan isi halaman. Tombol kembali, breadcrumb dan Escape mundur satu tingkat.
 
 ## Motion
 

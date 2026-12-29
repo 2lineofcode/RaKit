@@ -79,6 +79,45 @@ impl Buffer {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Plain,
+    Warning,
+    Error,
+}
+
+/// How serious a line says it is, from a JSON or `level=` field or a capital
+/// word near its start. Guessing more than that marks ordinary sentences.
+pub fn level(text: &str) -> Level {
+    let mut end = text.len().min(200);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &text[..end];
+    let field = ["\"level\":\"", "\"severity\":\"", "level="]
+        .iter()
+        .find_map(|key| head.split_once(key).map(|(_, rest)| rest));
+    let named = |word: &str| match word.to_ascii_uppercase().as_str() {
+        "ERROR" | "ERR" | "FATAL" | "PANIC" | "CRITICAL" => Some(Level::Error),
+        "WARN" | "WARNING" => Some(Level::Warning),
+        _ => None,
+    };
+    let word = |c: char| !c.is_ascii_alphabetic();
+    match field {
+        Some(value) => value.split(word).next().and_then(named),
+        None => head
+            .split(word)
+            .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_uppercase()))
+            .find_map(named),
+    }
+    .unwrap_or(Level::Plain)
+}
+
+/// Seconds since the epoch for a line's own timestamp.
+pub fn seconds(time: &str) -> Option<i64> {
+    super::parse::timestamp(time)
+}
+
 /// Drops escape sequences and control characters; tabs become spaces.
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

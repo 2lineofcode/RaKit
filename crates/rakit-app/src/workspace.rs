@@ -251,6 +251,7 @@ fn shortcut_bindings(
             Scope::Notes => Some(crate::notes::CONTEXT),
             Scope::Database => Some(crate::database::CONTEXT),
             Scope::Monitor => Some(crate::system_monitor::CONTEXT),
+            Scope::Docker => Some(crate::docker::CONTEXT),
         }
         .map(|context| {
             Rc::new(KeyBindingContextPredicate::parse(context).expect("shortcut context"))
@@ -292,6 +293,7 @@ fn shortcut_bindings(
                 }
                 "notes:sidebar" => bind!(crate::notes::ToggleSidebar),
                 "monitor:sidebar" => bind!(crate::system_monitor::ToggleSidebar),
+                "docker:sidebar" => bind!(crate::docker::ToggleSidebar),
                 "database:sidebar" => bind!(crate::database::ToggleSidebar),
                 "monitor:find" => bind!(crate::system_monitor::FindProcesses),
                 "database:find" => bind!(crate::database::FilterObjects),

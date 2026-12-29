@@ -1,6 +1,7 @@
 //! The page frame and its tabs.
 
 use super::{resources::Kind, *};
+use crate::motion::Motion as _;
 use crate::{
     network::ui::{self, Tone},
     prefs::{Prefs, ui_text},
@@ -73,13 +74,13 @@ impl DockerView {
 
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Prefs::get(cx).theme;
-        let compact = window.viewport_size().width < px(820.);
+        let narrow = window.viewport_size().width < px(820.);
+        let compact = narrow || self.mini;
         let mut sidebar = div()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .w(px(if compact { 54. } else { 178. }))
             .p(px(8.))
             .bg(rgb(theme.panel))
             .border_r_1()
@@ -178,6 +179,12 @@ impl DockerView {
                     )),
             );
         }
+        let crumbs = match self.overlay {
+            Overlay::Inspect(_) => None,
+            _ if self.problem.is_none() => self.crumbs(theme, cx),
+            _ => None,
+        };
+        let paged = crumbs.is_some();
         let title = match self.overlay {
             Overlay::Logs(_) => "Logs",
             Overlay::Inspect(_) => "Inspect",
@@ -187,17 +194,35 @@ impl DockerView {
         let endpoint = self.context.as_ref().map(|c| c.endpoint.clone());
         let destination = ui::results_toolbar()
             .py(px(12.))
-            .mb(px(12.))
             .border_b_1()
             .border_color(rgb(theme.line))
-            .child(
+            // A narrow window keeps the sidebar small on its own.
+            .children((!narrow).then(|| {
+                controls::icon_button(
+                    "docker-sidebar",
+                    if self.mini {
+                        "panel-left-open"
+                    } else {
+                        "panel-left"
+                    },
+                    t(if self.mini {
+                        "Expand sidebar"
+                    } else {
+                        "Collapse sidebar"
+                    }),
+                    theme,
+                )
+                .debug_selector(|| "docker-sidebar".into())
+                .on_click(cx.listener(|view, _, _, cx| view.toggle_sidebar(cx)))
+            }))
+            .child(crumbs.unwrap_or_else(|| {
                 div()
                     .text_size(ui_text(18.))
                     .line_height(ui_text(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.heading))
-                    .child(t(title)),
-            )
+                    .child(t(title))
+            }))
             .child(detail(t("Context").into(), theme).ml_auto())
             .child(self.contexts_menu.clone())
             .children(
@@ -228,19 +253,31 @@ impl DockerView {
                     )),
             );
 
+        let place = if let Some(id) = &self.selected {
+            format!("container:{id}")
+        } else if let Some(name) = &self.page.project {
+            format!("project:{name}")
+        } else {
+            let overlay = match self.overlay {
+                Overlay::None => 0,
+                Overlay::Logs(_) => 1,
+                Overlay::Inspect(_) => 2,
+            };
+            format!("tab:{}:{overlay}", self.tab as usize)
+        };
+        // Rows arrive again with another section, and once the data is here.
+        let section = (self.page.section, matches!(self.overlay, Overlay::Logs(_)));
+        self.enter(format!("{place}:{section:?}:{}", self.data.is_some()));
         let body = if let Some(problem) = self.problem.clone() {
             self.problem_page(&problem, theme, cx)
         } else if self.data.is_none() {
             ui::page(theme).child(ui::loading(t("Loading…"), theme))
         } else {
             match self.overlay {
-                Overlay::Logs(_) => self.logs_page(theme, window, cx),
                 Overlay::Inspect(_) => self.inspect_page(theme, cx),
-                Overlay::None if self.opened().is_some() => {
-                    let container = self.opened().cloned();
-                    container
-                        .map_or_else(|| ui::page(theme), |c| self.container_page(&c, theme, cx))
-                }
+                _ if self.opened().is_some() => self.container_page(theme, window, cx),
+                _ if self.opened_project().is_some() => self.project_page(theme, window, cx),
+                Overlay::Logs(_) => self.logs_page(false, theme, window, cx),
                 Overlay::None => match self.tab {
                     Tab::Dashboard => self.dashboard(theme, cx),
                     Tab::Containers => self.containers(theme, window, cx),
@@ -256,21 +293,43 @@ impl DockerView {
             .gap(px(0.))
             .flex_row()
             .child(
-                div()
-                    .id("docker-navigation")
-                    .flex_none()
-                    .flex()
-                    .overflow_y_scroll()
-                    .bg(rgb(theme.panel))
-                    .child(sidebar),
+                self.sidebar_width.wrap(
+                    div().flex().child(
+                        div()
+                            .id("docker-navigation")
+                            .flex_1()
+                            .flex()
+                            .overflow_y_scroll()
+                            .bg(rgb(theme.panel))
+                            .child(sidebar.w_full()),
+                    ),
+                    px(if compact { 54. } else { 178. }),
+                ),
             )
             .child(
                 ui::page(theme)
                     .flex_1()
                     .gap(px(0.))
                     .child(destination)
-                    .child(div().flex_1().min_h_0().child(body))
-                    .children(ui::notice(notice, theme))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            // Pages open flush under the title; lists keep their gap.
+                            .when(!paged, |area| area.pt(px(12.)))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(body)
+                                    .fade_up(SharedString::from(place)),
+                            ),
+                    )
+                    .children(ui::notice(notice, theme).map(|note| note.fade_up("docker-notice")))
                     .children(endpoint.map(|endpoint| {
                         ui::results_toolbar()
                             .border_t_1()

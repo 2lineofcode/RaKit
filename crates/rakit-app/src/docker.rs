@@ -2,10 +2,13 @@
 
 mod compose;
 mod containers;
+mod detail;
+mod file;
 mod images;
 mod logs;
 mod render;
 mod resources;
+mod structure;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -31,6 +34,11 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const CONTEXT: &str = "Docker";
+actions!(docker, [ToggleSidebar]);
+
+/// How long rows that just appeared keep their staggered entrance.
+const ENTRANCE: Duration = Duration::from_millis(520);
 const REFRESH: Duration = Duration::from_secs(5);
 const LOG_TAIL: usize = 500;
 
@@ -262,6 +270,15 @@ pub(crate) struct DockerView {
     filter: Entity<Dropdown>,
     sort: Entity<Dropdown>,
     collapsed_projects: HashSet<String>,
+    /// The section list on the left shows icons only.
+    mini: bool,
+    sidebar_width: crate::motion::Widen,
+    project_tabs: crate::ui::Slide,
+    container_tabs: crate::ui::Slide,
+    /// What is on screen, and since when, for the staggered entrance.
+    entered: (String, std::time::Instant, usize),
+    /// The project or repository just unfolded.
+    unfolded: Option<(String, std::time::Instant)>,
     /// The container whose page is open.
     selected: Option<String>,
     /// All, running or stopped on the Compose page.
@@ -277,6 +294,7 @@ pub(crate) struct DockerView {
     /// The reference field on the Images page shows.
     pull_open: bool,
     overlay: Overlay,
+    page: detail::Page,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -333,6 +351,12 @@ impl DockerView {
             filter,
             sort,
             collapsed_projects: HashSet::new(),
+            mini: false,
+            sidebar_width: Default::default(),
+            project_tabs: Default::default(),
+            container_tabs: Default::default(),
+            entered: (String::new(), std::time::Instant::now(), 0),
+            unfolded: None,
             selected: None,
             compose_filter: 0,
             dashboard_filter: 0,
@@ -342,6 +366,7 @@ impl DockerView {
             folded_repositories: HashSet::new(),
             pull_open: false,
             overlay: Overlay::None,
+            page: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -379,6 +404,7 @@ impl DockerView {
             self.refresh.take(),
             self.sampling.take(),
             self.inspecting.take(),
+            self.page.job.take(),
         ];
         let mut waiting: Vec<_> = jobs.iter().flatten().map(ScanJob::finish).collect();
         self.refresh_timer = None;
@@ -421,17 +447,15 @@ impl DockerView {
         self.data = None;
         self.problem = None;
         self.notice = None;
-        self.selected = None;
         self.stats.clear();
-        self.overlay = Overlay::None;
+        self.leave_page();
         self.refresh(cx);
         cx.notify();
     }
 
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = Overlay::None;
         self.inspecting = None;
-        self.selected = None;
+        self.leave_page();
         self.menu = None;
         self.picked.clear();
         if self.tab != tab {
@@ -932,10 +956,18 @@ impl DockerView {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paged = self.opened().is_some() || self.opened_project().is_some();
         if self.menu.take().is_some() {
             cx.notify();
-        } else if matches!(self.overlay, Overlay::None) && self.opened().is_some() {
-            self.close_container(window, cx);
+        } else if paged && !matches!(self.overlay, Overlay::Inspect(_)) {
+            // One level up: a container returns to its project.
+            if self.opened().is_some() && self.opened_project().is_some() {
+                self.close_container(window, cx);
+            } else {
+                self.leave_page();
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
         } else if matches!(self.overlay, Overlay::None) {
             cx.emit(Close);
         } else {
@@ -950,13 +982,19 @@ impl DockerView {
     }
 
     fn open_container(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = Some(id);
+        self.selected = Some(id.clone());
+        self.overlay = Overlay::None;
+        self.read_detail(id, cx);
         self.focus.focus(window, cx);
+        self.sample(cx);
         cx.notify();
     }
 
     fn close_container(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
+        self.overlay = Overlay::None;
+        self.page.detail = None;
+        self.sample(cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -1057,12 +1095,57 @@ fn describe(error: &docker::Error) -> String {
     }
 }
 
+impl DockerView {
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.mini = !self.mini;
+        cx.notify();
+    }
+
+    /// Notes what is on screen, so that rows of something new arrive in turn.
+    fn enter(&mut self, shown: String) {
+        if self.entered.0 != shown {
+            self.entered = (shown, std::time::Instant::now(), self.entered.2 + 1);
+        }
+    }
+
+    /// Set while the rows of the page are still arriving.
+    fn arriving(&self) -> Option<usize> {
+        (self.entered.1.elapsed() < ENTRANCE).then_some(self.entered.2)
+    }
+
+    /// The same for the rows under something just unfolded.
+    fn unfolding(&self) -> Option<String> {
+        self.unfolded
+            .as_ref()
+            .filter(|(_, since)| since.elapsed() < ENTRANCE)
+            .map(|(key, _)| key.clone())
+    }
+}
+
+/// A row that fades up after the ones above it, while `turn` says it is new.
+/// Lists drop rows that scroll away, so the entrance has to end.
+fn arrive<E: Styled + IntoElement + 'static>(
+    row: E,
+    turn: Option<usize>,
+    index: usize,
+) -> AnyElement {
+    use crate::motion::Motion as _;
+    match turn {
+        Some(turn) => row
+            .row_in(("docker-row", turn * 10_000 + index), index)
+            .into_any_element(),
+        None => row.into_any_element(),
+    }
+}
+
 impl Render for DockerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.page(window, cx);
         div()
             .id("docker")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &Escape, window, cx| view.escape(window, cx)))
             .on_action(cx.listener(|view, _: &ClosePane, window, cx| view.escape(window, cx)))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {

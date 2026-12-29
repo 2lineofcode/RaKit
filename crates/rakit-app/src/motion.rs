@@ -133,6 +133,39 @@ impl Reveal {
     }
 }
 
+/// A column that changes width in place, such as a sidebar with a mini mode.
+#[derive(Default)]
+pub struct Widen {
+    from: Pixels,
+    to: Pixels,
+    turn: usize,
+    since: Option<std::time::Instant>,
+}
+
+impl Widen {
+    pub fn wrap(&mut self, content: Div, width: Pixels) -> AnyElement {
+        if width != self.to {
+            // The first width is taken as is.
+            if self.to > px(0.) {
+                self.turn += 1;
+                self.since = Some(std::time::Instant::now());
+            }
+            (self.from, self.to) = (self.to, width);
+        }
+        let slot = content.flex_none().overflow_hidden().w(width);
+        if self.since.is_none_or(|since| since.elapsed() >= REVEAL) {
+            return slot.into_any_element();
+        }
+        let (from, to) = (self.from, self.to);
+        slot.with_animation(
+            ("widen", self.turn),
+            Animation::new(REVEAL).with_easing(ease_out_quint()),
+            move |slot, delta| slot.w(from + (to - from) * delta),
+        )
+        .into_any_element()
+    }
+}
+
 /// A floating control that slides into view and back out. The caller clips it.
 #[derive(Default)]
 pub struct Peek {

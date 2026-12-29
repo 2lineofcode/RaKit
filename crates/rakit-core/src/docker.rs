@@ -418,6 +418,22 @@ impl Docker {
         Ok(())
     }
 
+    /// Command, environment and mounts of one container, for its page.
+    pub fn detail(&self, id: &str, cancelled: &AtomicBool) -> Result<Detail> {
+        if !valid_id(id) {
+            return Err(Error::Failed("Invalid container ID.".into()));
+        }
+        let args = [
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            parse::DETAIL_TEMPLATE,
+            id,
+        ];
+        parse::detail(&self.query(&args, cancelled)?)
+    }
+
     /// `docker inspect` with secrets already masked.
     pub fn inspect(&self, id: &str, cancelled: &AtomicBool) -> Result<String> {
         if !valid_id(id) {
@@ -600,6 +616,26 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// A container, volume, service or project name; never starts like an option.
+/// A Compose file to show, bounded. The path comes from a label, so only a
+/// regular file at an absolute path is opened.
+pub fn read_compose_file(path: &str) -> Result<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 512 * 1024;
+    let fail = |reason: &str| Error::Failed(reason.into());
+    let file = Path::new(path);
+    if !file.is_absolute() || !file.is_file() {
+        return Err(fail("A Compose file is missing."));
+    }
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut text))
+        .map_err(|_| fail("The file cannot be read."))?;
+    if text.len() as u64 > LIMIT {
+        return Err(Error::TooLarge);
+    }
+    Ok(text)
+}
+
 pub fn valid_name(name: &str) -> bool {
     name.len() <= 255
         && name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')

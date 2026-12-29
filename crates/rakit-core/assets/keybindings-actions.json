@@ -74,5 +74,6 @@
   "database:find": ["Filter database objects", "cmd+f"],
   "database:sidebar": ["Toggle database explorer", "cmd+b"],
   "monitor:sidebar": ["Toggle monitor sidebar", "cmd+b"],
+  "docker:sidebar": ["Toggle Docker sidebar", "cmd+b"],
   "monitor:find": ["Search processes", "cmd+f"]
 }

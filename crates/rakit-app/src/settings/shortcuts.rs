@@ -520,6 +520,7 @@ impl SettingsPanel {
             (t("Notes"), "notes:"),
             (t("Database"), "database:"),
             (t("System Monitor"), "monitor:"),
+            (t("Docker"), "docker:"),
         ]
         .into_iter()
         .filter_map(|(title, prefix)| {

@@ -323,6 +323,25 @@ fn marks_the_builder_kiri_keeps_to_itself() {
 }
 
 #[test]
+fn reads_dependencies_and_one_containers_detail() {
+    let marked = CONTAINERS.replacen(
+        '{',
+        r#"{"depends":"db:service_healthy:false,migrate:service_completed_successfully:false","#,
+        1,
+    );
+    let containers = parse::containers(marked.as_bytes()).unwrap();
+    assert_eq!(containers[0].depends_on, ["db", "migrate"]);
+    let detail = parse::detail(
+        br#"{"entrypoint":["/bin/app"],"command":["serve"],"workdir":"/srv","user":"","env":["A=1=2","EMPTY"],"mounts":[{"Name":"data","Source":"/var/x","Destination":"/data","RW":false}]}"#,
+    )
+    .unwrap();
+    assert_eq!(detail.command, "/bin/app serve");
+    assert!(detail.env == [("A".into(), "1=2".into()), ("EMPTY".into(), String::new())]);
+    assert_eq!(detail.mounts[0].source, "data");
+    assert!(!detail.mounts[0].writable);
+}
+
+#[test]
 fn follows_logs_into_a_bounded_buffer() {
     let directory = tempfile::tempdir().unwrap();
     let docker = fake(
@@ -532,4 +551,23 @@ fn real_daemon_lifecycle_on_disposable_resources() {
     // A registry that refuses the connection, so nothing is downloaded.
     let refused = docker.pull(&endpoint, "127.0.0.1:1/rakit-test:none", &idle(), &|_| {});
     assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
+}
+
+#[test]
+fn reads_the_level_a_log_line_declares() {
+    use super::logs::{Level, level};
+    for (line, expected) in [
+        (r#"{"level":"ERROR","msg":"x"}"#, Level::Error),
+        (r#"{"level":"info","msg":"error handled"}"#, Level::Plain),
+        ("time=1 level=warn msg=slow", Level::Warning),
+        (
+            "2026-12-24 03:39:13 UTC [35] WARNING: no locales",
+            Level::Warning,
+        ),
+        ("12:00 FATAL: could not start", Level::Error),
+        ("0 errors found, no warning", Level::Plain),
+        ("", Level::Plain),
+    ] {
+        assert_eq!(level(line), expected, "{line}");
+    }
 }

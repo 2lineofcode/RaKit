@@ -276,7 +276,8 @@ impl DockerView {
             .or_else(|| self.pull_status.clone())
             .filter(|line| !line.is_empty());
 
-        // Repositories with one image first, those with several tags after them.
+        // Unused first: wholly unused repositories, then partly used ones, then
+        // the rest. Single images come before repositories with several tags.
         let mut repositories: Vec<(String, Vec<Item>)> = Vec::new();
         for item in items {
             let key = item.image.repository.clone();
@@ -288,7 +289,18 @@ impl DockerView {
                 None => repositories.push((key, vec![item])),
             }
         }
-        repositories.sort_by_key(|r| r.1.len() > 1);
+        for (_, items) in &mut repositories {
+            items.sort_by_key(|item| !item.users.is_empty());
+        }
+        repositories.sort_by_key(|(_, items)| {
+            let used = items.iter().filter(|i| !i.users.is_empty()).count();
+            let rank = match used {
+                0 => 0,
+                used if used < items.len() => 1,
+                _ => 2,
+            };
+            (rank, items.len() > 1)
+        });
         let mut rows = Vec::new();
         for (repository, items) in repositories {
             let count = items.len();
@@ -349,30 +361,38 @@ impl DockerView {
         } else {
             let picked = self.picked.clone();
             let count = rows.len();
+            let (arriving, unfolding) = (self.arriving(), self.unfolding());
+            let turn = self.entered.2;
             uniform_list("docker-images", count, move |range, _, _| {
                 range
-                    .map(|index| match &rows[index] {
-                        Row::Repository {
-                            name,
-                            count,
-                            used,
-                            bytes,
-                            folded,
-                        } => repository_row(
-                            index,
-                            name,
-                            (*count, *used, *bytes, *folded),
-                            weak.clone(),
-                            theme,
-                        ),
-                        Row::Image { item, last } => image_row(
-                            index,
-                            item,
-                            *last,
-                            (picked.contains(&item.image.reference()), idle, pulling),
-                            weak.clone(),
-                            theme,
-                        ),
+                    .map(|index| {
+                        let opened = matches!(&rows[index], Row::Image { item, last: Some(_) }
+                            if Some(&item.image.repository) == unfolding.as_ref());
+                        let enter = arriving.or(opened.then_some(turn));
+                        let row = match &rows[index] {
+                            Row::Repository {
+                                name,
+                                count,
+                                used,
+                                bytes,
+                                folded,
+                            } => repository_row(
+                                index,
+                                name,
+                                (*count, *used, *bytes, *folded),
+                                weak.clone(),
+                                theme,
+                            ),
+                            Row::Image { item, last } => image_row(
+                                index,
+                                item,
+                                *last,
+                                (picked.contains(&item.image.reference()), idle, pulling),
+                                weak.clone(),
+                                theme,
+                            ),
+                        };
+                        arrive(row, enter, index)
                     })
                     .collect()
             })
@@ -438,7 +458,9 @@ fn repository_row(
         .child(ui::cell(COLUMNS[5].1))
         .on_click(move |_, _, cx| {
             let _ = weak.update(cx, |view, cx| {
-                if !view.folded_repositories.remove(&key) {
+                if view.folded_repositories.remove(&key) {
+                    view.unfolded = Some((key.clone(), std::time::Instant::now()));
+                } else {
                     view.folded_repositories.insert(key.clone());
                 }
                 cx.notify();

@@ -270,6 +270,81 @@ pub struct Slide {
     to: usize,
 }
 
+/// Underlines the selected tab with a bar that slides from the previous one.
+/// Draw the returned bar and the tabs inside one relative row.
+pub fn sliding_underline(
+    slide: &mut Slide,
+    selected: usize,
+    tabs: Vec<Stateful<Div>>,
+    theme: Theme,
+) -> Vec<AnyElement> {
+    if slide.to != selected {
+        (slide.from, slide.to) = (slide.to, selected);
+    }
+    let spots = slide.spots.borrow().clone();
+    let bar = spots.get(selected).copied().map(|to| {
+        let from = spots.get(slide.from).copied().unwrap_or(to);
+        div()
+            .absolute()
+            .h(px(2.))
+            .bg(rgb(theme.accent))
+            .with_animation(
+                ("tab-underline", slide.from * 64 + selected),
+                crate::motion::timing(260),
+                move |bar, delta| {
+                    let mix = |a: Pixels, b: Pixels| a + (b - a) * delta;
+                    bar.left(mix(from.left(), to.left()))
+                        .top(mix(from.bottom(), to.bottom()) - px(2.))
+                        .w(mix(from.size.width, to.size.width))
+                },
+            )
+    });
+    let count = tabs.len();
+    let origin = std::rc::Rc::new(std::cell::Cell::new(Point::default()));
+    let start = origin.clone();
+    // Prepainted first, so the tabs can measure themselves against it.
+    let mut row = vec![
+        canvas(
+            move |bounds, _, _| start.set(bounds.origin),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element(),
+    ];
+    row.extend(tabs.into_iter().enumerate().map(|(index, tab)| {
+        let (spots, origin) = (slide.spots.clone(), origin.clone());
+        tab.relative()
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let mut spots = spots.borrow_mut();
+                        spots.resize(count, Bounds::default());
+                        // Reaches under the two pixel border of the tab.
+                        let spot = Bounds::new(
+                            bounds.origin - origin.get(),
+                            size(bounds.size.width, bounds.size.height + px(2.)),
+                        );
+                        if spots[index] != spot {
+                            spots[index] = spot;
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .into_any_element()
+    }));
+    row.extend(bar.map(IntoElement::into_any_element));
+    row
+}
+
 /// A [`segmented`] control whose selection slides from the previous segment.
 pub fn sliding_segments(
     slide: &mut Slide,

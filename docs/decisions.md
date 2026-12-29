@@ -389,3 +389,11 @@ Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stat
 ## D58. Docker Manager dapat menjalankan image
 
 **29 Desember 2026, atas permintaan pemilik proyek.** Halaman Images punya **Run**: `docker run --detach --pull never <reference>`, tanpa port, volume, environment, atau opsi lain. Perintah ini selalu minta konfirmasi. Batasan lain di D55 tetap berlaku.
+
+## D59. Halaman container membaca environment dan perintah saat dibuka
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Memperluas D55: environment, entrypoint, dan command dibaca lewat `docker inspect` terpisah hanya ketika halaman satu container dibuka. Nilainya tersembunyi sampai diklik, hanya ada di memori selama halaman itu terbuka, dan tidak pernah disimpan atau dicatat. Daftar container tetap tidak membacanya, dan **Inspect** tetap disamarkan.
+
+## D60. Halaman Docker memakai gerak penuh
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Pengecualian D16 kedua setelah D37: halaman Docker memakai fade dan geser seperti Git. Halaman dan tab memudar masuk, baris dan kartu muncul berurutan, garis tab meluncur, menu baris dan notifikasi memudar, dan lebar menu samping beranimasi. Baris log tidak beranimasi. Reduce Motion mematikan semuanya. Halaman lain tetap mengikuti D16.

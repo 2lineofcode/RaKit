@@ -1,6 +1,6 @@
 use super::{
-    Container, Context, Error, ITEM_LIMIT, Image, Mount, Network, Port, Project, Result, State,
-    Stats, Version, Volume, valid_id,
+    Container, Context, Detail, Error, ITEM_LIMIT, Image, Mount, MountPoint, Network, Port,
+    Project, Result, State, Stats, Version, Volume, valid_id,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap};
@@ -20,7 +20,8 @@ pub(super) const CONTAINER_TEMPLATE: &str = concat!(
     r#""workdir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"#,
     r#""files":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"#,
     r#""env_file":{{json (index .Config.Labels "com.docker.compose.project.environment_file")}},"#,
-    r#""builder":{{json (index .Config.Labels "dev.kiri.builder")}}}"#,
+    r#""builder":{{json (index .Config.Labels "dev.kiri.builder")}},"#,
+    r#""depends":{{json (index .Config.Labels "com.docker.compose.depends_on")}}}"#,
 );
 pub(super) const VOLUME_TEMPLATE: &str = r#"{"name":{{json .Name}},"driver":{{json .Driver}},"project":{{json (.Label "com.docker.compose.project")}}}"#;
 pub(super) const NETWORK_TEMPLATE: &str = r#"{"id":{{json .ID}},"name":{{json .Name}},"driver":{{json .Driver}},"scope":{{json .Scope}},"project":{{json (.Label "com.docker.compose.project")}}}"#;
@@ -148,6 +149,8 @@ pub(super) fn containers(bytes: &[u8]) -> Result<Vec<Container>> {
         env_file: Option<String>,
         #[serde(default)]
         builder: Option<String>,
+        #[serde(default)]
+        depends: Option<String>,
     }
     let list = |value: Option<String>| -> Vec<String> {
         value
@@ -204,6 +207,12 @@ pub(super) fn containers(bytes: &[u8]) -> Result<Vec<Container>> {
                 });
             Ok(Container {
                 internal: raw.builder.as_deref() == Some("1"),
+                // `service:condition:restart`, comma separated.
+                depends_on: list(raw.depends)
+                    .iter()
+                    .filter_map(|need| need.split(':').next())
+                    .map(str::to_owned)
+                    .collect(),
                 name: raw.name.trim_start_matches('/').into(),
                 image: raw.image,
                 image_id: raw.image_id,
@@ -384,6 +393,67 @@ pub(super) fn network_details(input: &[u8]) -> Result<HashMap<String, (String, O
             (raw.id, (subnets.join(", "), timestamp(&raw.created)))
         })
         .collect())
+}
+
+pub(super) const DETAIL_TEMPLATE: &str = concat!(
+    r#"{"entrypoint":{{json .Config.Entrypoint}},"command":{{json .Config.Cmd}},"#,
+    r#""workdir":{{json .Config.WorkingDir}},"user":{{json .Config.User}},"#,
+    r#""env":{{json .Config.Env}},"mounts":{{json .Mounts}}}"#,
+);
+
+pub(super) fn detail(input: &[u8]) -> Result<Detail> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Mount {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        source: String,
+        #[serde(default)]
+        destination: String,
+        #[serde(rename = "RW", default)]
+        writable: bool,
+    }
+    #[derive(Deserialize)]
+    struct Raw {
+        entrypoint: Option<Vec<String>>,
+        command: Option<Vec<String>>,
+        workdir: String,
+        user: String,
+        env: Option<Vec<String>>,
+        mounts: Option<Vec<Mount>>,
+    }
+    let raw = lines::<Raw>(input)?.pop().ok_or(Error::Malformed)?;
+    let mut command = raw.entrypoint.unwrap_or_default();
+    command.extend(raw.command.unwrap_or_default());
+    Ok(Detail {
+        command: command.join(" "),
+        working_dir: raw.workdir,
+        user: raw.user,
+        env: raw
+            .env
+            .unwrap_or_default()
+            .into_iter()
+            .map(|pair| match pair.split_once('=') {
+                Some((key, value)) => (key.to_owned(), value.to_owned()),
+                None => (pair, String::new()),
+            })
+            .collect(),
+        mounts: raw
+            .mounts
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mount| MountPoint {
+                source: if mount.name.is_empty() {
+                    mount.source
+                } else {
+                    mount.name
+                },
+                target: mount.destination,
+                writable: mount.writable,
+            })
+            .collect(),
+    })
 }
 
 pub(super) fn networks(input: &[u8]) -> Result<Vec<Network>> {
