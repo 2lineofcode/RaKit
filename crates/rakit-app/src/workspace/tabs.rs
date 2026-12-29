@@ -691,7 +691,9 @@ impl Workspace {
             })
             .map(|item| {
                 if shown {
-                    item.bg(rgb(theme.surface))
+                    item.bg(rgb(theme.active_tab))
+                } else if theme.title_bar.is_some() {
+                    item.hover(move |item| item.bg(rgba((theme.heading << 8) | 0x0c)))
                 } else {
                     // A faint fill shows where each idle tab begins and ends.
                     item.bg(rgba((theme.heading << 8) | 0x0c))
@@ -1138,6 +1140,10 @@ impl Workspace {
         div()
             .relative()
             .h(px(TITLE_HEIGHT))
+            .when_some(
+                theme.title_bar.filter(|&color| color != theme.frame),
+                |bar, color| bar.bg(Prefs::get(cx).frame_fill(color)),
+            )
             .flex_none()
             .flex()
             .items_center()

@@ -40,6 +40,8 @@ Use the [Theme](../crates/rakit-core/src/theme.rs) roles so built-in and communi
 | Primary actions, tinted highlights and foreground on the accent | `accent`, `accent_soft`, `accent_contrast` |
 | Feedback and terminal cursor | `success`, `warning`, `error`, `cursor` |
 
+Horizontal terminal tabs use the surface color when active unless the theme supplies an `active-tab` color. Rosé Pine and Rosé Pine Moon use the same dark frame behind the header and rounded cards. With an explicit `title-bar` color, idle tabs are transparent. Only manually assigned tab colors add an underline.
+
 Community themes preserve terminal colors (D64). Apply contrast corrections to UI text and accents only. Use explicit toolbar, panel, card, control and hover colors where provided, otherwise derive each missing role from the background and foreground.
 
 Check light and dark themes together. Keep text legible over photos and translucent surfaces. Pair color with a label, icon or other visible cue. Give icon actions tooltips and accessible names. Check focus visibility, keyboard navigation and dismissal as well as pointer interaction.

@@ -7,6 +7,8 @@ use serde_json::Value;
 pub struct Theme {
     pub dark: bool,
     pub frame: u32,
+    pub active_tab: u32,
+    pub title_bar: Option<u32>,
     pub surface: u32,
     /// Cards, one step above `surface`.
     pub card: u32,
@@ -112,6 +114,8 @@ fn full(entry: &Value, dark: bool) -> Option<Theme> {
     Some(Theme {
         dark,
         frame: color("toolbar")?,
+        title_bar: color("title-bar"),
+        active_tab: color("active-tab").unwrap_or(background),
         surface: background,
         card: color("card")?,
         raised: color("hover")?,
@@ -162,6 +166,8 @@ fn compact(entry: &Value, dark: bool) -> Option<Theme> {
     Some(Theme {
         dark,
         frame: layer("toolbar", 0.045),
+        title_bar: hex(entry.get("title-bar")),
+        active_tab: background,
         surface: background,
         card: layer("card", 0.035),
         raised: layer("hover", 0.1),
@@ -423,7 +429,11 @@ pub fn parse_file(text: &str) -> Result<(Value, bool), &'static str> {
                 && (ROLES.contains(&role.as_str())
                     || matches!(
                         role.as_str(),
-                        "terminal-foreground" | "terminal-selection" | "selection-text"
+                        "title-bar"
+                            | "active-tab"
+                            | "terminal-foreground"
+                            | "terminal-selection"
+                            | "selection-text"
                     ))
         })
         && ansi.len() == 16
@@ -481,6 +491,12 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
             (role.to_owned(), hex(color))
         })
         .collect();
+    if let Some(color) = theme.title_bar {
+        colors.insert("title-bar".into(), hex(color));
+    }
+    if theme.active_tab != theme.surface {
+        colors.insert("active-tab".into(), hex(theme.active_tab));
+    }
     if theme.terminal.foreground != theme.text {
         colors.insert("terminal-foreground".into(), hex(theme.terminal.foreground));
     }
@@ -592,6 +608,15 @@ mod tests {
                 assert_eq!(custom.terminal.foreground, theme.terminal.foreground);
                 assert_eq!(custom.terminal.selection, theme.terminal.selection);
                 assert_eq!(custom.cursor, theme.cursor);
+                assert_eq!(custom.active_tab, theme.active_tab);
+                if matches!(id, "rose-pine" | "rose-pine-moon") {
+                    assert_eq!(custom.title_bar, theme.title_bar);
+                    assert_eq!(theme.active_tab, theme.surface);
+                    assert_eq!(theme.title_bar, Some(theme.frame));
+                    assert!(luminance(theme.frame) < luminance(theme.surface));
+                    assert!(ratio(theme.accent, theme.active_tab) >= 3.0);
+                    assert!(ratio(theme.text, theme.active_tab) >= 4.5);
+                }
                 assert_eq!(custom.text, theme.text);
                 assert_eq!(custom.terminal.ansi, theme.terminal.ansi);
             }
