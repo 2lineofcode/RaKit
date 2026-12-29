@@ -41,12 +41,12 @@ pub(crate) enum Tab {
 }
 
 const TABS: [(Tab, &str, &str); 6] = [
-    (Tab::Dashboard, "pulse", "Dashboard"),
-    (Tab::Containers, "server", "Containers"),
-    (Tab::Compose, "list-tree", "Compose"),
-    (Tab::Images, "file-zip", "Images"),
-    (Tab::Volumes, "database", "Volumes"),
-    (Tab::Networks, "globe", "Networks"),
+    (Tab::Dashboard, "docker-overview", "Dashboard"),
+    (Tab::Containers, "docker-container", "Containers"),
+    (Tab::Compose, "docker-compose", "Compose"),
+    (Tab::Images, "docker-layers", "Images"),
+    (Tab::Volumes, "docker-volume", "Volumes"),
+    (Tab::Networks, "docker-network", "Networks"),
 ];
 
 /// A shell to open in a terminal tab.
@@ -200,6 +200,7 @@ pub(crate) struct DockerView {
     contexts_menu: Entity<Dropdown>,
     filter: Entity<Dropdown>,
     sort: Entity<Dropdown>,
+    collapsed_projects: HashSet<String>,
     selected: Option<String>,
     overlay: Overlay,
     _subscriptions: Vec<Subscription>,
@@ -257,6 +258,7 @@ impl DockerView {
             contexts_menu,
             filter,
             sort,
+            collapsed_projects: HashSet::new(),
             selected: None,
             overlay: Overlay::None,
             _subscriptions: subscriptions,
@@ -325,6 +327,7 @@ impl DockerView {
             return;
         }
         self.stop_work();
+        self.collapsed_projects.clear();
         self.selected_context = Some(name);
         self.docker = None;
         self.context = None;
@@ -457,6 +460,8 @@ impl DockerView {
                 if self.selected.as_deref().is_some_and(|id| !ids.contains(id)) {
                     self.selected = None;
                 }
+                self.collapsed_projects
+                    .retain(|name| data.projects.contains_key(name));
                 self.data = Some(data);
                 self.problem = None;
             }

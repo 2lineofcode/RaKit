@@ -22,6 +22,7 @@ const REPAINT: Duration = Duration::from_millis(100);
 type Key = ((u64, usize), String, usize, bool);
 
 pub(super) struct Logs {
+    pub(super) search: Option<(Entity<super::InputState>, Subscription)>,
     title: String,
     ids: Vec<String>,
     names: Vec<SharedString>,
@@ -53,6 +54,7 @@ impl Logs {
             .map(|(id, name)| (id, SharedString::from(name)))
             .unzip();
         Self {
+            search: None,
             title,
             ids,
             names,
@@ -188,9 +190,6 @@ impl DockerView {
         if sources.is_empty() {
             return;
         }
-        if let Some((search, _)) = &self.search {
-            search.update(cx, |search, cx| search.set_value("", window, cx));
-        }
         self.inspecting = None;
         self.overlay = Overlay::Logs(Box::new(Logs::new(title, sources, cx)));
         self.restart_logs(cx);
@@ -267,11 +266,11 @@ impl DockerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let search = Self::input(&mut self.search, "Search logs…", window, cx);
-        let query = self.query(cx);
         let Overlay::Logs(logs) = &mut self.overlay else {
             return ui::page(theme);
         };
+        let search = Self::input(&mut logs.search, "Search logs…", window, cx);
+        let query = search.read(cx).value().trim().to_lowercase();
         logs.update(&query, cx);
         let count = logs.shown.len();
         let dropped = logs.dropped();
@@ -292,7 +291,7 @@ impl DockerView {
             vec![]
         };
 
-        let toolbar = ui::toolbar(theme)
+        let toolbar = ui::results_toolbar()
             .child(ui::icon_button(
                 "logs-back",
                 "arrow-left",
@@ -384,7 +383,15 @@ impl DockerView {
                             .flex()
                             .gap(px(8.))
                             .px(px(12.))
-                            .h(px(18.))
+                            .h(px(20.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(54.))
+                                    .text_right()
+                                    .text_color(rgb(theme.muted))
+                                    .child(number.to_string()),
+                            )
                             .whitespace_nowrap()
                             .when(selected, |row| row.bg(rgb(theme.raised)))
                             .when(timestamps && !line.time.is_empty(), |row| {

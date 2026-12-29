@@ -3865,6 +3865,7 @@
 "Unhealthy": "Tidak sehat",
 "Restarting": "Memulai ulang",
 "Created": "Dibuat",
+"Search Compose": "Cari proyek atau layanan Compose",
 "Docker context": "Context Docker",
 "Context": "Context",
 "Remote daemon": "Daemon jarak jauh",

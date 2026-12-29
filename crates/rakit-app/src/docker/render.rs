@@ -9,7 +9,7 @@ use crate::{
 use rakit_core::{i18n::translate, theme::Theme};
 use std::collections::BTreeMap;
 
-const NARROW: f32 = 1000.;
+const NARROW: f32 = 1100.;
 
 fn state_badge(container: &Container, theme: Theme) -> Div {
     let (label, tone) = match container.state {
@@ -73,10 +73,24 @@ fn detail(text: String, theme: Theme) -> Div {
         .child(text)
 }
 
+fn resource_icon(glyph: &'static str, theme: Theme) -> Div {
+    div()
+        .size(px(32.))
+        .flex_none()
+        .rounded(px(8.))
+        .bg(ui::alpha(theme.accent, 0x13))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(crate::icons::icon(glyph, 18., theme.accent))
+}
+
 fn primary(text: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .truncate()
+        .text_size(ui_text(13.))
         .text_color(rgb(theme.heading))
+        .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
 
@@ -120,45 +134,141 @@ impl DockerView {
 
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Prefs::get(cx).theme;
-        let tabs: Vec<_> = TABS
-            .iter()
-            .enumerate()
-            .map(|(index, &(tab, glyph, label))| {
-                controls::page_tab(
-                    ("docker-tab", index),
-                    glyph,
-                    t(label),
-                    self.tab == tab,
-                    theme,
+        let compact = window.viewport_size().width < px(820.);
+        let mut sidebar = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .w(px(if compact { 54. } else { 178. }))
+            .p(px(8.))
+            .bg(rgb(theme.panel))
+            .border_r_1()
+            .border_color(rgb(theme.line))
+            .when(!compact, |bar| {
+                bar.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(12.))
+                        .text_size(ui_text(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.heading))
+                        .child("DOCKER"),
                 )
-                .tab_index(0)
-                .on_click(cx.listener(move |view, _, window, cx| view.show_tab(tab, window, cx)))
-            })
-            .collect();
-
+            });
+        for (index, (tab, glyph, label)) in TABS.into_iter().enumerate() {
+            let active = self.tab == tab;
+            let id = ("docker-tab", index);
+            let label = t(label);
+            let item = if compact {
+                controls::icon_segment(id, glyph, label, label, active, theme)
+            } else {
+                controls::list_row(id, active, theme)
+                    .aria_label(label)
+                    .tab_index(0)
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .child(crate::icons::icon(
+                        glyph,
+                        18.,
+                        if active {
+                            theme.accent
+                        } else {
+                            theme.secondary
+                        },
+                    ))
+                    .text_size(ui_text(13.))
+                    .text_color(rgb(theme.secondary))
+                    .child(label)
+                    .children(self.data.as_ref().and_then(|data| {
+                        let count = match tab {
+                            Tab::Containers => data.containers.len(),
+                            Tab::Compose => data
+                                .containers
+                                .iter()
+                                .filter_map(|c| c.project.as_ref().map(|p| &p.name))
+                                .collect::<HashSet<_>>()
+                                .len(),
+                            Tab::Images if !data.images.is_empty() => data.images.len(),
+                            Tab::Volumes if !data.volumes.is_empty() => data.volumes.len(),
+                            Tab::Networks if !data.networks.is_empty() => data.networks.len(),
+                            _ => return None,
+                        };
+                        Some(detail(count.to_string(), theme).ml_auto())
+                    }))
+                    .when(active, |row| {
+                        row.font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.heading))
+                    })
+            };
+            sidebar = sidebar.child(
+                item.debug_selector(move || format!("docker-nav-{index}"))
+                    .h(px(34.))
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| view.show_tab(tab, window, cx)),
+                    ),
+            );
+        }
+        if !compact && let Some(data) = &self.data {
+            let running = data
+                .containers
+                .iter()
+                .filter(|c| c.state == State::Running)
+                .count();
+            sidebar = sidebar.child(
+                div()
+                    .mt_auto()
+                    .p(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(theme.success)))
+                            .child(primary(t("Daemon"), theme)),
+                    )
+                    .child(detail(
+                        tf(
+                            "{0}/{1} running",
+                            &[&running.to_string(), &data.containers.len().to_string()],
+                        ),
+                        theme,
+                    )),
+            );
+        }
+        let title = match self.overlay {
+            Overlay::Logs(_) => "Logs",
+            Overlay::Inspect(_) => "Inspect",
+            Overlay::None => TABS[self.tab as usize].2,
+        };
         // Where changes go, always in view.
         let endpoint = self.context.as_ref().map(|c| c.endpoint.clone());
         let destination = ui::results_toolbar()
-            .py(px(8.))
+            .py(px(12.))
+            .mb(px(12.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
             .child(
                 div()
-                    .text_color(rgb(theme.muted))
-                    .child(t("Docker context")),
+                    .text_size(ui_text(18.))
+                    .line_height(ui_text(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.heading))
+                    .child(t(title)),
             )
-            .child(self.contexts_menu.clone())
-            .children(endpoint.map(|endpoint| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme.secondary))
-                    .child(endpoint)
-            }))
+            .child(div().ml_auto().child(self.contexts_menu.clone()))
             .children(
                 self.remote()
                     .then(|| ui::badge(t("Remote daemon"), Tone::Warning, theme)),
             )
             .child(
-                ui::actions()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .children(
                         self.action
                             .as_ref()
@@ -187,9 +297,9 @@ impl DockerView {
                 Overlay::Logs(_) => self.logs_page(theme, window, cx),
                 Overlay::Inspect(_) => self.inspect_page(theme, cx),
                 Overlay::None => match self.tab {
-                    Tab::Dashboard => self.dashboard(theme),
+                    Tab::Dashboard => self.dashboard(theme, window, cx),
                     Tab::Containers => self.containers(theme, window, cx),
-                    Tab::Compose => self.compose(theme, cx),
+                    Tab::Compose => self.compose(theme, window, cx),
                     Tab::Images => self.images(theme, window, cx),
                     Tab::Volumes => self.volumes(theme, window, cx),
                     Tab::Networks => self.networks(theme, window, cx),
@@ -199,10 +309,46 @@ impl DockerView {
         let notice = self.notice.clone().into_iter().collect();
         ui::page(theme)
             .gap(px(0.))
-            .child(controls::page_tabs(tabs, theme))
-            .child(destination)
-            .child(div().flex_1().min_h_0().child(body))
-            .children(ui::notice(notice, theme))
+            .flex_row()
+            .child(
+                div()
+                    .id("docker-navigation")
+                    .flex_none()
+                    .flex()
+                    .overflow_y_scroll()
+                    .bg(rgb(theme.panel))
+                    .child(sidebar),
+            )
+            .child(
+                ui::page(theme)
+                    .flex_1()
+                    .gap(px(0.))
+                    .child(destination)
+                    .child(div().flex_1().min_h_0().child(body))
+                    .children(ui::notice(notice, theme))
+                    .children(endpoint.map(|endpoint| {
+                        ui::results_toolbar()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.panel))
+                            .child(crate::icons::icon("docker-network", 14., theme.secondary))
+                            .child(detail(endpoint, theme).flex_1())
+                            .children(
+                                self.data
+                                    .as_ref()
+                                    .and_then(|data| data.version.as_ref())
+                                    .map(|v| {
+                                        detail(
+                                            format!(
+                                                "Docker Engine {}   ·   CLI {}",
+                                                v.server, v.client
+                                            ),
+                                            theme,
+                                        )
+                                    }),
+                            )
+                    })),
+            )
     }
 
     fn problem_page(
@@ -218,7 +364,7 @@ impl DockerView {
                 "Install the Docker CLI, then refresh.",
             ),
             docker::Error::DaemonDown(_) => (
-                "debug-stop",
+                "docker-stop",
                 "The Docker daemon is not running.",
                 "Start Docker Desktop or the docker service, then refresh.",
             ),
@@ -256,85 +402,128 @@ impl DockerView {
         )
     }
 
-    fn dashboard(&mut self, theme: Theme) -> Div {
+    fn dashboard(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(data) = &self.data else {
             return ui::page(theme);
         };
-        let count =
-            |wanted: fn(State) -> bool| data.containers.iter().filter(|c| wanted(c.state)).count();
-        let running = count(|s| matches!(s, State::Running | State::Restarting));
-        let cpu: f64 = self.stats.values().map(|s| s.cpu).sum();
-        let used: u64 = self.stats.values().map(|s| s.memory).sum();
-        let sampled = !self.stats.is_empty();
-        let dash = || "—".to_owned();
-        let (cpus, total) = data.host.unwrap_or_default();
-        let version = data.version.as_ref();
+        let Some((cpus, total)) = data.host else {
+            return ui::page(theme).child(ui::loading(t("Loading…"), theme));
+        };
+        let cpu = self.stats.values().map(|s| s.cpu).sum::<f64>() / f64::from(cpus.max(1));
+        let used = self.stats.values().map(|s| s.memory).sum::<u64>();
+        let meter = |label, value: String, capacity: String, ratio: f64, color| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_color(rgb(theme.secondary)).child(t(label)))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(ui_text(20.))
+                                .line_height(ui_text(26.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.heading))
+                                .child(if self.stats.is_empty() {
+                                    "—".to_owned()
+                                } else {
+                                    value
+                                }),
+                        )
+                        .child(detail(capacity, theme)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(rgb(theme.line))
+                        .overflow_hidden()
+                        .when(!self.stats.is_empty() && ratio.is_finite(), |track| {
+                            track.child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(rgb(color))
+                                    .w(relative(ratio.clamp(0., 1.) as f32)),
+                            )
+                        }),
+                )
+        };
+        let mut filters = ui::results_toolbar();
+        let paused = data
+            .containers
+            .iter()
+            .filter(|c| c.state == State::Paused)
+            .count();
+        let stopped = data
+            .containers
+            .iter()
+            .filter(|c| c.state == State::Stopped)
+            .count();
+        let all = data.containers.len();
+        for (index, count) in [all, all - paused - stopped, paused, stopped]
+            .into_iter()
+            .enumerate()
+        {
+            let label = if index == 0 {
+                "Containers"
+            } else {
+                FILTERS[index]
+            };
+            filters = filters.child(
+                controls::chip(
+                    ("docker-state", index),
+                    format!("{}  {count}", t(label)),
+                    false,
+                    true,
+                    theme,
+                )
+                .debug_selector(move || format!("docker-filter-{index}"))
+                .tab_index(0)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.filter.update(cx, |filter, cx| {
+                        filter.selected = index;
+                        cx.notify();
+                    });
+                    view.selected = None;
+                    view.show_tab(Tab::Containers, window, cx);
+                })),
+            );
+        }
+        let mut rows: Vec<_> = data.containers.iter().collect();
+        rows.sort_by_key(|c| std::cmp::Reverse(self.stats.get(&c.id).map(|s| s.memory)));
         ui::page(theme)
-            .child(ui::stats(
-                vec![
-                    ("Daemon", t("Running").into(), Tone::Success),
-                    (
-                        "Server version",
-                        version.map_or_else(dash, |v| v.server.clone()),
-                        Tone::Neutral,
-                    ),
-                    (
-                        "CLI version",
-                        version.map_or_else(dash, |v| v.client.clone()),
-                        Tone::Neutral,
-                    ),
-                    ("Context", self.context_name().to_owned(), Tone::Neutral),
-                ],
-                theme,
-            ))
-            .child(ui::stats(
-                vec![
-                    ("Running", running.to_string(), Tone::Success),
-                    (
-                        "Paused",
-                        count(|s| s == State::Paused).to_string(),
-                        Tone::Warning,
-                    ),
-                    (
-                        "Stopped",
-                        count(|s| s == State::Stopped).to_string(),
-                        Tone::Neutral,
-                    ),
-                ],
-                theme,
-            ))
-            .child(ui::stats(
-                vec![
-                    (
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(28.))
+                    .mx(px(ui::PAGE))
+                    .py(px(6.))
+                    .child(meter(
                         "Container CPU",
-                        if !sampled {
-                            dash()
-                        } else if cpus > 0 {
-                            // `docker stats` counts one full CPU as 100%.
-                            percent(cpu / f64::from(cpus))
-                        } else {
-                            percent(cpu)
-                        },
-                        Tone::Accent,
-                    ),
-                    (
+                        percent(cpu),
+                        format!("{} · {cpus}", t("Host CPUs")),
+                        cpu / 100.,
+                        theme.accent,
+                    ))
+                    .child(meter(
                         "Container memory",
-                        if sampled { memory(used) } else { dash() },
-                        Tone::Accent,
-                    ),
-                    (
-                        "Host CPUs",
-                        if cpus > 0 { cpus.to_string() } else { dash() },
-                        Tone::Neutral,
-                    ),
-                    (
-                        "Host memory",
-                        if total > 0 { memory(total) } else { dash() },
-                        Tone::Neutral,
-                    ),
-                ],
-                theme,
-            ))
+                        memory(used),
+                        format!("/ {}", memory(total)),
+                        used as f64 / total as f64,
+                        theme.success,
+                    )),
+            )
+            .child(filters)
+            .child(self.container_table(rows, theme, window, cx))
     }
 
     fn search_toolbar(
@@ -345,7 +534,7 @@ impl DockerView {
         cx: &mut Context<Self>,
     ) -> Div {
         let search = Self::input(&mut self.search, "Search…", window, cx);
-        ui::toolbar(theme).child(
+        ui::results_toolbar().gap_x(px(8.)).child(
             ui::search_box(&search, label, theme, window, cx)
                 .w_auto()
                 .flex_1()
@@ -358,26 +547,45 @@ impl DockerView {
             .search_toolbar("Search containers", theme, window, cx)
             .child(self.filter.clone())
             .child(self.sort.clone());
+        let rows = self.visible_containers(cx);
+        let selection = rows
+            .iter()
+            .find(|c| self.selected.as_ref() == Some(&c.id))
+            .map(|c| self.selection_bar(c, theme, cx));
+        ui::page(theme)
+            .child(toolbar)
+            .child(self.container_table(rows, theme, window, cx))
+            .children(selection)
+    }
+
+    fn container_table(
+        &self,
+        containers: Vec<&Container>,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let overview = self.tab == Tab::Dashboard;
         let narrow = f32::from(window.viewport_size().width) < NARROW;
         let columns: Vec<(&'static str, Col, bool)> = [
             Some(("Name", Col::Flex(30.), false)),
-            Some(("Status", Col::Flex(14.), false)),
-            Some(("Uptime", Col::Flex(11.), false)),
+            Some(("Status", Col::Fixed(106.), false)),
             (!narrow).then_some(("Ports", Col::Flex(23.), false)),
-            Some(("CPU", Col::Flex(9.), true)),
-            Some(("Memory", Col::Flex(13.), true)),
+            Some(("CPU", Col::Fixed(70.), true)),
+            Some(("Memory", Col::Fixed(104.), true)),
+            Some(("Actions", Col::Fixed(108.), true)),
         ]
         .into_iter()
         .flatten()
         .collect();
         let now = docker::now();
-        let rows: Vec<(Container, Option<Stats>)> = self
-            .visible_containers(cx)
+        let rows: Vec<(Container, Option<Stats>)> = containers
             .into_iter()
             .map(|c| (c.clone(), self.stats.get(&c.id).cloned()))
             .collect();
         let count = rows.len();
-        let selected = self.selected.clone();
+        let selected = self.selected.clone().filter(|_| !overview);
+        let idle = !self.busy();
         let body = if count == 0 {
             let title = if self.data.as_ref().is_none_or(|d| d.containers.is_empty()) {
                 "No containers yet"
@@ -387,7 +595,7 @@ impl DockerView {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(ui::empty("server", t(title), None, theme))
+                .child(ui::empty("docker-container", t(title), None, theme))
                 .into_any_element()
         } else {
             let weak = cx.entity().downgrade();
@@ -398,11 +606,22 @@ impl DockerView {
                         let (c, stats) = &rows[index];
                         let id = c.id.clone();
                         let weak = weak.clone();
+                        let log_view = weak.clone();
+                        let shell_view = weak.clone();
+                        let action_view = weak.clone();
+                        let shell = (id.clone(), c.name.clone());
+                        let target = (id.clone(), c.name.clone());
+                        let (verb, label, glyph) = if c.state == State::Stopped {
+                            (Verb::Start, "Start", "docker-start")
+                        } else {
+                            (Verb::Stop, "Stop", "docker-stop")
+                        };
+                        let source = (id.clone(), c.name.clone());
                         let mut cells = widths.iter().map(|&(_, col, right)| {
                             ui::cell(col).when(right, |cell| cell.flex().justify_end())
                         });
                         let mut cell = || cells.next().unwrap_or_else(div);
-                        ui::table_row(("container", index), theme)
+                        ui::resource_row(("container", index), theme)
                             .tab_index(0)
                             .cursor_pointer()
                             .when(selected.as_deref() == Some(c.id.as_str()), |row| {
@@ -410,14 +629,28 @@ impl DockerView {
                             })
                             .child(
                                 cell()
-                                    .child(primary(c.name.clone(), theme))
-                                    .child(detail(c.image.clone(), theme)),
+                                    .flex()
+                                    .gap(px(10.))
+                                    .items_center()
+                                    .child(resource_icon("docker-container", theme))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(primary(c.name.clone(), theme))
+                                            .child(detail(c.image.clone(), theme)),
+                                    ),
                             )
-                            .child(cell().child(div().flex().child(state_badge(c, theme))))
-                            .child(cell().child(match c.state {
-                                State::Stopped => "—".into(),
-                                _ => c.age(now).map_or_else(|| "—".into(), duration),
-                            }))
+                            .child(
+                                cell()
+                                    .child(div().flex().child(state_badge(c, theme)))
+                                    .when(c.state != State::Stopped, |status| {
+                                        status.child(detail(
+                                            c.age(now).map_or_else(|| "—".into(), duration),
+                                            theme,
+                                        ))
+                                    }),
+                            )
                             .when(!narrow, |row| {
                                 row.child(cell().child(div().truncate().child(ports(c))))
                             })
@@ -435,8 +668,79 @@ impl DockerView {
                                         .map_or_else(|| "—".into(), |s| memory(s.memory)),
                                 ),
                             )
-                            .on_click(move |_, _, cx| {
+                            .child(
+                                cell()
+                                    .gap(px(3.))
+                                    .child(
+                                        ui::icon_button(
+                                            ("logs", index),
+                                            "docker-logs",
+                                            t("Logs"),
+                                            true,
+                                            theme,
+                                            move |_, window, cx| {
+                                                cx.stop_propagation();
+                                                let _ = log_view.update(cx, |view, cx| {
+                                                    view.open_logs(
+                                                        source.1.clone(),
+                                                        vec![source.clone()],
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        )
+                                        .debug_selector(move || format!("docker-logs-{index}")),
+                                    )
+                                    .child(ui::icon_button(
+                                        ("shell", index),
+                                        "docker-shell",
+                                        t("Shell"),
+                                        c.state == State::Running,
+                                        theme,
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = shell_view.update(cx, |view, cx| {
+                                                view.open_shell(&shell.0, &shell.1, cx)
+                                            });
+                                        },
+                                    ))
+                                    .child(ui::icon_button(
+                                        ("power", index),
+                                        glyph,
+                                        t(label),
+                                        idle,
+                                        Theme {
+                                            secondary: if c.state == State::Stopped {
+                                                theme.success
+                                            } else {
+                                                theme.error
+                                            },
+                                            ..theme
+                                        },
+                                        move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let _ = action_view.update(cx, |view, cx| {
+                                                view.request(
+                                                    Action::Container(verb, target.0.clone()),
+                                                    tf("{0} {1}?", &[t(label), &target.1]),
+                                                    label,
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    )),
+                            )
+                            .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |view, cx| {
+                                    if overview {
+                                        view.filter.update(cx, |filter, cx| {
+                                            filter.selected = 0;
+                                            cx.notify();
+                                        });
+                                        view.show_tab(Tab::Containers, window, cx);
+                                    }
                                     view.selected = Some(id.clone());
                                     cx.notify();
                                 });
@@ -447,37 +751,10 @@ impl DockerView {
             .size_full()
             .into_any_element()
         };
-        let selection = self
-            .selection_bar(theme, cx)
-            .unwrap_or_else(|| self.selection_hint(theme));
-        ui::page(theme)
-            .child(toolbar)
-            .child(selection)
-            .child(ui::table(ui::table_head(&columns, theme), body, theme))
+        ui::resource_table(&columns, body, theme)
     }
 
-    /// Holds the selection bar's place, so the clicked row does not move away
-    /// from under the pointer when the actions appear.
-    fn selection_hint(&self, theme: Theme) -> Div {
-        ui::results_toolbar().child(
-            div()
-                .h(px(crate::ui::CONTROL_HEIGHT))
-                .flex()
-                .items_center()
-                .text_color(rgb(theme.secondary))
-                .child(t("Select a container to see its actions.")),
-        )
-    }
-
-    /// What can be done with the clicked container.
-    fn selection_bar(&mut self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let id = self.selected.as_ref()?;
-        let c = self
-            .data
-            .as_ref()?
-            .containers
-            .iter()
-            .find(|c| &c.id == id)?;
+    fn selection_bar(&self, c: &Container, theme: Theme, cx: &Context<Self>) -> Div {
         let (id, name, state) = (c.id.clone(), c.name.clone(), c.state);
         let url = c
             .ports
@@ -485,65 +762,38 @@ impl DockerView {
             .find_map(Port::url)
             .filter(|_| state == State::Running && !self.remote());
         let idle = !self.busy();
-        let change = |element: &'static str,
-                      glyph: &'static str,
-                      label: &'static str,
-                      verb: Verb,
-                      cx: &mut Context<Self>| {
-            let (id, name) = (id.clone(), name.clone());
-            ui::text_button(
-                element,
-                Some(glyph),
-                t(label),
-                idle,
-                theme,
-                cx.listener(move |view, _, window, cx| {
-                    let title = tf("{0} {1}?", &[t(label), &name]);
-                    let action = Action::Container(verb, id.clone());
-                    view.request(action, title, label, window, cx);
-                }),
-            )
-        };
-        let mut bar = ui::results_toolbar().child(ui::title(name.clone()));
-        if state == State::Stopped {
-            bar = bar.child(change("c-start", "play", "Start", Verb::Start, cx));
-        } else {
-            bar = bar
-                .child(change("c-stop", "debug-stop", "Stop", Verb::Stop, cx))
-                .child(change(
-                    "c-restart",
-                    "debug-restart",
-                    "Restart",
-                    Verb::Restart,
-                    cx,
-                ))
-                .child(if state == State::Paused {
-                    change("c-resume", "play", "Resume", Verb::Unpause, cx)
-                } else {
-                    change("c-pause", "clock", "Pause", Verb::Pause, cx)
-                });
-        }
-        let logs = (id.clone(), name.clone());
-        bar = bar.child(ui::text_button(
-            "c-logs",
-            Some("list"),
-            t("Logs"),
-            true,
-            theme,
-            cx.listener(move |view, _, window, cx| {
-                view.open_logs(logs.1.clone(), vec![logs.clone()], window, cx);
-            }),
-        ));
-        if state == State::Running {
-            let (id, name) = (id.clone(), name.clone());
-            bar = bar.child(ui::text_button(
-                "c-shell",
-                Some("terminal"),
-                t("Shell"),
-                true,
-                theme,
-                cx.listener(move |view, _, _, cx| view.open_shell(&id, &name, cx)),
-            ));
+        let mut bar = ui::results_toolbar()
+            .pb(px(10.))
+            .gap_x(px(6.))
+            .child(primary(name.clone(), theme).flex_1().min_w_0());
+        if state != State::Stopped {
+            let (verb, label, glyph) = if state == State::Paused {
+                (Verb::Unpause, "Resume", "docker-start")
+            } else {
+                (Verb::Pause, "Pause", "docker-pause")
+            };
+            for (verb, label, glyph) in [
+                (Verb::Restart, "Restart", "docker-restart"),
+                (verb, label, glyph),
+            ] {
+                let (id, name) = (id.clone(), name.clone());
+                bar = bar.child(ui::icon_button(
+                    glyph,
+                    glyph,
+                    t(label),
+                    idle,
+                    theme,
+                    cx.listener(move |view, _, window, cx| {
+                        view.request(
+                            Action::Container(verb, id.clone()),
+                            tf("{0} {1}?", &[t(label), &name]),
+                            label,
+                            window,
+                            cx,
+                        );
+                    }),
+                ));
+            }
         }
         let inspect = (id.clone(), name.clone());
         bar = bar.child(ui::text_button(
@@ -576,12 +826,29 @@ impl DockerView {
             ));
         }
         if state == State::Stopped {
-            bar = bar.child(change("c-remove", "trash", "Remove", Verb::Remove, cx));
+            bar = bar.child(ui::icon_button(
+                "c-remove",
+                "trash",
+                t("Remove"),
+                idle,
+                theme,
+                cx.listener(move |view, _, window, cx| {
+                    view.request(
+                        Action::Container(Verb::Remove, id.clone()),
+                        tf("{0} {1}?", &[t("Remove"), &name]),
+                        "Remove",
+                        window,
+                        cx,
+                    );
+                }),
+            ));
         }
-        Some(bar)
+        bar
     }
 
-    fn compose(&mut self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn compose(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let toolbar = self.search_toolbar("Search Compose", theme, window, cx);
+        let query = self.query(cx);
         let Some(data) = &self.data else {
             return ui::page(theme);
         };
@@ -590,6 +857,13 @@ impl DockerView {
         let mut projects: BTreeMap<&str, (&Project, Services)> = BTreeMap::new();
         for c in &data.containers {
             if let Some(project) = &c.project {
+                if !query.is_empty()
+                    && ![&project.name, &c.service]
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(&query))
+                {
+                    continue;
+                }
                 projects
                     .entry(&project.name)
                     .or_insert_with(|| (project, Services::new()))
@@ -599,9 +873,17 @@ impl DockerView {
                     .push(c);
             }
         }
+        if projects.is_empty() && !query.is_empty() {
+            return ui::page(theme).child(toolbar).child(ui::empty(
+                "docker-compose",
+                t("No matches"),
+                None,
+                theme,
+            ));
+        }
         if projects.is_empty() {
             return ui::page(theme).child(ui::empty(
-                "list-tree",
+                "docker-compose",
                 t("No Compose projects"),
                 Some(t("Containers started by Docker Compose appear here.").into()),
                 theme,
@@ -614,19 +896,57 @@ impl DockerView {
             // Missing until the files were checked.
             let checked = data.projects.get(name);
             let runnable = matches!(checked, Some(None));
+            let collapsed = self.collapsed_projects.contains(name);
+            let key = name.to_owned();
+            let header = controls::list_row(("compose-project", cards.len()), false, theme)
+                .debug_selector({
+                    let index = cards.len();
+                    move || format!("docker-project-{index}")
+                })
+                .tab_index(0)
+                .aria_label(name.to_owned())
+                .h(px(44.))
+                .gap(px(10.))
+                .child(crate::icons::icon(
+                    if collapsed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    },
+                    14.,
+                    theme.muted,
+                ))
+                .child(resource_icon("docker-compose", theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(primary(name.to_owned(), theme))
+                        .child(detail(project.directory.clone(), theme)),
+                )
+                .child(controls::badge(services.len().to_string(), None, theme))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if !view.collapsed_projects.remove(&key) {
+                        view.collapsed_projects.insert(key.clone());
+                    }
+                    cx.notify();
+                }));
             let mut card = ui::toolbar(theme)
                 .flex_col()
                 .flex_nowrap()
                 .items_stretch()
                 .gap(px(4.))
-                .child(primary(name.to_owned(), theme).font_weight(FontWeight::SEMIBOLD))
-                .child(detail(project.directory.clone(), theme))
+                .child(header)
                 .children(checked.cloned().flatten().map(|problem| {
                     div()
                         .text_size(ui_text(11.))
                         .text_color(rgb(theme.warning))
                         .child(translate(&problem))
                 }));
+            if collapsed {
+                cards.push(card);
+                continue;
+            }
             for (service, containers) in services {
                 row_index += 1;
                 let running = containers
@@ -673,18 +993,23 @@ impl DockerView {
                 );
                 card = card.child(
                     ui::table_row(("service", row_index), theme)
-                        .h(px(34.))
-                        .gap(px(10.))
+                        .h(px(46.))
+                        .pl(px(32.))
+                        .border_t_1()
+                        .border_color(rgb(theme.line))
+                        .gap(px(8.))
+                        .child(crate::icons::icon("docker-container", 14., theme.muted))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(primary(service.to_owned(), theme)),
+                                .child(primary(service.to_owned(), theme))
+                                .child(detail(containers[0].image.clone(), theme)),
                         )
                         .child(ui::badge(label, tone, theme))
                         .child(button(
                             "s-start",
-                            "play",
+                            "docker-start",
                             "Start",
                             ComposeVerb::Start,
                             running < containers.len(),
@@ -692,7 +1017,7 @@ impl DockerView {
                         ))
                         .child(button(
                             "s-stop",
-                            "debug-stop",
+                            "docker-stop",
                             "Stop",
                             ComposeVerb::Stop,
                             running > 0,
@@ -700,7 +1025,7 @@ impl DockerView {
                         ))
                         .child(button(
                             "s-restart",
-                            "debug-restart",
+                            "docker-restart",
                             "Restart",
                             ComposeVerb::Restart,
                             true,
@@ -708,7 +1033,7 @@ impl DockerView {
                         ))
                         .child(ui::icon_button(
                             ("s-logs", row_index),
-                            "list",
+                            "docker-logs",
                             t("Logs"),
                             true,
                             theme,
@@ -720,7 +1045,7 @@ impl DockerView {
             }
             cards.push(card);
         }
-        ui::page(theme).child(
+        ui::page(theme).child(toolbar).child(
             div()
                 .id("docker-compose")
                 .flex_1()
@@ -783,10 +1108,12 @@ impl DockerView {
                         let row = &rows[index];
                         let weak = weak.clone();
                         let remove = row.remove.clone();
-                        ui::table_row((id, index), theme)
+                        ui::resource_row((id, index), theme)
                             .children(row.cells.iter().zip(&widths).enumerate().map(
                                 |(column, ((main, sub), &(_, width, _)))| {
-                                    ui::cell(width)
+                                    let text = div()
+                                        .min_w_0()
+                                        .flex_1()
                                         .child(if column == 0 {
                                             primary(main.clone(), theme)
                                         } else {
@@ -794,7 +1121,15 @@ impl DockerView {
                                         })
                                         .when(!sub.is_empty(), |cell| {
                                             cell.child(detail(sub.clone(), theme))
+                                        });
+                                    ui::cell(width)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .when(column == 0, |cell| {
+                                            cell.child(resource_icon(listing.glyph, theme))
                                         })
+                                        .child(text)
                                 },
                             ))
                             .child(ui::cell(Col::Fixed(40.)).child(ui::icon_button(
@@ -806,7 +1141,14 @@ impl DockerView {
                                     "In use or built in"
                                 }),
                                 idle && remove.is_some(),
-                                theme,
+                                Theme {
+                                    secondary: if remove.is_some() {
+                                        theme.error
+                                    } else {
+                                        theme.muted
+                                    },
+                                    ..theme
+                                },
                                 move |_, window, cx| {
                                     let Some((action, name)) = remove.clone() else {
                                         return;
@@ -823,11 +1165,9 @@ impl DockerView {
             .size_full()
             .into_any_element()
         };
-        ui::page(theme).child(toolbar).child(ui::table(
-            ui::table_head(&columns, theme),
-            body,
-            theme,
-        ))
+        ui::page(theme)
+            .child(toolbar)
+            .child(ui::resource_table(&columns, body, theme))
     }
 
     fn images(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -852,10 +1192,33 @@ impl DockerView {
                         ui::input_box(&reference, "Image reference", pulling, theme, window, cx)
                             .flex_1(),
                     )
-                    .child(ui::run_button(
-                        "docker-pull",
-                        pulling,
-                        t(if pulling { "Cancel" } else { "Pull" }),
+                    .child(ui::action(
+                        controls::dialog_button(
+                            "docker-pull",
+                            t(if pulling { "Cancel" } else { "Pull" }),
+                            if pulling {
+                                controls::Kind::Danger
+                            } else {
+                                controls::Kind::Primary
+                            },
+                            true,
+                            theme,
+                        )
+                        .flex_row_reverse()
+                        .gap(px(6.))
+                        .child(crate::icons::icon(
+                            if pulling {
+                                "docker-stop"
+                            } else {
+                                "cloud-download"
+                            },
+                            16.,
+                            if pulling {
+                                theme.error
+                            } else {
+                                theme.accent_contrast
+                            },
+                        )),
                         true,
                         theme,
                         move |_, window, cx| {
@@ -901,7 +1264,7 @@ impl DockerView {
                 ("Created", Col::Flex(18.), false),
                 ("Usage", Col::Flex(30.), false),
             ],
-            glyph: "file-zip",
+            glyph: "docker-layers",
             empty: "No images yet",
         };
         self.resources(listing, rows, toolbar, theme, cx).children(
@@ -946,7 +1309,7 @@ impl DockerView {
                 ("Compose project", Col::Flex(18.), false),
                 ("Usage", Col::Flex(30.), false),
             ],
-            glyph: "database",
+            glyph: "docker-volume",
             empty: "No volumes yet",
         };
         self.resources(listing, rows, toolbar, theme, cx)
@@ -989,7 +1352,7 @@ impl DockerView {
                 ("Compose project", Col::Flex(18.), false),
                 ("Usage", Col::Flex(32.), false),
             ],
-            glyph: "globe",
+            glyph: "docker-network",
             empty: "No networks",
         };
         self.resources(listing, rows, toolbar, theme, cx)

@@ -341,6 +341,26 @@ pub(crate) fn table(head: Div, body: impl IntoElement, theme: Theme) -> Div {
         )
 }
 
+/// Resource tables use the surrounding page as their surface.
+pub(crate) fn resource_table(
+    columns: &[(&'static str, Col, bool)],
+    body: impl IntoElement,
+    theme: Theme,
+) -> Div {
+    table(table_head(columns, theme).pr(px(16.)), body, theme)
+        .bg(rgb(theme.surface))
+        .border_0()
+        .rounded_none()
+}
+
+pub(crate) fn resource_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
+    table_row(id, theme)
+        .h(px(54.))
+        .rounded_none()
+        .border_b_1()
+        .border_color(rgb(theme.line))
+}
+
 /// A row of counters.
 pub(crate) fn stats(items: Vec<(&'static str, String, Tone)>, theme: Theme) -> Div {
     div()

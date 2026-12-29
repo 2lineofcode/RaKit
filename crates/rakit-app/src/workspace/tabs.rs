@@ -1355,7 +1355,7 @@ impl Workspace {
                         .map(crate::ui::shortcut)
                         .unwrap_or_default()
                         .into(),
-                    icon: Some("server"),
+                    icon: Some("docker-container"),
                     separated: true,
                     ..entry(t("Docker"), |this, window, cx| this.open_docker(window, cx))
                 },

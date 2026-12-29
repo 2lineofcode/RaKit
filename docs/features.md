@@ -4,6 +4,8 @@ A feature earns ✅ when it has tests, works through its normal entry point in t
 
 ## Docker Manager
 
+Dashboard mengurutkan container berdasarkan penggunaan memori terbesar. Klik status untuk membuka daftar terfilter, klik baris untuk memilih container, atau gunakan Logs, Shell dan Start/Stop di kolom terakhir. Proyek Compose dapat dilipat dan dicari berdasarkan nama proyek atau layanan. Logs memiliki nomor baris dan kolom pencarian terpisah sehingga filter daftar tetap tersedia saat kembali.
+
 Shell container mengikuti pengaturan opasitas latar terminal sejak tab dibuka.
 
 Buka lewat **Alt+6** (macOS **⌥6**), menu aplikasi, atau Command Palette → **Docker**. Status 🟨: diuji otomatis, tetapi tampilan dan klik di aplikasi yang berjalan belum diverifikasi.

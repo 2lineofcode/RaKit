@@ -239,7 +239,7 @@ fn logs_pause_copy_and_stop_with_the_page(cx: &mut TestAppContext) {
                 "{text}"
             );
             logs.toggle_pause();
-            let (search, _) = view.search.as_ref().unwrap();
+            let (search, _) = logs.search.as_ref().unwrap();
             search.update(cx, |search, cx| search.set_value("SECOND", window, cx));
         })
     });
@@ -325,4 +325,38 @@ fn a_hidden_window_keeps_the_change_but_closing_cancels_it(cx: &mut TestAppConte
     view.update(cx, |view, cx| view.set_state(false, true, cx));
     cx.run_until_parked();
     assert_eq!(calls(directory.path()).matches(" start ").count(), before);
+}
+
+#[gpui::test]
+fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    let click = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} missing"));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    };
+    cx.simulate_resize(gpui::size(gpui::px(1040.), gpui::px(720.)));
+    click("docker-filter-3", cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.tab, Tab::Containers);
+        assert_eq!(view.visible_containers(cx)[0].name, "lonely");
+    });
+    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(540.)));
+    click("docker-nav-0", cx);
+    click("docker-logs-0", cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.tab, Tab::Dashboard);
+        assert!(matches!(view.overlay, Overlay::Logs(_)));
+    });
+    click("docker-nav-2", cx);
+    click("docker-project-0", cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.collapsed_projects.contains("shop"))
+    });
+    click("docker-project-0", cx);
+    view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
 }

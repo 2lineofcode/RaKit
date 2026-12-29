@@ -83,7 +83,7 @@ A conflicted file replaces the diff with the resolver: Current and Incoming (Bas
 
 ### Docker
 
-Halaman Docker memakai `page_tabs` dan pembantu halaman Network Tools: toolbar, statistik, tabel, badge, dan empty state. Baris di bawah tab selalu menampilkan context dan endpoint tujuan. Tindakan container muncul di atas tabel untuk baris yang dipilih. Log dan Inspect menggantikan isi halaman, dengan tombol kembali dan Escape.
+Navigasi Docker memakai `list_row` di samping kiri dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI. Dashboard memakai indikator kapasitas CPU dan memori, filter status, serta tabel container yang sama dengan halaman Containers. Logs, Shell dan Start/Stop berada di tiap baris. Aksi tambahan tampil di bawah tabel saat container dipilih. Log dan Inspect menggantikan isi halaman, dengan tombol kembali dan Escape.
 
 ## Motion
 

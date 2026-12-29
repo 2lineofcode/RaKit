@@ -723,7 +723,12 @@ impl Palette {
                 },
                 Item {
                     shortcut: (!docker_chord.is_empty()).then_some(docker_chord),
-                    ..page("page:docker", "Docker", "server", Choice::Action("docker"))
+                    ..page(
+                        "page:docker",
+                        "Docker",
+                        "docker-container",
+                        Choice::Action("docker"),
+                    )
                 },
                 page(
                     "page:database",
