@@ -654,7 +654,8 @@ fn read_page(
         elapsed_ms: start.elapsed().as_millis() as u64,
         ..Rows::default()
     };
-    rows.limit_values(&mut snapshots);
+    // SQLite snapshots already hold the complete row within a separate 16 KiB limit.
+    rows.limit_values(&mut []);
     Ok((
         Page {
             info,

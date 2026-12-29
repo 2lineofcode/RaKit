@@ -4,6 +4,8 @@ A feature earns ✅ when it has tests, works through its normal entry point in t
 
 ## Docker Manager
 
+Shell container mengikuti pengaturan opasitas latar terminal sejak tab dibuka.
+
 Buka lewat **Alt+6** (macOS **⌥6**), menu aplikasi, atau Command Palette → **Docker**. Status 🟨: diuji otomatis, tetapi tampilan dan klik di aplikasi yang berjalan belum diverifikasi.
 
 | Halaman | Isi dan batasan | Status |
@@ -93,6 +95,7 @@ Sebelum menulis atau stage, RaKit memeriksa ulang HEAD, status operasi, stage in
 
 Batasan:
 
+- Tab Git mengikuti bahasa aplikasi. Editor konflik menyisakan hingga empat baris konteks di dekat kursor sesuai tinggi panel.
 - Hanya repositori lokal. Pane SSH menampilkan grup Conflicts tanpa resolver.
 - Penyuntingan per baris hanya untuk teks UTF-8 hingga 512 KiB dan 20.000 baris. Berkas biner, berkas besar, modify/delete, serta add/delete diselesaikan dengan memilih satu versi atau menghapus berkas (maksimal 64 MiB).
 - Konflik submodule, symbolic link, dan folder/berkas tidak didukung.
@@ -378,6 +381,8 @@ Database, file preview and Markdown code blocks share Syntect highlighting to li
 - Copy or export CSV, TSV, JSON or Markdown. Duplicate column labels produce separate JSON column and row arrays to preserve every value. Without selection or page search, local result export includes all loaded rows after sorting and filtering.
 
 ### SQLite
+
+- Pemotongan tampilan grid tidak menghalangi edit jika salinan asli baris tersedia (maksimal 16 KiB per baris). Dialog edit memakai nilai lengkap.
 
 - The three-step wizard supports connection testing. Profiles support relocation, renaming and removal. Locate File waits for queries before changing the path. Save & Open reuses an existing canonical path, including legacy profiles storing the path only in target JSON. The Command Palette opens catalogs.
 - Profiles pointing at RaKit's internal database hide grid and schema editing, including file aliases detected during catalog loading. SQLite supports creating tables and views, previewing and confirming schema changes and opening ER diagrams for a connection or table. Query files and snippets live in the profile.

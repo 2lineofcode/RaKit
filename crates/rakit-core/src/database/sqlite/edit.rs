@@ -342,6 +342,21 @@ mod tests {
     }
 
     #[test]
+    fn shortened_grid_values_keep_full_rows_for_editing() {
+        let (_directory, path) = fixture(
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT);
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<100)
+             INSERT INTO t SELECT i, printf('%08000d', i) FROM ids;",
+        );
+        let page = preview(&path, "t", 0, 100, None, &[]).unwrap();
+        assert!(!page.rows.complete(0, Some(1)));
+        assert!(page.snapshots.iter().all(Option::is_some));
+        let row = page.snapshots[0].clone().unwrap();
+        let update = Change::Update(row, vec![("label".into(), text("edited"))]);
+        assert_eq!(change(&path, "t", Path::new("/nonexistent"), update), Ok(1));
+    }
+
+    #[test]
     fn edits_duplicates_and_rolls_back_stale_batches() {
         let (_directory, path) = fixture(
             "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT DEFAULT 'new', n INT);

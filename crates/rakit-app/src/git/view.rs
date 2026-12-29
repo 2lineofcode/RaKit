@@ -1383,7 +1383,7 @@ impl Render for GitPanel {
             .into_iter()
             .enumerate()
             .map(|(index, (tab, label))| {
-                ui::segment(("git-tab", index), label, self.tab == tab, theme).on_click(
+                ui::segment(("git-tab", index), t(label), self.tab == tab, theme).on_click(
                     cx.listener(move |panel, _, window, cx| {
                         panel.focus.focus(window, cx);
                         panel.select_tab(tab, window, cx);

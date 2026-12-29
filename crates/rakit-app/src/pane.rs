@@ -1781,7 +1781,9 @@ impl Render for Pane {
                         (show_background && !ssh_empty)
                             .then(|| {
                                 crate::background::layer(
-                                    show_shortcuts || !self.history.blocks.is_empty(),
+                                    show_shortcuts
+                                        || self.terminal.is_program()
+                                        || !self.history.blocks.is_empty(),
                                     cx,
                                 )
                             })

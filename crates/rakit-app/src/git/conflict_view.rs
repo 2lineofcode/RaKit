@@ -318,6 +318,7 @@ impl GitPanel {
                     .language(language)
                     .line_number(true)
                     .soft_wrap(false)
+                    .cursor_surrounding_lines(Some(4))
                     .searchable(true)
             });
             editor.update(cx, |editor, cx| {
