@@ -9,17 +9,17 @@ export INSTALL_DIR
 help:
 	@printf '%s\n' \
 	  'RaKit — Linux' \
-	  '  make deps          Unduh crate sesuai Cargo.lock' \
-	  '  make run           Jalankan app dev dengan rebuild otomatis' \
-	  '  make run-isolated  Jalankan dengan profil di target/dev-profile' \
-	  '  make build         Build release di target/agent/release/rakit-app' \
-	  '  make install       Pasang aplikasi dan pintasan di ~/.local' \
-	  '  make bundle-linux  Buat paket .deb di target/agent/release/bundle' \
-	  '  make check         Cek format dan Clippy' \
-	  '  make test          Jalankan tes Rust dengan profil terpisah' \
-	  '  make clean         Hapus hasil build, pertahankan profil dev' \
-	  '  make doctor        Cek toolchain dan dependensi lokal' \
-	  '' 'Ganti lokasi pasang: make install INSTALL_DIR="/path/absolut"'
+	  '  make deps          Fetch the crates pinned in Cargo.lock' \
+	  '  make run           Run with automatic rebuilds using the normal profile' \
+	  '  make run-isolated  Run with the profile in target/dev-profile' \
+	  '  make build         Build the release binary at target/agent/release/rakit-app' \
+	  '  make install       Install the app and desktop entry under ~/.local' \
+	  '  make bundle-linux  Create a .deb package in target/agent/release/bundle' \
+	  '  make check         Check formatting and run Clippy' \
+	  '  make test          Test installation and cleanup, then run Rust tests with an isolated profile' \
+	  '  make clean         Remove build outputs and keep the development profile' \
+	  '  make doctor        Check the local toolchain and dependencies' \
+	  '' 'Custom install location: make install INSTALL_DIR="/absolute/path"'
 
 deps:
 	scripts/cargo-agent fetch --locked
@@ -61,21 +61,21 @@ help:
 	@printf '%s\n' \
 	  'RaKit — macOS desktop' \
 	  '' \
-	  '  make deps          Unduh crate sesuai Cargo.lock' \
-	  '  make run           Jalankan app dev (rebuild otomatis, profil normal)' \
-	  '  make run-isolated  Jalankan app dev dengan profil di target/dev-profile' \
-	  '  make build         Build release "RaKit.app"' \
-	  '  make install       Build lalu pasang ke /Applications' \
-	  '  make bundle-macos  Build disk image (.dmg)' \
-	  '  make check         Cek format dan Clippy' \
-	  '  make test          Jalankan test Rust' \
-	  '  make clean         Hapus hasil build (termasuk build agent; profil dev tetap ada)' \
-	  '  make doctor        Cek toolchain lokal' \
+	  '  make deps          Fetch the crates pinned in Cargo.lock' \
+	  '  make run           Run with automatic rebuilds using the normal profile' \
+	  '  make run-isolated  Run with the profile in target/dev-profile' \
+	  '  make build         Build RaKit.app in release mode' \
+	  '  make install       Build and install RaKit.app in /Applications' \
+	  '  make bundle-macos  Create a disk image (.dmg)' \
+	  '  make check         Check formatting and run Clippy' \
+	  '  make test          Run Rust workspace tests' \
+	  '  make clean         Remove build outputs, including agent builds, and keep the development profile' \
+	  '  make doctor        Check the local toolchain' \
 	  '' \
-	  'Ganti lokasi pasang: make install INSTALL_DIR="$$HOME/Applications"'
+	  'Custom install location: make install INSTALL_DIR="$$HOME/Applications"'
 
 macos:
-	@test "$$(uname -s)" = Darwin || { echo 'RaKit butuh macOS.' >&2; exit 1; }
+	@test "$$(uname -s)" = Darwin || { echo 'This target requires macOS.' >&2; exit 1; }
 
 deps: macos
 	cargo fetch --locked
@@ -100,14 +100,14 @@ bundle-macos: build
 
 install: build
 	@set -eu; \
-	case "$$INSTALL_DIR" in /*) ;; *) echo 'INSTALL_DIR harus path absolut.' >&2; exit 1 ;; esac; \
+	case "$$INSTALL_DIR" in /*) ;; *) echo 'INSTALL_DIR must be an absolute path.' >&2; exit 1 ;; esac; \
 	destination="$$INSTALL_DIR/RaKit.app"; \
-	test ! -L "$$destination" || { echo 'Menolak menimpa symlink.' >&2; exit 1; }; \
+	test ! -L "$$destination" || { echo 'Refusing to overwrite a symbolic link.' >&2; exit 1; }; \
 	if [ -e "$$destination" ] && [ "$$(/usr/bin/defaults read "$$destination/Contents/Info" CFBundleIdentifier 2>/dev/null)" != dev.rakit.native.dev ]; then \
-	  echo "Menolak menimpa $$destination: itu aplikasi lain (mis. RaKit lama)." >&2; exit 1; \
+	  echo "Refusing to overwrite $$destination because it contains a different app or an older RaKit installation." >&2; exit 1; \
 	fi; \
 	if ps -axo comm= | /usr/bin/grep -Fxq "$$destination/Contents/MacOS/rakit-app"; then \
-	  echo 'Keluar dulu dari RaKit yang terpasang.' >&2; exit 1; \
+	  echo 'Quit the installed copy of RaKit first.' >&2; exit 1; \
 	fi; \
 	mkdir -p "$$INSTALL_DIR"; \
 	/usr/bin/rsync -aE --delete "$$APP_BUNDLE/" "$$destination/"; \
@@ -116,7 +116,7 @@ install: build
 	/usr/bin/ditto --hfsCompression "$$APP_BUNDLE/Contents/MacOS/rakit-app" "$$compressed"; \
 	mv -f "$$compressed" "$$destination/Contents/MacOS/rakit-app"; \
 	/usr/bin/codesign --verify --deep --strict "$$destination"; \
-	printf 'Terpasang: %s\n' "$$destination"
+	printf 'Installed: %s\n' "$$destination"
 
 check: macos
 	cargo fmt --all -- --check

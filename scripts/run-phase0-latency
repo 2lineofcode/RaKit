@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (( $# != 2 )) || [[ ! -d "$1/Contents/MacOS" || ! -d "$2/Contents/MacOS" ]]; then
-    print -u2 -- "Pemakaian: $0 BUNDEL_RAKIT_LAMA BUNDEL_RAKIT_NATIVE"
+    print -u2 -- "Usage: $0 LEGACY_RAKIT_BUNDLE NATIVE_RAKIT_BUNDLE"
     exit 2
 fi
 workspace=${0:A:h:h}
@@ -41,7 +41,7 @@ ZSH
         [[ -s "$profile/terminal-ready" ]] && break
         sleep .1
     done
-    [[ -s "$profile/terminal-ready" ]] || { print -u2 -- "Sesi $variant belum siap"; exit 1; }
+    [[ -s "$profile/terminal-ready" ]] || { print -u2 -- "Session $variant is not ready"; exit 1; }
     read -r pid < "$profile/terminal-ready"
     sleep 1
     print -n -- "$variant run=$attempt "
@@ -51,7 +51,7 @@ ZSH
         sleep .1
     done
     if kill -0 "$pid" 2>/dev/null; then
-        print -u2 -- "Proses uji $pid belum berhenti"
+        print -u2 -- "Test process $pid is still running"
         exit 1
     fi
 done

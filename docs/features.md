@@ -4,115 +4,107 @@ A feature earns ✅ when it has tests, works through its normal entry point in t
 
 ## Docker Manager
 
-Dashboard dan halaman Containers menampilkan pohon yang sama dengan halaman Compose; grup dengan memori terbesar tampil pertama di Dashboard, dan tiap grup bisa dilipat. Klik status untuk menyaring daftar di Dashboard, klik baris untuk membuka halaman container, atau gunakan Restart, Start/Stop/Resume dan menu ⋯ di kolom terakhir. Jumlah image, volume dan network di sidebar dibaca saat halaman pertama dibuka. Proyek di halaman Compose dapat dilipat dan dicari berdasarkan nama proyek atau layanan. Logs memiliki nomor baris dan kolom pencarian terpisah sehingga filter daftar tetap tersedia saat kembali.
+Open **Docker** from the application menu, Command Palette or Alt+5 (⌥5 on macOS). Automated tests cover these workflows. Visual checks and clicks in the running app remain open.
 
-Shell container mengikuti pengaturan opasitas latar terminal sejak tab dibuka.
-
-Buka lewat **Alt+5** (macOS **⌥5**), menu aplikasi, atau Command Palette → **Docker**. Status 🟨: diuji otomatis, tetapi tampilan dan klik di aplikasi yang berjalan belum diverifikasi.
-
-| Halaman | Isi dan batasan | Status |
+| Page | Behavior and limits | Status |
 | --- | --- | --- |
-| Dashboard | Status daemon, versi server dan CLI, context, jumlah container berjalan, dijeda dan berhenti, total CPU (persen dari seluruh CPU host) dan memori container, serta CPU dan memori host. | 🟨 |
-| Containers | Nama, image tanpa digest, port dipublikasikan, status, uptime, CPU dan memori, hanya untuk container di luar Compose; bila semuanya milik Compose, halaman menunjuk ke Compose. Cari, filter status, urutkan. Klik baris membuka halaman container: Start, Stop, Restart, Pause/Resume, Logs, Shell, Inspect, Copy ID, link port, network, mount, dan Remove (hanya container berhenti). | 🟨 |
-| Compose | Pohon project dan container dari label, dengan filter All/Running/Stopped, pencarian, status, port, memori, dan lipat per project. Baris project: Start/Stop (seluruh service) serta menu ⋯ berisi Project logs, Restart, Copy directory; Start/Stop/Restart hanya setelah direktori, berkas Compose, dan env file terbukti ada, dan selalu minta konfirmasi. Baris container: Restart, Start/Stop dan menu ⋯ (Details, Logs, Shell, Inspect, Pause/Remove, Copy ID), sama seperti di Containers. Tidak ada `up`, `down`, atau `build`. | 🟨 |
-| Menu samping dan gerak | Tombol di header atau ⌘B (`docker:sidebar`) untuk mode ikon saja; pilihannya tidak disimpan. Animasi menurut D60. | 🟨 |
-| Halaman project | Klik nama project. Breadcrumb di header, lalu status, jumlah service, network, umur, berkas, dan Start/Stop/Restart. **Structure**: diagram menurut `depends_on` (kiri mulai dulu, garis menuju yang membutuhkan), sorot saat disentuh, cari service, klik kartu membuka container. **Services**: tabel container dengan filter All/Running/Stopped. **Compose file**: editor hanya baca dengan pewarnaan YAML dan daftar service yang melompat ke barisnya (maks. 512 KiB, hanya daemon lokal). **Logs**: gabungan semua service, maksimal 8 container. | 🟨 |
-| Halaman container | Aksi di kanan tab (Start/Stop, Restart, Pause, Terminal, Inspect, Remove). **Overview**: pemakaian, waktu dibuat/mulai/selesai, exit code, port, network, mount, direktori kerja, user, perintah dan environment (tersembunyi sampai diklik, D59; **Copy all** menyalin tanpa menampilkan). **Logs**. Terminal masih membuka tab terminal; tidak ada tab Files dan environment tidak bisa diubah. | 🟨 |
-| Logs | Streaming langsung. Beberapa container diurutkan menurut waktu, dengan jam dan nama service berwarna; satu container memakai nomor baris. Cari, filter level (dari field `level`/`severity` atau kata kapital seperti `ERROR`) dan stdout/stderr, **Follow**, **Wrap** (awalnya aktif), **Time**, urutan terlama/terbaru, **Freeze**, klik dan Shift-klik untuk memilih lalu salin. Buffer maksimal 5.000 baris atau 4 MiB, satu baris maksimal 8 KiB. Tidak disimpan ke disk. | 🟨 |
-| Images | Yang tidak dipakai tampil paling atas. Repository, tag, container pemakai, ukuran, umur, dan total ukuran. Repository dengan beberapa tag menjadi grup yang bisa dilipat. Filter All/In use/Unused (diganti bar pilihan saat ada yang dicentang). Pilih banyak lalu Delete (hanya image yang tidak dipakai, tanpa `--force`). Per baris: Run (container detached tanpa opsi, D58), Pull ulang, Remove. **Pull image** di toolbar membuka field reference dengan progres dan Cancel. | 🟨 |
-| Volumes dan Networks | Yang tidak dipakai tampil paling atas (network bawaan setelah yang bisa dihapus). Tabel dengan checkbox, driver, container pemakai, umur, serta ukuran (volume) atau subnet (network). Pilih banyak lalu Delete, atau tombol hapus per baris; hanya yang tidak dipakai, dicek ulang sebelum menghapus. Network bawaan tidak bisa dipilih atau dihapus. Ukuran volume diukur dengan `docker system df` sekali per kunjungan (diulang bila ada volume baru). | 🟨 |
+| Dashboard | Shows daemon status, server and CLI versions, context, running, paused and stopped counts, aggregate container CPU as a percentage of host capacity, container memory and host CPU and memory. Collapsible groups appear in descending memory order. Click a status to filter. Sidebar resource counts load on first open. | 🟨 |
+| Containers | Uses the same tree controls as Compose for standalone containers. If all belong to projects, follow the link to Compose. Search, filter or sort by the available columns. Rows show name, image without digest, published ports, status, uptime, CPU and memory. Click for details or use Restart, Start/Stop/Resume and the ⋯ menu. | 🟨 |
+| Compose | Groups containers by project labels. Expand projects, search by project or service and filter by All/Running/Stopped. Rows show status, ports and memory. Project actions include Start, Stop, Restart, Project logs and Copy directory. Lifecycle commands affect all services and require confirmation and verified directory, Compose and environment files. No up, down or build. Container rows also offer Details, Logs, Shell, Inspect, Pause, Remove and Copy ID. | 🟨 |
+| Sidebar | Toggle icon mode with the header button or ⌘B (`docker:sidebar`). This choice lasts for the session. Reduce Motion disables transitions (D60). | 🟨 |
+| Project details | Click a project for breadcrumbs, status, service count, networks, age, files and lifecycle actions. **Structure** draws dependencies from prerequisites on the left to dependents, with hover highlighting, service search and clickable cards. **Services** filters containers by state. **Compose file** shows read-only YAML with service navigation on local daemons (512 KiB maximum). **Logs** combines up to eight containers. | 🟨 |
+| Container details | Start, stop, restart, pause/resume, open Terminal or Inspect, or remove a stopped container. **Overview** shows usage, timestamps, exit code, ports, networks, mounts, working directory and user. Opening details loads command and environment values into memory. Click to reveal or use **Copy all** while hidden (D59). Logs has its own tab. Terminal opens a terminal tab. No file browser or environment editing. | 🟨 |
+| Logs | Live streams show line numbers for one container or chronological entries with times and colored service names for multiple containers. Separate search preserves the list filter. Filter by stdout/stderr or severity from `level`, `severity` or uppercase words like ERROR. Toggle Follow, Wrap (initially on), Time, order and Freeze. Click and Shift-click to select and copy. Memory only, up to 5,000 lines or 4 MiB and 8 KiB per line. | 🟨 |
+| Images | Unused images come first. Expand repositories to see tags, users, sizes and age. The page shows total size. Selection replaces All/In use/Unused filters with bulk actions. Delete only unused images without force. Rows offer Remove, Pull again and Run (confirmed detached launch without custom options, D58). **Pull image** accepts a reference and shows progress and Cancel. | 🟨 |
+| Volumes and Networks | Unused resources come first, with built-in networks after removable ones. Rows show driver, attached containers, age and volume size or network subnet. Single and bulk deletion recheck usage. Built-in networks cannot be selected or deleted. Volume sizes come from `docker system df` once per visit and again when new volumes appear. | 🟨 |
 
-- Semua perintah memakai Docker CLI dengan argv terpisah dan `--context` yang dipilih di halaman. Context global Docker tidak diubah. Endpoint dibaca ulang sebelum setiap perubahan; bila sudah berbeda, perubahan ditolak.
-- Pada endpoint selain `unix://`/`npipe://`, halaman menampilkan **Remote daemon**, semua perubahan dan pull meminta konfirmasi, dan port tidak menjadi link.
-- Link port hanya untuk port TCP yang dipublikasikan ke localhost atau semua interface dan bukan port layanan non-web yang umum (misalnya 22, 3306, 5432, 6379).
-- **Shell** membuka tab terminal yang menjalankan `docker exec -it … sh` (bash bila ada) langsung, tanpa zsh dan tanpa integrasi shell. Setelah dipulihkan, tab itu menjadi shell lokal biasa.
-- **Inspect** menyamarkan nilai environment, argumen perintah, label selain Compose/OCI, opsi log dan driver, keluaran healthcheck, key yang berbau rahasia, serta kredensial di URL.
-- Data dibaca ulang 5 detik setelah pembacaan sebelumnya selesai, hanya saat halaman terlihat. Menutup halaman menghentikan pembacaan, log, pull, dan perintah yang sedang berjalan. Meminimalkan jendela hanya menghentikan pembacaan dan log. Perintah yang sudah diterima daemon tetap dapat diselesaikan olehnya.
-- Builder internal Kiri (label `dev.kiri.builder=1`) beserta volume state dan image-nya tidak ditampilkan, mengikuti Kiri.
-- Daftar dibatasi 1.000 container dan 2.000 image, volume, atau network.
-- Halaman Docker tidak dipulihkan saat aplikasi dibuka ulang; format `native-workspace-state.json` tidak berubah.
+- Finder launches also look for Kiri’s CLI at `~/.kiri/bin/docker`. RaKit hides Kiri’s internal builder (`dev.kiri.builder=1`), state volume and image.
+- RaKit passes separate arguments and the selected `--context` without changing Docker’s global context. Each mutation rechecks the endpoint and rejects changes if it moved.
+- Endpoints outside `unix://` and `npipe://` display **Remote daemon**, require confirmation for mutations and pulls, and disable port links. Local links require TCP published on localhost or all interfaces and exclude common non-web ports such as 22, 3306, 5432 and 6379.
+- **Shell** launches `docker exec -it … sh` directly, preferring Bash when available, without host Zsh or shell integration. Background opacity applies immediately. Restoring the tab starts a regular local shell.
+- **Inspect** masks environment values, command arguments, non-Compose/non-OCI labels, log and driver options, health check output, sensitive keys and URL credentials.
+- Visible pages refresh five seconds after the last read completes. Minimizing stops reads and logs. Closing also cancels pulls and active CLI commands. The daemon may finish accepted work.
+- Lists cap containers at 1,000 and images, volumes and networks at 2,000 each. Docker pages do not restore on restart. The `native-workspace-state.json` format is unchanged.
 
-### Verifikasi Docker
+### Docker validation
 
-Pada 29 Desember 2026 di Linux dengan Docker 29.10.2 dan Compose 5.8.1:
+Linux checks on December 29, 2026 used Docker 29.10.2 and Compose 5.8.1.
 
-- `scripts/cargo-agent test -p rakit-core docker::` memakai fixture dan CLI tiruan: parsing, redaksi, daemon mati, permission denied, keluaran rusak, container berhenti, pembatalan, penolakan saat context berubah, dan buffer log.
-- `scripts/cargo-agent test -p rakit-core docker:: -- --ignored` menjalankan siklus penuh pada daemon asli, hanya pada resource `rakit-test-<pid>` buatan tes, lalu membersihkannya. Butuh `alpine:latest` lokal.
-- `scripts/cargo-agent test -p rakit-app docker` adalah test integrasi GPUI dengan CLI tiruan.
-- Belum diuji: macOS, Docker Desktop, Podman, context jarak jauh, permission denied pada daemon asli, dan pull yang berhasil dari registry.
+- `scripts/cargo-agent test -p rakit-core docker::` used fixtures and a mock CLI for parsing, redaction, daemon outages, permission errors, malformed output, stopped containers, cancellation, context changes and log buffering.
+- `scripts/cargo-agent test -p rakit-core docker:: -- --ignored` exercised a real daemon with temporary `rakit-test-<pid>` resources and cleanup. It requires a local `alpine:latest` image.
+- `scripts/cargo-agent test -p rakit-app docker` covered GPUI integration with a mock CLI.
+- Open checks include macOS, Docker Desktop, Podman, remote contexts, real daemon permission errors and successful registry pulls.
 
-## Terminal UX dan produktivitas
+## Terminal UX and productivity
 
-Shortcut ditulis untuk macOS. Di Linux, `⌘` adalah **Super** dan `⌥` adalah **Alt**. Semua shortcut aksi bisa diubah di Keyboard Shortcuts, kecuali tombol filter di dalam panel history.
+Shortcuts use macOS notation. On Linux, ⌘ means Super and ⌥ means Alt. Keyboard Shortcuts can rebind actions except the history panel’s internal filters.
 
-| Fitur | Cara pakai dan batasan | Status |
+| Feature | Usage and limits | Status |
 | --- | --- | --- |
-| Filter history | Di `Ctrl+R`: `⌥D` folder ini, `⌥P` repository ini, `⌥H` host, `⌥S` berhasil atau gagal, `⌥T` rentang waktu, `⌥O` urutan (cocok, terbaru, paling sering, terlama), `⌥X` hapus filter. Filter bisa digabung dan selalu direset saat panel dibuka. Filter proyek tidak tersedia di pane SSH. `⌘↵` tidak menjalankan perintah dari host lain. Jumlah pemakaian dan durasi hanya sebanyak yang tersimpan di history. | 🟨 |
-| Proyek terakhir | Repository Git tempat shell lokal bekerja muncul di layar terminal kosong dan di Command Palette (`projects:`). Klik membuka tab baru tanpa menjalankan perintah. Menu baris: sematkan, hapus dari daftar (folder tidak disentuh), buka workspace atau Project Startup terkait, dan cari folder yang dipindahkan. Folder `$HOME` tidak menjadikan seluruh subfoldernya satu proyek. Sesi SSH tidak dicatat. Maksimum 50. | 🟨 |
-| Zen Mode | `⌘⌥Z` atau Command Palette. Menyembunyikan tab bar, rail tab, Explorer dan tombol judul; tombol **Exit Zen Mode** tetap terlihat. Pane, composer, Maximize Pane dan fullscreen tetap bekerja. Membuka Explorer atau halaman lain keluar dari Zen Mode. Tidak disimpan saat aplikasi ditutup. | 🟨 |
-| Terminal mengambang | `⌘⌥T` atau Command Palette membuka satu shell lokal di jendela tersendiri, dalam proses yang sama. Shortcut yang sama membawanya ke depan atau me-minimize. Tombol pin mengaktifkan selalu di atas pada macOS dan X11; Wayland tidak mengizinkannya dan juga menentukan posisi jendela sendiri. Ukuran, posisi dan pin diingat. Menutup jendela mengakhiri shell, dengan konfirmasi jika sibuk. Tidak masuk layout tab. Tidak punya Explorer, panel Git, Command Palette, split atau pratinjau file. | 🟨 |
-| Scroll tersinkron | `⌘⌥L`, tombol di header pane, atau Command Palette. Arah dan jarak scroll diulang ke pane lain yang tergabung dalam tab yang sama; tidak ada input yang dikirim ke shell. Dijeda untuk alternate screen dan program yang menangkap mouse. History yang lebih pendek berhenti di ujungnya sendiri. Status tidak disimpan. | 🟨 |
-| Jalankan ulang block | Menu block **Rerun command** atau tombol di header block, hanya saat shell menunggu prompt. Draf composer tidak dihapus. Konfirmasi muncul jika folder atau koneksi berubah, atau perintah tampak merusak. Deteksi itu heuristik dan tidak lengkap. Perintah agent CLI tidak bisa dijalankan ulang. | 🟨 |
+| History filters | In Ctrl+R combine ⌥D directory, ⌥P repository (local only), ⌥H host, ⌥S success/failure, ⌥T time range and ⌥O order (match, newest, most frequent, oldest). ⌥X or reopening clears filters. ⌘↵ blocks commands from other hosts. Counts and durations reflect recorded history. | 🟨 |
+| Recent projects | The empty terminal and palette (`projects:`) list up to 50 local Git repositories. Open a new tab without executing anything, pin, remove from the list only, open a related workspace or Project Startup, or locate a moved folder. HOME does not group all descendants. SSH sessions are excluded. | 🟨 |
+| Zen Mode | ⌘⌥Z or the palette hides tabs, rail, Explorer and title controls. **Exit Zen Mode**, panes, composer, Maximize Pane and fullscreen remain available. Opening Explorer or another page exits. Session only. | 🟨 |
+| Floating terminal | ⌘⌥T or the palette opens, raises or minimizes one local shell in a separate window in the same process. Size, position and pin are remembered. macOS and X11 support always-on-top. Wayland controls placement and disallows pinning. Closing ends the shell after confirmation if busy. Excluded from tab layouts. No Explorer, Git panel, palette, splits or file preview. | 🟨 |
+| Synchronized scrolling | ⌘⌥L, pane header or palette links scroll direction and distance across participating panes in one tab without sending shell input. Shorter histories stop at their boundaries. Alternate screens and mouse capture suspend synchronization. Session only. | 🟨 |
+| Rerun command | Use the block menu or header at an idle prompt. Drafts survive. Directory or connection changes and potentially destructive commands require confirmation. Detection is heuristic. CLI agent commands are excluded. | 🟨 |
 
-Validasi Linux memakai profil terisolasi dan test GPUI tanpa jendela dengan shell sungguhan. Belum diperiksa di aplikasi berjendela, di macOS, atau di Wayland; always-on-top X11, pemindahan antar monitor dan interaksi dengan Quake Mode juga belum diperiksa. Performa belum diukur dengan build release. Dua test Git worktree yang sudah ada gagal di mesin ini karena Git 2.34 tidak mendukung `git worktree list -z`.
+Headless Linux GPUI tests used real shells and an isolated profile. Windowed checks, macOS, Wayland, X11 pinning, monitor changes, Quake interaction and release benchmarks remain open. Two earlier worktree tests failed because Git 2.34 lacked `git worktree list -z`. See the later compatibility check below.
 
-## Alur proyek dan otomasi
+## Project workflows and automation
 
-Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes workspace lulus. Dua tes yang biasanya dilewati juga lulus saat dijalankan terpisah, yaitu pencetakan bingkai animasi dan integrasi PostgreSQL 16.4 dalam container sementara. Skrip instalasi dan pembersihan Linux lulus.
+On December 29, 2026, 545 workspace tests passed on Linux with an isolated profile. Two normally skipped tests passed separately (animation frame rendering and PostgreSQL 16.4 in a temporary container). Linux install and cleanup scripts passed.
 
-- GPUI tanpa jendela menguji shortcut buka ulang tab, pemilihan tugas proyek, dialog worktree, navigasi Agent Inbox dengan entri simulasi, batal dan konfirmasi impor alias dari konfigurasi uji, wiki-link, runbook dan EXPLAIN SQLite.
-- Workspace lokal membuka dua shell dengan direktori berbeda. Pembatalan broadcast tidak menghasilkan berkas. Setelah konfirmasi, perintah menulis satu penanda di tiap direktori. Prompt interaktif menolak broadcast.
-- Local Ports menemukan listener TCP milik proses anak, menolak identitas kedaluwarsa dan menghentikan proses uji lewat SIGTERM. PostgreSQL mengembalikan rencana Seq Scan langsung dari server. Tes Git membuat checkout terpisah dalam repositori sementara.
-- Validasi visual X11 pada 29 Desember 2026 memakai profil terisolasi, tema gelap dan bahasa Inggris. Pada 1040 × 709, kartu tugas npm dan Makefile, pencarian palet, simpan dan buka workspace dua pane, Agent Inbox kosong, dialog cabang dan pilihan CLI worktree, konfirmasi broadcast serta tombol aksi Local Ports saat hover tampil. Broadcast dibatalkan dan tidak ada proses pengguna yang dihentikan.
-- Pada 1040 × 709 dan 765 × 524, Notes menampilkan wiki-link, backlink dan tombol runbook. EXPLAIN SQLite menampilkan `SCAN demo` dan peringatan Full scan. Pada ukuran kecil, Send to terminal mengisi composer tanpa eksekusi. Menutup dan membuka lagi tab mengembalikan dua pane dan draf.
-- **Perbaikan X11** diuji di jendela 765 × 524 dengan tema gelap berbahasa Inggris dan tema terang berbahasa Indonesia. Dialog impor SSH dan broadcast mengikuti tema. Penjelasan impor membungkus teks hingga opsi hostname dan proxyjump terlihat. Impor alias uji berhasil. Tab memindahkan fokus dan Escape membatalkan broadcast tanpa menghapus draf. Petunjuk terminal dan split menampilkan Super.
-- Belum diperiksa secara visual di Wayland atau dengan CLI agent aktif. Animasi, SSH dan tunnel sungguhan serta pengiriman ke provider AI masih terbuka.
+- Headless GPUI covered tab reopening, task selection, the worktree dialog, simulated Agent Inbox navigation, canceling and confirming test SSH imports, wiki links, runbooks and SQLite EXPLAIN.
+- Two shells opened in separate directories. Canceling broadcast wrote nothing. Confirmation wrote one marker per directory. Interactive prompts rejected broadcast.
+- Local Ports found a child TCP listener, rejected stale identity and terminated the child with SIGTERM. PostgreSQL returned a live Seq Scan plan. Git created a separate checkout in a temporary repository.
+- Isolated X11 checks in English with a dark theme at 1040 × 709 covered npm and Makefile cards, palette search, saving and reopening a two-pane workspace, empty Agent Inbox, worktree branch and CLI choices, canceled broadcast and Local Ports hover actions. No user processes were terminated.
+- At 1040 × 709 and 765 × 524, Notes showed wiki links, backlinks and runbook actions. SQLite EXPLAIN showed `SCAN demo` and a Full scan warning. At the smaller size, Send to terminal filled the draft without executing it. Reopening restored both panes and drafts.
+- At 765 × 524 in dark English and light Indonesian themes, SSH import and broadcast dialogs followed the theme. Wrapped text left hostname and proxyjump visible. A test alias imported successfully. Tab moved focus, Escape canceled broadcast without losing drafts and terminal and split hints showed Super.
+- Wayland visuals, active CLI agents, animations, live SSH and tunnels, and AI provider delivery remain open.
 
-| Fitur | Cara pakai dan batasan | Status |
+| Feature | Usage and limits | Status |
 | --- | --- | --- |
-| Direktori tiap pane | Layout memulihkan cwd lokal yang masih ada. Pane SSH tersimpan menunggu Reconnect dan hanya memakai cwd pada endpoint yang sama. | 🟨 |
-| Buka kembali tab | Tekan `⌘⇧T` atau pilih **Reopen Closed Tab** di Command Palette. Maksimal 16 tab terakhir dalam memori. Split dan draf composer dipulihkan dengan proses baru. | 🟨 |
-| Workspace proyek | Pilih **Save Active Tab as Workspace…**, beri nama, lalu cari namanya di palet. Satu tab menyimpan split, cwd, referensi host, tunnel aktif dan profil database terhubung. Draf yang cocok dengan Saved Command biasa dipulihkan tanpa dieksekusi. Nama yang sama tidak ditimpa. | 🟨 |
-| Project Startup | Siapkan satu pane per layanan di folder lokalnya. Isi tiap composer dengan Saved Command biasa tanpa menekan Enter, lalu pilih **Save Active Tab as Workspace…**. Di Command Palette pilih **Start project · nama workspace**. RaKit membuka tab baru dan menunggu shell siap hingga sekitar 10 detik. Tinjau nomor pane, folder, dan perintah, lalu konfirmasi sekali. Batal membiarkan tab dan draf terbuka. Pane tanpa draf dilewati. Perintah harus satu baris, maksimal 1.023 byte. Jika pengiriman terhenti, periksa tiap pane sebelum mencoba lagi. Opsi ini hanya menjalankan perintah lokal. Buka workspace biasa untuk memulihkan tunnel dan database tanpa menjalankan perintah. | 🟨 |
-| Tugas proyek | Layar terminal kosong dan grup **Project tasks** menawarkan skrip npm dan target Makefile literal dalam cwd lokal. Batas tiap berkas 64 KiB dan 128 tugas per sumber. Pilihan mengisi composer. | 🟨 |
-| Git worktree | Tekan `W` di dialog Git lokal. Pilih nama cabang baru dari HEAD dan CLI agent. RaKit membuat direktori saudara `<repo>-<cabang>`, lalu membuka tab dan memeriksa cwd sebelum menjalankan agent. Menutup tab tidak menghapus worktree. | 🟨 |
-| Resolver konflik Git | Di dialog Git lokal, pilih berkas pada grup **Conflicts**. Lihat Current, Incoming, Base (opsional) dan Result yang bisa disunting. Terima salah satu atau kedua sisi (Ctrl+Alt+1, 2, 3; ⌥⌘1, 2, 3 di macOS), reset (Ctrl+Alt+0 atau ⌥⌘0), pindah konflik (Alt+Atas/Bawah), urungkan, **Save Result** (Ctrl/Cmd+S), lalu **Mark as Resolved** (Ctrl/Cmd+Enter) untuk stage setelah konfirmasi. Tidak ada commit atau kelanjutan merge/rebase otomatis. Lihat [batas resolver](#resolver-konflik-git). Diperiksa di Linux X11 (layar virtual, profil terisolasi); macOS dan Wayland belum. | 🟨 |
-| Worktree Manager | Klik ikon cabang di toolbar dialog Git lokal untuk melihat cabang, folder, dan status setiap worktree (maksimal 500). **Buka** membuat tab terminal tanpa menjalankan agent. **Hapus** meminta konfirmasi dan mempertahankan cabang. Worktree utama, aktif, terkunci, hilang, bare, atau tanpa cabang tidak dapat dihapus. RaKit juga menolak penghapusan jika pane masih memakai folder atau Git menemukan perubahan, berkas yang belum dilacak, atau berkas yang diabaikan. Klik ikon muat ulang di judul dialog untuk memperbarui daftar. | 🟨 |
-| Agent Dashboard | Pilih **Dasbor Agen** di menu ruang kerja atau palet perintah. Cari nama atau direktori, lalu saring lewat chip status serta pilihan agen dan proyek (muncul bila pilihannya lebih dari satu). Agen yang menunggu tampil paling atas. Klik kartu untuk membuka pane, **Kotak masuk agen** untuk daftar ringkas atau **Kelola Worktree** untuk repositori lokal. | 🟨 |
-| Agent Inbox | Buka **Agent Inbox** di palet atau ketik `agents:` untuk melihat status dan berpindah ke pane agent. | 🟨 |
-| Broadcast | Isi satu draf lalu pilih **Broadcast draft to all panes in this tab**. Konfirmasi menampilkan perintah dan tujuan. Hanya sekali kirim, maksimal 1.023 byte, ke semua split yang terlihat di tab aktif. Semua shell harus siap, tanpa prompt autentikasi atau draf lain. Pengiriman bisa berhenti di tengah jika pane berubah. | 🟨 |
-| Local Ports | Tombol **Terminate** meminta konfirmasi sebelum mengirim SIGTERM. System Monitor memeriksa kepemilikan dan identitas proses. Proses dapat mengabaikan sinyal. | 🟨 |
-| Impor SSH | Di Host, pilih **Import ~/.ssh/config**. Tinjau alias dan nama opsi sebelum impor. Nama eksplisit yang belum tersimpan ditambahkan sekaligus. Pola dan Include dilewati. Resolusi alamat, user, port dan opsi lain tetap mengikuti OpenSSH ketika terhubung. | 🟨 |
-| EXPLAIN | Editor query SQLite dan PostgreSQL menampilkan pohon rencana tanpa ANALYZE, menandai pemindaian penuh dan menawarkan tinjauan SQL AI bila aktif. | 🟨 |
-| Wiki-link | Ketik `[[` di Notes untuk melihat saran. Tautan dan **Backlinks** membuka catatan terkait. Untuk judul ganda gunakan jalur seperti `[[/Tim/Rilis]]`. | 🟨 |
-| Runbook | Di Live Preview atau mode baca Notes, **Send to terminal** mengisi composer kosong dari blok shell. Di terminal, pilih satu atau beberapa blok lalu **Save commands as note…** dan tinjau sebelum menyimpan. Output terminal tidak disertakan. Periksa kembali rahasia dalam perintah karena penyaring hanya mengenali pola tertentu. | 🟨 |
+| Pane directories | Layouts restore existing local directories. SSH panes wait for Reconnect and reuse directories only on the same endpoint. | 🟨 |
+| Reopen Closed Tab | ⌘⇧T or the palette restores splits and drafts with fresh processes. Up to 16 tabs stay in memory. | 🟨 |
+| Project workspace | **Save Active Tab as Workspace…** saves one tab’s splits, directories, host references, active tunnels and connected database profiles under a unique name. Find it in the palette. Drafts matching regular Saved Commands restore without execution. | 🟨 |
+| Project Startup | Prepare one local pane per service and enter regular Saved Commands without pressing Enter. Save the workspace and choose **Start project · workspace name** in the palette. A new tab waits about ten seconds for shells. Review pane numbers, directories and commands before confirming once. Cancel keeps drafts and the tab. Empty panes are skipped. Commands must fit one line and 1,023 bytes. Check each pane after partial delivery before retrying. Open the regular workspace to restore tunnels and databases without execution. | 🟨 |
+| Project tasks | The empty terminal and **Project tasks** offer npm scripts and literal Makefile targets in the local directory (64 KiB per file, 128 tasks per source). Selection fills the composer. | 🟨 |
+| Git worktree | Press W in local Git, name a new branch from HEAD and choose an agent CLI. RaKit creates a sibling `<repo>-<branch>`, opens a tab and verifies its directory before launching the agent. Closing the tab keeps the worktree. | 🟨 |
+| Git conflict resolver | Select a file under **Conflicts** to compare Current, Incoming, optional Base and editable Result. Accept either side or both (Ctrl+Alt+1/2/3, macOS ⌥⌘1/2/3), reset with 0, navigate with Alt+Up/Down, undo, **Save Result** (Ctrl/Cmd+S) and **Mark as Resolved** (Ctrl/Cmd+Enter) to confirm staging. Commit and merge/rebase continuation remain manual. See [resolver limits](#git-conflict-resolver). | 🟨 |
+| Worktree Manager | The local Git toolbar branch icon lists up to 500 branches, directories and states. Refresh from the dialog header. Open starts a terminal without an agent. Remove requires confirmation and keeps the branch. Main, active, locked, missing, bare and detached worktrees are protected, as are directories in use by panes or containing changes, untracked or ignored files. | 🟨 |
+| Agent Dashboard | Open from the workspace menu or palette. Search by name or directory and filter by status, agent and project. Selectors appear for multiple choices. Waiting agents come first. Click a card to focus its pane, open Agent Inbox for a compact list or manage local worktrees. | 🟨 |
+| Agent Inbox | Use the palette or `agents:` to check status and switch panes. | 🟨 |
+| Broadcast | Choose **Broadcast draft to all panes in this tab** and review command and targets. One send reaches visible splits in the active tab (1,023 bytes maximum). All shells must be ready without authentication prompts or competing drafts. Pane changes can interrupt delivery. | 🟨 |
+| Local Ports | **Terminate** confirms before SIGTERM. System Monitor checks process identity and ownership. Processes can ignore the signal. | 🟨 |
+| SSH import | Under Host choose **Import ~/.ssh/config**. Review aliases and option names. Import adds unsaved explicit names together, skipping patterns and Include. OpenSSH resolves addresses, users, ports and options at connection time. | 🟨 |
+| EXPLAIN | SQLite and PostgreSQL editors show plans without ANALYZE, flag full scans and offer SQL AI review when enabled. | 🟨 |
+| Wiki links | Type `[[` in Notes for suggestions. Links and **Backlinks** open related notes. Qualify duplicate titles with paths such as `[[/Team/Release]]`. | 🟨 |
+| Runbook | In Live Preview or reading mode, **Send to terminal** fills an empty composer from a shell block. Select terminal blocks and review **Save commands as note…** before saving. Output is excluded. Check commands for secrets missed by pattern matching. | 🟨 |
 
-### Validasi Dasbor Agen
+### Agent Dashboard validation
 
-Pada Linux dengan profil terisolasi, tes GPUI membuka dasbor dari palet, menjalankan dua CLI simulasi bernama `codex` di PTY, mengeklik pane kedua, lalu memeriksa sesi yang berhenti dan pane yang ditutup. Lima siklus buka-tutup memeriksa pelepasan referensi kolom pencarian dan filter serta sinyal pembatalan Git. Tes unit mencakup filter status, agen, dan proyek, pencarian, serta dua direktori dalam satu worktree. Tes Worktree Manager juga lulus pada Git 2.34.1 dengan format tanpa `-z`.
+Isolated Linux GPUI tests opened the dashboard from the palette, ran two simulated `codex` CLIs in PTYs, clicked the second pane and checked stopped sessions and closed panes. Five open/close cycles checked search and filter reference cleanup and Git cancellation. Unit tests covered search, status, agent and project filters and two directories in one worktree. Worktree Manager passed on Git 2.34.1 without `-z`.
 
-Validasi visual di macOS dan Linux, hook penyedia sungguhan, SSH, dan pengukuran `phys_footprint` versi rilis masih terbuka.
+macOS and Linux visual checks, real provider hooks, SSH and release `phys_footprint` measurements remain open.
 
-### Resolver konflik Git
+### Git conflict resolver
 
-Versi Base, Current dan Incoming dibaca dari stage index (dengan filter checkout), lalu digabung dengan `git merge-file` bawaan. Merge driver eksternal tidak dijalankan. Jika berkas di disk sudah berbeda dari hasil merge Git, Result dimulai dari berkas tersebut dan **Start from versions** menawarkan hasil gabungan ulang. Selama rebase, Current adalah base baru dan Incoming adalah commit Anda yang diterapkan ulang.
+RaKit reads Base, Current and Incoming from index stages with checkout filters and combines them using built-in `git merge-file`. External merge drivers are skipped. If the working file differs from Git’s merge result, Result starts from disk and **Start from versions** offers a fresh merge. During rebase, Current is the new base and Incoming is the replayed commit.
 
-Sebelum menulis atau stage, RaKit memeriksa ulang HEAD, status operasi, stage index serta isi dan izin berkas. Penulisan bersifat atomik, mempertahankan izin dan akhir baris (LF atau CRLF), dan menolak path yang melewati symbolic link. Draf yang belum disimpan bertahan saat berpindah berkas atau tab. Menutup dialog atau keluar aplikasi meminta konfirmasi.
+Before writing or staging, RaKit rechecks HEAD, operation state, index stages, file contents and permissions. Atomic writes preserve permissions and LF or CRLF endings and reject paths crossing symlinks. Unsaved drafts survive file and tab changes. Closing the dialog or quitting requires confirmation.
 
-Batasan:
+- Git tabs follow the app language. The editor keeps up to four context lines near the cursor as panel height permits.
+- SSH panes show Conflicts without the local resolver.
+- Line editing supports UTF-8 up to 512 KiB and 20,000 lines. For binary, oversized, modify/delete and add/delete cases, choose a version or delete the file (64 MiB maximum).
+- Submodule, symlink and directory/file conflicts are unsupported.
+- Forced exit loses in-memory drafts.
+- Atomic replacement changes the inode, losing hard links and extended attributes. A small race remains between final validation and `rename`.
+- If the result matches Current and nothing is staged, Commit stays disabled. Finish in the terminal.
+- Wayland and macOS checks, including ⌥⌘ shortcuts, remain open.
 
-- Tab Git mengikuti bahasa aplikasi. Editor konflik menyisakan hingga empat baris konteks di dekat kursor sesuai tinggi panel.
-- Hanya repositori lokal. Pane SSH menampilkan grup Conflicts tanpa resolver.
-- Penyuntingan per baris hanya untuk teks UTF-8 hingga 512 KiB dan 20.000 baris. Berkas biner, berkas besar, modify/delete, serta add/delete diselesaikan dengan memilih satu versi atau menghapus berkas (maksimal 64 MiB).
-- Konflik submodule, symbolic link, dan folder/berkas tidak didukung.
-- Draf hanya ada di memori dan hilang jika aplikasi berhenti paksa.
-- Penulisan atomik mengganti inode: hard link dan extended attribute tidak dipertahankan. Masih ada jeda sangat singkat antara pemeriksaan terakhir dan `rename`.
-- Setelah merge yang hasilnya identik dengan Current, tombol Commit tetap nonaktif karena tidak ada perubahan staged. Selesaikan lewat terminal.
-- Belum diperiksa di Wayland atau macOS (termasuk pintasan ⌥⌘).
+December 29, 2026 tests on Linux with Git 2.34 used temporary repositories for merge, rebase, cherry-pick, revert, stash, multiple conflicts, binary files, modify/delete, add/add, Unicode, CRLF, external edits, symlinks and merge drivers. Headless GPUI covered sizes down to 640 × 420.
 
-Tes pada 29 Desember 2026 (Linux, Git 2.34): fixture repositori sementara untuk merge, rebase, cherry-pick, revert, stash, banyak konflik, biner, modify/delete, add/add, Unicode, CRLF, perubahan eksternal, symbolic link dan merge driver, serta tes GPUI tanpa jendela termasuk ukuran 640 × 420.
-
-Pemeriksaan aplikasi (build debug, X11 virtual, profil terisolasi): dua konflik teks diselesaikan lalu di-stage tanpa commit, tampilan biner dan modify/delete, mode Bandingkan, jendela 800 × 560, serta tema gelap dan terang.
+An isolated debug build on virtual X11 resolved and staged two text conflicts without committing. Checks also covered binary and modify/delete views, Compare mode, an 800 × 560 window and light and dark themes.
 
 ## Linux
 
@@ -222,6 +214,10 @@ After a ready local shell exits, cleanup runs and the pane starts a new PTY. The
 
 ### Settings, windows and agents
 
+- New and reset profiles follow the system appearance with Rosé Pine for dark mode and Alabaster for light mode. Defaults include a blue accent, bar cursor, 1.1 line height, thin strokes on HiDPI displays, 10,000 lines of scrollback and a 65% × 65% Quake window. Background animation is off and background opacity is set to 31%.
+- Accent color controls appear only when the active theme is RaKit. This also applies to Settings search and the Command Palette.
+- The folder button beside the version in the Settings sidebar opens the active profile directory in the file manager.
+
 - **Settings → General → Language** applies the Indonesian dictionary to Terminal UI with English fallback. A visual review of every screen remains open.
 - **General → Appearance** sets UI font size from 90% to 120% (`general.uiFontScale`). The composer and grid use Terminal font size. Writable profiles save changes. Customize previews names, theme colors and 16 ANSI colors in Light/Dark slots before Apply. Community colors follow D26. Option as Meta reads the modifier side from AppKit. Both customization and modifier handling need native window checks. The PS1 example reads a real prompt from a separate Zsh PTY with a timeout.
 - The minimum window size is 640 × 420 pt. Restart restores normal window size, position and display from the active profile. The empty terminal shows a greeting, recent folders, SSH hosts, saved commands and shortcuts (D40). This screen still needs GUI verification.
@@ -245,7 +241,7 @@ The locked workspace test run passed 460 tests. An isolated native window run ex
 
 - Application keypad mode is unsupported. Bracketed paste strips embedded ESC characters.
 - Paste and submit enforce the 64 KiB draft limit. Typing can exceed it.
-- Jika cwd lokal sudah tidak ada, pane memakai direktori awal. Layout yang gagal dimuat hanya memberi pemberitahuan.
+- Missing local working directories fall back to the startup directory. Layout loading failures show a notification.
 - Commands beginning with a space never enter history. Find and filters use Rust regex syntax.
 - On macOS, local deletion checks file identity immediately before invoking `/usr/bin/trash`, without a staging directory.
 - The Palette has no Retry. Recent identifies notes by path or title.
@@ -388,7 +384,7 @@ Database, file preview and Markdown code blocks share Syntect highlighting to li
 
 ### SQLite
 
-- Pemotongan tampilan grid tidak menghalangi edit jika salinan asli baris tersedia (maksimal 16 KiB per baris). Dialog edit memakai nilai lengkap.
+- Truncated grid text remains editable when the original row is available (up to 16 KiB per row). The edit dialog uses full values.
 
 - The three-step wizard supports connection testing. Profiles support relocation, renaming and removal. Locate File waits for queries before changing the path. Save & Open reuses an existing canonical path, including legacy profiles storing the path only in target JSON. The Command Palette opens catalogs.
 - Profiles pointing at RaKit's internal database hide grid and schema editing, including file aliases detected during catalog loading. SQLite supports creating tables and views, previewing and confirming schema changes and opening ER diagrams for a connection or table. Query files and snippets live in the profile.
@@ -417,16 +413,16 @@ Isolated macOS checks covered opening the wizard, choosing a profile in the Comm
 
 Formatting tests cover SELECT with IN and LIMIT/OFFSET, recursive and nested CTEs and PRAGMA. Coverage is limited to tested examples. The page size dropdown and completion popup use GPUI components.
 
-Pengujian Linux dengan profil terisolasi pada 29 Desember 2026 mencakup 49 tes Database dan dua tes tambahan yang masing-masing lulus pada PostgreSQL 16.4, 17.12, dan 18.7 di container sementara.
+On December 29, 2026, isolated Linux validation covered 49 Database tests and two additional tests that passed on each of PostgreSQL 16.4, 17.12 and 18.7 in temporary containers.
 
-- Di SQLite, editor GPUI menampilkan hasil `SELECT DISTINCT` tanpa duplikat dalam mode baca saja. Pengurutan dan filter grid pada tab Query bekerja di dalam hasil `LIMIT` dan `OFFSET`. Di tab Data, keduanya tetap mengatur ukuran halaman dan posisi awal.
-- Pada PostgreSQL, tes integrasi mengubah baris melalui hasil SELECT dengan urutan kolom kunci gabungan terbalik dan alias, lalu memastikan penghapusan menggunakan versi baris lama ditolak. Simulasi GPUI membuka profil, mengisi dialog kata sandi, menjalankan query, menyalin sel dan mengekspor CSV.
-- Di kedua mesin, clipboard dan CSV mempertahankan 600 karakter Unicode. Grid menyimpan hingga 16.384 karakter per sel, dengan batas yang berkurang sesuai jumlah kolom dan anggaran 512 KiB per halaman. Jika nilai yang dipilih terpotong, salin dan ekspor ditolak. Pilih lebih sedikit kolom, kecilkan ukuran halaman atau pecah teks dalam SQL. Ekspor tetap mengikuti baris yang dimuat atau dipilih.
-- Formulir koneksi SQLite dan PostgreSQL menampilkan contoh isian tanpa mengisi atau menyimpan contoh tersebut. Contoh URL PostgreSQL diuji melalui impor. Dialog skema, filter, editor baris dan sel, berkas kueri, cuplikan SQL serta SQL AI juga menampilkan petunjuk. Kolom kata sandi tetap tersamarkan.
-- Tes TLS menggunakan CA sementara dan sertifikat server untuk `127.0.0.1`. Koneksi berhasil dengan CA yang sesuai. Sertifikat CA rusak, CA yang tidak dipercaya dan nama host yang tidak sesuai ditolak. Simulasi GPUI menguji login, kueri dan ekspor lewat TLS.
-- Pemutusan sesi sebelum `COMMIT` membatalkan perubahan. Saat koneksi putus dalam `COMMIT`, aplikasi meminta pengguna memuat ulang data sebelum mencoba lagi. Tes terpisah memutus balasan terenkripsi setelah server menyimpan transaksi. Setelah terhubung kembali, satu baris tersimpan tanpa duplikasi.
-- Uji tambahan pada server sementara memverifikasi pembatasan akun baca-saja, pembuatan tabel dan view, serta pratinjau dan penerapan perubahan kolom, indeks, foreign key dan trigger. Pada tabel berisi satu juta baris di SQLite dan PostgreSQL 16.4, halaman terakhir dalam urutan menurun berisi ID 10 sampai 1. Pengujian ini hanya memeriksa hasil.
-- Tes GPUI berjalan tanpa jendela desktop nyata. Verifikasi tampilan secara manual di macOS masih terbuka.
+- The SQLite GPUI editor displayed read-only, deduplicated `SELECT DISTINCT` results. Query grid sorting and filtering operate within the result of LIMIT and OFFSET. On the Data tab these clauses control page size and starting position.
+- PostgreSQL integration tests edited a SELECT result with aliased composite keys in reverse order and rejected deletion using an outdated row version. GPUI tests opened a profile, filled the password dialog, ran a query, copied a cell and exported CSV.
+- Clipboard and CSV preserved 600 Unicode characters on both engines. The grid retains up to 16,384 characters per cell, subject to column count and a 512 KiB page budget. Copy and export reject truncated selections. Select fewer columns, reduce page size or split text in SQL. Export covers loaded or selected rows.
+- SQLite and PostgreSQL connection forms show examples without entering or saving them. Tests imported the example PostgreSQL URL. Schema, filter, row, cell, query file, snippet and SQL AI dialogs also show hints. Passwords stay masked.
+- TLS tests used a temporary CA and a server certificate for `127.0.0.1`. The matching CA worked. Malformed and untrusted CAs and hostname mismatches failed. GPUI covered login, queries and export over TLS.
+- Disconnecting before COMMIT rolled back changes. A disconnect during COMMIT prompted a reload before retrying. A separate test interrupted the encrypted reply after the server committed. Reconnecting showed one saved row without duplication.
+- Temporary server tests covered read-only permissions, table and view creation and previewing and applying column, index, foreign key and trigger changes. For million-row tables on SQLite and PostgreSQL 16.4, the last descending page contained IDs 10 through 1. This checked correctness only.
+- GPUI ran headlessly. Manual macOS visual checks remain open.
 
 ## Phase 7 — AI and distribution
 

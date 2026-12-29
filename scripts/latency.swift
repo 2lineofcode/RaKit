@@ -141,7 +141,7 @@ func measure(_ pid: pid_t, samples: Int) async throws {
 let arguments = CommandLine.arguments
 guard (3...4).contains(arguments.count), let pid = pid_t(arguments[1]), pid > 1,
       let samples = Int(arguments[2]), (10...1000).contains(samples) else {
-    fputs("Pemakaian: latency PID JUMLAH_SAMPEL [--quit]\n", stderr)
+    fputs("Usage: latency PID SAMPLE_COUNT [--quit]\n", stderr)
     exit(2)
 }
 let quit = arguments.count == 4 && arguments[3] == "--quit"

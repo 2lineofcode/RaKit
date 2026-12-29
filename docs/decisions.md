@@ -25,7 +25,7 @@ CPUI 0.4.3 and GPUI 0.3.0 cannot coexist in one `Cargo.lock`. An abstraction ove
 
 ## D3. Keep the `alacritty_terminal` grid and compact scrollback
 
-RaKit already used `alacritty_terminal` 0.26 with its tests, preserving terminal behavior. Memory was the problem. Each cell occupied 24 bytes and every row took up the full column width, even when empty. Nine 120-column grids with RaKit’s default 20,000 lines of history took **572 MB** before drawing the UI.
+RaKit already used `alacritty_terminal` 0.26 with its tests, preserving terminal behavior. Memory was the problem. Each cell occupied 24 bytes and every row took up the full column width, even when empty. Nine 120-column grids with the then-default 20,000 lines of history took **572 MB** before drawing the UI. D62 supersedes this default.
 
 No framework could meet the S1 footprint target without a change here. Test these options in order during Phase 0.
 
@@ -367,16 +367,15 @@ Profiles with the value `shell` use this editor. Shell (Raw) uses `raw` in the s
 - Keep unsaved results in memory only, and ask before closing or quitting discards them.
 - Leave SSH repositories without a resolver until the checks above can run on the host.
 
-## D55. Docker Manager memakai Docker CLI
+## D55. Use the Docker CLI for Docker Manager
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Halaman Docker menjalankan `docker` dengan argv terpisah dan keluaran terstruktur, bukan klien API atau SDK.
+**29 December 2026, at the project owner’s request.** The Docker page runs `docker` with separate arguments and structured output. The CLI handles contexts, TLS, SSH, credential helpers and Compose. This avoids an API client or SDK. The service reuses the application’s existing `async-channel` dependency.
 
-- CLI sudah menangani context, TLS, SSH, credential helper, dan Compose. Tidak ada dependency baru selain `async-channel` yang sudah dipakai aplikasi.
-- Kontainer dibaca lewat `docker inspect` dengan template yang hanya memilih field yang ditampilkan, sehingga environment tidak masuk ke proses RaKit. Inspect lengkap disamarkan di `rakit-core` sebelum sampai ke UI.
-- Layanan berada di `rakit-core::docker`. Shell container memakai sesi PTY satu program di `rakit-terminal`, tanpa shell di host.
-- RaKit tidak memakai sudo, tidak menjalankan prune, tidak memakai `--force`, dan tidak menyimpan log.
+- Container lists use a `docker inspect` template that selects only displayed fields, keeping environment variables out of the list response. D59 later added a separate detail request. Core redacts full Inspect output before it reaches the UI.
+- The service lives in `rakit-core::docker`. Container shells use a single-program PTY session in `rakit-terminal` without a host shell.
+- RaKit never uses sudo, runs prune, passes `--force` or saves logs.
 
-Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stats` butuh sekitar dua detik. Pertimbangkan API Engine bila pengukuran menunjukkan biaya ini terlalu besar.
+Each read starts a process and a `docker stats` sample takes about two seconds. Consider the Engine API if measurements show excessive overhead.
 
 ## D56. Zen Mode, the floating terminal and synchronized scrolling are session state
 
@@ -386,18 +385,22 @@ Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stat
 
 **29 December 2026, at the project owner’s request.** Recent projects go to `recent-projects.json` instead of a new SQLite table, so the profile schema needs no migration. A project is the Git repository a local shell works in. Opening one only starts a shell; saved commands still run through the reviewed Project Startup flow.
 
-## D58. Docker Manager dapat menjalankan image
+## D58. Run images from Docker Manager
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Halaman Images punya **Run**: `docker run --detach --pull never <reference>`, tanpa port, volume, environment, atau opsi lain. Perintah ini selalu minta konfirmasi. Batasan lain di D55 tetap berlaku.
+**29 December 2026, at the project owner’s request.** The **Run** action on Images always asks for confirmation before executing `docker run --detach --pull never <reference>`. It adds no ports, volumes, environment variables or other options. The remaining D55 restrictions still apply.
 
-## D59. Halaman container membaca environment dan perintah saat dibuka
+## D59. Read the environment and command when opening a container
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Memperluas D55: environment, entrypoint, dan command dibaca lewat `docker inspect` terpisah hanya ketika halaman satu container dibuka. Nilainya tersembunyi sampai diklik, hanya ada di memori selama halaman itu terbuka, dan tidak pernah disimpan atau dicatat. Daftar container tetap tidak membacanya, dan **Inspect** tetap disamarkan.
+**29 December 2026, at the project owner’s request.** This extends D55. A separate `docker inspect` request reads the environment, entrypoint and command only when the user opens an individual container. Values remain hidden until clicked and live in memory only while the page is open. Never persist or log them. Container lists still omit them and **Inspect** remains redacted.
 
-## D60. Halaman Docker memakai gerak penuh
+## D60. Allow fades and slides on the Docker page
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Pengecualian D16 kedua setelah D37: halaman Docker memakai fade dan geser seperti Git. Halaman dan tab memudar masuk, baris dan kartu muncul berurutan, garis tab meluncur, menu baris dan notifikasi memudar, dan lebar menu samping beranimasi. Baris log tidak beranimasi. Reduce Motion mematikan semuanya. Halaman lain tetap mengikuti D16.
+**29 December 2026, at the project owner’s request.** Like Git in D37, Docker makes an exception to D16. Pages and tabs fade in, rows and cards appear in sequence, the tab underline slides, row menus and notifications fade, and the sidebar animates width changes. Log rows stay still. Reduce Motion disables all these effects. D16 continues to apply elsewhere unless explicitly overridden.
 
-## D61. Explorer menggeser folder yang dibuka dan ditutup
+## D61. Slide folder contents in Explorer
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Saat folder di File Explorer dibuka atau ditutup, isinya melebar atau menyusut selama 150 ms dan mendorong baris di bawahnya, tanpa fade, sejalan dengan D16. Acuannya gerak yang terlihat di Winc (hanya diamati). Reduce Motion mematikannya.
+**29 December 2026, at the project owner’s request.** Opening or closing a folder in File Explorer expands or contracts its contents over 150 ms, moving the rows below without fading, in line with D16. The reference was the visible motion in Winc, observed only. Reduce Motion disables this animation.
+
+## D62. Align defaults with the owner’s active profile
+
+**29 December 2026.** New and reset profiles use 10,000 scrollback lines to match the owner’s preference. This supersedes the default discussed in D3. The maximum remains 20,000 lines. Defaults exclude personal images and host IDs. Users must still enable AI explicitly.

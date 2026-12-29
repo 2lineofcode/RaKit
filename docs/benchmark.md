@@ -7,7 +7,7 @@ Run the release gate before shipping. Compare RaKit revisions against each other
 - Build in release mode. Record the commit, any local changes, toolchain, and method. Include the app and all its helpers. Exclude the shell and programs running inside PTYs.
 - Use the same 8 GB M1 MacBook Pro, internal 60 Hz display, AC power, and nominal thermal state.
 - Keep the 1040 × 738 pt window fully visible in front on the same Space.
-- Match font and size. Set line height to 1×, scrollback to 20,000 lines, window opacity to 100%, and blur to zero. Disable the terminal background, AI, and menu bar item.
+- Match font and size. Override the [profile defaults](features.md#settings-windows-and-agents) of 1.1× line height and 10,000 lines of scrollback. Set line height to 1×, scrollback to 20,000 lines, window opacity to 100%, and blur to zero. Disable the terminal background, AI, and menu bar item.
 - Set `RAKIT_DATA_DIR` to a dedicated absolute temporary directory for each run. See [profile isolation](data.md). Run one instance at a time and report the median and range across at least three runs.
 
 ## Scenarios

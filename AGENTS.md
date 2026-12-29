@@ -1,6 +1,10 @@
 # RaKit agent instructions
 
-RaKit is a native macOS terminal and developer toolbox written in Rust and GPUI. Reply in Bahasa Indonesia, keep docs in Bahasa Indonesia, and write agent instructions in English.
+RaKit is a native macOS terminal and developer toolbox written in Rust and GPUI. Reply in Bahasa Indonesia. Write all project documentation and agent instructions in English.
+
+## Documentation
+
+- Before finishing each task, check whether the changes affect documented behavior, defaults, setup, commands, or workflows. Update all affected documentation in the same task, including the README, guides in `docs/`, and help text in the Makefile and scripts. Leave accurate documentation unchanged.
 
 ## Progress reports
 

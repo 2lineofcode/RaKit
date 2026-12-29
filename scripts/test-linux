@@ -65,4 +65,4 @@ with tempfile.TemporaryDirectory() as tmp:
             if expected:
                 assert f'selected={expected}' in result.stdout, result
             else:
-                assert 'Ada beberapa desktop' in result.stderr, result
+                assert 'Multiple desktops found' in result.stderr, result

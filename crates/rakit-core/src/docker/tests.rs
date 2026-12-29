@@ -1,6 +1,13 @@
 use super::*;
 use std::{process::Stdio, sync::atomic::AtomicBool};
 
+#[test]
+#[ignore = "requires Kiri and a desktop PATH without another Docker CLI"]
+fn discover_kiri_from_desktop() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(find_executable().unwrap(), home.join(".kiri/bin/docker"));
+}
+
 const CONTAINERS: &str = include_str!("fixtures/containers.jsonl");
 const STATS: &str = include_str!("fixtures/stats.jsonl");
 const IMAGES: &str = include_str!("fixtures/images.jsonl");
@@ -381,13 +388,18 @@ fn stopping_a_log_stream_reaps_the_follower() {
     let directory = tempfile::tempdir().unwrap();
     let docker = fake(directory.path(), "while :; do echo line; done");
     let stream = logs::Stream::start(&docker, &["a".repeat(64)], 100).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    for _ in 0..100 {
+        if stream.buffer.lock().unwrap().dropped > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let buffer = stream.buffer.clone();
     let finished = stream.finished.clone();
     drop(stream);
     assert!(finished.recv_blocking().is_err());
     let buffer = buffer.lock().unwrap();
-    assert!(buffer.lines.len() <= logs::LINE_LIMIT);
+    assert_eq!(buffer.lines.len(), logs::LINE_LIMIT);
     assert!(buffer.dropped > 0, "the flood must have been trimmed");
 }
 

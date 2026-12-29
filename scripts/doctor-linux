@@ -7,7 +7,7 @@ probe() {
   if detail=$("$@" 2>&1); then
     printf '[OK] %s %s\n' "$label" "$detail"
   else
-    printf '[GAGAL] %s %s\n' "$label" "$detail"
+    printf '[FAIL] %s %s\n' "$label" "$detail"
     status=1
   fi
 }
@@ -25,9 +25,9 @@ if [ ! -e target/agent/native/libxkbcommon-x11.so ]; then
   probe xkbcommon-x11 pkg-config --modversion xkbcommon-x11
 fi
 for tool in ip resolvectl ssh gio xdg-open notify-send lsof ping traceroute /usr/lib/openssh/sftp-server; do
-  command -v "$tool" >/dev/null || echo "[OPSIONAL] $tool belum tersedia"
+  command -v "$tool" >/dev/null || echo "[OPTIONAL] $tool is unavailable"
 done
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-  echo '[INFO] Jalankan aplikasi dari sesi X11 atau Wayland.'
+  echo '[INFO] Run the app from an X11 or Wayland session.'
 fi
 exit "$status"

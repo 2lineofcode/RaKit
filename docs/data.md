@@ -9,6 +9,14 @@
 - An isolated profile is writable immediately. It skips credential migration, disables the Quake shortcut by default and blocks Codex setup and agent hook changes in Settings. The macOS menu bar item marks the development profile.
 - Isolation changes RaKit's storage root. Shell commands, linked folders and external tools can still access files outside it.
 
+The folder button next to the version in Settings opens the active profile directory, including an isolated one.
+
+## Settings and defaults
+
+[Settings](../crates/rakit-core/src/settings.rs) loads shared preferences from `settings.json` and overlays supported keys from `native-settings.json`. **Restore defaults** removes the native overrides and rewrites shared preferences from the [bundled defaults](../crates/rakit-core/assets/settings-defaults.json). After a successful reset, the app also attempts to remove the previously selected background photo from the profile. Keyboard shortcut overrides live in a separate file.
+
+See [Settings, windows and agents](features.md#settings-windows-and-agents) for the current appearance and terminal defaults. A new isolated development profile may inherit settings and shortcuts from the normal profile through the [macOS watcher](../scripts/dev-watch).
+
 ## First write to the normal profile
 
 [The backup routine](../crates/rakit-core/src/backup.rs) checks the existing database before unlocking writes, even when a backup already exists. For an existing profile without `backups/before-native/`, it builds a temporary copy and renames it into place after success.
@@ -54,9 +62,9 @@ On writable normal startup, RaKit checks `~/Library/Application Support/RaKit Na
 
 The layout worker also writes [workspace state](../crates/rakit-app/src/workspace/state.rs) atomically. It records the current page, local working directories, Explorer and tab rail state, monitor sorting and view choices for Notes, Database, SSH, SFTP, Network Tools, Git and Settings.
 
-State tampilan juga menyimpan direktori SSH beserta endpoint. Profil lama tanpa direktori SSH memakai daftar kosong.
+View state also stores remote SSH directories with their endpoints. Older profiles without this field start with an empty list. SSH config import adds aliases to the existing host table without copying options, keys or passwords.
 
-Workspace bernama disimpan di `workspace-<nama>.json` pada root profil. Berkas berisi layout satu tab, direktori, ID host, tunnel, profil database dan Saved Command. Teks draf bebas hanya ada dalam memori untuk membuka kembali tab tertutup. Impor SSH hanya menambahkan alias ke tabel host yang ada dan tidak menyalin opsi, kunci atau kata sandi.
+[Named workspaces](../crates/rakit-app/src/workspace/projects.rs) use `workspace-<name>.json` in the profile root. Each file stores one tab’s layout, local and remote directories, SSH host references, tunnel IDs, a database profile reference and saved command IDs. Free-form drafts stay in memory for reopening closed tabs.
 
 Local previews retain pane placement and size, tab order, file paths, Markdown mode and selection. An older single-file preview reopens on the right. Remote file contents and unsaved editor text stay out of view state. Saved SQL files reopen by reference. A new query tab may reopen empty.
 

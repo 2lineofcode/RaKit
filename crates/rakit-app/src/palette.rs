@@ -912,7 +912,7 @@ impl Palette {
         if !saved_only {
             groups.push(Group {
                 label: t("Settings"),
-                items: setting_items(&terms),
+                items: setting_items(&terms, cx),
             });
         }
         let text = |group: &str, item: &Item| {
@@ -2092,7 +2092,7 @@ fn fill_values(fill: &Fill, cx: &App) -> HashMap<String, String> {
 }
 
 /// Settings rows and tabs that name one of the terms.
-fn setting_items(terms: &[&str]) -> Vec<Item> {
+fn setting_items(terms: &[&str], cx: &App) -> Vec<Item> {
     let mut items = Vec::new();
     for &(destination, tab, labels) in SETTINGS {
         let section = if tab.is_empty() {
@@ -2120,7 +2120,10 @@ fn setting_items(terms: &[&str]) -> Vec<Item> {
         if !tab.is_empty() {
             items.push(entry(None));
         }
-        for &label in labels {
+        for &label in labels
+            .iter()
+            .filter(|label| crate::settings::visible(label, cx))
+        {
             let name = label.to_lowercase();
             if terms.iter().any(|term| name.contains(term)) {
                 items.push(entry(Some(label)));

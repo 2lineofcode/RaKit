@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Layar alternate, satu input TTY mengubah satu bidang warna.
+# On the alternate screen, each TTY input changes the color of one block.
 emulate -LR zsh
 saved=$(stty -g) || exit 1
 trap 'stty "$saved"; printf "\033[0m\033[?25h\033[?1049l"' EXIT

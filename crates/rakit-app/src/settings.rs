@@ -1357,8 +1357,20 @@ fn first_tab(destination: &str) -> &'static str {
 /// Destination, tab, and the matching rows with their rank.
 type Matches = (&'static str, &'static str, Vec<(&'static str, u8)>);
 
+pub(super) fn visible(label: &str, cx: &App) -> bool {
+    if label != "Accent color" {
+        return true;
+    }
+    let prefs = Prefs::get(cx);
+    if prefs.theme.dark {
+        prefs.settings.appearance_dark == "rakit-dark"
+    } else {
+        prefs.settings.appearance_light == "rakit-light"
+    }
+}
+
 /// Settings matching `query`, grouped by tab and ordered by how well they match.
-fn matches(query: &str) -> Vec<Matches> {
+fn matches(query: &str, cx: &App) -> Vec<Matches> {
     let query = query.trim().to_lowercase();
     let terms: Vec<_> = query.split_whitespace().collect();
     let mut groups: Vec<_> = SETTINGS
@@ -1367,6 +1379,7 @@ fn matches(query: &str) -> Vec<Matches> {
             let category = format!("{destination} {tab} {destination} › {tab}").to_lowercase();
             let mut found: Vec<_> = labels
                 .iter()
+                .filter(|label| visible(label, cx))
                 .filter_map(|&label| {
                     let name = label.to_lowercase();
                     // The label as shown is searchable in any language, next to the English one.
@@ -2054,11 +2067,6 @@ impl SettingsPanel {
                 ]
             }
             ("General", _) => {
-                let preset = if theme.dark {
-                    &settings.appearance_dark
-                } else {
-                    &settings.appearance_light
-                };
                 let name = self.theme_name(theme.dark, cx);
                 let mode = self.select(choices, "/general/theme", 166., theme, cx);
                 let picker = crate::ui::value_button("color-theme", name, false, theme)
@@ -2069,15 +2077,10 @@ impl SettingsPanel {
                     self.row(theme, t("Appearance mode"), "", mode, cx),
                     self.row(theme, t("Color theme"), "", picker, cx),
                 ];
-                // RaKit's accent applies to its own two palettes only.
-                let own = preset.starts_with("rakit-");
-                let swatches = disabled(self.swatches(theme, cx), !own);
-                let note = if own {
-                    ""
-                } else {
-                    "Only for the RaKit themes."
-                };
-                rows.push(self.row(theme, t("Accent color"), t(note), swatches, cx));
+                if visible("Accent color", cx) {
+                    let swatches = self.swatches(theme, cx);
+                    rows.push(self.row(theme, t("Accent color"), "", swatches, cx));
+                }
                 let opacity = self.range(&self.opacity, "%", theme, cx);
                 rows.push(self.row(theme, t("Window opacity"), "", opacity, cx));
                 {
@@ -2442,7 +2445,7 @@ impl SettingsPanel {
         if query.trim().is_empty() {
             return;
         }
-        let found = matches(&query)
+        let found = matches(&query, cx)
             .into_iter()
             .flat_map(|(destination, tab, labels)| {
                 labels
@@ -2460,7 +2463,7 @@ impl SettingsPanel {
     /// Settings whose name matches, linking to their tab.
     fn results(&self, query: &str, theme: Theme, cx: &mut Context<Self>) -> Vec<Div> {
         let mut at = 0usize;
-        matches(query)
+        matches(query, cx)
             .into_iter()
             .map(|(destination, tab, found)| {
                 let rows: Vec<_> = found
@@ -2515,7 +2518,7 @@ impl SettingsPanel {
 
     fn move_result(&mut self, forward: bool, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value();
-        let count: usize = matches(&query).iter().map(|group| group.2.len()).sum();
+        let count: usize = matches(&query, cx).iter().map(|group| group.2.len()).sum();
         if query.trim().is_empty() || count == 0 {
             return;
         }
@@ -2851,12 +2854,27 @@ impl Render for SettingsPanel {
             .child(
                 div()
                     .flex_none()
-                    .px(px(17.))
-                    .pt(px(10.))
-                    .pb(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(17.))
+                    .pr(px(8.))
+                    .py(px(6.))
                     .text_size(ui_text(11.))
                     .text_color(rgb(theme.muted))
-                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION")))
+                    .when_some(self.data.as_ref(), |row, data| {
+                        let path = data.root().to_owned();
+                        row.child(
+                            icon_button(
+                                "settings-folder",
+                                "folder-open",
+                                t("Open settings folder"),
+                                theme,
+                            )
+                            .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                        )
+                    }),
             );
         let content = div()
             .flex_1()

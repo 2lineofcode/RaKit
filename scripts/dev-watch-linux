@@ -1,11 +1,11 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
-test -x /bin/zsh || { echo 'Pasang zsh terlebih dahulu.' >&2; exit 1; }
+test -x /bin/zsh || { echo 'Install zsh first.' >&2; exit 1; }
 # A terminal outside the desktop (e.g. SSH) may lack the XRDP display.
 if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
   command -v xdpyinfo >/dev/null || {
-    echo 'Pasang x11-utils atau tetapkan DISPLAY secara manual.' >&2
+    echo 'Install x11-utils or set DISPLAY manually.' >&2
     exit 1
   }
   displays=()
@@ -17,7 +17,7 @@ if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
     fi
   done
   case ${#displays[@]} in
-    0) echo 'Tidak ada desktop yang dapat diakses. Buka sesi grafis atau tetapkan DISPLAY.' >&2; exit 1 ;;
+    0) echo 'No accessible desktop found. Start a graphical session or set DISPLAY.' >&2; exit 1 ;;
     1) DISPLAY=${displays[0]} ;;
     *)
       focused=()
@@ -36,17 +36,17 @@ if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
         done
         [[ -n ${DISPLAY:-} ]] || exit 1
       else
-        echo "Ada beberapa desktop (${displays[*]}). Contoh: DISPLAY=${displays[0]} make run." >&2
+        echo "Multiple desktops found (${displays[*]}). Example: DISPLAY=${displays[0]} make run." >&2
         exit 1
       fi ;;
   esac
   export DISPLAY
-  echo "Desktop X11 terdeteksi di $DISPLAY"
+  echo "Detected X11 desktop on $DISPLAY"
 fi
 mkdir -p target
 exec 9>target/dev-watch.lock
 if ! flock -n 9 || pgrep -u "$UID" -x rakit-app >/dev/null; then
-  echo 'RaKit atau dev-watch sudah berjalan.' >&2
+  echo 'RaKit or dev-watch is already running.' >&2
   exit 1
 fi
 
@@ -69,9 +69,9 @@ while true; do
       stop_app
       target/agent/debug/rakit-app 9>&- &
       app=$!
-      echo "RaKit aktif (PID $app). Memantau perubahan. Ctrl+C untuk berhenti."
+      echo "RaKit is running (PID $app). Watching for changes. Press Ctrl+C to stop."
     else
-      echo 'Build gagal. Versi sebelumnya tetap berjalan.' >&2
+      echo 'Build failed. The previous version is still running.' >&2
     fi
   fi
   sleep 2 9>&-

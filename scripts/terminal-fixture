@@ -4,7 +4,7 @@ set -eu
 case "${1:-}" in
   ascii) count=120000 ;;
   ansi|unicode) count=100000 ;;
-  *) printf 'Pemakaian: %s ascii|ansi|unicode\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s ascii|ansi|unicode\n' "$0" >&2; exit 2 ;;
 esac
 
 LC_ALL=C awk -v count="$count" -v kind="$1" 'BEGIN {

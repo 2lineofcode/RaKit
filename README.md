@@ -26,12 +26,15 @@ To install from source, follow [Build and install](#build-and-install). The macO
 | Open Notes | Option+2 |
 | Open [SSH and SFTP](docs/features.md#port-forwarding-and-sftp) | Option+3 |
 | Open [Database](docs/features.md#workspace-and-navigation) | Option+4 |
-| Open [System Monitor](docs/features.md#system-monitor) | Option+5 |
-| Open [Docker Manager](docs/features.md#docker-manager) | Option+6 |
+| Open [Docker Manager](docs/features.md#docker-manager) | Option+5 |
 | Open Settings | ⌘, |
 | Toggle Zen Mode | ⌘⌥Z |
 | Open the floating terminal | ⌘⌥T |
 | Scroll split panes together | ⌘⌥L |
+
+Open **System Monitor** or **Agent Dashboard** from the Command Palette. System Monitor has no default shortcut. You can assign one in **Settings → Keyboard Shortcuts**.
+
+To use [Docker Manager](docs/features.md#docker-manager), install the Docker CLI and start a compatible daemon. On macOS, RaKit also checks `~/.kiri/bin/docker` when Finder launches the app with a limited `PATH`.
 
 ### Make the terminal yours
 
@@ -41,11 +44,15 @@ In **Settings → Terminal → Input**, choose an **Input type** for new tabs an
 - **Shell (PS1)** keeps your shell prompt and places the editor next to it when shell integration reports that the prompt is ready.
 - **Shell (Raw)** sends keystrokes directly to the terminal. Choose this if you rely on shell-specific editing shortcuts.
 
+New profiles follow the system appearance with Rosé Pine in dark mode and Alabaster in light mode. In **Settings → General → Appearance**, choose a RaKit color theme to show **Accent color**. Other themes supply their own accent.
+
 Search Settings for **Terminal Background** to pick a photo, an ASCII animation, or **Off**. For photos, adjust zoom and position, choose **Use as background**, then **Apply**. Lower the opacity to make text easier to read, even in an empty pane.
 
 ### Where your data goes
 
-RaKit stores its normal profile in `~/Documents/RaKit`. **Saved SSH and PostgreSQL passwords and AI API keys are plain text in local files.** They can be included in backups or synced with Documents. Check [data and credentials](docs/data.md) before sharing a profile or moving to another computer.
+RaKit stores its normal profile in `~/Documents/RaKit`. Click the folder icon beside the version in the Settings sidebar to open the active profile.
+
+**Saved SSH and PostgreSQL passwords and AI API keys are plain text in local files.** They can be included in backups or synced with Documents. Check [data and credentials](docs/data.md) before sharing a profile or moving to another computer.
 
 See the [feature guide](docs/features.md) for supported workflows, platform differences, and known limitations.
 
@@ -103,6 +110,7 @@ Run `make install` to build and install a release. Override the destination with
 | [Features](docs/features.md) and [roadmap](docs/roadmap.md) | Implementation status, validation, and remaining work |
 | [Architecture](docs/architecture.md) and [design](docs/design.md) | Runtime ownership, UI conventions, and shared components |
 | [Data](docs/data.md) | Profile layout, compatibility, and credentials |
+| [External agent sessions](docs/agent-external.md) | Proposal for tracking agents launched outside RaKit |
 | [Benchmarks](docs/benchmark.md) | Release measurements and historical pilots |
 | [Decisions](docs/decisions.md) | Design choices, rationale, and superseded decisions |
 | [Code provenance](docs/reuse.md) and [framework research](docs/research.md) | Source credits, licenses, and historical comparisons |

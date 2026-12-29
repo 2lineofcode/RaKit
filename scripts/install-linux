@@ -16,7 +16,7 @@ icon = root / 'crates/rakit-app/assets/app-icon.png'
 
 def install(prefix, destination):
     if not prefix.is_absolute() or any(c in str(prefix) for c in '\n\r"\\`$%'):
-        sys.exit('INSTALL_DIR harus berupa path absolut yang valid untuk berkas desktop.')
+        sys.exit('INSTALL_DIR must be an absolute path valid in a desktop entry.')
     app = destination / 'bin/rakit-app'
     launcher = destination / 'share/applications/dev.rakit.native.dev.desktop'
     image = destination / 'share/icons/hicolor/64x64/apps/rakit.png'
@@ -24,14 +24,14 @@ def install(prefix, destination):
     files = (app, launcher, image)
     for file in (*files, marker):
         if file.is_symlink() or (file.exists() and not file.is_file()):
-            sys.exit(f'Menolak menimpa {file}.')
+            sys.exit(f'Refusing to overwrite {file}.')
     if any(file.exists() for file in (*files, marker)):
         if not marker.exists() or not all(file.exists() for file in files) or marker.read_text().splitlines() != [digest(file) for file in files]:
-            sys.exit('Tujuan sudah berisi aplikasi lain atau biner telah berubah.')
+            sys.exit('The destination contains another application or the binary has changed.')
         for exe in Path('/proc').glob('[0-9]*/exe'):
             try:
                 if exe.samefile(app):
-                    sys.exit('Tutup RaKit sebelum memperbarui aplikasi.')
+                    sys.exit('Quit RaKit before updating it.')
             except (FileNotFoundError, PermissionError):
                 continue
     for file in files:
@@ -68,7 +68,7 @@ def digest(path):
 if sys.argv[1:] == ['install']:
     prefix = Path(os.environ['INSTALL_DIR'])
     install(prefix, prefix)
-    print(f'Terpasang di {prefix}/bin/rakit-app')
+    print(f'Installed at {prefix}/bin/rakit-app')
 elif sys.argv[1:] == ['bundle-linux']:
     out = release / 'bundle'
     out.mkdir(exist_ok=True)
@@ -87,10 +87,10 @@ Version: {version}
 Architecture: {arch}
 Maintainer: RaKit Team <2lineofcode@users.noreply.github.com>
 Depends: {deps}, libvulkan1, zsh, git, openssh-client, xdg-utils, libglib2.0-bin, iproute2, iputils-ping, traceroute, lsof, libnotify-bin
-Description: Terminal dan perkakas pengembang RaKit
+Description: RaKit terminal and developer tools
 ''')
         deb = Path(tmp) / f'rakit_{version}_{arch}.deb'
         subprocess.run(['dpkg-deb', '--root-owner-group', '--build', stage, deb], check=True)
         print(deb.replace(out / deb.name))
 else:
-    sys.exit('Gunakan make install atau make bundle-linux.')
+    sys.exit('Use make install or make bundle-linux.')

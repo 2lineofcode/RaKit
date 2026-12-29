@@ -83,23 +83,19 @@ A conflicted file replaces the diff with the resolver: Current and Incoming (Bas
 
 ### Docker
 
-Docker menggambar dua `ui::card` (menu samping dan isi) dengan celah, seperti Notes dan Database. Navigasinya memakai `list_row` di samping kiri dengan jumlah tiap resource, dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Tombol `panel-left` di kiri judul (atau ⌘B) memperkecil menu samping menjadi ikon saja dan membesarkannya lagi; di jendela sempit menu selalu kecil dan tombolnya disembunyikan. Gerak halaman ini mengikuti D60. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI.
+Docker uses two `ui::card` surfaces separated by a gap, like Notes and Database. The sidebar uses `list_row` with resource counts. The panel-left button beside the title or ⌘B toggles an icon-only sidebar with `icon_segment` and tooltips. Below 820 units the sidebar stays compact and the button disappears. The header shows the current page and context. The footer shows the endpoint and Engine and CLI versions. See D60 for motion.
 
-Dashboard memakai kartu kapasitas CPU dan memori, filter status bertitik warna, lalu pohon container yang sama dengan halaman Compose; filter status bekerja di tempat. Halaman Containers hanya berisi container di luar Compose, dan bila semuanya milik Compose menampilkan tautan ke halaman Compose. Project Compose bisa dilipat; container di luar Compose tampil setelahnya tanpa garis pohon. Tiap baris menampilkan port yang dipublikasikan sebagai link, image tanpa digest, memori dan CPU, aksi Restart dan Start/Stop/Resume, serta menu ⋯.
+Dashboard shows CPU and memory capacity cards, status filters with colored dots and the Compose container tree. Filters update the tree in place. Compose projects collapse independently. Standalone containers follow without tree lines. Containers lists only standalone containers and links to Compose when all containers belong to projects. Rows show linked published ports, the image without its digest, memory and CPU usage, Restart, Start/Stop/Resume and a ⋯ menu.
 
-Compose menampilkan project sebagai pohon dengan garis penghubung ke tiap container, pill filter di toolbar, aksi baris bergaris tepi (`ui::outlined`; Start hijau, Stop merah) dan menu ⋯.
+Compose connects projects to containers with tree lines. Use filter pills in the toolbar, `ui::outlined` row actions (green Start and red Stop) and a ⋯ menu. Images, Volumes and Networks use tables with checkboxes, tag pills, outlined actions such as Run, Pull and Remove, and a selection bar in the toolbar.
 
-Images, Volumes dan Networks memakai tabel dengan checkbox, pill tag, aksi bergaris tepi (Run, Pull, Remove) dan bar pilihan di toolbar.
+Click a project name to open it or its arrow to collapse it. Click a container row to open its page. On both detail pages, breadcrumbs replace the header title. Keep identity and summary within two lines and place filters or container actions to the right of the underlined tabs. Container properties use two plain columns with monospaced values.
 
-Nama project membuka halaman project; panah di kirinya melipat. Pada halaman project dan container, breadcrumb menggantikan judul di header, identitas dan ringkasan cukup dua baris, dan aksi tab (filter atau tombol container) ada di kanan tab bergaris bawah. Daftar properti container berupa dua kolom polos dengan nilai monospace.
+Structure places service cards in columns by startup order. The diagram scrolls from the top left. Compose file uses a read-only editor. Logs wrap by default and use level colors regardless of the output stream. With Wrap off, logs scroll horizontally using `ui::sideways_list`. Inspect uses the same control and replaces the page contents. Back, breadcrumbs and Escape return one level.
 
-Tab Structure menggambar kartu per service dalam kolom urutan mulai; diagram mulai dari kiri atas dan bisa digulir. Tab Compose file memakai editor hanya baca. Baris log membungkus secara default; tanpa Wrap daftar bergeser ke samping dengan `ui::sideways_list`. Warna baris log mengikuti level, bukan stderr.
+## Toasts
 
-Klik baris membuka halaman container. Inspect menggantikan isi halaman. Tombol kembali, breadcrumb dan Escape mundur satu tingkat.
-
-## Toast
-
-Pesan melayang memakai `ui::Toast` (`success`, `info`, `warn`, `error`; opsional `title`, `dismiss_after`, `sticky`) di pojok kanan atas di bawah title bar, dengan tombol tutup. Klik di mana saja menutupnya; menyeret di atas teks memblok teks untuk disalin (⌘C). Sukses dan info hilang setelah 3 detik, warn 6 detik; error tetap ada sampai ditutup atau masalahnya selesai.
+Use `ui::Toast` for success, info, warning (`warn`) and error messages. Optional methods include `title`, `dismiss_after` and `sticky`. Toasts appear at the top right below the title bar with a close button. Click anywhere to dismiss or drag to select text for copying (⌘C). Success and info disappear after three seconds and warnings after six. Errors stay until dismissed or resolved.
 
 ## Motion
 

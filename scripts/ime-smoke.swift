@@ -170,7 +170,7 @@ extension CGPoint {
 }
 
 guard CommandLine.arguments.count == 2 else {
-    fputs("Pemakaian: ime-smoke BUNDEL_RAKIT_NATIVE\n", stderr)
+    fputs("Usage: ime-smoke NATIVE_RAKIT_BUNDLE\n", stderr)
     exit(2)
 }
 do {

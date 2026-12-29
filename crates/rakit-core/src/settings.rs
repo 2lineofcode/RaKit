@@ -232,19 +232,19 @@ impl Default for Settings {
             trace_wait_seconds: 1,
             trace_save_history: true,
             theme: "system".into(),
-            accent: "orange".into(),
-            appearance_dark: "aura".into(),
+            accent: "blue".into(),
+            appearance_dark: "rose-pine".into(),
             appearance_light: "alabaster".into(),
             custom_dark: None,
             custom_light: None,
             font_family: "Fira Code".into(),
             font_weight: 400,
             font_size: 12,
-            line_height: 1.0,
+            line_height: 1.1,
             notes_font_size: 14,
             notes_match_terminal: false,
-            cursor: Cursor::Block,
-            scrollback: 20_000,
+            cursor: Cursor::Bar,
+            scrollback: 10_000,
             option_as_meta: false,
             word_chars: "-.~/\\".into(),
             agent_commands: String::new(),
@@ -263,15 +263,15 @@ impl Default for Settings {
             window_blur_radius: 0,
             ligatures: true,
             notify_codex: true,
-            thin_strokes: "off".into(),
-            background: "tunnel".into(),
-            background_opacity: 9,
+            thin_strokes: "highDpi".into(),
+            background: "off".into(),
+            background_opacity: 31,
             background_image: None,
             cursor_blink: true,
             quake_enabled: None,
             quake_shortcut: "Super+Shift+X".into(),
-            quake_width: 60,
-            quake_height: 60,
+            quake_width: 65,
+            quake_height: 65,
             long_command_seconds: 10,
             option_as_meta_mode: "none".into(),
             pair_brackets: true,
@@ -363,9 +363,9 @@ impl Settings {
             settings.line_height = height as f32;
         }
         settings.cursor = match string("/terminal/cursorStyle") {
-            Some("bar") => Cursor::Bar,
+            Some("block") => Cursor::Block,
             Some("underline") => Cursor::Underline,
-            _ => Cursor::Block,
+            _ => settings.cursor,
         };
         if let Some(lines @ 100..=20_000) = number("/terminal/scrollback") {
             settings.scrollback = lines as usize;
@@ -941,6 +941,22 @@ mod tests {
                 100
             );
         }
+    }
+
+    #[test]
+    fn fresh_and_reset_appearance_match() {
+        let fresh = Settings::default();
+        let reset = Settings::parse(DEFAULTS);
+        assert_eq!(fresh.accent, reset.accent);
+        assert_eq!(fresh.appearance_dark, reset.appearance_dark);
+        assert_eq!(fresh.line_height, reset.line_height);
+        assert_eq!(fresh.thin_strokes, reset.thin_strokes);
+        assert_eq!(fresh.cursor, reset.cursor);
+        assert_eq!(fresh.scrollback, reset.scrollback);
+        assert_eq!(fresh.background, reset.background);
+        assert_eq!(fresh.background_opacity, reset.background_opacity);
+        assert_eq!(fresh.quake_width, reset.quake_width);
+        assert_eq!(fresh.quake_height, reset.quake_height);
     }
 
     #[test]

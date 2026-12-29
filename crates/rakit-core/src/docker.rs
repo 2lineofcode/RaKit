@@ -114,11 +114,9 @@ pub fn find_executable() -> Result<PathBuf> {
         .iter()
         .flat_map(std::env::split_paths)
         .chain(fixed)
-        .chain(
-            home.into_iter().flat_map(|home| {
-                [home.join(".docker/bin"), home.join(".orbstack/bin")].into_iter()
-            }),
-        )
+        .chain(home.into_iter().flat_map(|home| {
+            [".docker/bin", ".orbstack/bin", ".kiri/bin"].map(|dir| home.join(dir))
+        }))
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join("docker"))
         .find(|path| executable(path))
