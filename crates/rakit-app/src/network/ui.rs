@@ -11,7 +11,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 use rakit_core::{
-    i18n::{Language, language, t, tf, translate},
+    i18n::{Language, language, t, tf},
     theme::Theme,
 };
 use std::{rc::Rc, time::Duration};
@@ -499,40 +499,6 @@ pub(crate) fn loading(label: impl Into<SharedString>, theme: Theme) -> Div {
                 })),
         )
         .child(label.into())
-}
-
-/// The floating message RaKit shows for failures and warnings.
-pub(crate) fn notice(messages: Vec<String>, theme: Theme) -> Option<Div> {
-    (!messages.is_empty()).then(|| {
-        div()
-            .absolute()
-            .right(px(12.))
-            .bottom(px(12.))
-            .max_w(px(360.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .children(messages.into_iter().map(|message| {
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .p(px(10.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(rgb(theme.control_border))
-                    .bg(rgb(theme.frame))
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(px(5.))
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(theme.error)),
-                    )
-                    .child(div().min_w_0().child(translate(&message)))
-            }))
-    })
 }
 
 #[cfg(target_os = "macos")]

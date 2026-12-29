@@ -7,9 +7,8 @@ use crate::prefs::ui_text;
 use crate::ui::badge;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
-    Icon, IndexPath, Sizable, WindowExt,
+    Icon, IndexPath, Sizable,
     input::{Input, InputEvent, InputState, MoveDown},
-    notification::Notification,
     select::{SearchableVec, Select, SelectEvent, SelectState},
 };
 use num_bigint::BigInt;
@@ -699,7 +698,7 @@ impl DatabaseView {
     }
 
     pub(super) fn toast(&self, message: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(Notification::success(t(message)), cx);
+        crate::ui::Toast::success(t(message)).show(window, cx);
     }
 
     pub(super) fn result_toolbar(

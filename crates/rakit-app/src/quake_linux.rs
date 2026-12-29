@@ -375,13 +375,10 @@ async fn desktop_events(
                     registered = next;
                 } else {
                     let _ = main.update(cx, |_, window, cx| {
-                        use gpui_kit::component::{WindowExt, notification::Notification};
-                        window.push_notification(
-                            Notification::info(t(
-                                "Quake hotkey is unavailable. Choose a different shortcut.",
-                            )),
-                            cx,
-                        );
+                        crate::ui::Toast::warn(t(
+                            "Quake hotkey is unavailable. Choose a different shortcut.",
+                        ))
+                        .show(window, cx);
                     });
                 }
             }
@@ -411,13 +408,10 @@ async fn desktop_events(
         {
             registered = None;
             let _ = main.update(cx, |_, window, cx| {
-                use gpui_kit::component::{WindowExt, notification::Notification};
-                window.push_notification(
-                    Notification::info(t(
-                        "The Wayland shortcut was declined or the desktop portal is unavailable.",
-                    )),
-                    cx,
-                );
+                crate::ui::Toast::warn(t(
+                    "The Wayland shortcut was declined or the desktop portal is unavailable.",
+                ))
+                .show(window, cx);
             });
         }
         if let Some(id) = id {

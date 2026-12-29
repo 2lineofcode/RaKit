@@ -18,6 +18,7 @@ const COLUMNS: [(&str, Col, bool); 5] = [
 ];
 
 pub(super) struct Neighbors {
+    toasts: crate::ui::Toasts,
     search: Option<(Entity<InputState>, Subscription)>,
     pending_focus: Cell<bool>,
     active: bool,
@@ -42,6 +43,7 @@ impl Neighbors {
         });
 
         Self {
+            toasts: Default::default(),
             search: None,
             pending_focus: Cell::new(false),
             active: false,
@@ -123,6 +125,8 @@ impl Neighbors {
 
 impl Render for Neighbors {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.toasts
+            .show(self.error.clone().into_iter().collect(), window, cx);
         let theme = Prefs::get(cx).theme;
         let search = self
             .search
@@ -223,7 +227,6 @@ impl Render for Neighbors {
                 ui::table(ui::table_head(&COLUMNS, theme), body, theme)
                     .when(self.error.is_some(), |table| table.opacity(0.55)),
             )
-            .children(ui::notice(self.error.clone().into_iter().collect(), theme))
             .child(ui::note(
                 t("Refreshes every 5 seconds. Names come from local hosts and the mDNS cache.")
                     .into(),

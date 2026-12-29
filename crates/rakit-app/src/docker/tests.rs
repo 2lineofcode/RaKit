@@ -497,3 +497,117 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
         assert!(view.menu.is_none() && matches!(view.overlay, Overlay::Logs(_)));
     });
 }
+
+#[gpui::test]
+fn a_failure_raises_one_toast_and_takes_it_back(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use gpui_kit::component::WindowExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    setup(cx);
+    let program = fake(directory.path());
+    let mut view = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let docker = cx.new(|cx| DockerView::new(Some(program), cx));
+        view = Some(docker.clone());
+        gpui_kit::base::Root::new(docker, window, cx)
+    });
+    let view = view.unwrap();
+    let report = |cx: &mut VisualTestContext, notice: Option<&str>| {
+        view.update(cx, |view, cx| {
+            view.notice = notice.map(str::to_owned);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    report(cx, Some("Start shop: it failed"));
+    report(cx, Some("Start shop: it failed"));
+    let shown = cx.update(|window, cx| window.notifications(cx).len());
+    assert_eq!(shown, 1);
+    report(cx, None);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let shown = cx.update(|window, cx| window.notifications(cx).len());
+    assert_eq!(shown, 0);
+}
+
+#[gpui::test]
+fn toasts_leave_in_their_own_time(cx: &mut TestAppContext) {
+    use crate::ui::Toast;
+    use gpui::AppContext as _;
+    use gpui_kit::component::WindowExt as _;
+    setup(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| DockerView::new(None, cx));
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    // Top right, clear of the window's 40 px title bar.
+    cx.update(|_, cx| {
+        let settings = &gpui_kit::component::Theme::global(cx).notification;
+        assert_eq!(settings.placement, gpui::Anchor::TopRight);
+        assert!(
+            settings.margins.top >= gpui::px(40.),
+            "{:?}",
+            settings.margins
+        );
+    });
+    // Closing is animated, so the list settles a moment later.
+    let after = |cx: &mut VisualTestContext, seconds: u64| {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.notifications(cx).len())
+    };
+    cx.update(|window, cx| {
+        Toast::success("Copied").show(window, cx);
+        Toast::error("It failed")
+            .title("Start shop")
+            .show(window, cx);
+    });
+    assert_eq!(after(cx, 2), 2);
+    // Raised again, it gets its full time; the first timer leaves it alone.
+    cx.update(|window, cx| Toast::success("Copied").show(window, cx));
+    assert_eq!(after(cx, 1), 2);
+    assert_eq!(after(cx, 60), 1);
+}
+
+#[gpui::test]
+fn toast_text_is_selected_by_dragging_and_a_click_closes_it(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Modifiers, MouseButton, point, px};
+    use gpui_kit::component::WindowExt as _;
+    setup(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| DockerView::new(None, cx));
+        // A page holds the focus, as in the app.
+        view.read(cx).focus_handle().focus(window, cx);
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    cx.update(|window, cx| {
+        crate::ui::Toast::error("Unexpected traceroute output.").show(window, cx);
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    settle(cx);
+    let card = cx.debug_bounds("toast").expect("toast");
+    let from = card.origin + point(px(48.), px(22.));
+    let to = from + point(px(120.), px(0.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    settle(cx);
+    let selected = cx.update(gpui_kit::base::TextSelection::selected_text);
+    assert!(!selected.is_empty());
+    cx.simulate_keystrokes("cmd-c");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(selected));
+    assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
+    // On the icon, outside the text.
+    cx.simulate_click(card.origin + point(px(22.), px(22.)), Modifiers::default());
+    settle(cx);
+    assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 0);
+}

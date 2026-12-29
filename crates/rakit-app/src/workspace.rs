@@ -170,8 +170,6 @@ fn notify_agent(
     window: &mut Window,
     cx: &mut App,
 ) {
-    use gpui_kit::component::{WindowExt, notification::Notification};
-
     let counts = [shell.agent.blocked, shell.agent.done, shell.agent.failed];
     let tags = ["agent-blocked", "agent-done", "agent-failed"];
     for (index, tag) in tags.into_iter().enumerate() {
@@ -185,7 +183,7 @@ fn notify_agent(
         seen.at[index] = Some(Instant::now());
         let title = agent_title(agent, index);
         if hidden_tab && window.is_window_active() {
-            window.push_notification(Notification::info(title), cx);
+            ui::Toast::info(title).show(window, cx);
         }
         if !window.is_window_active() {
             notify(tag, title, cx);

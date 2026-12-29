@@ -22,6 +22,7 @@ const COLUMNS: [(&str, Col, bool); 5] = [
 ];
 
 pub(super) struct LocalPortsPane {
+    toasts: crate::ui::Toasts,
     search: Option<(Entity<InputState>, Subscription)>,
     protocol: &'static str,
     protocols: Entity<Dropdown>,
@@ -58,6 +59,7 @@ impl LocalPortsPane {
         });
 
         Self {
+            toasts: Default::default(),
             search: None,
             protocol: "TCP",
             protocols,
@@ -486,6 +488,7 @@ impl Render for LocalPortsPane {
             .as_ref()
             .is_some_and(|snapshot| snapshot.truncated);
 
+        self.toasts.show(messages, window, cx);
         ui::page(theme)
             .child(toolbar)
             .child(
@@ -498,6 +501,5 @@ impl Render for LocalPortsPane {
                     theme,
                 ))
             })
-            .children(ui::notice(messages, theme))
     }
 }

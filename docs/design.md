@@ -97,6 +97,10 @@ Tab Structure menggambar kartu per service dalam kolom urutan mulai; diagram mul
 
 Klik baris membuka halaman container. Inspect menggantikan isi halaman. Tombol kembali, breadcrumb dan Escape mundur satu tingkat.
 
+## Toast
+
+Pesan melayang memakai `ui::Toast` (`success`, `info`, `warn`, `error`; opsional `title`, `dismiss_after`, `sticky`) di pojok kanan atas di bawah title bar, dengan tombol tutup. Klik di mana saja menutupnya; menyeret di atas teks memblok teks untuk disalin (⌘C). Sukses dan info hilang setelah 3 detik, warn 6 detik; error tetap ada sampai ditutup atau masalahnya selesai.
+
 ## Motion
 
 Use [shared transitions](../crates/rakit-app/src/motion.rs) for panels and drawers. Keep movement short and preserve focus. Git dialogs and the macOS menu bar popup combine fading and movement. Quake transitions depend on desktop capabilities, as described in [desktop integration](architecture.md#desktop-integration). Check interruption, dismissal and focus return when changing motion.

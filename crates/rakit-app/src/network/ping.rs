@@ -19,6 +19,7 @@ use rakit_network::ping::{Alert, HostSnapshot, Incident, Ping, Snapshot};
 use std::{sync::Arc, time::Duration};
 
 pub(super) struct PingPane {
+    toasts: crate::ui::Toasts,
     ping: Option<Arc<Ping>>,
     background: BackgroundExecutor,
     rows: Vec<HostSnapshot>,
@@ -57,6 +58,7 @@ impl PingPane {
             pane.background.spawn(async move { ping.close() })
         });
         let pane = Self {
+            toasts: Default::default(),
             ping: Some(Arc::new(Ping::new(data.clone()))),
             background: cx.background_executor().clone(),
             rows: Vec::new(),
@@ -1293,6 +1295,7 @@ impl Render for PingPane {
             messages.push("Ping changes require an isolated profile.".into());
         }
         let drawer = selected.map(|row| self.drawer(&row, enabled, theme, cx));
+        self.toasts.show(messages, window, cx);
         ui::page(theme)
             .on_action(cx.listener(Self::escape))
             .child(toolbar)
@@ -1307,7 +1310,6 @@ impl Render for PingPane {
                 )
             }))
             .child(ui::table(ui::table_head(&COLUMNS, theme), body, theme))
-            .children(ui::notice(messages, theme))
             .children(drawer.map(|drawer| ui::window_layer(drawer, 1, theme, window)))
             .children(self.dialog.map(|dialog| {
                 let dialog = self.dialog_view(dialog, theme, window, cx);

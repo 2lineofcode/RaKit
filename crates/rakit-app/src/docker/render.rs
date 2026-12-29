@@ -287,6 +287,7 @@ impl DockerView {
             }
         };
         let notice = self.notice.clone().into_iter().collect();
+        self.toasts.show(notice, window, cx);
         let frame = Prefs::get(cx).frame_fill(theme.frame);
         let navigation = ui::page(theme).gap(px(0.)).bg(rgb(theme.panel)).child(
             div()
@@ -331,9 +332,6 @@ impl DockerView {
                                         .child(body)
                                         .fade_up(SharedString::from(place)),
                                 ),
-                        )
-                        .children(
-                            ui::notice(notice, theme).map(|note| note.fade_up("docker-notice")),
                         )
                         .children(endpoint.map(|endpoint| {
                             ui::results_toolbar()

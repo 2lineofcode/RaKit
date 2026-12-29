@@ -28,6 +28,7 @@ const COLUMNS: [(&str, Col, bool); 6] = [
 ];
 
 pub(super) struct IpScannerPane {
+    toasts: crate::ui::Toasts,
     target: Option<Field>,
     ports: Option<Field>,
     search: Option<Field>,
@@ -60,6 +61,7 @@ impl IpScannerPane {
             cx.new(|cx| Dropdown::new(Vec::new(), "Local subnet", 140., cx).action());
 
         Self {
+            toasts: Default::default(),
             subnet_picker,
             target: None,
             ports: None,
@@ -526,6 +528,7 @@ impl Render for IpScannerPane {
             .into_iter()
             .collect();
 
+        self.toasts.show(messages, window, cx);
         ui::page(theme)
             .child(toolbar)
             .when(running && snapshot.total > 0, |page| {
@@ -541,6 +544,5 @@ impl Render for IpScannerPane {
             .children(counters)
             .child(results)
             .child(ui::table(ui::table_head(&COLUMNS, theme), body, theme))
-            .children(ui::notice(messages, theme))
     }
 }

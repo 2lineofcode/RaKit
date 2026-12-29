@@ -270,6 +270,7 @@ pub(crate) struct DockerView {
     filter: Entity<Dropdown>,
     sort: Entity<Dropdown>,
     collapsed_projects: HashSet<String>,
+    toasts: crate::ui::Toasts,
     /// The section list on the left shows icons only.
     mini: bool,
     sidebar_width: crate::motion::Widen,
@@ -351,6 +352,7 @@ impl DockerView {
             filter,
             sort,
             collapsed_projects: HashSet::new(),
+            toasts: Default::default(),
             mini: false,
             sidebar_width: Default::default(),
             project_tabs: Default::default(),
@@ -781,6 +783,8 @@ impl DockerView {
                 }
                 view.action = None;
                 if let Err(error) = result {
+                    // The title was also the question asked before.
+                    let title = title.trim_end_matches('?');
                     view.notice = Some(format!("{title}: {}", describe(&error)));
                 }
                 view.refresh(cx);

@@ -35,6 +35,7 @@ enum Page {
 }
 
 pub(super) struct TraceroutePane {
+    toasts: crate::ui::Toasts,
     data: DataDir,
     input: Option<Entity<HostInput>>,
     deleting: Option<i64>,
@@ -78,6 +79,7 @@ impl TraceroutePane {
         })
         .detach();
         Self {
+            toasts: Default::default(),
             data,
             input: None,
             deleting: None,
@@ -958,6 +960,7 @@ impl Render for TraceroutePane {
         let pending = self.pending_host.clone().filter(|_| live);
         let head: &[(&str, Col, bool)] = if listing { &HISTORY } else { &HOPS };
 
+        self.toasts.show(messages, window, cx);
         ui::page(theme)
             .on_action(cx.listener(Self::escape))
             .when_some(pending, |page, address| {
@@ -990,7 +993,6 @@ impl Render for TraceroutePane {
                     .child(note)
             }))
             .child(ui::table(ui::table_head(head, theme), body, theme))
-            .children(ui::notice(messages, theme))
             .children(dialog.map(|dialog| ui::window_layer(dialog, 2, theme, window)))
     }
 }

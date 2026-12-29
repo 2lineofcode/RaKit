@@ -93,6 +93,7 @@ const COLUMNS: [(&str, Col, bool); 4] = [
 
 #[cfg(target_os = "macos")]
 pub(super) struct PortScanPane {
+    toasts: crate::ui::Toasts,
     data: DataDir,
     input: Option<Entity<HostInput>>,
     search: Option<Field>,
@@ -119,6 +120,7 @@ impl PortScanPane {
             }
         });
         Self {
+            toasts: Default::default(),
             data,
             input: None,
             search: None,
@@ -457,6 +459,7 @@ impl Render for PortScanPane {
         }
         messages.extend(self.history_warning.clone());
 
+        self.toasts.show(messages, window, cx);
         ui::page(theme)
             .when_some(self.pending_host.clone(), |page, address| {
                 let apply = address.clone();
@@ -496,6 +499,5 @@ impl Render for PortScanPane {
             .when(!measured.is_empty(), |page| {
                 page.child(ui::note(measured, theme))
             })
-            .children(ui::notice(messages, theme))
     }
 }
