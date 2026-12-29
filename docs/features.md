@@ -4,7 +4,7 @@ A feature earns ✅ when it has tests, works through its normal entry point in t
 
 ## Docker Manager
 
-Dashboard mengurutkan container berdasarkan penggunaan memori terbesar. Klik status untuk membuka daftar terfilter, klik baris untuk memilih container, atau gunakan Logs, Shell dan Start/Stop di kolom terakhir. Proyek Compose dapat dilipat dan dicari berdasarkan nama proyek atau layanan. Logs memiliki nomor baris dan kolom pencarian terpisah sehingga filter daftar tetap tersedia saat kembali.
+Dashboard dan halaman Containers menampilkan pohon yang sama dengan halaman Compose; grup dengan memori terbesar tampil pertama di Dashboard, dan tiap grup bisa dilipat. Klik status untuk menyaring daftar di Dashboard, klik baris untuk membuka halaman container, atau gunakan Restart, Start/Stop/Resume dan menu ⋯ di kolom terakhir. Jumlah image, volume dan network di sidebar dibaca saat halaman pertama dibuka. Proyek di halaman Compose dapat dilipat dan dicari berdasarkan nama proyek atau layanan. Logs memiliki nomor baris dan kolom pencarian terpisah sehingga filter daftar tetap tersedia saat kembali.
 
 Shell container mengikuti pengaturan opasitas latar terminal sejak tab dibuka.
 
@@ -13,18 +13,19 @@ Buka lewat **Alt+6** (macOS **⌥6**), menu aplikasi, atau Command Palette → *
 | Halaman | Isi dan batasan | Status |
 | --- | --- | --- |
 | Dashboard | Status daemon, versi server dan CLI, context, jumlah container berjalan, dijeda dan berhenti, total CPU (persen dari seluruh CPU host) dan memori container, serta CPU dan memori host. | 🟨 |
-| Containers | Nama, image, status, uptime, port, CPU dan memori. Cari, filter status, urutkan. Klik baris untuk Start, Stop, Restart, Pause/Resume, Logs, Shell, Inspect, Copy ID, Open port, dan Remove (hanya container berhenti). Kolom Port disembunyikan pada jendela sempit. | 🟨 |
-| Compose | Project dan service dari label container. Start, Stop, Restart, dan Logs per service setelah direktori, berkas Compose, dan env file terbukti ada. Selalu minta konfirmasi. Tidak ada `up`, `down`, atau `build`. | 🟨 |
+| Containers | Nama, image tanpa digest, port dipublikasikan, status, uptime, CPU dan memori, hanya untuk container di luar Compose; bila semuanya milik Compose, halaman menunjuk ke Compose. Cari, filter status, urutkan. Klik baris membuka halaman container: Start, Stop, Restart, Pause/Resume, Logs, Shell, Inspect, Copy ID, link port, network, mount, dan Remove (hanya container berhenti). | 🟨 |
+| Compose | Pohon project dan container dari label, dengan filter All/Running/Stopped, pencarian, status, port, memori, dan lipat per project. Baris project: Start/Stop (seluruh service) serta menu ⋯ berisi Project logs, Restart, Copy directory; Start/Stop/Restart hanya setelah direktori, berkas Compose, dan env file terbukti ada, dan selalu minta konfirmasi. Baris container: Restart, Start/Stop dan menu ⋯ (Details, Logs, Shell, Inspect, Pause/Remove, Copy ID), sama seperti di Containers. Tidak ada `up`, `down`, atau `build`. | 🟨 |
 | Logs | Streaming langsung, jeda tampilan, cari, filter stdout/stderr, timestamp, gulir otomatis, klik dan Shift-klik untuk memilih, lalu **Copy selected** atau ⌘/Ctrl+C. Buffer maksimal 5.000 baris atau 4 MiB, satu baris maksimal 8 KiB, maksimal 8 container sekaligus. Tidak disimpan ke disk. | 🟨 |
-| Images | Daftar, ukuran, waktu pembuatan, indikator dipakai, Pull dengan progres dan Cancel, Remove dengan konfirmasi (hanya image yang tidak dipakai, tanpa `--force`). | 🟨 |
-| Volumes dan Networks | Daftar, project, container yang memakai, Remove dengan konfirmasi. Sebelum menghapus, pemakaian dicek ulang. Network bawaan tidak bisa dihapus. | 🟨 |
+| Images | Repository, tag, container pemakai, ukuran, umur, dan total ukuran. Repository dengan beberapa tag menjadi grup yang bisa dilipat. Filter All/In use/Unused (diganti bar pilihan saat ada yang dicentang). Pilih banyak lalu Delete (hanya image yang tidak dipakai, tanpa `--force`). Per baris: Run (container detached tanpa opsi, D58), Pull ulang, Remove. **Pull image** di toolbar membuka field reference dengan progres dan Cancel. | 🟨 |
+| Volumes dan Networks | Tabel dengan checkbox, driver, container pemakai, umur, serta ukuran (volume) atau subnet (network). Pilih banyak lalu Delete, atau tombol hapus per baris; hanya yang tidak dipakai, dicek ulang sebelum menghapus. Network bawaan tidak bisa dipilih atau dihapus. Ukuran volume diukur dengan `docker system df` sekali per kunjungan (diulang bila ada volume baru). | 🟨 |
 
 - Semua perintah memakai Docker CLI dengan argv terpisah dan `--context` yang dipilih di halaman. Context global Docker tidak diubah. Endpoint dibaca ulang sebelum setiap perubahan; bila sudah berbeda, perubahan ditolak.
-- Pada endpoint selain `unix://`/`npipe://`, halaman menampilkan **Remote daemon**, semua perubahan dan pull meminta konfirmasi, dan **Open port** disembunyikan.
-- **Open port** hanya untuk port TCP yang dipublikasikan ke localhost atau semua interface dan bukan port layanan non-web yang umum (misalnya 22, 3306, 5432, 6379).
+- Pada endpoint selain `unix://`/`npipe://`, halaman menampilkan **Remote daemon**, semua perubahan dan pull meminta konfirmasi, dan port tidak menjadi link.
+- Link port hanya untuk port TCP yang dipublikasikan ke localhost atau semua interface dan bukan port layanan non-web yang umum (misalnya 22, 3306, 5432, 6379).
 - **Shell** membuka tab terminal yang menjalankan `docker exec -it … sh` (bash bila ada) langsung, tanpa zsh dan tanpa integrasi shell. Setelah dipulihkan, tab itu menjadi shell lokal biasa.
 - **Inspect** menyamarkan nilai environment, argumen perintah, label selain Compose/OCI, opsi log dan driver, keluaran healthcheck, key yang berbau rahasia, serta kredensial di URL.
 - Data dibaca ulang 5 detik setelah pembacaan sebelumnya selesai, hanya saat halaman terlihat. Menutup halaman menghentikan pembacaan, log, pull, dan perintah yang sedang berjalan. Meminimalkan jendela hanya menghentikan pembacaan dan log. Perintah yang sudah diterima daemon tetap dapat diselesaikan olehnya.
+- Builder internal Kiri (label `dev.kiri.builder=1`) beserta volume state dan image-nya tidak ditampilkan, mengikuti Kiri.
 - Daftar dibatasi 1.000 container dan 2.000 image, volume, atau network.
 - Halaman Docker tidak dipulihkan saat aplikasi dibuka ulang; format `native-workspace-state.json` tidak berubah.
 

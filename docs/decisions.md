@@ -385,3 +385,7 @@ Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stat
 ## D57. Keep recent projects in their own file
 
 **29 December 2026, at the project owner’s request.** Recent projects go to `recent-projects.json` instead of a new SQLite table, so the profile schema needs no migration. A project is the Git repository a local shell works in. Opening one only starts a shell; saved commands still run through the reviewed Project Startup flow.
+
+## D58. Docker Manager dapat menjalankan image
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Halaman Images punya **Run**: `docker run --detach --pull never <reference>`, tanpa port, volume, environment, atau opsi lain. Perintah ini selalu minta konfirmasi. Batasan lain di D55 tetap berlaku.

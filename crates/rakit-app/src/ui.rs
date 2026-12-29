@@ -552,6 +552,14 @@ pub fn icon_toggle(
         .when(on, |button| button.bg(rgb(theme.accent_soft)))
 }
 
+/// A row action with a visible edge, for tables whose actions must stand out.
+pub fn outlined(button: Stateful<Div>, theme: Theme) -> Stateful<Div> {
+    button
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.surface))
+}
+
 pub fn icon_button_base(
     id: impl Into<ElementId>,
     name: &'static str,
@@ -745,6 +753,20 @@ pub fn checkbox(id: impl Into<ElementId>, label: &'static str, on: bool, theme: 
                 .text_color(rgb(theme.muted))
                 .child(label),
         )
+}
+
+/// A checkbox that selects a table row; `label` is read out, not drawn.
+pub fn select_box(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    theme: Theme,
+) -> Checkbox {
+    Checkbox::new(id)
+        .accessibility_label(label.into())
+        .checked(on)
+        .small()
+        .text_color(rgb(theme.muted))
 }
 
 /// A small on/off choice beside a form field, such as NULL or a column flag.

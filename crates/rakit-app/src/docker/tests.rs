@@ -30,6 +30,9 @@ ps) case "$*" in *--filter*) ;; *) echo aaaaaaaaaaaa; echo bbbbbbbbbbbb ;; esac 
 inspect) cat "$dir/containers" ;;
 stats) cat "$dir/stats" ;;
 images) cat "$dir/images" ;;
+volume) case "$2" in
+  ls) echo '{"name":"data","driver":"local","project":""}' ;;
+  esac ;;
 logs) echo $$ > "$dir/pid"
   echo '2026-12-29T10:00:00Z first'
   echo '2026-12-29T10:00:01Z second error' >&2
@@ -167,6 +170,61 @@ fn confirms_removal_and_leaves_alone_on_cancel(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert!(view.action.is_none() && view.notice.is_none())
     });
+}
+
+#[gpui::test]
+fn images_are_selected_and_only_unused_ones_removed(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.show_tab(Tab::Images, window, cx)));
+    cx.run_until_parked();
+    let filter = cx
+        .debug_bounds("docker-image-filter-2")
+        .expect("the filters");
+    cx.simulate_click(filter.center(), Default::default());
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert_eq!(view.image_filter, 2));
+    let filter = cx
+        .debug_bounds("docker-image-filter-0")
+        .expect("the filters");
+    cx.simulate_click(filter.center(), Default::default());
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("docker-image-0").expect("an image row");
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert_eq!(view.picked.len(), 1));
+    let picked = view.read_with(cx, |view, _| view.picked.clone());
+    let reference = picked.iter().next().unwrap().clone();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let action = Action::RunImage(reference.clone());
+            view.request(action, "Run?".into(), "Run", window, cx);
+        })
+    });
+    cx.simulate_prompt_answer("Run");
+    cx.run_until_parked();
+    assert!(calls(directory.path()).contains(&format!("run --detach --pull never {reference}\n")));
+}
+
+#[gpui::test]
+fn unused_volumes_are_selected_and_removed(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.show_tab(Tab::Volumes, window, cx)));
+    cx.run_until_parked();
+    let row = cx.debug_bounds("docker-resource-0").expect("a volume row");
+    cx.simulate_click(row.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            assert!(view.picked.contains("data"));
+            let action = Action::RemoveVolumes(view.picked.iter().cloned().collect());
+            view.request(action, "Remove data?".into(), "Remove", window, cx);
+        })
+    });
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    assert!(calls(directory.path()).contains("--context test volume rm data\n"));
 }
 
 #[gpui::test]
@@ -341,17 +399,39 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
     };
     cx.simulate_resize(gpui::size(gpui::px(1040.), gpui::px(720.)));
     click("docker-filter-3", cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.tab, Tab::Containers);
-        assert_eq!(view.visible_containers(cx)[0].name, "lonely");
+    view.read_with(cx, |view, _| {
+        assert_eq!((view.tab, view.dashboard_filter), (Tab::Dashboard, 3));
     });
+    click("docker-filter-0", cx);
     cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(540.)));
     click("docker-nav-0", cx);
-    click("docker-logs-0", cx);
+    click("docker-more-0", cx);
+    click("docker-menu-1", cx);
     view.read_with(cx, |view, _| {
         assert_eq!(view.tab, Tab::Dashboard);
         assert!(matches!(view.overlay, Overlay::Logs(_)));
     });
+    cx.update(|window, cx| view.update(cx, |view, cx| view.back(window, cx)));
+    // Containers lists only what is outside Compose.
+    click("docker-nav-1", cx);
+    view.read_with(cx, |view, _| assert_eq!(view.standalone(), 1));
+    assert!(cx.debug_bounds("docker-project-0").is_none());
+    // With everything in Compose it points there instead.
+    view.update(cx, |view, cx| {
+        let containers = &mut view.data.as_mut().unwrap().containers;
+        containers.retain(|c| c.project.is_some());
+        cx.notify();
+    });
+    click("docker-to-compose", cx);
+    view.read_with(cx, |view, _| assert_eq!(view.tab, Tab::Compose));
+    // A container opens its own page; Escape leaves that page, not Docker.
+    let id = view.read_with(cx, |view, _| {
+        view.data.as_ref().unwrap().containers[0].id.clone()
+    });
+    cx.update(|window, cx| view.update(cx, |view, cx| view.open_container(id, window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |view, cx| view.escape(window, cx)));
+    view.read_with(cx, |view, _| assert!(view.selected.is_none()));
     click("docker-nav-2", cx);
     click("docker-project-0", cx);
     view.read_with(cx, |view, _| {
@@ -359,4 +439,14 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
     });
     click("docker-project-0", cx);
     view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
+    click("docker-compose-filter-2", cx);
+    view.read_with(cx, |view, _| assert_eq!(view.compose_filter, 2));
+    click("docker-compose-filter-0", cx);
+    // The row menu acts on its project.
+    click("docker-project-more-0", cx);
+    view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
+    click("docker-menu-0", cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.menu.is_none() && matches!(view.overlay, Overlay::Logs(_)));
+    });
 }

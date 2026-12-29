@@ -99,11 +99,13 @@ impl Project {
         if self.files.is_empty() || self.files.len() > 16 || self.env_files.len() > 16 {
             return fail("The Compose files are unknown.");
         }
-        if self
-            .files
-            .iter()
-            .chain(&self.env_files)
-            .any(|file| !plain(file) || !Path::new(file).is_file())
+        // `--env-file /dev/null` is how a project says it wants no env file.
+        let missing = |file: &String| !plain(file) || !Path::new(file).is_file();
+        if self.files.iter().any(missing)
+            || self
+                .env_files
+                .iter()
+                .any(|file| file != "/dev/null" && missing(file))
         {
             return fail("A Compose file is missing.");
         }
@@ -135,6 +137,8 @@ pub struct Container {
     pub mounts: Vec<Mount>,
     pub project: Option<Project>,
     pub service: String,
+    /// Kiri's own image builder, which Kiri keeps out of its lists.
+    pub internal: bool,
 }
 
 impl Container {
@@ -187,6 +191,8 @@ pub struct Volume {
     pub name: String,
     pub driver: String,
     pub project: String,
+    /// Seconds since the epoch, once inspected.
+    pub created: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +202,9 @@ pub struct Network {
     pub driver: String,
     pub scope: String,
     pub project: String,
+    /// Empty until inspected, and for networks without one.
+    pub subnet: String,
+    pub created: Option<i64>,
 }
 
 impl Network {
@@ -247,8 +256,12 @@ impl ComposeVerb {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Container(Verb, String),
-    RemoveImage(String),
-    RemoveVolume(String),
-    RemoveNetwork(String),
+    /// Tags or IDs, removed together.
+    RemoveImages(Vec<String>),
+    /// A detached container from a local image, with its defaults.
+    RunImage(String),
+    RemoveVolumes(Vec<String>),
+    /// By ID.
+    RemoveNetworks(Vec<String>),
     Compose(ComposeVerb, Project, String),
 }

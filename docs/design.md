@@ -83,7 +83,15 @@ A conflicted file replaces the diff with the resolver: Current and Incoming (Bas
 
 ### Docker
 
-Navigasi Docker memakai `list_row` di samping kiri dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI. Dashboard memakai indikator kapasitas CPU dan memori, filter status, serta tabel container yang sama dengan halaman Containers. Logs, Shell dan Start/Stop berada di tiap baris. Aksi tambahan tampil di bawah tabel saat container dipilih. Log dan Inspect menggantikan isi halaman, dengan tombol kembali dan Escape.
+Navigasi Docker memakai `list_row` di samping kiri dengan jumlah tiap resource, dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI.
+
+Dashboard memakai kartu kapasitas CPU dan memori, filter status bertitik warna, lalu pohon container yang sama dengan halaman Compose; filter status bekerja di tempat. Halaman Containers hanya berisi container di luar Compose, dan bila semuanya milik Compose menampilkan tautan ke halaman Compose. Project Compose bisa dilipat; container di luar Compose tampil setelahnya tanpa garis pohon. Tiap baris menampilkan port yang dipublikasikan sebagai link, image tanpa digest, memori dan CPU, aksi Restart dan Start/Stop/Resume, serta menu ⋯.
+
+Compose menampilkan project sebagai pohon dengan garis penghubung ke tiap container, pill filter di toolbar, aksi baris bergaris tepi (`ui::outlined`; Start hijau, Stop merah) dan menu ⋯.
+
+Images, Volumes dan Networks memakai tabel dengan checkbox, pill tag, aksi bergaris tepi (Run, Pull, Remove) dan bar pilihan di toolbar.
+
+Klik baris membuka halaman container: aksi lengkap, CPU, memori, uptime dan propertinya. Log dan Inspect menggantikan isi halaman. Tombol kembali dan Escape mundur satu tingkat.
 
 ## Motion
 

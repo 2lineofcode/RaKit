@@ -1,7 +1,11 @@
 //! The Docker page. All CLI work runs in the background; leaving the page stops it.
 
+mod compose;
+mod containers;
+mod images;
 mod logs;
 mod render;
+mod resources;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -67,6 +71,8 @@ struct Data {
     containers: Vec<Container>,
     images: Vec<docker::Image>,
     volumes: Vec<Volume>,
+    /// Measured once a visit, as the daemon walks the disk for them.
+    volume_sizes: HashMap<String, String>,
     networks: Vec<Network>,
     /// Why a Compose project cannot be run, by name.
     projects: HashMap<String, Option<String>>,
@@ -87,6 +93,10 @@ fn load(
     program: Option<PathBuf>,
     selected: Option<String>,
     tab: Tab,
+    // The first read also counts what the other tabs list, for the sidebar.
+    first: bool,
+    // Volumes already measured.
+    measured: HashMap<String, String>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Loaded {
     let mut loaded = Loaded {
@@ -119,20 +129,71 @@ fn load(
         match tab {
             Tab::Dashboard => data.host = Some(docker.host(cancel)?),
             Tab::Images => data.images = docker.images(cancel)?,
-            Tab::Volumes => data.volumes = docker.volumes(cancel)?,
-            Tab::Networks => data.networks = docker.networks(cancel)?,
-            Tab::Compose => {
-                for project in data.containers.iter().filter_map(|c| c.project.as_ref()) {
-                    data.projects
-                        .entry(project.name.clone())
-                        .or_insert_with(|| project.validate().err().map(|e| e.detail().to_owned()));
+            Tab::Volumes => {
+                data.volumes = docker.volumes(cancel)?;
+                // Details are extra: the list stands without them.
+                let _ = docker.date_volumes(&mut data.volumes, cancel);
+                data.volume_sizes = measured;
+                if data
+                    .volumes
+                    .iter()
+                    .any(|volume| !data.volume_sizes.contains_key(&volume.name))
+                {
+                    data.volume_sizes = docker.volume_sizes(cancel).unwrap_or_default();
                 }
             }
+            Tab::Networks => {
+                data.networks = docker.networks(cancel)?;
+                let _ = docker.detail_networks(&mut data.networks, cancel);
+            }
+            Tab::Compose => {}
             Tab::Containers => {}
         }
+        // The container tree offers Start and Stop only for projects that can run.
+        if matches!(tab, Tab::Dashboard | Tab::Containers | Tab::Compose) {
+            for project in data.containers.iter().filter_map(|c| c.project.as_ref()) {
+                data.projects
+                    .entry(project.name.clone())
+                    .or_insert_with(|| project.validate().err().map(|e| e.detail().to_owned()));
+            }
+        }
+        if first {
+            // A count that cannot be read must not take the page with it.
+            if tab != Tab::Images {
+                data.images = docker.images(cancel).unwrap_or_default();
+            }
+            if tab != Tab::Volumes {
+                data.volumes = docker.volumes(cancel).unwrap_or_default();
+            }
+            if tab != Tab::Networks {
+                data.networks = docker.networks(cancel).unwrap_or_default();
+            }
+        }
+        hide_internal(&mut data);
         Ok(data)
     })();
     loaded
+}
+
+/// Leaves out Kiri's own builder with its state volume and image, as Kiri does,
+/// so both apps count the same things.
+fn hide_internal(data: &mut Data) {
+    let (internal, containers): (Vec<Container>, _) = std::mem::take(&mut data.containers)
+        .into_iter()
+        .partition(|c| c.internal);
+    data.containers = containers;
+    for builder in internal {
+        let state = format!("{}_state", builder.name);
+        data.volumes.retain(|volume| volume.name != state);
+        // Kept when something of the user's runs the same image.
+        if !data
+            .containers
+            .iter()
+            .any(|c| c.image_id == builder.image_id)
+        {
+            data.images.retain(|image| image.id != builder.image_id);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,7 +262,20 @@ pub(crate) struct DockerView {
     filter: Entity<Dropdown>,
     sort: Entity<Dropdown>,
     collapsed_projects: HashSet<String>,
+    /// The container whose page is open.
     selected: Option<String>,
+    /// All, running or stopped on the Compose page.
+    compose_filter: usize,
+    /// The state the Dashboard list is narrowed to.
+    dashboard_filter: usize,
+    menu: Option<compose::RowMenu>,
+    /// Images selected for removal, by reference.
+    picked: HashSet<String>,
+    /// All, in use or unused on the Images page.
+    image_filter: usize,
+    folded_repositories: HashSet<String>,
+    /// The reference field on the Images page shows.
+    pull_open: bool,
     overlay: Overlay,
     _subscriptions: Vec<Subscription>,
 }
@@ -260,6 +334,13 @@ impl DockerView {
             sort,
             collapsed_projects: HashSet::new(),
             selected: None,
+            compose_filter: 0,
+            dashboard_filter: 0,
+            menu: None,
+            picked: HashSet::new(),
+            image_filter: 0,
+            folded_repositories: HashSet::new(),
+            pull_open: false,
             overlay: Overlay::None,
             _subscriptions: subscriptions,
         }
@@ -328,6 +409,12 @@ impl DockerView {
         }
         self.stop_work();
         self.collapsed_projects.clear();
+        self.compose_filter = 0;
+        self.dashboard_filter = 0;
+        self.menu = None;
+        self.picked.clear();
+        self.image_filter = 0;
+        self.folded_repositories.clear();
         self.selected_context = Some(name);
         self.docker = None;
         self.context = None;
@@ -344,6 +431,9 @@ impl DockerView {
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = Overlay::None;
         self.inspecting = None;
+        self.selected = None;
+        self.menu = None;
+        self.picked.clear();
         if self.tab != tab {
             self.tab = tab;
             if let Some((search, _)) = &self.search {
@@ -375,11 +465,17 @@ impl DockerView {
             self.tab,
         );
         let reads = self.reads;
+        let first = self.data.is_none();
+        let measured = self
+            .data
+            .as_ref()
+            .map(|data| data.volume_sizes.clone())
+            .unwrap_or_default();
         let task = cx.background_spawn({
             let cancel = cancel.clone();
             async move {
                 let _finished = finished;
-                load(program, selected, tab, &cancel)
+                load(program, selected, tab, first, measured, &cancel)
             }
         });
         cx.spawn(async move |view, cx| {
@@ -447,11 +543,12 @@ impl DockerView {
                     }
                     if tab != Tab::Volumes {
                         data.volumes = old.volumes;
+                        data.volume_sizes = old.volume_sizes;
                     }
                     if tab != Tab::Networks {
                         data.networks = old.networks;
                     }
-                    if tab != Tab::Compose {
+                    if !matches!(tab, Tab::Dashboard | Tab::Containers | Tab::Compose) {
                         data.projects = old.projects;
                     }
                 }
@@ -462,6 +559,14 @@ impl DockerView {
                 }
                 self.collapsed_projects
                     .retain(|name| data.projects.contains_key(name));
+                let references: HashSet<String> = data
+                    .images
+                    .iter()
+                    .map(|image| image.reference())
+                    .chain(data.volumes.iter().map(|volume| volume.name.clone()))
+                    .chain(data.networks.iter().map(|network| network.id.clone()))
+                    .collect();
+                self.picked.retain(|picked| references.contains(picked));
                 self.data = Some(data);
                 self.problem = None;
             }
@@ -480,7 +585,7 @@ impl DockerView {
 
     /// CPU and memory, on the tabs that show them, one sample at a time.
     fn sample(&mut self, cx: &mut Context<Self>) {
-        let wanted = matches!(self.tab, Tab::Dashboard | Tab::Containers)
+        let wanted = matches!(self.tab, Tab::Dashboard | Tab::Containers | Tab::Compose)
             && matches!(self.overlay, Overlay::None);
         let running = self
             .data
@@ -511,9 +616,17 @@ impl DockerView {
                     return;
                 }
                 view.sampling = None;
+                // Only what is listed, so totals leave out what is hidden.
+                let listed: HashSet<&str> = view
+                    .data
+                    .iter()
+                    .flat_map(|data| &data.containers)
+                    .map(|c| c.id.as_str())
+                    .collect();
                 view.stats = result
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|stats| listed.contains(stats.id.as_str()))
                     .map(|stats| (stats.id.clone(), stats))
                     .collect();
                 view.stats_timer = Some(cx.spawn(async move |view, cx| {
@@ -561,9 +674,10 @@ impl DockerView {
         let destructive = matches!(
             action,
             Action::Container(Verb::Remove, _)
-                | Action::RemoveImage(_)
-                | Action::RemoveVolume(_)
-                | Action::RemoveNetwork(_)
+                | Action::RemoveImages(_)
+                | Action::RunImage(_)
+                | Action::RemoveVolumes(_)
+                | Action::RemoveNetworks(_)
                 | Action::Compose(..)
         );
         if !destructive && !self.remote() {
@@ -578,7 +692,21 @@ impl DockerView {
                     detail.push_str(&format!("\n{file}"));
                 }
             }
-            Action::RemoveVolume(_) => {
+            Action::RemoveImages(references) => {
+                for reference in references.iter().take(20) {
+                    detail.push_str(&format!("\n{reference}"));
+                }
+            }
+            Action::RunImage(_) => {
+                detail.push_str(&format!(
+                    "\n{}",
+                    t("Starts a container with no ports, volumes or variables set.")
+                ));
+            }
+            Action::RemoveVolumes(names) => {
+                for name in names.iter().take(20) {
+                    detail.push_str(&format!("\n{name}"));
+                }
                 detail.push_str(&format!("\n{}", t("The data in this volume is deleted.")));
             }
             _ => {}
@@ -653,6 +781,11 @@ impl DockerView {
             cx.notify();
             return;
         }
+        self.request_pull(reference, window, cx);
+    }
+
+    /// Pulls a reference that is already known to be valid, asking first when remote.
+    fn request_pull(&mut self, reference: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.remote() {
             self.start_pull(reference, cx);
             return;
@@ -799,11 +932,33 @@ impl DockerView {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Overlay::None) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        } else if matches!(self.overlay, Overlay::None) && self.opened().is_some() {
+            self.close_container(window, cx);
+        } else if matches!(self.overlay, Overlay::None) {
             cx.emit(Close);
         } else {
             self.back(window, cx);
         }
+    }
+
+    /// The container whose page shows, while it still exists.
+    fn opened(&self) -> Option<&Container> {
+        let id = self.selected.as_ref()?;
+        self.data.as_ref()?.containers.iter().find(|c| &c.id == id)
+    }
+
+    fn open_container(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_container(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -847,12 +1002,7 @@ impl DockerView {
             .data
             .iter()
             .flat_map(|data| &data.containers)
-            .filter(|c| match filter {
-                1 => matches!(c.state, State::Running | State::Restarting),
-                2 => c.state == State::Paused,
-                3 => c.state == State::Stopped,
-                _ => true,
-            })
+            .filter(|c| state_matches(filter, c.state))
             .filter(|c| {
                 query.is_empty()
                     || [c.name.as_str(), &c.image, &c.id, &c.service]
@@ -874,6 +1024,16 @@ impl DockerView {
             .then_with(|| a.name.cmp(&b.name))
         });
         rows
+    }
+}
+
+/// Whether a state passes the filter at this position in `FILTERS`.
+fn state_matches(filter: usize, state: State) -> bool {
+    match filter {
+        1 => matches!(state, State::Running | State::Restarting),
+        2 => state == State::Paused,
+        3 => state == State::Stopped,
+        _ => true,
     }
 }
 

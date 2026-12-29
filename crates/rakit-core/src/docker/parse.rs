@@ -3,7 +3,7 @@ use super::{
     Stats, Version, Volume, valid_id,
 };
 use serde::{Deserialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Only what the UI shows; `Config.Env` and `Cmd` never leave the daemon.
 pub(super) const CONTAINER_TEMPLATE: &str = concat!(
@@ -19,7 +19,8 @@ pub(super) const CONTAINER_TEMPLATE: &str = concat!(
     r#""service":{{json (index .Config.Labels "com.docker.compose.service")}},"#,
     r#""workdir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"#,
     r#""files":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"#,
-    r#""env_file":{{json (index .Config.Labels "com.docker.compose.project.environment_file")}}}"#,
+    r#""env_file":{{json (index .Config.Labels "com.docker.compose.project.environment_file")}},"#,
+    r#""builder":{{json (index .Config.Labels "dev.kiri.builder")}}}"#,
 );
 pub(super) const VOLUME_TEMPLATE: &str = r#"{"name":{{json .Name}},"driver":{{json .Driver}},"project":{{json (.Label "com.docker.compose.project")}}}"#;
 pub(super) const NETWORK_TEMPLATE: &str = r#"{"id":{{json .ID}},"name":{{json .Name}},"driver":{{json .Driver}},"scope":{{json .Scope}},"project":{{json (.Label "com.docker.compose.project")}}}"#;
@@ -145,6 +146,8 @@ pub(super) fn containers(bytes: &[u8]) -> Result<Vec<Container>> {
         workdir: Option<String>,
         files: Option<String>,
         env_file: Option<String>,
+        #[serde(default)]
+        builder: Option<String>,
     }
     let list = |value: Option<String>| -> Vec<String> {
         value
@@ -200,6 +203,7 @@ pub(super) fn containers(bytes: &[u8]) -> Result<Vec<Container>> {
                     env_files: list(raw.env_file),
                 });
             Ok(Container {
+                internal: raw.builder.as_deref() == Some("1"),
                 name: raw.name.trim_start_matches('/').into(),
                 image: raw.image,
                 image_id: raw.image_id,
@@ -319,6 +323,65 @@ pub(super) fn volumes(input: &[u8]) -> Result<Vec<Volume>> {
             name: raw.name,
             driver: raw.driver,
             project: raw.project,
+            created: None,
+        })
+        .collect())
+}
+
+/// Creation times by volume name.
+pub(super) fn volume_dates(input: &[u8]) -> Result<HashMap<String, i64>> {
+    #[derive(Deserialize)]
+    struct Raw {
+        name: String,
+        created: String,
+    }
+    Ok(lines::<Raw>(input)?
+        .into_iter()
+        .filter_map(|raw| Some((raw.name, timestamp(&raw.created)?)))
+        .collect())
+}
+
+/// `docker system df --verbose`, volumes only.
+pub(super) fn volume_sizes(input: &[u8]) -> Result<HashMap<String, String>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Raw {
+        name: String,
+        size: String,
+    }
+    Ok(lines::<Option<Vec<Raw>>>(input)?
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|raw| (raw.name, raw.size))
+        .collect())
+}
+
+/// Subnets and creation time by network ID.
+pub(super) fn network_details(input: &[u8]) -> Result<HashMap<String, (String, Option<i64>)>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Config {
+        #[serde(default)]
+        subnet: String,
+    }
+    #[derive(Deserialize)]
+    struct Raw {
+        id: String,
+        created: String,
+        ipam: Option<Vec<Config>>,
+    }
+    Ok(lines::<Raw>(input)?
+        .into_iter()
+        .map(|raw| {
+            let subnets: Vec<String> = raw
+                .ipam
+                .unwrap_or_default()
+                .into_iter()
+                .map(|config| config.subnet)
+                .filter(|subnet| !subnet.is_empty())
+                .collect();
+            (raw.id, (subnets.join(", "), timestamp(&raw.created)))
         })
         .collect())
 }
@@ -340,6 +403,8 @@ pub(super) fn networks(input: &[u8]) -> Result<Vec<Network>> {
             driver: raw.driver,
             scope: raw.scope,
             project: raw.project,
+            subnet: String::new(),
+            created: None,
         })
         .collect())
 }

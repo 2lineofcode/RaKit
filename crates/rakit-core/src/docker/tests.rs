@@ -248,11 +248,78 @@ fn compose_needs_the_project_files() {
     assert!(project.validate().is_err());
     std::fs::write(&file, "services: {}").unwrap();
     assert!(project.validate().is_ok());
+    project.env_files = vec!["/dev/null".into()];
+    assert!(project.validate().is_ok());
+    project.env_files = vec!["/nonexistent.env".into()];
+    assert!(project.validate().is_err());
+    project.env_files = vec![];
     project.directory = "relative".into();
     assert!(project.validate().is_err());
     project.directory = directory.path().display().to_string();
     project.name = "-p".into();
     assert!(project.validate().is_err());
+}
+
+#[test]
+fn compose_without_a_service_covers_the_whole_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("compose.yml");
+    std::fs::write(&file, "services: {}").unwrap();
+    let ran = directory.path().join("ran");
+    let docker = fake(directory.path(), "");
+    // `context ls` runs unpinned, without the two words `fake` shifts away.
+    std::fs::write(
+        docker.program(),
+        format!(
+            r#"#!/bin/sh
+if [ "$1 $2" = "context ls" ]; then
+  echo '{{"Name":"test","DockerEndpoint":"unix:///x","Current":true}}'
+else
+  echo "$@" >> '{}'
+fi
+"#,
+            ran.display()
+        ),
+    )
+    .unwrap();
+    let project = Project {
+        name: "shop".into(),
+        directory: directory.path().display().to_string(),
+        files: vec![file.display().to_string()],
+        env_files: vec![],
+    };
+    let action = Action::Compose(ComposeVerb::Stop, project, String::new());
+    docker.act("unix:///x", &action, &idle()).unwrap();
+    let calls = std::fs::read_to_string(&ran).unwrap();
+    assert!(
+        calls.lines().last().unwrap().ends_with("compose.yml stop"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn reads_volume_sizes_and_network_details() {
+    let sizes = parse::volume_sizes(br#"[{"Name":"data","Size":"8.2kB"}]"#).unwrap();
+    assert_eq!(sizes["data"], "8.2kB");
+    assert!(parse::volume_sizes(b"null").unwrap().is_empty());
+    let dates =
+        parse::volume_dates(br#"{"name":"data","created":"2026-12-24T10:00:00+07:00"}"#).unwrap();
+    assert!(dates.contains_key("data"));
+    let details = parse::network_details(
+        br#"{"id":"n1","created":"2026-12-24T10:00:00.5+07:00","ipam":[{"Subnet":"172.18.0.0/16"}]}
+{"id":"n2","created":"0001-01-01T00:00:00Z","ipam":null}"#,
+    )
+    .unwrap();
+    assert_eq!(details["n1"].0, "172.18.0.0/16");
+    assert_eq!(details["n2"], (String::new(), None));
+}
+
+#[test]
+fn marks_the_builder_kiri_keeps_to_itself() {
+    let plain = parse::containers(CONTAINERS.as_bytes()).unwrap();
+    assert!(plain.iter().all(|c| !c.internal));
+    let marked = CONTAINERS.replacen('{', r#"{"builder":"1","#, 1);
+    assert!(parse::containers(marked.as_bytes()).unwrap()[0].internal);
 }
 
 #[test]
@@ -442,22 +509,25 @@ fn real_daemon_lifecycle_on_disposable_resources() {
         .into_iter()
         .find(|n| n.project == name)
         .unwrap();
-    assert!(act(Action::RemoveVolume(volume.clone())).is_err(), "in use");
     assert!(
-        act(Action::RemoveNetwork(network.id.clone())).is_err(),
+        act(Action::RemoveVolumes(vec![volume.clone()])).is_err(),
+        "in use"
+    );
+    assert!(
+        act(Action::RemoveNetworks(vec![network.id.clone()])).is_err(),
         "in use"
     );
     change(Verb::Stop).unwrap();
     change(Verb::Remove).unwrap();
-    act(Action::RemoveVolume(volume)).unwrap();
-    act(Action::RemoveNetwork(network.id)).unwrap();
+    act(Action::RemoveVolumes(vec![volume])).unwrap();
+    act(Action::RemoveNetworks(vec![network.id])).unwrap();
 
     // A tag of our own, so removing it cannot touch the user's alpine.
     let tag = format!("{name}:latest");
     docker
         .run(&["tag", "alpine:latest", &tag], &idle(), QUERY_TIMEOUT)
         .unwrap();
-    act(Action::RemoveImage(tag)).unwrap();
+    act(Action::RemoveImages(vec![tag])).unwrap();
 
     // A registry that refuses the connection, so nothing is downloaded.
     let refused = docker.pull(&endpoint, "127.0.0.1:1/rakit-test:none", &idle(), &|_| {});

@@ -3,6 +3,7 @@
 
 use crate::process_wait::{CollectError, collect_child};
 use std::{
+    collections::HashMap,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -369,6 +370,54 @@ impl Docker {
         parse::networks(&out)
     }
 
+    pub fn date_volumes(&self, volumes: &mut [Volume], cancelled: &AtomicBool) -> Result<()> {
+        let names: Vec<&str> = volumes
+            .iter()
+            .map(|volume| volume.name.as_str())
+            .filter(|name| valid_name(name))
+            .collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let template = r#"{"name":{{json .Name}},"created":{{json .CreatedAt}}}"#;
+        let mut args = vec!["volume", "inspect", "--format", template];
+        args.extend(names);
+        let dates = parse::volume_dates(&self.query(&args, cancelled)?)?;
+        for volume in volumes {
+            volume.created = dates.get(&volume.name).copied();
+        }
+        Ok(())
+    }
+
+    /// Sizes as the daemon words them, by volume name. It reads the whole disk use.
+    pub fn volume_sizes(&self, cancelled: &AtomicBool) -> Result<HashMap<String, String>> {
+        let args = ["system", "df", "--verbose", "--format", "{{json .Volumes}}"];
+        parse::volume_sizes(&self.query(&args, cancelled)?)
+    }
+
+    pub fn detail_networks(&self, networks: &mut [Network], cancelled: &AtomicBool) -> Result<()> {
+        let ids: Vec<&str> = networks
+            .iter()
+            .map(|network| network.id.as_str())
+            .filter(|id| valid_name(id))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let template =
+            r#"{"id":{{json .Id}},"created":{{json .Created}},"ipam":{{json .IPAM.Config}}}"#;
+        let mut args = vec!["network", "inspect", "--format", template];
+        args.extend(ids);
+        let details = parse::network_details(&self.query(&args, cancelled)?)?;
+        for network in networks {
+            if let Some((subnet, created)) = details.get(&network.id) {
+                network.subnet = subnet.clone();
+                network.created = *created;
+            }
+        }
+        Ok(())
+    }
+
     /// `docker inspect` with secrets already masked.
     pub fn inspect(&self, id: &str, cancelled: &AtomicBool) -> Result<String> {
         if !valid_id(id) {
@@ -400,25 +449,43 @@ impl Docker {
                 // Never forced: a running container is refused by the daemon.
                 self.run(&[verb.command(), id], cancelled, ACTION_TIMEOUT)?;
             }
-            Action::RemoveImage(reference) => {
+            Action::RemoveImages(references) => {
+                if references.is_empty() || !references.iter().all(|r| valid_reference(r)) {
+                    return Err(Error::Failed("Invalid image reference.".into()));
+                }
+                let mut args = vec!["image", "rm"];
+                args.extend(references.iter().map(String::as_str));
+                self.run(&args, cancelled, ACTION_TIMEOUT)?;
+            }
+            Action::RunImage(reference) => {
                 if !valid_reference(reference) {
                     return Err(Error::Failed("Invalid image reference.".into()));
                 }
-                self.run(&["image", "rm", reference], cancelled, ACTION_TIMEOUT)?;
+                let args = ["run", "--detach", "--pull", "never", reference];
+                self.run(&args, cancelled, ACTION_TIMEOUT)?;
             }
-            Action::RemoveVolume(name) => {
-                if !valid_name(name) {
+            Action::RemoveVolumes(names) => {
+                if names.is_empty() || !names.iter().all(|name| valid_name(name)) {
                     return Err(Error::Failed("Invalid volume name.".into()));
                 }
-                self.unused(&format!("volume={name}"), cancelled)?;
-                self.run(&["volume", "rm", name], cancelled, ACTION_TIMEOUT)?;
+                // All are checked first, so nothing goes if one is in use.
+                for name in names {
+                    self.unused(&format!("volume={name}"), cancelled)?;
+                }
+                let mut args = vec!["volume", "rm"];
+                args.extend(names.iter().map(String::as_str));
+                self.run(&args, cancelled, ACTION_TIMEOUT)?;
             }
-            Action::RemoveNetwork(id) => {
-                if !valid_id(id) {
+            Action::RemoveNetworks(ids) => {
+                if ids.is_empty() || !ids.iter().all(|id| valid_name(id)) {
                     return Err(Error::Failed("Invalid network ID.".into()));
                 }
-                self.unused(&format!("network={id}"), cancelled)?;
-                self.run(&["network", "rm", id], cancelled, ACTION_TIMEOUT)?;
+                for id in ids {
+                    self.unused(&format!("network={id}"), cancelled)?;
+                }
+                let mut args = vec!["network", "rm"];
+                args.extend(ids.iter().map(String::as_str));
+                self.run(&args, cancelled, ACTION_TIMEOUT)?;
             }
             Action::Compose(verb, project, service) => {
                 self.compose(*verb, project, service, cancelled)?;
@@ -444,7 +511,8 @@ impl Docker {
         cancelled: &AtomicBool,
     ) -> Result<()> {
         let paths = project.validate()?;
-        if !valid_name(service) {
+        // Empty means every service of the project.
+        if !service.is_empty() && !valid_name(service) {
             return Err(Error::Failed("Invalid service name.".into()));
         }
         let mut args = vec![
@@ -460,7 +528,8 @@ impl Docker {
         for file in &paths.env_files {
             args.extend(["--env-file", file]);
         }
-        args.extend([verb.command(), service]);
+        args.push(verb.command());
+        args.extend((!service.is_empty()).then_some(service));
         let mut command = self.command(&args);
         command.current_dir(&paths.directory);
         let output = self.output(command, cancelled, ACTION_TIMEOUT)?;
