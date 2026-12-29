@@ -129,6 +129,34 @@ pub fn quoted_or_comment_end(sql: &str, start: usize) -> Option<usize> {
     }
 }
 
+pub const PLAN_PREFIX: &str = "EXPLAIN (FORMAT TEXT) ";
+
+fn read_query(sql: &str) -> Result<(&str, bool), &'static str> {
+    if let Some(body) = sql.strip_prefix(PLAN_PREFIX) {
+        // Only the fixed prefix is admitted. User options such as ANALYZE execute SQL.
+        pg_query_body(body)?;
+        return Ok((single(sql)?.0, true));
+    }
+    Ok((pg_query_body(sql)?, false))
+}
+
+#[test]
+fn explain_plan_accepts_one_read_and_no_execution_options() {
+    assert!(matches!(
+        read_query("EXPLAIN (FORMAT TEXT) SELECT 1;"),
+        Ok((_, true))
+    ));
+    for body in [
+        "ANALYZE SELECT 1",
+        "SELECT 1; SELECT 2",
+        "DELETE FROM t",
+        "",
+    ] {
+        assert!(read_query(&format!("{PLAN_PREFIX}{body}")).is_err());
+    }
+    assert!(read_query("EXPLAIN ANALYZE SELECT 1").is_err());
+}
+
 fn pg_query_body(sql: &str) -> Result<&str, &'static str> {
     let (sql, keyword) = single(sql)?;
     if !matches!(keyword.as_str(), "select" | "with" | "values" | "table") {
@@ -499,7 +527,7 @@ pub async fn run(
     page: Option<PageRequest>,
     canceled: &AtomicBool,
 ) -> Result<ReadResult, &'static str> {
-    let sql = pg_query_body(sql)?;
+    let (sql, plan) = read_query(sql)?;
     if canceled.load(Ordering::Acquire) {
         return Err("Query canceled.");
     }
@@ -514,6 +542,29 @@ pub async fn run(
         let original = client.prepare(sql).await.map_err(failed)?;
         if !original.params().is_empty() {
             return Err(PARAMS);
+        }
+        if plan {
+            use futures_lite::StreamExt;
+            let data = client.query_raw(&original, std::iter::empty::<&str>()).await.map_err(failed)?;
+            tokio::pin!(data);
+            let mut result = Rows {
+                columns: vec!["QUERY PLAN".into()],
+                ..Rows::default()
+            };
+            let mut remaining = MAX_BYTES;
+            while let Some(row) = data.next().await {
+                let row = row.map_err(failed)?;
+                let line: &str = row.try_get(0).map_err(failed)?;
+                if line.len() > remaining || result.rows.len() == MAX_ROWS {
+                    result.truncated = true;
+                    break;
+                }
+                remaining -= line.len();
+                result.rows.push(vec![Some(line.to_owned())]);
+            }
+            // The dedicated read-only connection closes here, including a truncated stream.
+            result.elapsed_ms = start.elapsed().as_millis() as u64;
+            return Ok(ReadResult::Raw(result));
         }
         let count = original.columns().len();
         if count == 0 {

@@ -18,7 +18,7 @@ const COLUMNS: [(&str, Col, bool); 5] = [
     ("Process", Col::Flex(31.), false),
     ("Protocol", Col::Flex(16.), false),
     ("Local address", Col::Flex(33.), false),
-    ("", Col::Fixed(42.), false),
+    ("", Col::Fixed(76.), false),
 ];
 
 pub(super) struct LocalPortsPane {
@@ -32,6 +32,7 @@ pub(super) struct LocalPortsPane {
     _quit: Subscription,
     snapshot: Option<Snapshot>,
     error: Option<String>,
+    stop_notice: Option<String>,
     copied: Option<String>,
     pending_focus: Cell<bool>,
 }
@@ -67,6 +68,7 @@ impl LocalPortsPane {
             _quit: quit,
             snapshot: None,
             error: None,
+            stop_notice: None,
             copied: None,
             pending_focus: Cell::new(false),
         }
@@ -93,6 +95,54 @@ impl LocalPortsPane {
                 job.stop();
             }
         }
+    }
+
+    fn terminate(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(token) = entry.signal_identity.clone() else {
+            return;
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!(
+                "{} {} (PID {}) · {}",
+                t("Terminate"),
+                entry.process,
+                entry.pid,
+                endpoint(entry)
+            ),
+            Some(t(
+                "This asks the process to exit. Unsaved work may be lost.",
+            )),
+            &[t("Cancel"), t("Terminate")],
+            cx,
+        );
+        let name = entry.process.clone();
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let Ok(task) = this.update(cx, |pane, cx| {
+                pane.active.then(|| {
+                    cx.background_spawn(async move {
+                        use rakit_network::system_monitor::{self, Action};
+                        system_monitor::stop_process(&token, Action::Terminate)
+                    })
+                })
+            }) else {
+                return;
+            };
+            let Some(task) = task else { return };
+            let result = task.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.stop_notice = Some(match result {
+                    Ok(()) => tf("Signal sent to {0}.", &[&name]),
+                    Err(error) => error,
+                });
+                pane.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -289,6 +339,8 @@ impl Render for LocalPortsPane {
                         };
                         let report = report(entry);
                         let done = copied.as_ref() == Some(&report);
+                        let stop = weak.clone();
+                        let target = entry.clone();
                         let weak = weak.clone();
                         ui::table_row(("binding", index), theme)
                             .child(
@@ -350,28 +402,43 @@ impl Render for LocalPortsPane {
                                     })
                                     .child(detail(scope(entry))),
                             )
-                            .child(ui::cell(COLUMNS[4].1).child(ui::row_actions().child(
-                                ui::icon_button(
-                                    ("copy-binding", index),
-                                    if done { "check" } else { "copy" },
-                                    t(if done {
-                                        "Binding copied"
-                                    } else {
-                                        "Copy binding"
-                                    }),
-                                    !stale,
-                                    theme,
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            report.clone(),
-                                        ));
-                                        let _ = weak.update(cx, |pane, cx| {
-                                            pane.copied = Some(report.clone());
-                                            cx.notify();
-                                        });
-                                    },
+                            .child(
+                                ui::cell(COLUMNS[4].1).child(
+                                    ui::row_actions()
+                                        .child(ui::icon_button(
+                                            ("stop-binding", index),
+                                            "debug-stop",
+                                            t("Terminate"),
+                                            !stale && target.signal_identity.is_some(),
+                                            theme,
+                                            move |_, window, cx| {
+                                                let _ = stop.update(cx, |pane, cx| {
+                                                    pane.terminate(&target, window, cx)
+                                                });
+                                            },
+                                        ))
+                                        .child(ui::icon_button(
+                                            ("copy-binding", index),
+                                            if done { "check" } else { "copy" },
+                                            t(if done {
+                                                "Binding copied"
+                                            } else {
+                                                "Copy binding"
+                                            }),
+                                            !stale,
+                                            theme,
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    report.clone(),
+                                                ));
+                                                let _ = weak.update(cx, |pane, cx| {
+                                                    pane.copied = Some(report.clone());
+                                                    cx.notify();
+                                                });
+                                            },
+                                        )),
                                 ),
-                            )))
+                            )
                     })
                     .collect()
             })
@@ -404,6 +471,7 @@ impl Render for LocalPortsPane {
         };
 
         let mut messages: Vec<String> = self.error.clone().into_iter().collect();
+        messages.extend(self.stop_notice.clone());
         if !stale
             && self
                 .snapshot

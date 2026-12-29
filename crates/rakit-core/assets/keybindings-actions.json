@@ -11,6 +11,7 @@
   "workspace:database": ["Database workspace", "alt+4"],
   "workspace:system-monitor": ["System Monitor", "alt+5"],
   "workspace:close": ["Close active view, preview or pane", "cmd+w"],
+  "terminal:reopen-tab": ["Reopen Closed Tab", "cmd+shift+t"],
   "terminal:new-tab": ["New terminal tab", "cmd+t"],
   "terminal:close-tab": ["Close terminal tab", "cmd+shift+w"],
   "terminal:next-tab": ["Next tab", "ctrl+tab", "cmd+alt+right"],

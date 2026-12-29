@@ -51,6 +51,8 @@ pub struct Document {
     marks: Vec<(Range<usize>, Range<usize>, Replace)>,
     max_inline_len: usize,
     pub blocks: Vec<Block>,
+    pub wiki: Vec<Range<usize>>,
+    pub shells: Vec<(usize, String)>,
     headings: Vec<(Range<usize>, u8)>,
     quotes: Vec<Range<usize>>,
     code: Vec<Range<usize>>,
@@ -124,6 +126,19 @@ impl Document {
                 return;
             }
             Node::Code(_) | Node::Math(_) => {
+                if let Node::Code(code) = node
+                    && matches!(
+                        code.lang.as_deref(),
+                        Some("sh" | "bash" | "shell" | "zsh" | "fish")
+                    )
+                    && !code.value.trim().is_empty()
+                    && !code
+                        .value
+                        .chars()
+                        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+                {
+                    self.shells.push((lines.start, code.value.clone()));
+                }
                 self.blocks.push(Block {
                     range: lines.clone(),
                     kind: BlockKind::Rendered,
@@ -267,6 +282,17 @@ impl Document {
                 self.marks.push((range.clone(), lines, Replace::Hidden));
             }
             Node::Text(_) => {
+                static WIKI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"\[\[[^\[\]\r\n]+\]\]").expect("wiki link pattern")
+                });
+                for link in WIKI.find_iter(source) {
+                    if source[..link.start()].ends_with('\\') {
+                        continue;
+                    }
+                    let span = range.start + link.start()..range.start + link.end();
+                    self.style(span.clone(), |style| style.link = true);
+                    self.wiki.push(span);
+                }
                 // Backslash escapes disappear outside the edited line.
                 let bytes = source.as_bytes();
                 let mut index = 0;
@@ -823,9 +849,53 @@ pub fn apply(text: &str, selection: Range<usize>, action: Action) -> Edit {
     }
 }
 
+/// Fence each selected command separately, including commands that contain Markdown.
+pub fn runbook(commands: &[String]) -> Option<String> {
+    let mut body = String::new();
+    for command in commands {
+        if !rakit_core::history::storable(command) {
+            return None;
+        }
+        let longest = command
+            .split(|ch| ch != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or_default();
+        let fence = "`".repeat((longest + 1).max(3));
+        body.push_str(&format!("{fence}sh\n{command}\n{fence}\n\n"));
+        if body.len() > 65536 {
+            return None;
+        }
+    }
+    (!body.is_empty()).then_some(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runbook_links_skip_code_and_preserve_multiline_commands() {
+        let commands = [
+            "pwd".to_owned(),
+            "echo '```'\necho '[[private]]'".to_owned(),
+        ];
+        let body = runbook(&commands).unwrap() + "[[猫]] and `[[not a link]]`";
+        let parsed = Document::parse(&body);
+        assert_eq!(parsed.wiki.len(), 1);
+        assert_eq!(&body[parsed.wiki[0].clone()], "[[猫]]");
+        assert_eq!(
+            parsed
+                .shells
+                .into_iter()
+                .map(|(_, command)| command)
+                .collect::<Vec<_>>(),
+            commands
+        );
+        assert!(runbook(&[" secret".into()]).is_none());
+        assert!(runbook(&vec!["x".repeat(8192); 8]).is_none());
+        assert!(Document::parse("```python\nx\n```").shells.is_empty());
+    }
 
     fn shown(text: &str, selection: Range<usize>) -> String {
         let document = Document::parse(text);

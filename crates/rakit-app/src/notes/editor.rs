@@ -24,6 +24,8 @@ pub fn bind(cx: &mut App) {
 
 pub enum Event {
     Changed(String),
+    Follow(String),
+    Command(String),
     TooLarge,
     /// The context menu was requested at this window position.
     Menu(Point<Pixels>),
@@ -95,7 +97,8 @@ pub struct NoteEditor {
     redo: Vec<(String, Range<usize>)>,
     /// Where the next typed character joins the previous undo step.
     typing: Option<usize>,
-    document: Document,
+    pub(super) document: Document,
+    pub(super) titles: Vec<String>,
     live: bool,
     pub read_only: bool,
     focus: FocusHandle,
@@ -137,6 +140,7 @@ impl NoteEditor {
             redo: Vec::new(),
             typing: None,
             document: Document::default(),
+            titles: Vec::new(),
             live: true,
             read_only: false,
             focus: cx.focus_handle(),
@@ -157,6 +161,43 @@ impl NoteEditor {
 
     pub(super) fn set_header(&mut self, title: Entity<InputState>, disabled: bool) {
         self.header = Some((title, disabled));
+    }
+
+    fn wiki_prefix(&self) -> Option<&str> {
+        if self.read_only || self.marked.is_some() || !self.selection.is_empty() {
+            return None;
+        }
+        let cursor = self.cursor();
+        let line = document::line_start(&self.text, cursor)..cursor;
+        let (_, prefix) = self.text[line.clone()].rsplit_once("[[")?;
+        (!prefix.contains(['[', ']']) && !self.document.line(&line).code).then_some(prefix)
+    }
+
+    fn suggestions(&self) -> Vec<String> {
+        let Some(prefix) = self.wiki_prefix() else {
+            return vec![];
+        };
+        let needle = prefix.to_lowercase();
+        self.titles
+            .iter()
+            .filter(|title| title.to_lowercase().contains(&needle))
+            .take(6)
+            .cloned()
+            .collect()
+    }
+
+    fn complete_link(&mut self, title: &str, cx: &mut Context<Self>) {
+        let Some(prefix) = self.wiki_prefix() else {
+            return;
+        };
+        let at = self.cursor();
+        let end = at
+            + self.text[at..]
+                .chars()
+                .take(2)
+                .take_while(|&c| c == ']')
+                .count();
+        self.insert(at - prefix.len()..end, &format!("{title}]]"), cx);
     }
 
     /// Blink the caret for as long as the editor keeps the keyboard.
@@ -813,6 +854,16 @@ impl NoteEditor {
             cx.emit(Event::Menu(event.position));
             return;
         }
+        if self.live
+            && !event.modifiers.shift
+            && event.click_count == 1
+            && let Some(link) = self.document.wiki.iter().find(|link| link.contains(&at))
+        {
+            cx.emit(Event::Follow(
+                self.text[link.start + 2..link.end - 2].trim().to_owned(),
+            ));
+            return;
+        }
         match event.click_count {
             1 => {
                 if event.modifiers.shift {
@@ -1048,6 +1099,20 @@ impl NoteEditor {
                 TextView::markdown(("note-widget", index), source)
                     .markdown_extensions(self.extensions())
                     .on_link_click(|url, _, _, cx| open_link(url, cx)),
+            )
+            .children(
+                self.document
+                    .shells
+                    .binary_search_by_key(&start, |(at, _)| *at)
+                    .ok()
+                    .map(|index| {
+                        let command = self.document.shells[index].1.clone();
+                        crate::ui::button(("note-runbook", index), t("Send to terminal"), theme)
+                            .tab_index(0)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(Event::Command(command.clone()))
+                            }))
+                    }),
             )
             // A double click opens the source, so links stay clickable.
             .on_mouse_down(
@@ -1350,6 +1415,8 @@ impl Render for NoteEditor {
                     window.focus_next(cx);
                 } else if editor.table.editing() {
                     table::step(editor, 1, false, window, cx);
+                } else if let Some(title) = editor.suggestions().first() {
+                    editor.complete_link(title, cx);
                 } else {
                     editor.indent(false, cx);
                 }
@@ -1442,7 +1509,35 @@ impl Render for NoteEditor {
                 .absolute()
                 .size_0(),
             );
-        div().relative().size_full().child(page).children(outline)
+        let suggestions = if self.focus.is_focused(window) {
+            self.suggestions()
+        } else {
+            Vec::new()
+        };
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .children(outline)
+            .when(!suggestions.is_empty(), |page| {
+                page.child(
+                    crate::ui::popup(theme)
+                        .absolute()
+                        .left(px(12.))
+                        .bottom(px(12.))
+                        .p(px(4.))
+                        .children(suggestions.into_iter().enumerate().map(|(i, title)| {
+                            crate::ui::list_row(("wiki-suggestion", i), i == 0, theme)
+                                .px(px(8.))
+                                .py(px(4.))
+                                .child(title.clone())
+                                .on_click(cx.listener(move |editor, _, window, cx| {
+                                    editor.complete_link(&title, cx);
+                                    window.focus(&editor.focus, cx);
+                                }))
+                        })),
+                )
+            })
     }
 }
 

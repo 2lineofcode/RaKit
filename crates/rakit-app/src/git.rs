@@ -40,6 +40,7 @@ const PULL_STATES: [(&str, &str); 4] = [
 pub use send::SharedReview;
 
 pub enum Event {
+    Worktree(std::path::PathBuf, String),
     Close,
     Updated,
     /// Text for the CLI agent's input; `review` marks the pending comments.
@@ -152,6 +153,8 @@ enum Menu {
 /// What a typed name or message is for.
 #[derive(Clone)]
 enum Ask {
+    Worktree,
+    LaunchAgent(String),
     Commit(&'static str, String, &'static str),
     Branch(&'static str, Branch),
     Comment(send::Place),
@@ -616,7 +619,7 @@ impl GitPanel {
         match ask {
             Ask::Branch(..) => &self.catalog_focus,
             Ask::Commit(..) => &self.commits_focus,
-            Ask::Comment(..) => &self.focus,
+            Ask::Comment(..) | Ask::Worktree | Ask::LaunchAgent(_) => &self.focus,
         }
         .focus(window, cx);
     }
@@ -781,6 +784,15 @@ impl GitPanel {
         cx: &mut Context<Self>,
         work: impl FnOnce(git::Repository<'_>, &AtomicBool) -> Result<(), String> + Send + 'static,
     ) {
+        self.write_then(cx, work, |_, _| {});
+    }
+
+    fn write_then<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(git::Repository<'_>, &AtomicBool) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(T, &mut Context<Self>) + 'static,
+    ) {
         let target = self.target.clone();
         if self.busy || target.repository().is_none() {
             return;
@@ -827,7 +839,10 @@ impl GitPanel {
                 panel.close_detail();
                 panel.refresh(cx);
                 // After the refresh, which clears the previous error.
-                panel.error = result.err();
+                match result {
+                    Ok(value) => done(value, cx),
+                    Err(error) => panel.error = Some(error),
+                }
                 if panel.offers_stash() {
                     let focus = panel.stash_message.focus_handle(cx);
                     let _ = panel
@@ -1008,6 +1023,40 @@ impl GitPanel {
         self.focus_after_ask(&ask, window, cx);
         match ask {
             Ask::Commit(..) => unreachable!(),
+            Ask::Worktree => {
+                self.prompt_for(
+                    Ask::LaunchAgent(text),
+                    t("Create worktree and launch CLI agent"),
+                    "codex",
+                    window,
+                    cx,
+                );
+            }
+            Ask::LaunchAgent(name) => {
+                if !crate::pane::is_agent_executable(&text) {
+                    self.error =
+                        Some(t("Enter a supported CLI agent executable without arguments.").into());
+                    self.prompt_for(
+                        Ask::LaunchAgent(name),
+                        t("Create worktree and launch CLI agent"),
+                        &text,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                self.write_then(
+                    cx,
+                    move |repo, stop| {
+                        let git::Repository::Local(cwd) = repo else {
+                            return Err("Select a local repository.".into());
+                        };
+                        git::branches::agent_worktree(cwd, &name, stop)
+                            .map_err(|error| rakit_core::i18n::translate(&error))
+                    },
+                    move |path, cx| cx.emit(Event::Worktree(path, text)),
+                );
+            }
             Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),
             Ask::Comment(place) => {
                 self.add_comment(place, text);

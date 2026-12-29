@@ -29,21 +29,25 @@ fn host(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 fn read(path: &Path) -> String {
+    bounded_read(path, 128 * 1024).unwrap_or_default()
+}
+
+fn bounded_read(path: &Path, limit: u64) -> Option<String> {
     let Ok(file) = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
     else {
-        return String::new();
+        return None;
     };
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return String::new();
+        return None;
     }
     let mut bytes = vec![];
-    if file.take(128 * 1024).read_to_end(&mut bytes).is_err() {
-        return String::new();
+    if file.take(limit).read_to_end(&mut bytes).is_err() {
+        return None;
     }
-    String::from_utf8(bytes).unwrap_or_default()
+    String::from_utf8(bytes).ok()
 }
 fn words(line: &str) -> Vec<String> {
     let mut output = vec![];
@@ -225,3 +229,49 @@ fn ranked(names: Vec<(String, String)>, fragment: &str) -> Vec<Candidate> {
 #[cfg(test)]
 #[path = "tests/ssh.rs"]
 mod ported_tests;
+
+/// Read only literal aliases. Never ask ssh -G to evaluate Match exec.
+pub fn ssh_import(path: &Path) -> Result<(Vec<String>, Vec<String>), &'static str> {
+    let text = bounded_read(path, 128 * 1024 + 1)
+        .filter(|text| text.len() <= 128 * 1024)
+        .ok_or("Cannot read ~/.ssh/config (UTF-8, maximum 128 KiB).")?;
+    let mut aliases = Vec::new();
+    let mut seen = HashSet::new();
+    let mut options = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        let parts = words(line);
+        let Some(key) = parts.first() else { continue };
+        if key.eq_ignore_ascii_case("host") {
+            for alias in &parts[1..] {
+                if host(alias)
+                    && alias.len() <= 253
+                    && alias.as_bytes()[0].is_ascii_alphanumeric()
+                    && seen.insert(alias.to_ascii_lowercase())
+                {
+                    aliases.push(alias.clone());
+                }
+            }
+        } else if key.len() <= 40 && key.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            options.insert(key.to_ascii_lowercase());
+        }
+    }
+    Ok((aliases, options.into_iter().collect()))
+}
+
+#[test]
+fn import_skips_patterns_and_never_copies_option_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    std::fs::write(
+        &path,
+        "Host=web WEB db !skip *.dev
+ User example
+ ProxyJump bastion
+Include other
+",
+    )
+    .unwrap();
+    let (aliases, options) = ssh_import(&path).unwrap();
+    assert_eq!(aliases, ["web", "db"]);
+    assert_eq!(options, ["include", "proxyjump", "user"]);
+}

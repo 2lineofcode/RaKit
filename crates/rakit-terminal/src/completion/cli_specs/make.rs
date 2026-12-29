@@ -197,3 +197,62 @@ pub(in crate::completion) fn targets(bytes: &[u8], prefix: &str) -> Vec<Candidat
     }
     candidates
 }
+
+/// Discover literal task names without running project code.
+pub fn project_tasks(cwd: &str) -> Vec<String> {
+    let bytes = local(
+        cwd,
+        &Source {
+            file: Some("package.json".into()),
+            ..Default::default()
+        },
+    );
+    let mut commands = Vec::new();
+    if bytes.len() <= MAX_BYTES
+        && let Ok(package) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && let Some(scripts) = package.get("scripts").and_then(|v| v.as_object())
+    {
+        for (name, script) in scripts {
+            if script.is_string()
+                && !name.is_empty()
+                && name.len() <= 128
+                && !name.starts_with('-')
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_./:-".contains(&c))
+            {
+                commands.push(format!("npm run {name}"));
+            }
+            if commands.len() == 128 {
+                break;
+            }
+        }
+    }
+    commands.extend(
+        targets(&local(cwd, &Source::default()), "")
+            .into_iter()
+            .filter(|target| target.value.len() <= 128 && !target.value.starts_with('-'))
+            .take(128)
+            .map(|target| format!("make {}", target.value)),
+    );
+    commands
+}
+
+#[test]
+fn project_tasks_only_offer_literal_names() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("package.json"),
+        r#"{"scripts":{"test:ui":"anything","bad;exit":"x","--help":"x","bad":false}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Makefile"),
+        "build: dep\n\t@echo hi\n--bad:\n",
+    )
+    .unwrap();
+    assert_eq!(
+        project_tasks(dir.path().to_str().unwrap()),
+        ["npm run test:ui", "make build"]
+    );
+}

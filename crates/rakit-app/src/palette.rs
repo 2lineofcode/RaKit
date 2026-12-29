@@ -28,6 +28,9 @@ use std::{
 
 #[derive(Clone)]
 pub enum Choice {
+    AgentPane(EntityId),
+    SaveProject(String),
+    OpenProject(String),
     /// Run a workspace action, named by its palette key.
     Action(&'static str),
     /// A saved command, and whether it was filled from a template.
@@ -212,7 +215,10 @@ pub struct Palette {
     menu: Option<(SavedCommand, Point<Pixels>)>,
     /// Where the selected row was last painted, to anchor its menu.
     row: Rc<Cell<Point<Pixels>>>,
+    projects: Vec<String>,
+    tasks: Vec<String>,
     saved: Vec<SavedCommand>,
+    agents: Vec<Item>,
     hosts: Vec<Item>,
     notes: Vec<Item>,
     databases: Vec<Item>,
@@ -220,7 +226,7 @@ pub struct Palette {
     /// The saved commands are still being read.
     loading: bool,
     shortcuts: Overrides,
-    data: Option<DataDir>,
+    data: DataDir,
     error: Option<&'static str>,
     _task: Option<Task<()>>,
     /// A save or delete in progress; repeats are ignored until it ends.
@@ -235,6 +241,7 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(
+        data: DataDir,
         prefix: &str,
         cwd: Option<String>,
         remote: Option<rakit_terminal::RemoteTarget>,
@@ -263,14 +270,17 @@ impl Palette {
             scroll: ScrollHandle::new(),
             menu: None,
             row: Rc::default(),
+            projects: Vec::new(),
+            tasks: Vec::new(),
             saved: Vec::new(),
+            agents: Vec::new(),
             hosts: Vec::new(),
             notes: Vec::new(),
             databases: Vec::new(),
             recent: Vec::new(),
             loading: false,
             shortcuts: Overrides::new(),
-            data: DataDir::from_env().ok(),
+            data,
             error: None,
             _task: None,
             writing: None,
@@ -392,13 +402,17 @@ impl Palette {
 
     /// Read saved commands, recents and the other catalogs again.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some(data) = self.data.clone() else {
-            return;
-        };
+        let data = self.data.clone();
         self.loading = true;
+        let local = self.cwd.clone().filter(|_| self.remote.is_none());
         let task = cx.background_spawn(async move {
             let shortcuts = keybindings::parse_overrides(keybindings::read(&data).as_deref());
             (
+                local
+                    .as_deref()
+                    .map(rakit_terminal::completion::project_tasks)
+                    .unwrap_or_default(),
+                crate::workspace::projects::names(&data),
                 saved::load(&data),
                 saved::recents(&data),
                 shortcuts.unwrap_or_default(),
@@ -412,7 +426,7 @@ impl Palette {
             )
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (loaded, recent, shortcuts, hosts, notes, databases) = task.await;
+            let (tasks, projects, loaded, recent, shortcuts, hosts, notes, databases) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.error = loaded
@@ -421,6 +435,8 @@ impl Palette {
                     .copied()
                     .or(hosts.as_ref().err().copied())
                     .or(databases.as_ref().err().copied());
+                this.projects = projects;
+                this.tasks = tasks;
                 this.saved = loaded.unwrap_or_default();
                 this.hosts = hosts.unwrap_or_default();
                 this.notes = notes;
@@ -433,16 +449,72 @@ impl Palette {
     }
 
     fn writable(&mut self) -> bool {
-        let writable = self.data.as_ref().is_some_and(DataDir::is_writable);
+        let writable = self.data.is_writable();
         if !writable {
             self.error = Some("The RaKit profile is read-only until the port is validated.");
         }
         writable
     }
 
+    pub fn set_agents(
+        &mut self,
+        agents: Vec<(EntityId, String, &'static str)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents = agents
+            .into_iter()
+            .map(|(id, label, glyph)| {
+                item(
+                    format!("agent:{id:?}"),
+                    label,
+                    glyph,
+                    Target::Choice(Choice::AgentPane(id)),
+                )
+            })
+            .collect();
+        cx.notify();
+    }
+
     /// What the list shows, group by group.
     fn groups(&self, cx: &App) -> Vec<Group> {
         let raw = self.query.read(cx).value();
+        if let Some(query) = raw.strip_prefix("agents:") {
+            let query = query.trim().to_lowercase();
+            let items = self
+                .agents
+                .iter()
+                .filter(|agent| agent.label.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+            return vec![Group {
+                label: t("Agent Inbox"),
+                items,
+            }];
+        }
+        if let Some(name) = raw.strip_prefix("workspace:") {
+            let name = name.trim();
+            let label = if name.is_empty() {
+                t("Workspace name").to_owned()
+            } else {
+                format!("{} · {name}", t("Save workspace"))
+            };
+            let items = vec![Item {
+                detail: t(
+                    "Active tab, matching Saved Commands, running tunnels and connected database",
+                )
+                .into(),
+                ..item(
+                    "save-workspace",
+                    label,
+                    "terminal",
+                    Target::Choice(Choice::SaveProject(name.to_owned())),
+                )
+            }];
+            return vec![Group {
+                label: t("Project Workspaces"),
+                items,
+            }];
+        }
         if raw.starts_with('@') {
             let items = match &self.files {
                 Some(Ok((items, _))) => items.clone(),
@@ -487,8 +559,25 @@ impl Palette {
             items: commands,
         }];
         if !saved_only {
+            groups.push(Group {
+                label: t("Project tasks"),
+                items: self
+                    .tasks
+                    .iter()
+                    .map(|command| Item {
+                        category: Some(t("Project tasks")),
+                        alias: "Project tasks",
+                        ..item(
+                            format!("task:{command}"),
+                            command.clone(),
+                            "terminal",
+                            Target::Choice(Choice::Insert(command.clone(), true)),
+                        )
+                    })
+                    .collect(),
+            });
             let mut hosts = self.hosts.clone();
-            if self.data.as_ref().is_some_and(DataDir::is_writable) {
+            if self.data.is_writable() {
                 hosts.push(action("new-ssh", "New SSH host", "plus"));
             }
             groups.push(Group {
@@ -496,7 +585,7 @@ impl Palette {
                 items: hosts,
             });
             let mut notes = self.notes.clone();
-            if self.data.as_ref().is_some_and(DataDir::is_writable) {
+            if self.data.is_writable() {
                 notes.push(action("new-note", "New note", "plus"));
             }
             groups.push(Group {
@@ -515,6 +604,12 @@ impl Palette {
             let monitor_chord =
                 keybindings::shortcut_label(&self.shortcuts, "workspace:system-monitor");
             let mut go = vec![
+                action("agent-inbox", "Agent Inbox", "terminal"),
+                action(
+                    "broadcast",
+                    "Broadcast draft to all panes in this tab",
+                    "terminal",
+                ),
                 Item {
                     shortcut: (!monitor_chord.is_empty()).then_some(monitor_chord),
                     ..page(
@@ -577,6 +672,23 @@ impl Palette {
                 })
                 .into(),
             });
+            let mut projects = vec![action(
+                "name-project",
+                "Save Active Tab as Workspace…",
+                "plus",
+            )];
+            projects.extend(self.projects.iter().map(|name| {
+                item(
+                    format!("project:{name}"),
+                    name.clone(),
+                    "terminal",
+                    Target::Choice(Choice::OpenProject(name.clone())),
+                )
+            }));
+            groups.push(Group {
+                label: t("Project Workspaces"),
+                items: projects,
+            });
             let chorded = |key, label, glyph, shortcut: &str| {
                 let chord = keybindings::shortcut_label(&self.shortcuts, shortcut);
                 Item {
@@ -587,6 +699,12 @@ impl Palette {
             groups.push(Group {
                 label: t("Terminal"),
                 items: vec![
+                    chorded(
+                        "reopen-tab",
+                        "Reopen Closed Tab",
+                        "terminal",
+                        "terminal:reopen-tab",
+                    ),
                     chorded("new-tab", "New Tab", "plus", "terminal:new-tab"),
                     chorded(
                         "split-right",
@@ -739,16 +857,21 @@ impl Palette {
         let Some(item) = self.entries(cx).into_iter().nth(index) else {
             return;
         };
+        if let Target::Choice(Choice::SaveProject(name)) = &item.target
+            && !crate::workspace::projects::valid_name(name)
+        {
+            self.error = Some("Enter a workspace name up to 80 bytes without slashes.");
+            cx.notify();
+            return;
+        }
         // Editors and settings results are not remembered, as in RaKit.
         let remember = !matches!(
             item.target,
-            Target::NewSaved | Target::Choice(Choice::Settings(..) | Choice::File(..))
+            Target::NewSaved
+                | Target::Choice(Choice::Settings(..) | Choice::File(..) | Choice::AgentPane(_))
         );
-        if let Some(data) = self
-            .data
-            .clone()
-            .filter(|data| remember && data.is_writable())
-        {
+        if remember && self.data.is_writable() {
+            let data = self.data.clone();
             let key = item.key.clone();
             cx.background_spawn(async move {
                 if let Err(error) = saved::record_recent(&data, &key) {
@@ -959,9 +1082,7 @@ impl Palette {
 
     /// A failed write keeps the form and what was typed in it.
     fn write(&mut self, write: Write, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(data) = self.data.clone() else {
-            return;
-        };
+        let data = self.data.clone();
         if self.writing.is_some() {
             return;
         }
@@ -1187,7 +1308,9 @@ impl Palette {
         } else if self.loading && self.saved.is_empty() {
             children.push(status(t("Loading…").into()).into_any_element());
         } else if count == 0 {
-            let note = if raw.starts_with('>') && self.saved.is_empty() {
+            let note = if raw == "agents:" {
+                t("No active CLI agents.")
+            } else if raw.starts_with('>') && self.saved.is_empty() {
                 t("No saved commands.")
             } else {
                 t("No results.")
@@ -1204,6 +1327,7 @@ impl Palette {
             Target::Saved(_) => "Insert",
             Target::Choice(Choice::Ssh(_) | Choice::Database(_)) => "Connect",
             Target::NewSaved | Target::Choice(Choice::Action("new-note" | "new-ssh")) => "Create",
+            Target::Choice(Choice::SaveProject(_)) => "Save",
             Target::Choice(_) => "Open",
         });
         let saved = current.and_then(|item| match item.target {
@@ -1223,7 +1347,7 @@ impl Palette {
                 let defaults = ["cmd+k".to_owned()];
                 let bound =
                     keybindings::chords(&actions_chord, "workspace:palette-actions", &defaults);
-                if bound.contains(&chord_of(key)) || key.key == "f10" && key.modifiers.shift {
+                if bound.contains(&ui::chord_of(key)) || key.key == "f10" && key.modifiers.shift {
                     cx.stop_propagation();
                     this.open_actions(cx);
                 }
@@ -1674,22 +1798,6 @@ fn fill_values(fill: &Fill, cx: &App) -> HashMap<String, String> {
         .collect()
 }
 
-/// A keystroke as `keybindings.json` writes it.
-fn chord_of(keystroke: &Keystroke) -> String {
-    let modifiers = &keystroke.modifiers;
-    let mut parts: Vec<&str> = [
-        ("cmd", modifiers.platform),
-        ("ctrl", modifiers.control),
-        ("alt", modifiers.alt),
-        ("shift", modifiers.shift),
-    ]
-    .into_iter()
-    .filter_map(|(name, held)| held.then_some(name))
-    .collect();
-    parts.push(&keystroke.key);
-    parts.join("+")
-}
-
 /// Settings rows and tabs that name one of the terms.
 fn setting_items(terms: &[&str]) -> Vec<Item> {
     let mut items = Vec::new();
@@ -1812,6 +1920,27 @@ impl Render for Palette {
 mod search_tests {
     use super::{Choice, Group, Target, action, fuzzy_items, ssh_item};
     use rakit_core::ssh::Host;
+
+    #[gpui::test]
+    fn project_task_search_offers_a_standalone_draft(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = rakit_core::DataDir::new(root.path(), Some(root.path())).unwrap();
+        std::fs::write(root.path().join("Makefile"), "rakit-check:\n").unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::prefs::Prefs::new(Default::default()));
+        });
+        let cwd = root.path().to_str().unwrap().to_owned();
+        let (palette, cx) = cx.add_window_view(|window, cx| {
+            super::Palette::new(data, "rakit-check", Some(cwd), None, window, cx)
+        });
+        cx.run_until_parked();
+        palette.read_with(cx, |palette, cx| {
+            let entries = palette.entries(cx);
+            assert_eq!(entries.len(), 1);
+            assert!(matches!(&entries[0].target, Target::Choice(Choice::Insert(command, true)) if command == "make rakit-check"));
+        });
+    }
 
     #[test]
     fn ssh_items_keep_the_vault_id_and_search_relevance() {

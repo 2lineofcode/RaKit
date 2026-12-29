@@ -337,8 +337,25 @@ impl Pane {
         Ok(())
     }
 
+    pub(crate) fn composer_empty(&self, cx: &App) -> bool {
+        self.composer.read(cx).value().is_empty()
+    }
+
+    pub(crate) fn composer_draft(&self, cx: &App) -> Option<String> {
+        // Raw PTY input, agent prompts and SSH answers have separate owners.
+        if self.terminal.shell_context().busy
+            || self.ssh_prompt.is_some()
+            || self.terminal.ssh_prompt().is_some()
+            || self.terminal.alternate_screen()
+        {
+            return None;
+        }
+        let draft = self.composer.read(cx).value();
+        (!draft.is_empty() && draft.len() <= 64 * 1024).then(|| draft.to_string())
+    }
+
     /// Replace the whole draft, keeping it undoable and the caret at its end.
-    pub(super) fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.quiet = Some(text.to_owned());
         self.composer.update(cx, |editor, cx| {
             editor.begin_undo_group();

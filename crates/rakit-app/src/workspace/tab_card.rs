@@ -60,18 +60,22 @@ impl Workspace {
     }
 }
 
+pub(super) fn agent_state(status: Option<AgentStatus>, theme: Theme) -> (&'static str, u32) {
+    match status {
+        Some(AgentStatus::Working) => (t("Working"), theme.accent),
+        Some(AgentStatus::Blocked) => (t("Waiting for you"), theme.warning),
+        Some(AgentStatus::Done) => (t("Done"), theme.success),
+        Some(AgentStatus::Failed) => (t("Failed"), theme.error),
+        Some(AgentStatus::Cancelled) => (t("Cancelled"), theme.muted),
+        None => (t("Running"), theme.success),
+    }
+}
+
 impl TabCard {
     /// The state in words and its color.
     fn state(&self, theme: Theme) -> (String, u32) {
         if let Some((name, status)) = self.agent {
-            let (state, color) = match status {
-                Some(AgentStatus::Working) => (t("Working"), theme.accent),
-                Some(AgentStatus::Blocked) => (t("Waiting for you"), theme.warning),
-                Some(AgentStatus::Done) => (t("Done"), theme.success),
-                Some(AgentStatus::Failed) => (t("Failed"), theme.error),
-                Some(AgentStatus::Cancelled) => (t("Cancelled"), theme.muted),
-                None => (t("Running"), theme.success),
-            };
+            let (state, color) = agent_state(status, theme);
             return (format!("{name} · {state}"), color);
         }
         if self.busy {
@@ -108,7 +112,11 @@ impl Render for TabCard {
                             .text_color(rgb(theme.heading))
                             .child(self.title.clone()),
                     )
-                    .children(self.shortcut.map(|number| muted(format!("⌘{number}")))),
+                    .children(self.shortcut.map(|number| {
+                        muted(rakit_core::keybindings::format_chord(&format!(
+                            "cmd+{number}"
+                        )))
+                    })),
             )
             .children(self.path.clone().map(|path| {
                 muted(path)

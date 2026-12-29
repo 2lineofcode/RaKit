@@ -2,6 +2,33 @@
 
 A feature earns ✅ when it has tests, works through its normal entry point in the app, and has documented limits. 🟨 means partial implementation or incomplete validation. ⬜ means unavailable. Test counts below describe past runs. Unless a section says otherwise, validation refers to macOS.
 
+## Alur proyek dan otomasi
+
+Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes workspace lulus. Dua tes yang biasanya dilewati juga lulus saat dijalankan terpisah, yaitu pencetakan bingkai animasi dan integrasi PostgreSQL 16.4 dalam container sementara. Skrip instalasi dan pembersihan Linux lulus.
+
+- GPUI tanpa jendela menguji shortcut buka ulang tab, pemilihan tugas proyek, dialog worktree, navigasi Agent Inbox dengan entri simulasi, batal dan konfirmasi impor alias dari konfigurasi uji, wiki-link, runbook dan EXPLAIN SQLite.
+- Workspace lokal membuka dua shell dengan direktori berbeda. Pembatalan broadcast tidak menghasilkan berkas. Setelah konfirmasi, perintah menulis satu penanda di tiap direktori. Prompt interaktif menolak broadcast.
+- Local Ports menemukan listener TCP milik proses anak, menolak identitas kedaluwarsa dan menghentikan proses uji lewat SIGTERM. PostgreSQL mengembalikan rencana Seq Scan langsung dari server. Tes Git membuat checkout terpisah dalam repositori sementara.
+- Validasi visual X11 pada 29 Desember 2026 memakai profil terisolasi, tema gelap dan bahasa Inggris. Pada 1040 × 709, kartu tugas npm dan Makefile, pencarian palet, simpan dan buka workspace dua pane, Agent Inbox kosong, dialog cabang dan pilihan CLI worktree, konfirmasi broadcast serta tombol aksi Local Ports saat hover tampil. Broadcast dibatalkan dan tidak ada proses pengguna yang dihentikan.
+- Pada 1040 × 709 dan 765 × 524, Notes menampilkan wiki-link, backlink dan tombol runbook. EXPLAIN SQLite menampilkan `SCAN demo` dan peringatan Full scan. Pada ukuran kecil, Send to terminal mengisi composer tanpa eksekusi. Menutup dan membuka lagi tab mengembalikan dua pane dan draf.
+- **Perbaikan X11** diuji di jendela 765 × 524 dengan tema gelap berbahasa Inggris dan tema terang berbahasa Indonesia. Dialog impor SSH dan broadcast mengikuti tema. Penjelasan impor membungkus teks hingga opsi hostname dan proxyjump terlihat. Impor alias uji berhasil. Tab memindahkan fokus dan Escape membatalkan broadcast tanpa menghapus draf. Petunjuk terminal dan split menampilkan Super.
+- Belum diperiksa secara visual di Wayland atau dengan CLI agent aktif. Animasi, SSH dan tunnel sungguhan serta pengiriman ke provider AI masih terbuka.
+
+| Fitur | Cara pakai dan batasan | Status |
+| --- | --- | --- |
+| Direktori tiap pane | Layout memulihkan cwd lokal yang masih ada. Pane SSH tersimpan menunggu Reconnect dan hanya memakai cwd pada endpoint yang sama. | 🟨 |
+| Buka kembali tab | Tekan `⌘⇧T` atau pilih **Reopen Closed Tab** di Command Palette. Maksimal 16 tab terakhir dalam memori. Split dan draf composer dipulihkan dengan proses baru. | 🟨 |
+| Workspace proyek | Pilih **Save Active Tab as Workspace…**, beri nama, lalu cari namanya di palet. Satu tab menyimpan split, cwd, referensi host, tunnel aktif dan profil database terhubung. Draf yang cocok dengan Saved Command biasa dipulihkan tanpa dieksekusi. Nama yang sama tidak ditimpa. | 🟨 |
+| Tugas proyek | Layar terminal kosong dan grup **Project tasks** menawarkan skrip npm dan target Makefile literal dalam cwd lokal. Batas tiap berkas 64 KiB dan 128 tugas per sumber. Pilihan mengisi composer. | 🟨 |
+| Git worktree | Tekan `W` di dialog Git lokal. Pilih nama cabang baru dari HEAD dan CLI agent. RaKit membuat direktori saudara `<repo>-<cabang>`, lalu membuka tab dan memeriksa cwd sebelum menjalankan agent. Menutup tab tidak menghapus worktree. | 🟨 |
+| Agent Inbox | Buka **Agent Inbox** di palet atau ketik `agents:` untuk melihat status dan berpindah ke pane agent. | 🟨 |
+| Broadcast | Isi satu draf lalu pilih **Broadcast draft to all panes in this tab**. Konfirmasi menampilkan perintah dan tujuan. Hanya sekali kirim, maksimal 1.023 byte, ke semua split yang terlihat di tab aktif. Semua shell harus siap, tanpa prompt autentikasi atau draf lain. Pengiriman bisa berhenti di tengah jika pane berubah. | 🟨 |
+| Local Ports | Tombol **Terminate** meminta konfirmasi sebelum mengirim SIGTERM. System Monitor memeriksa kepemilikan dan identitas proses. Proses dapat mengabaikan sinyal. | 🟨 |
+| Impor SSH | Di Host, pilih **Import ~/.ssh/config**. Tinjau alias dan nama opsi sebelum impor. Nama eksplisit yang belum tersimpan ditambahkan sekaligus. Pola dan Include dilewati. Resolusi alamat, user, port dan opsi lain tetap mengikuti OpenSSH ketika terhubung. | 🟨 |
+| EXPLAIN | Editor query SQLite dan PostgreSQL menampilkan pohon rencana tanpa ANALYZE, menandai pemindaian penuh dan menawarkan tinjauan SQL AI bila aktif. | 🟨 |
+| Wiki-link | Ketik `[[` di Notes untuk melihat saran. Tautan dan **Backlinks** membuka catatan terkait. Untuk judul ganda gunakan jalur seperti `[[/Tim/Rilis]]`. | 🟨 |
+| Runbook | Di Live Preview atau mode baca Notes, **Send to terminal** mengisi composer kosong dari blok shell. Di terminal, pilih satu atau beberapa blok lalu **Save commands as note…** dan tinjau sebelum menyimpan. Output terminal tidak disertakan. Periksa kembali rahasia dalam perintah karena penyaring hanya mengenali pola tertentu. | 🟨 |
+
 ## Linux
 
 🟨 **Experimental.** An isolated debug build on Ubuntu 22.04 x86_64 opened an X11 window, ran Zsh and quit normally. The Wayland backend compiled but has yet to run in a Wayland session.
@@ -133,7 +160,7 @@ The locked workspace test run passed 460 tests. An isolated native window run ex
 
 - Application keypad mode is unsupported. Bracketed paste strips embedded ESC characters.
 - Paste and submit enforce the 64 KiB draft limit. Typing can exceed it.
-- Layouts omit pane working directories. A load failure produces a notice only.
+- Jika cwd lokal sudah tidak ada, pane memakai direktori awal. Layout yang gagal dimuat hanya memberi pemberitahuan.
 - Commands beginning with a space never enter history. Find and filters use Rust regex syntax.
 - On macOS, local deletion checks file identity immediately before invoking `/usr/bin/trash`, without a staging directory.
 - The Palette has no Retry. Recent identifies notes by path or title.

@@ -27,6 +27,14 @@ use std::{
     time::Duration,
 };
 
+fn runbook_command(command: &str) -> bool {
+    static CREDENTIAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:pass(?:word|phrase|wd)?|token|secret|api[_-]?key|authorization)(?:\s*[=:]|\s+\S)|://[^/\s]+:[^/\s]+@|\b(?:sshpass|bearer)\s|BEGIN [A-Z ]*PRIVATE KEY")
+            .expect("credential pattern")
+    });
+    rakit_core::history::storable(command) && !CREDENTIAL.is_match(command)
+}
+
 /// Find matches of one line, and which of them is current.
 type Marks = Vec<(Range<usize>, bool)>;
 type OutputLinks = HashMap<(u64, usize), Vec<Range<usize>>>;
@@ -1358,7 +1366,7 @@ impl Pane {
     }
 
     /// The rows of the open menu: label, enabled, separator above, action.
-    fn menu_items(&self, menu: &Menu) -> Vec<Item> {
+    fn menu_items(&self, menu: &Menu, cx: &App) -> Vec<Item> {
         let mut items = Vec::new();
         let mut item = |label, enabled, separated, run: Run| {
             items.push(Item {
@@ -1485,6 +1493,21 @@ impl Pane {
             );
         }
         let commands = join(&|block| block.command.clone());
+        let can_save = !chosen.is_empty()
+            && commands.len() <= 65536
+            && chosen.iter().all(|block| {
+                runbook_command(&block.command)
+                    && !block
+                        .command
+                        .split_whitespace()
+                        .any(|word| super::attach::agent_named(word, None).is_some())
+                    && super::attach::custom_agent(
+                        &block.command,
+                        &Prefs::get(cx).settings.agent_commands,
+                    )
+                    .is_none()
+            });
+        let runbook = can_save.then(|| chosen.iter().map(|block| block.command.clone()).collect());
         let outputs = join(&Block::output);
         let both = join(&|block| format!("{}\n{}", block.command, block.output()));
         let reusable = chosen
@@ -1544,6 +1567,16 @@ impl Pane {
             }),
         );
         item(
+            t("Save commands as note…"),
+            can_save,
+            false,
+            Box::new(move |_, window, cx| {
+                if let Some(commands) = runbook {
+                    window.dispatch_action(Box::new(crate::workspace::SaveRunbook(commands)), cx);
+                }
+            }),
+        );
+        item(
             if many {
                 t("Reuse selected commands")
             } else {
@@ -1591,7 +1624,7 @@ impl Pane {
     }
 
     fn enabled_items(&self, menu: &Menu, cx: &App) -> Vec<Item> {
-        let mut items = self.menu_items(menu);
+        let mut items = self.menu_items(menu, cx);
         if !Prefs::get(cx).settings.sticky_headers {
             for item in &mut items {
                 if item.label.ends_with("sticky header in pane") {
@@ -2580,6 +2613,20 @@ struct Item {
 mod tests {
     // Not `*`: GPUI's prelude has its own `test`.
     use super::{Arc, Block, Match, Row, breaks, match_row, row_end};
+
+    #[test]
+    fn runbook_omits_private_commands_and_credential_arguments() {
+        assert!(super::runbook_command("make test"));
+        for command in [
+            " hidden",
+            "API_KEY=example curl host",
+            "psql postgres://user:test@db",
+            "tool --password example",
+            "curl -H 'Authorization: Bearer test'",
+        ] {
+            assert!(!super::runbook_command(command));
+        }
+    }
 
     #[test]
     fn block_spacing_keeps_the_scroll_anchor_in_the_same_logical_row() {

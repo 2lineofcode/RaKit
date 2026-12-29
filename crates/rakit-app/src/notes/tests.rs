@@ -187,3 +187,59 @@ fn ime_commit_is_one_undo_step_and_rejected_text_keeps_the_mark(cx: &mut TestApp
         })
     });
 }
+
+#[gpui::test]
+fn wiki_tab_completion_backlink_and_runbook_review(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("A.md"), "").unwrap();
+    std::fs::write(dir.join("Target.md"), "Target text").unwrap();
+    let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::notes::bind(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| NotesView::new(&data, window, cx));
+    cx.executor().allow_parking();
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_visible(true, window, cx);
+            view.follow("A", window, cx);
+        })
+    });
+    settle(cx);
+    cx.simulate_input("[[Tar");
+    settle(cx);
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("A.md")).unwrap(),
+        "[[Target]]"
+    );
+    cx.update(|window, cx| view.update(cx, |view, cx| view.follow("Target", window, cx)));
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            assert_eq!(view.backlinks.len(), 1);
+            view.review_runbook(&["pwd".into(), "ls".into()], window, cx);
+        })
+    });
+    settle(cx);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let Some(super::Dialog::Runbook(body)) = &view.dialog else {
+                panic!()
+            };
+            view.create_body(None, body.clone(), window, cx);
+        })
+    });
+    settle(cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.editor.read(cx).document.shells.len()),
+        2
+    );
+}

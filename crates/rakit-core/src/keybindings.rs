@@ -170,7 +170,8 @@ pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<S
     };
     let added = matches!(
         action,
-        "workspace:menu"
+        "terminal:reopen-tab"
+            | "workspace:menu"
             | "workspace:palette-saved"
             | "workspace:palette-files"
             | "workspace:network"
@@ -486,6 +487,9 @@ mod shortcut_tests {
         // A later default yields to the remap that already claims it.
         assert!(bindings["workspace:palette-saved"].is_empty());
         assert_eq!(bindings["terminal:split-right"], ["cmd-d"]);
+        assert_eq!(bindings["terminal:reopen-tab"], ["cmd-shift-t"]);
+        let remapped = parse(Some(r#"{"terminal:new-tab":"cmd+shift+t"}"#));
+        assert!(remapped["terminal:reopen-tab"].is_empty());
     }
 
     #[test]

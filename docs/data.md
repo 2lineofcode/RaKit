@@ -52,6 +52,10 @@ On writable normal startup, RaKit checks `~/Library/Application Support/RaKit Na
 
 The layout worker also writes [workspace state](../crates/rakit-app/src/workspace/state.rs) atomically. It records the current page, local working directories, Explorer and tab rail state, monitor sorting and view choices for Notes, Database, SSH, SFTP, Network Tools, Git and Settings.
 
+State tampilan juga menyimpan direktori SSH beserta endpoint. Profil lama tanpa direktori SSH memakai daftar kosong.
+
+Workspace bernama disimpan di `workspace-<nama>.json` pada root profil. Berkas berisi layout satu tab, direktori, ID host, tunnel, profil database dan Saved Command. Teks draf bebas hanya ada dalam memori untuk membuka kembali tab tertutup. Impor SSH hanya menambahkan alias ke tabel host yang ada dan tidak menyalin opsi, kunci atau kata sandi.
+
 Local previews retain pane placement and size, tab order, file paths, Markdown mode and selection. An older single-file preview reopens on the right. Remote file contents and unsaved editor text stay out of view state. Saved SQL files reopen by reference. A new query tab may reopen empty.
 
 Restoring a layout does not replay terminal output, undo stacks, sensitive fields or unsaved drafts. It does not resume previous processes, connections, transfers or running queries.

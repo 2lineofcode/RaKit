@@ -97,6 +97,19 @@ enum Entry<'a> {
 }
 
 impl GitPanel {
+    fn ask_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy && self.target.cwd().is_some() && !self.target.is_remote() {
+            self.error = None;
+            self.prompt_for(
+                Ask::Worktree,
+                t("New worktree branch from HEAD"),
+                "",
+                window,
+                cx,
+            );
+        }
+    }
+
     fn entries<'a>(&self, group: &str, members: &[&'a Change]) -> Vec<Entry<'a>> {
         if !self.tree {
             return members.iter().map(|file| Entry::File(file, 0)).collect();
@@ -1313,7 +1326,26 @@ impl Render for GitPanel {
             .px(px(ui::GAP))
             .pb(px(ui::GAP))
             .child(tabs)
-            .child(div().flex().gap(px(2.)).children(views).children(refresh));
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .children(views)
+                    .when(!self.target.is_remote(), |bar| {
+                        bar.child(
+                            small_button(
+                                "agent-worktree",
+                                "git-branch",
+                                t("New agent worktree (W)"),
+                                theme,
+                            )
+                            .on_click(
+                                cx.listener(|panel, _, window, cx| panel.ask_worktree(window, cx)),
+                            ),
+                        )
+                    })
+                    .children(refresh),
+            );
         let status = status.map(|status| {
             div()
                 .flex_none()
@@ -1623,6 +1655,11 @@ impl Render for GitPanel {
                     let next = match key.key.as_str() {
                         "left" => (index + total - 1) % total,
                         "right" => (index + 1) % total,
+                        "w" if !panel.target.is_remote() => {
+                            cx.stop_propagation();
+                            panel.ask_worktree(window, cx);
+                            return;
+                        }
                         "home" => 0,
                         "end" => total - 1,
                         "down"
@@ -1658,6 +1695,35 @@ mod tests {
     };
     use gpui::{Modifiers, TestAppContext, size};
     use rakit_terminal::git::Change;
+
+    #[gpui::test]
+    fn worktree_shortcut_asks_for_branch_then_agent(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+        });
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let mut panel = GitPanel::new(window, cx);
+            panel.target = SessionTarget::Local(Some(("/tmp".into(), 1)));
+            panel.focus.focus(window, cx);
+            panel
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("w");
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(matches!(panel.ask, Some((super::Ask::Worktree, _))))
+        });
+        cx.simulate_input("task-a");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            assert!(
+                matches!(&panel.ask, Some((super::Ask::LaunchAgent(name), _)) if name == "task-a")
+            );
+            assert_eq!(panel.answer.read(cx).value(), "codex");
+        });
+    }
 
     #[gpui::test]
     fn diff_scrolls_code_without_wrapping(cx: &mut TestAppContext) {

@@ -319,6 +319,39 @@ impl TunnelsView {
         cx.notify();
     }
 
+    pub(super) fn running_ids(&self) -> Vec<i64> {
+        self.rows
+            .iter()
+            .filter(|row| active(row.status))
+            .map(|row| row.tunnel.id)
+            .collect()
+    }
+
+    pub(super) fn start_project(
+        &mut self,
+        ids: Vec<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            window,
+            cx,
+            move |tunnels| {
+                let rows = tunnels.snapshot()?;
+                for id in ids {
+                    if !rows
+                        .iter()
+                        .any(|row| row.tunnel.id == id && active(row.status))
+                    {
+                        tunnels.start(id)?;
+                    }
+                }
+                Ok(())
+            },
+            |view, result, _, _| view.action_error = result.err(),
+        );
+    }
+
     fn set_running(&mut self, id: i64, start: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
             window,

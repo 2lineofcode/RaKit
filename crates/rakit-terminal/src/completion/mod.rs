@@ -2,6 +2,7 @@
 
 mod aliases;
 mod cli_specs;
+pub use cli_specs::make::project_tasks;
 mod git;
 mod hints;
 mod line;
@@ -11,7 +12,7 @@ mod ssh;
 mod tokens;
 
 pub use hints::{command_hints, valid_ai_hint};
-pub use ssh::SavedHost;
+pub use ssh::{SavedHost, ssh_import};
 pub use tokens::{Token, TokenKind, command_status, remote_command_status, tokens};
 
 use std::{

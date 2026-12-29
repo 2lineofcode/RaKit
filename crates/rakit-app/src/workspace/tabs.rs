@@ -1335,14 +1335,7 @@ impl Workspace {
                 Entry {
                     shortcut: window
                         .highest_precedence_binding_for_action(&OpenSystemMonitor)
-                        .map(|binding| {
-                            binding
-                                .keystrokes()
-                                .iter()
-                                .map(|key| key.display(OperatingSystem::Mac).to_string())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
+                        .map(crate::ui::shortcut)
                         .unwrap_or_default()
                         .into(),
                     icon: Some("pulse"),

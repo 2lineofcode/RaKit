@@ -286,6 +286,53 @@ fn change(
     Ok(hosts)
 }
 
+fn insert_host(connection: &Connection, host: &Host) -> Result<(), &'static str> {
+    let changed = connection
+        .execute(
+            "INSERT INTO ssh_hosts(label, address, username, port, credential_ref, sort_order)
+                 SELECT ?1, ?2, ?3, ?4, ?5, COALESCE(MAX(sort_order), -1) + 1
+                 FROM ssh_hosts HAVING COUNT(*) < 500",
+            params![
+                host.label,
+                host.address,
+                host.username,
+                host.port,
+                host.credential_ref
+            ],
+        )
+        .map_err(|_| WRITE_FAILED)?;
+    if changed == 0 {
+        return Err("You can save up to 500 SSH hosts.");
+    }
+    Ok(())
+}
+
+/// Keep OpenSSH in charge of resolving aliases, including Match and ProxyJump.
+pub fn import_aliases(data: &DataDir, aliases: &[String]) -> Result<Vec<Host>, &'static str> {
+    change(data, |connection| {
+        let mut seen: std::collections::HashSet<_> = list(connection)?
+            .into_iter()
+            .map(|host| host.address.to_ascii_lowercase())
+            .collect();
+        for alias in aliases {
+            if !identifier(alias, 253) {
+                return Err("Enter a hostname, IPv4 address, or SSH config alias.");
+            }
+            if seen.insert(alias.to_ascii_lowercase()) {
+                insert_host(
+                    connection,
+                    &Host {
+                        label: alias.chars().take(80).collect(),
+                        address: alias.clone(),
+                        ..Host::default()
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    })
+}
+
 pub fn save(
     data: &DataDir,
     mut host: Host,
@@ -355,15 +402,7 @@ pub fn save(
             host.credential_ref = Some(format!("{NATIVE}{}", uuid::Uuid::new_v4().simple()));
         }
         if host.id == 0 {
-            let changed = connection.execute(
-                "INSERT INTO ssh_hosts(label, address, username, port, credential_ref, sort_order)
-                 SELECT ?1, ?2, ?3, ?4, ?5, COALESCE(MAX(sort_order), -1) + 1
-                 FROM ssh_hosts HAVING COUNT(*) < 500",
-                params![host.label, host.address, host.username, host.port, host.credential_ref],
-            ).map_err(|_| WRITE_FAILED)?;
-            if changed == 0 {
-                return Err("You can save up to 500 SSH hosts.");
-            }
+            insert_host(connection, &host)?;
         } else {
             connection
                 .execute(
@@ -656,6 +695,18 @@ mod tests {
             b"before"
         );
         assert_eq!(credentials.values.borrow().len(), 1);
+    }
+
+    #[test]
+    fn alias_import_is_atomic_and_idempotent() {
+        let home = tempfile::tempdir().unwrap();
+        let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
+        assert!(import_aliases(&data, &["db".into(), "-bad".into()]).is_err());
+        let hosts = import_aliases(&data, &["web".into(), "WEB".into()]).unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].address, "web");
+        assert!(hosts[0].credential_ref.is_none());
+        assert_eq!(import_aliases(&data, &["web".into()]).unwrap().len(), 1);
     }
 
     #[test]

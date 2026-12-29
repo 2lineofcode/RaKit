@@ -63,7 +63,7 @@ pub struct Query {
     pub rows: Option<sqlite::Rows>,
     pub projected: Option<sqlite::projected::ResultPage>,
     /// The statement behind `rows`, for Reload.
-    ran: String,
+    pub(super) ran: String,
     pub note: Option<String>,
     pub running: Option<Arc<AtomicBool>>,
     postgres_run: Option<Task<()>>,
@@ -550,6 +550,10 @@ impl DatabaseView {
 
     /// Run the selection, or the statement under the cursor.
     pub(super) fn run(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_editor(id, false, window, cx);
+    }
+
+    fn run_editor(&mut self, id: u64, explain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.dialog.is_some() || self.query_in_progress() {
             return;
         }
@@ -573,6 +577,16 @@ impl DatabaseView {
         if statement.is_empty() {
             return self.fail(id, "Enter one SQL statement.", cx);
         }
+        let statement = if explain {
+            let prefix = if self.query_engine(id).is_some() {
+                postgres::query::PLAN_PREFIX
+            } else {
+                super::plan::SQLITE_PREFIX
+            };
+            format!("{prefix}{statement}")
+        } else {
+            statement
+        };
         self.run_statement(id, statement, window, cx);
     }
 
@@ -682,6 +696,12 @@ impl DatabaseView {
                 match writes {
                     Err(error) => view.finish(id, &flag, Err(error), cx),
                     Ok(false) => view.execute(id, path, statement, false, flag, cx),
+                    Ok(true) if statement.starts_with(super::plan::SQLITE_PREFIX) => view.finish(
+                        id,
+                        &flag,
+                        Err("Run a read-only query or one INSERT, UPDATE, or DELETE."),
+                        cx,
+                    ),
                     Ok(true) if !view.writable => {
                         view.finish(id, &flag, Err("This RaKit profile is read-only."), cx)
                     }
@@ -1263,6 +1283,16 @@ impl DatabaseView {
                     }))
             }
         });
+        actions = actions.child(
+            button("database-plan", "list-tree", "Explain query plan")
+                .tab_index(0)
+                .when(run_blocked, |button| button.opacity(0.35))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if !run_blocked {
+                        view.run_editor(id, true, window, cx);
+                    }
+                })),
+        );
         if self.snippet_dialect(id).is_some() {
             actions = actions.child(
                 button("database-snippets", "bookmark", "SQL snippets").on_click(
@@ -1991,6 +2021,23 @@ mod tests {
             });
         });
         settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let id = view.active.unwrap();
+                view.run_editor(id, true, window, cx);
+            })
+        });
+        settle(cx);
+        view.read_with(cx, |view, _| {
+            let query = view.query(view.active.unwrap()).unwrap();
+            assert!(query.ran.starts_with(super::super::plan::SQLITE_PREFIX));
+            assert!(
+                query.rows.as_ref().unwrap().rows[0][3]
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("SEARCH")
+            );
+        });
         cx.simulate_keystrokes(if cfg!(target_os = "linux") {
             "ctrl-enter"
         } else {

@@ -5,6 +5,8 @@ pub(crate) use ai::{
     configured_provider as terminal_ai_provider, runtime as terminal_ai_runtime, with_instructions,
 };
 mod attach;
+
+pub(crate) use attach::is_agent_executable;
 mod block_tools;
 mod blocks;
 mod completion;
@@ -115,6 +117,7 @@ pub struct Pane {
     ssh_startup: ssh_startup::StartupDisplay,
     ssh_offer: ssh_save::SshOffer,
     ssh_prompt: Option<ssh_prompt::PromptDialog>,
+    pub(crate) worktree_agent: Option<(std::path::PathBuf, String)>,
     prompt_revision: u64,
     link_press: Option<(String, Point<Pixels>)>,
     right_menu: bool,
@@ -310,6 +313,7 @@ impl Pane {
         self.picker = None;
         self.search_open = false;
         self.prompt_revision = 0;
+        self.worktree_agent = None;
         self.raw = false;
         self.return_to_composer = false;
         self.ssh_startup = Default::default();
@@ -403,12 +407,90 @@ impl Pane {
         cx.notify();
     }
 
+    pub(crate) fn launch_worktree_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, agent)) = self.worktree_agent.take() else {
+            return;
+        };
+        let shell = self.shell_context();
+        if shell.cwd.as_deref() == path.to_str()
+            && !shell.remote
+            && !shell.busy
+            && self.composer.read(cx).value().is_empty()
+            && !self.raw
+        {
+            self.submit_command(&agent, self.focus.contains_focused(window, cx), window, cx);
+        } else {
+            self.composer_error = Some("Worktree opened but the agent could not start safely.");
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn broadcast_target(&self) -> Option<(u64, u64, String)> {
+        let shell = self.shell_context();
+        if self.raw
+            || self.input_busy
+            || shell.busy
+            || shell.executing
+            || self.ssh_prompt.is_some()
+            || self.terminal.ssh_prompt().is_some()
+            || !self.composer_ready()
+            || !integrated_prompt(&shell, self.terminal.is_ssh())
+        {
+            return None;
+        }
+        let label = if shell.remote {
+            let host = shell
+                .remote_history_host
+                .map(|(_, user, host)| format!("{user}@{host}"))
+                .or_else(|| self.ssh_identity.clone().map(|(_, endpoint)| endpoint))?;
+            format!("{host} · {}", shell.remote_cwd?)
+        } else {
+            format!("{} · {}", t("Local"), shell.cwd?)
+        };
+        if label.chars().any(char::is_control) {
+            return None;
+        }
+        Some((shell.remote_session, shell.prompt_revision, label))
+    }
+
+    pub(crate) fn broadcast_once(
+        &mut self,
+        command: &str,
+        target: (u64, u64, String),
+        source: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.broadcast_target() != Some(target)
+            || !self.submit_command(command, source, window, cx)
+        {
+            return false;
+        }
+        if source && self.composer_receipt.is_none() {
+            self.set_draft("", window, cx);
+        }
+        true
+    }
+
     /// Submit a command as the composer does.
     fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.submit_command(command, true, window, cx) && self.composer_receipt.is_none()
+    }
+
+    fn submit_command(
+        &mut self,
+        command: &str,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.track(command);
         match self.terminal.submit_with_receipt(command) {
             Ok(receipt) => {
-                self.composer_receipt = receipt.map(|id| (id, command.to_owned().into()));
+                // Only the source composer owns the draft that a receipt can clear.
+                self.composer_receipt = receipt
+                    .filter(|_| focus)
+                    .map(|id| (id, command.to_owned().into()));
                 if let Some(running) = &mut self.running {
                     running.receipt = receipt;
                 }
@@ -417,10 +499,12 @@ impl Pane {
                 self.history.clear_selection();
                 self.composer_error = None;
                 self.raw = false;
-                self.return_to_composer = true;
-                self.focus.focus(window, cx);
+                self.return_to_composer = focus;
+                if focus {
+                    self.focus.focus(window, cx);
+                }
                 cx.notify();
-                receipt.is_none()
+                true
             }
             Err(error) => {
                 self.running = None;
@@ -673,6 +757,7 @@ impl Pane {
             ssh_startup: Default::default(),
             ssh_offer: Default::default(),
             ssh_prompt: None,
+            worktree_agent: None,
             prompt_revision: 0,
             link_press: None,
             right_menu: false,
@@ -1319,14 +1404,7 @@ impl Pane {
 fn shortcut_of(action: &dyn Action, window: &Window) -> Option<String> {
     let context = KeyContext::parse(crate::workspace::TERMINAL_CONTEXT).ok()?;
     let binding = window.highest_precedence_binding_for_action_in_context(action, context)?;
-    Some(
-        binding
-            .keystrokes()
-            .iter()
-            .map(|key| key.display(OperatingSystem::Mac).to_string())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    Some(crate::ui::shortcut(binding))
 }
 
 /// Split actions, in the corner of a tab's only pane.
@@ -2200,6 +2278,7 @@ mod tests {
             pane.read_with(cx, |pane, cx| pane.composer.read(cx).value().to_string())
         };
         pane.read_with(cx, |pane, _| {
+            assert!(pane.broadcast_target().is_some());
             assert!(pane.inline_height > gpui::px(0.));
             assert!(!pane.composer_slot.present());
         });
@@ -2219,6 +2298,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(!pane.read_with(cx, |pane, _| pane.composer_ready()));
+        assert!(pane.read_with(cx, |pane, _| pane.broadcast_target().is_none()));
         cx.simulate_input("ok");
         cx.simulate_keystrokes("enter");
         while !pane.read_with(cx, |pane, _| pane.composer_ready()) {

@@ -13,6 +13,7 @@ mod rich;
 mod table;
 #[cfg(test)]
 mod tests;
+mod wiki;
 
 use crate::icons::{icon, icon_button};
 use crate::motion::Motion;
@@ -78,6 +79,7 @@ pub enum Event {
     /// A quit that waited for the drafts may now continue.
     Saved,
     SaveFailed,
+    Command(String),
 }
 
 /// What a folder operation changed.
@@ -91,6 +93,7 @@ type Operation = Box<dyn FnOnce(&mut Vault) -> Result<Outcome, String> + Send>;
 
 enum Dialog {
     Delete(Vec<Item>),
+    Runbook(String),
     Name {
         /// `None` creates a folder.
         item: Option<Item>,
@@ -112,6 +115,10 @@ pub struct NotesView {
     writable: bool,
     notes: Vec<Note>,
     folders: Vec<Folder>,
+    backlinks: HashSet<i64>,
+    link_names: HashMap<i64, String>,
+    link_page: usize,
+    indexing: Option<Task<()>>,
     revision: String,
     loaded: bool,
     selected: Option<i64>,
@@ -162,6 +169,8 @@ impl NotesView {
             cx.on_focus(&explorer.focus, window, Self::sync_tree_focus),
             cx.subscribe_in(&editor, window, |view, _, event, window, cx| match event {
                 editor::Event::Changed(body) => view.edit_body(body.clone(), window, cx),
+                editor::Event::Follow(title) => view.follow(title, window, cx),
+                editor::Event::Command(command) => cx.emit(Event::Command(command.clone())),
                 editor::Event::TooLarge => {
                     view.error = Some(
                         "Notes support up to 64 KiB of Markdown each, without null characters."
@@ -188,6 +197,10 @@ impl NotesView {
             data: data.clone(),
             notes: Vec::new(),
             folders: Vec::new(),
+            backlinks: HashSet::new(),
+            link_names: HashMap::new(),
+            link_page: 0,
+            indexing: None,
             revision: String::new(),
             loaded: false,
             selected: None,
@@ -236,7 +249,10 @@ impl NotesView {
         if !visible {
             self.explorer.menu = None;
             // AI work and an unconfirmed import do not outlive the page.
-            if matches!(self.dialog, Some(Dialog::Ai(_) | Dialog::Import { .. })) {
+            if matches!(
+                self.dialog,
+                Some(Dialog::Ai(_) | Dialog::Import { .. } | Dialog::Runbook(_))
+            ) {
                 self.dialog = None;
             }
             self.commit_title(window, cx);
@@ -482,6 +498,7 @@ impl NotesView {
                         .update(cx, |editor, cx| editor.refresh(&body, cx));
                 }
                 self.show_title(window, cx);
+                self.refresh_links(cx);
             }
             None => {
                 self.selected = None;
@@ -552,6 +569,7 @@ impl NotesView {
             self.explorer.select_note(id, &self.notes, &self.folders);
         }
         self.show_title(window, cx);
+        self.refresh_links(cx);
         cx.notify();
     }
 
@@ -587,6 +605,7 @@ impl NotesView {
         else {
             return;
         };
+        self.link_page = 0;
         note.body = body;
         note.updated_at = now();
         let note = note.clone();
@@ -735,6 +754,7 @@ impl NotesView {
                 self.clear_search(window, cx);
             }
             Some(Outcome::Created(note, workspace)) => {
+                self.dialog = None;
                 let id = note.id;
                 self.apply(workspace, window, cx);
                 self.reading = false;
@@ -794,6 +814,7 @@ impl NotesView {
         let changed = value != self.notes[index].title && self.writable;
         if changed {
             self.notes[index].title = value;
+            self.refresh_links(cx);
             self.notes[index].updated_at = now();
             let note = self.notes[index].clone();
             self.put(note, window, cx);
@@ -803,7 +824,43 @@ impl NotesView {
         cx.notify();
     }
 
+    pub fn command_unavailable(&mut self, cx: &mut Context<Self>) {
+        self.error = Some("Select an idle terminal with an empty composer.".into());
+        cx.notify();
+    }
+
+    pub fn review_runbook(
+        &mut self,
+        commands: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.writable || self.dialog.is_some() {
+            return;
+        }
+        self.error = None;
+        if let Some(body) = document::runbook(commands) {
+            self.dialog = Some(Dialog::Runbook(body));
+            window.focus(&self.focus, cx);
+        } else {
+            self.error = Some(
+                "Notes support up to 64 KiB of Markdown each, without null characters.".into(),
+            );
+        }
+        cx.notify();
+    }
+
     fn create(&mut self, folder: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_body(folder, String::new(), window, cx);
+    }
+
+    fn create_body(
+        &mut self,
+        folder: Option<i64>,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.notes.len() >= 200 {
             self.error = Some("You can save up to 200 notes.".into());
             cx.notify();
@@ -811,7 +868,7 @@ impl NotesView {
         }
         self.operate(
             Box::new(move |vault| {
-                let (note, workspace) = vault.create_document(folder, None, "")?;
+                let (note, workspace) = vault.create_document(folder, None, &body)?;
                 Ok(Outcome::Created(note, workspace))
             }),
             window,
@@ -1241,6 +1298,7 @@ impl NotesView {
             .flex_1()
             .min_h_0()
             .child(content)
+            .children(self.links(theme, cx))
             .child(
                 div()
                     .flex()
@@ -1337,6 +1395,34 @@ impl NotesView {
             .as_ref()
             .map(|error| div().text_color(rgb(theme.warning)).child(t_owned(error)));
         let body: AnyElement = match dialog {
+            Dialog::Runbook(body) => {
+                let body = body.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(heading("terminal", t("Save commands as note…")))
+                    .child(t(
+                        "Check for secrets before saving. Terminal output is excluded.",
+                    ))
+                    .child(
+                        div()
+                            .id("runbook-review")
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .child(body.clone()),
+                    )
+                    .children(error)
+                    .child(buttons.child(cancel).child(
+                        action("runbook-save", "Save", Tone::Primary, !self.busy()).on_click(
+                            cx.listener(move |view, _, window, cx| {
+                                let folder = view.note().and_then(|note| note.folder_id);
+                                view.create_body(folder, body.clone(), window, cx);
+                            }),
+                        ),
+                    ))
+                    .into_any_element()
+            }
             Dialog::Delete(items) => {
                 let names: Vec<String> = items
                     .iter()

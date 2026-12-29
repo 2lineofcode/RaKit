@@ -62,6 +62,7 @@ fn fit(width: f32, height: f32, cards: usize) -> Fit {
 
 #[derive(Default)]
 pub(super) struct Start {
+    tasks: Vec<String>,
     folders: Vec<String>,
     hosts: Vec<ssh::Host>,
     saved: Vec<saved::SavedCommand>,
@@ -154,12 +155,24 @@ impl Pane {
         if self.start.load.is_some() {
             return;
         }
-        let task = cx.background_spawn(async move { DataDir::from_env().ok().map(|d| read(&d)) });
+        let shell = self.shell_context();
+        let cwd = shell
+            .cwd
+            .filter(|_| !shell.remote && !self.terminal.is_ssh());
+        self.start.tasks.clear();
+        let task = cx.background_spawn(async move {
+            let tasks = cwd
+                .as_deref()
+                .map(rakit_terminal::completion::project_tasks)
+                .unwrap_or_default();
+            DataDir::from_env().ok().map(|d| (read(&d), tasks))
+        });
         self.start.load = Some(cx.spawn(async move |this, cx| {
-            let Some((folders, hosts, saved)) = task.await else {
+            let Some(((folders, hosts, saved), tasks)) = task.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.start.tasks = tasks;
                 (this.start.folders, this.start.hosts, this.start.saved) = (folders, hosts, saved);
                 cx.notify();
             });
@@ -172,15 +185,16 @@ impl Pane {
         let local = !self.terminal.is_ssh() && !self.terminal.shell_context().remote;
         let wanted = if local {
             [
+                self.composer_ready() && !self.start.tasks.is_empty(),
                 !self.start.folders.is_empty(),
                 !self.start.hosts.is_empty(),
                 self.composer_ready() && !self.start.saved.is_empty(),
             ]
         } else {
-            [false; 3]
+            [false; 4]
         };
         let fit = fit(
-            f32::from(area.width),
+            f32::from(area.width).min(664.),
             f32::from(area.height),
             wanted.iter().filter(|wanted| **wanted).count(),
         );
@@ -193,6 +207,25 @@ impl Pane {
         });
         let mut cards = div().flex().flex_wrap().items_start().gap(px(CARD_GAP));
         if shown[0] {
+            let rows =
+                self.start
+                    .tasks
+                    .iter()
+                    .take(fit.rows)
+                    .enumerate()
+                    .map(|(index, command)| {
+                        let command = command.clone();
+                        row(("start-task", index), command.clone(), theme)
+                            .child(icon("terminal", 14., theme.accent))
+                            .child(text(command.clone()))
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                let _ = pane.insert_saved(&command, true, window, cx);
+                            }))
+                            .into_any_element()
+                    });
+            cards = cards.child(card("Project tasks", rows.collect(), theme));
+        }
+        if shown[1] {
             let rows = self
                 .start
                 .folders
@@ -213,7 +246,7 @@ impl Pane {
                 });
             cards = cards.child(card("Recent folders", rows.collect(), theme));
         }
-        if shown[1] {
+        if shown[2] {
             let rows = self
                 .start
                 .hosts
@@ -241,7 +274,7 @@ impl Pane {
                 });
             cards = cards.child(card("SSH hosts", rows.collect(), theme));
         }
-        if shown[2] {
+        if shown[3] {
             let rows = self
                 .start
                 .saved
@@ -301,6 +334,7 @@ mod tests {
             cards,
             rows,
         };
+        assert_eq!(fit(664., 284., 4), shown(true, 3, 2));
         assert_eq!(fit(1000., 600., 3), shown(true, 3, 3));
         // A 640 by 420 window.
         assert_eq!(fit(628., 284., 2), shown(true, 2, 2));

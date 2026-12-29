@@ -13,6 +13,7 @@ mod files;
 mod grid;
 mod menu;
 pub(crate) mod passwords;
+mod plan;
 mod properties;
 mod query;
 mod result;
@@ -231,6 +232,13 @@ impl DatabaseView {
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub(crate) fn connected_profile(&self) -> Option<i64> {
+        self.catalogs
+            .keys()
+            .copied()
+            .find(|id| self.catalog_usable(*id))
     }
 
     pub fn open_profile(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {

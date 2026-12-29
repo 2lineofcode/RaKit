@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+futures-lite = "2"
 sqlparser = "0.64"
 zeroize = "1"
 uuid = { version = "1", features = ["v4"] }

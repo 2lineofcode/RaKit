@@ -118,6 +118,8 @@ fn main() {
             pane::bind_composer(cx);
             notes::bind(cx);
             cx.set_global(Prefs::new(settings));
+            #[cfg(target_os = "linux")]
+            ui::install_prompts(cx);
             cx.on_app_quit(|cx| {
                 let codex = Prefs::get(cx).codex.clone();
                 cx.spawn(async move |_| codex.close().await)

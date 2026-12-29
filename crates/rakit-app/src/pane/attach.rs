@@ -121,9 +121,13 @@ fn agent_name(command: &str) -> Option<&'static str> {
     agent_named(executable, words.next())
 }
 
+pub(crate) fn is_agent_executable(name: &str) -> bool {
+    !name.contains('/') && agent_named(name, None).is_some()
+}
+
 /// The agent for an executable path and its first argument. Process arguments may hold any
 /// characters (prompts, JSON), so they are not checked for shell operators.
-fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'static str> {
+pub(super) fn agent_named(executable: &str, argument: Option<&str>) -> Option<&'static str> {
     let executable = executable.rsplit('/').next()?;
     if executable == "codex" && matches!(argument, Some("login" | "logout"))
         || executable == "claude" && argument == Some("auth")
@@ -195,7 +199,7 @@ fn agent_from_process(args: &str) -> Option<&'static str> {
 }
 
 /// A command the user listed, run directly or as the script of a shell or interpreter.
-fn custom_agent(args: &str, commands: &str) -> Option<&'static str> {
+pub(super) fn custom_agent(args: &str, commands: &str) -> Option<&'static str> {
     args.split_whitespace()
         .take(2)
         .map(|word| word.rsplit('/').next().unwrap_or(word))
@@ -819,6 +823,15 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_agent_only_accepts_bare_known_names() {
+        assert!(is_agent_executable("codex"));
+        assert!(is_agent_executable("claude"));
+        for name in ["./codex", "claude auth", "codex; exit", "foo", "x\ncodex"] {
+            assert!(!is_agent_executable(name));
+        }
+    }
 
     #[test]
     fn names_agents_from_process_arguments() {

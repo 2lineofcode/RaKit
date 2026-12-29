@@ -12,6 +12,43 @@ use gpui_kit::component::{
 };
 use rakit_core::theme::Theme;
 
+/// A keystroke as `keybindings.json` writes it.
+pub fn chord_of(keystroke: &Keystroke) -> String {
+    let modifiers = &keystroke.modifiers;
+    let mut parts: Vec<&str> = [
+        ("cmd", modifiers.platform),
+        ("ctrl", modifiers.control),
+        ("alt", modifiers.alt),
+        ("shift", modifiers.shift),
+    ]
+    .into_iter()
+    .filter_map(|(name, held)| held.then_some(name))
+    .collect();
+    parts.push(&keystroke.key);
+    parts.join("+")
+}
+
+pub fn shortcut(binding: KeyBinding) -> String {
+    binding
+        .keystrokes()
+        .iter()
+        .map(|key| {
+            if cfg!(target_os = "linux") {
+                rakit_core::keybindings::format_chord(&chord_of(key.inner()))
+            } else {
+                key.display(OperatingSystem::Mac).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(target_os = "linux")]
+mod prompt;
+
+#[cfg(target_os = "linux")]
+pub use prompt::install_prompts;
+
 /// Height of a button, input, or select.
 pub const CONTROL_HEIGHT: f32 = 28.;
 /// Height of compact controls: tabs, header icons, tree rows.

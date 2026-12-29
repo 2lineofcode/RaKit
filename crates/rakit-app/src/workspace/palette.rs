@@ -11,19 +11,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let remote = self
+        let pane = self
             .tabs
             .get(self.active_tab)
             .and_then(|tab| self.views.get(&tab.active))
-            .and_then(|view| view.pane.read(cx).remote_tools());
+            .map(|view| view.pane.read(cx));
+        let remote = pane.and_then(|pane| pane.remote_tools());
         let cwd = remote
             .as_ref()
             .map(|target| target.cwd().to_owned())
-            .or_else(|| {
-                self.current_cwd(cx)
-                    .and_then(|cwd| cwd.into_os_string().into_string().ok())
-            });
-        let palette = cx.new(|cx| Palette::new(prefix, cwd, remote, window, cx));
+            .or_else(|| pane.filter(|pane| !pane.in_ssh())?.shell_context().cwd);
+        let palette =
+            cx.new(|cx| Palette::new(self.data_dir.clone(), prefix, cwd, remote, window, cx));
         let events = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
             let choice = match event {
                 Event::Choose(choice) => Some(choice.clone()),
@@ -38,6 +37,7 @@ impl Workspace {
             }
         });
         self.palette = Some((palette, events));
+        self.refresh_agents(cx);
         cx.notify();
     }
 
@@ -47,6 +47,22 @@ impl Workspace {
             .get(self.active_tab)
             .map(|tab| self.views[&tab.active].pane.clone());
         match choice {
+            Choice::SaveProject(name) => self.save_project(name, cx),
+            Choice::OpenProject(name) => self.open_project(name, window, cx),
+            Choice::AgentPane(id) => {
+                if let Some(index) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.layout.panes().contains(&id))
+                {
+                    self.hide_ssh(window, cx);
+                    self.tabs[index].active = id;
+                    self.views[&id]
+                        .preview
+                        .update(cx, |preview, cx| preview.restore(cx));
+                    self.select_tab(index, window, cx);
+                }
+            }
             Choice::Ssh(id) => self.choose_ssh_host(Some(id), window, cx),
             Choice::Database(id) => {
                 self.open_database(window, cx);
@@ -108,6 +124,10 @@ impl Workspace {
                 }
             }
             Choice::Action(name) => match name {
+                "name-project" => self.open_palette("workspace: ", window, cx),
+                "reopen-tab" => self.reopen_tab(window, cx),
+                "agent-inbox" => self.open_palette("agents:", window, cx),
+                "broadcast" => self.broadcast(window, cx),
                 "terminal" => {
                     self.close_network(window, cx);
                     self.close_notes(window, cx);

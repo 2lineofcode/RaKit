@@ -32,6 +32,17 @@ pub(crate) fn saved_password(
 
 type LoadPassword = Box<dyn FnOnce() -> Option<zeroize::Zeroizing<Vec<u8>>> + Send>;
 
+pub fn remote_directory(path: &Path) -> Option<&str> {
+    path.to_str().filter(|text| {
+        path.is_absolute()
+            && text.len() <= 8192
+            && !text.chars().any(char::is_control)
+            && !path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+    })
+}
+
 impl Target {
     pub fn new(address: &str, username: &str, port: Option<u16>) -> io::Result<Self> {
         let address = address.trim();
@@ -74,19 +85,9 @@ impl Target {
 
     pub fn at(mut self, cwd: Option<&Path>) -> io::Result<Self> {
         if let Some(path) = cwd {
-            let text = path
-                .to_str()
-                .filter(|text| {
-                    path.is_absolute()
-                        && text.len() <= 8192
-                        && !text.chars().any(char::is_control)
-                        && !path
-                            .components()
-                            .any(|part| part == std::path::Component::ParentDir)
-                })
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "Invalid remote directory.")
-                })?;
+            let text = remote_directory(path).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Invalid remote directory.")
+            })?;
             self.cwd = Some(text.into());
         }
         Ok(self)

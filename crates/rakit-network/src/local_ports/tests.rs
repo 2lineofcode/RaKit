@@ -185,6 +185,7 @@ fn real_lsof_finds_owned_tcp_and_udp_but_excludes_connected_tcp() {
             .any(|entry| entry.protocol == "TCP"
                 && entry.port == client.local_addr().unwrap().port())
     );
+    assert!(entries.iter().all(|entry| entry.signal_identity.is_none()));
     assert!(super::identity::verified_executable(pid, (0, 0)).is_none());
     assert!(entries.iter().all(|entry| {
         entry
@@ -193,4 +194,46 @@ fn real_lsof_finds_owned_tcp_and_udp_but_excludes_connected_tcp() {
             .is_some_and(|path| path.starts_with('/'))
     }));
     drop((accepted, client, listener, udp));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn termination_rejects_stale_process_identity() {
+    use crate::system_monitor::{self, Action};
+    use std::os::unix::process::ExitStatusExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ip = std::env::var("RAKIT_TEST_IP").unwrap_or_else(|_| "127.0.0.1".into());
+    let client = std::net::TcpStream::connect((ip.as_str(), port)).unwrap();
+    let _accepted = listener.accept().unwrap();
+    drop(client);
+    // Transfer the listener to a disposable child that blocks on its input pipe.
+    let mut child = Command::new("/bin/cat")
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(listener)))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let snapshot = inspect(&AtomicBool::new(false));
+    let token = snapshot
+        .as_ref()
+        .ok()
+        .and_then(|snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .find(|entry| entry.pid == pid && entry.port == port && entry.protocol == "TCP")
+        })
+        .and_then(|entry| entry.signal_identity.as_deref());
+    let stale = system_monitor::stop_process(&format!("{pid}:0"), Action::Terminate);
+    let result = token.map(|token| system_monitor::stop_process(token, Action::Terminate));
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+    snapshot.unwrap();
+    assert!(stale.is_err());
+    assert_eq!(result, Some(Ok(())));
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
 }

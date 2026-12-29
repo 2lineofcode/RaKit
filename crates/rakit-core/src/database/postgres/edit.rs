@@ -615,7 +615,9 @@ mod tests {
             tls: false,
             ca_pem: None,
         };
-        let pw = b"rakit-test";
+        let password =
+            std::env::var("RAKIT_TEST_PG_PASSWORD").unwrap_or_else(|_| "rakit-test".into());
+        let pw = password.as_bytes();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -625,14 +627,15 @@ mod tests {
             let ddl = |sql: &'static str| {
                 let target = target.clone();
                 async move {
-                    let config = format!(
-                        "host=127.0.0.1 port={port} user=postgres password=rakit-test dbname={}",
-                        target.database
-                    );
-                    let (client, connection) =
-                        tokio_postgres::connect(&config, tokio_postgres::NoTls)
-                            .await
-                            .unwrap();
+                    let (client, connection) = tokio_postgres::Config::new()
+                        .host(&target.host)
+                        .port(port)
+                        .user(&target.username)
+                        .password(pw)
+                        .dbname(&target.database)
+                        .connect(tokio_postgres::NoTls)
+                        .await
+                        .unwrap();
                     tokio::spawn(connection);
                     client.batch_execute(sql).await.unwrap();
                 }
@@ -693,6 +696,19 @@ mod tests {
             let page = read().await.unwrap();
             assert_eq!(page.rows.rows.len(), 3);
             assert_eq!(page.rows.rows[0][1].as_deref(), Some("008"));
+            let plan_sql = format!("{}SELECT * FROM items", query::PLAN_PREFIX);
+            let query::ReadResult::Raw(plan) = query::run(&target, pw, &plan_sql, None, None, &off)
+                .await
+                .unwrap()
+            else {
+                panic!("expected query plan");
+            };
+            assert!(
+                plan.rows[0][0]
+                    .as_deref()
+                    .unwrap()
+                    .contains("Seq Scan on items")
+            );
             let copied = query::run(
                 &target,
                 pw,

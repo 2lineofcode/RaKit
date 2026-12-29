@@ -66,7 +66,7 @@ pub(super) struct Vault {
     tab: Tab,
     tab_focus: [FocusHandle; 3],
     sftp: Entity<SftpView>,
-    tunnels: Entity<TunnelsView>,
+    pub(super) tunnels: Entity<TunnelsView>,
     hosts: Vec<Host>,
     ready: bool,
     status: Option<&'static str>,
@@ -311,7 +311,7 @@ impl Workspace {
             .map(|tab| (tab.id, tab.active))
     }
 
-    fn vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Vault> {
+    pub(super) fn vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Vault> {
         if let Some(vault) = &self.ssh {
             return vault.clone();
         }
@@ -737,6 +737,59 @@ impl Vault {
         }
     }
 
+    fn import_config(
+        &mut self,
+        home: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.writable || self.pending {
+            return;
+        }
+        self.pending = true;
+        self.status = None;
+        let known: std::collections::HashSet<_> = self
+            .hosts
+            .iter()
+            .map(|host| host.address.to_ascii_lowercase())
+            .collect();
+        let read = cx.background_spawn(async move {
+            let home = home
+                .or_else(std::env::home_dir)
+                .ok_or("Cannot find the home directory.")?;
+            let (mut aliases, options) =
+                rakit_terminal::completion::ssh_import(&home.join(".ssh/config"))?;
+            aliases.retain(|alias| !known.contains(&alias.to_ascii_lowercase()));
+            if aliases.is_empty() {
+                return Err("No new literal SSH aliases found.");
+            }
+            Ok((aliases, options))
+        });
+        cx.spawn_in(window, async move |vault, cx| {
+            let result = read.await;
+            let Ok(Some((aliases, answer))) = vault.update_in(cx, |vault, window, cx| {
+                vault.pending = false;
+                cx.notify();
+                let (aliases, options) = result.map_err(|error| vault.status = Some(error)).ok()?;
+                let mut preview = aliases.iter().take(12).cloned().collect::<Vec<_>>().join(", ");
+                if aliases.len() > 12 { preview.push_str(" …"); }
+                let detail = format!("{}\n\n{} {}", preview,
+                    t("Only aliases are saved. Host patterns and included files are skipped. OpenSSH still handles these options when connecting:"),
+                    options.join(", "));
+                let answer = window.prompt(PromptLevel::Info,
+                    &tf("Import {0} SSH aliases?", &[&aliases.len().to_string()]),
+                    Some(&detail), &[t("Cancel"), t("Import")], cx);
+                Some((aliases, answer))
+            }) else { return };
+            if answer.await == Ok(1) {
+                let _ = vault.update_in(cx, |vault, window, cx| {
+                    vault.write(window, cx, move |data| ssh::import_aliases(data, &aliases));
+                });
+            }
+        }).detach();
+        cx.notify();
+    }
+
     fn write(
         &mut self,
         window: &mut Window,
@@ -1030,6 +1083,10 @@ impl Vault {
         let modal = self.editor.is_some() || self.removing.is_some();
         let can_add = self.writable && self.ready && !self.pending;
         let mut parts = Vec::new();
+        let import = can_add.then(|| {
+            button("import-ssh", t("Import ~/.ssh/config"), false, theme)
+                .on_click(cx.listener(|vault, _, window, cx| vault.import_config(None, window, cx)))
+        });
         if !self.hosts.is_empty() {
             parts.push(
                 toolbar()
@@ -1045,11 +1102,19 @@ impl Vault {
                         theme,
                     ))
                     .child(div().flex_1())
+                    .children(import)
                     .when(can_add, |bar| {
                         bar.child(add_button("new-ssh-host", t("New host"), theme).on_click(
                             cx.listener(|vault, _, window, cx| vault.start_edit(None, window, cx)),
                         ))
                     })
+                    .into_any_element(),
+            );
+        } else if let Some(import) = import {
+            parts.push(
+                toolbar()
+                    .child(div().flex_1())
+                    .child(import)
                     .into_any_element(),
             );
         }
@@ -1799,6 +1864,27 @@ mod phase3_headless {
             view.ssh.clone().unwrap()
         });
         assert!(vault.read_with(cx, |vault, _| vault.ready));
+        std::fs::create_dir(root.path().join(".ssh")).unwrap();
+        std::fs::write(
+            root.path().join(".ssh/config"),
+            "Host demo DEMO *.test\n  ProxyJump example.test\n",
+        )
+        .unwrap();
+        for answer in ["Cancel", "Import"] {
+            vault.update_in(cx, |vault, window, cx| {
+                vault.import_config(Some(root.path().to_owned()), window, cx)
+            });
+            settle(cx);
+            let (_, detail) = cx.pending_prompt().unwrap();
+            assert!(detail.contains("proxyjump") && !detail.contains("example.test"));
+            cx.simulate_prompt_answer(answer);
+            settle(cx);
+            vault.read_with(cx, |vault, _| {
+                let hosts = rakit_core::ssh::hosts(&vault.data).unwrap();
+                assert_eq!(hosts.len(), usize::from(answer == "Import"));
+                assert_eq!(hosts.len(), vault.hosts.len());
+            });
+        }
         cx.simulate_resize(size(px(980.), px(640.)));
         cx.update(|window, cx| {
             vault.update(cx, |vault, cx| {

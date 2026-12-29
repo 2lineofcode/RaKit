@@ -918,6 +918,9 @@ impl DatabaseView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        if let Some(plan) = self.plan_view(id, theme, cx) {
+            return Some(plan);
+        }
         // A query without a result has nothing to show.
         let tab = self.tabs.iter().find(|tab| tab.id == id)?;
         match &tab.content {

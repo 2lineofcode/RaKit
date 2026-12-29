@@ -105,6 +105,7 @@ fn parse(bytes: &[u8]) -> Result<Snapshot, String> {
             return;
         }
         result.entries.push(Entry {
+            signal_identity: None,
             pid,
             process: process.into(),
             executable: None,
@@ -329,6 +330,10 @@ pub fn inspect(cancelled: &AtomicBool) -> Result<Snapshot, String> {
         if Instant::now() >= deadline {
             return Err("Local port inspection timed out.".into());
         }
+        entry.signal_identity = lifetimes.get(&entry.pid).and_then(|started| {
+            let token = crate::system_monitor::signal_identity(entry.pid)?;
+            (identity::identity(entry.pid) == Some(*started)).then_some(token)
+        });
         entry.executable = executables
             .entry(entry.pid)
             .or_insert_with(|| {

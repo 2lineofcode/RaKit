@@ -1,5 +1,6 @@
 mod palette;
 mod panes;
+pub(crate) mod projects;
 mod send;
 mod sftp;
 mod ssh;
@@ -47,6 +48,7 @@ actions!(
     terminal_workspace,
     [
         NewTab,
+        ReopenTab,
         ClosePane,
         CloseTab,
         NextTab,
@@ -99,6 +101,10 @@ pub struct Blocks(pub BlockCommand);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = terminal_workspace, no_json)]
 pub struct SaveBlockCommand(pub String);
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = terminal_workspace, no_json)]
+pub struct SaveRunbook(pub Vec<String>);
 
 /// From a path's menu: show the file in the preview.
 #[derive(Clone, PartialEq, Action)]
@@ -293,6 +299,7 @@ fn shortcut_bindings(
                 "terminal:timeline" => bind!(Blocks(BlockCommand::Timeline)),
                 "terminal:sticky-pane" => bind!(Blocks(BlockCommand::Sticky)),
                 "terminal:new-tab" => bind!(NewTab),
+                "terminal:reopen-tab" => bind!(ReopenTab),
                 "workspace:close" => bind!(ClosePane),
                 "terminal:close-tab" => bind!(CloseTab),
                 "terminal:next-tab" => bind!(NextTab),
@@ -503,6 +510,7 @@ pub struct Workspace {
     #[cfg(target_os = "linux")]
     held_shortcut: Option<String>,
     tabs: Vec<Tab>,
+    recently_closed: Vec<projects::Project>,
     active_tab: usize,
     views: HashMap<EntityId, View>,
     sessions: Rc<RefCell<Sessions>>,
@@ -671,6 +679,7 @@ impl Workspace {
             #[cfg(target_os = "linux")]
             held_shortcut: None,
             tabs: Vec::new(),
+            recently_closed: Vec::new(),
             active_tab: 0,
             views: HashMap::new(),
             sessions,
@@ -798,7 +807,7 @@ impl Workspace {
             .collect();
         for tab in saved.tabs {
             let mut panes = HashMap::new();
-            let Some(layout) = self.restore_node(&tab.layout, &hosts, &mut panes, window, cx)
+            let Some(layout) = self.restore_node(&tab.layout, &hosts, None, &mut panes, window, cx)
             else {
                 continue;
             };
@@ -834,6 +843,7 @@ impl Workspace {
         &mut self,
         node: &layout::Node,
         ssh_hosts: &BTreeMap<u32, rakit_core::ssh::Host>,
+        copy: Option<&projects::Project>,
         panes: &mut HashMap<u32, EntityId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -843,22 +853,41 @@ impl Workspace {
                 let pane = if let Some(host) = ssh_hosts.get(id) {
                     self.spawn_session_inner(None, Some(host.clone()), true, window, cx)
                 } else {
-                    let cwd = self.ui_state.directories.get(id).cloned();
+                    let cwd = copy
+                        .map_or(&self.ui_state.directories, |p| &p.directories)
+                        .get(id)
+                        .cloned();
                     self.spawn_pane(cwd.clone(), window, cx)
                         .or_else(|| cwd.and_then(|_| self.spawn_pane(None, window, cx)))
                 };
                 let Some(pane) = pane else {
-                    self.layout_write_enabled = false;
+                    if copy.is_none() {
+                        self.layout_write_enabled = false;
+                    }
                     return None;
                 };
                 let view = self.views.get_mut(&pane)?;
-                view.id = *id;
-                if let Some(preview) = self.ui_state.previews.get(id).cloned() {
+                if let Some(host) = view.ssh.as_ref() {
+                    view.resume = copy
+                        .map_or(&self.ui_state.remote_directories, |p| &p.remote_directories)
+                        .get(id)
+                        .filter(|(endpoint, path)| {
+                            *endpoint == ssh::endpoint(host)
+                                && rakit_terminal::ssh::remote_directory(path).is_some()
+                        })
+                        .map(|(_, path)| path.clone());
+                }
+                if copy.is_none() {
+                    view.id = *id;
+                    self.next_id = self.next_id.max(*id + 1);
+                }
+                if copy.is_none()
+                    && let Some(preview) = self.ui_state.previews.get(id).cloned()
+                {
                     view.preview.update(cx, |preview_view, cx| {
                         preview_view.restore_view(preview, window, cx)
                     });
                 }
-                self.next_id = self.next_id.max(*id + 1);
                 panes.insert(*id, pane);
                 Some(Layout::Pane(pane))
             }
@@ -869,9 +898,14 @@ impl Workspace {
                 first,
                 second,
             } => {
-                self.next_id = self.next_id.max(*id + 1);
-                let first = self.restore_node(first, ssh_hosts, panes, window, cx);
-                let second = self.restore_node(second, ssh_hosts, panes, window, cx);
+                let split_id = if copy.is_some() {
+                    self.id()
+                } else {
+                    self.next_id = self.next_id.max(*id + 1);
+                    *id
+                };
+                let first = self.restore_node(first, ssh_hosts, copy, panes, window, cx);
+                let second = self.restore_node(second, ssh_hosts, copy, panes, window, cx);
                 match (first, second) {
                     (Some(first), Some(second)) => Some(Layout::Split(
                         if axis == "x" {
@@ -879,11 +913,12 @@ impl Workspace {
                         } else {
                             Axis::Vertical
                         },
-                        *id,
+                        split_id,
                         *ratio as f32,
                         Box::new(first),
                         Box::new(second),
                     )),
+                    _ if copy.is_some() => None,
                     (first, second) => first.or(second),
                 }
             }
@@ -909,6 +944,18 @@ impl Workspace {
         }
     }
 
+    fn tab_snapshot(&self, tab: &Tab) -> layout::Tab {
+        layout::Tab {
+            id: tab.id,
+            layout: self.node(&tab.layout),
+            active_pane: self.views[&tab.active].id,
+            name: tab.name.clone(),
+            pinned: tab.pinned,
+            color: tab.color.clone(),
+            zoomed: tab.maximized,
+        }
+    }
+
     /// Queue the layout for writing when it differs from the last queued one.
     fn persist(&mut self) {
         if !self.layout_write_enabled {
@@ -919,19 +966,7 @@ impl Workspace {
             return;
         };
         let snapshot = layout::Workspace {
-            tabs: self
-                .tabs
-                .iter()
-                .map(|tab| layout::Tab {
-                    id: tab.id,
-                    layout: self.node(&tab.layout),
-                    active_pane: self.views[&tab.active].id,
-                    name: tab.name.clone(),
-                    pinned: tab.pinned,
-                    color: tab.color.clone(),
-                    zoomed: tab.maximized,
-                })
-                .collect(),
+            tabs: self.tabs.iter().map(|tab| self.tab_snapshot(tab)).collect(),
             active_tab: self.tabs.get(self.active_tab).map(|tab| tab.id),
             ssh_hosts: self
                 .views
@@ -1006,16 +1041,15 @@ impl Workspace {
                     .map(|preview| (view.id, preview))
             })
             .collect();
+        next.remote_directories = self
+            .views
+            .values()
+            .filter_map(|view| Some((view.id, view.remote_directory(cx)?)))
+            .collect();
         next.directories
             .retain(|id, _| self.views.values().any(|view| view.id == *id));
         for view in self.views.values().filter(|view| view.ssh.is_none()) {
-            let shell = view.pane.read(cx).shell_context();
-            let cwd = if shell.remote {
-                shell.local_cwd
-            } else {
-                shell.cwd.or(shell.local_cwd)
-            };
-            if let Some(cwd) = cwd.map(PathBuf::from).filter(|cwd| cwd.is_absolute()) {
+            if let Some(cwd) = view.local_directory(cx) {
                 next.directories.insert(view.id, cwd);
             }
         }
@@ -1106,6 +1140,9 @@ impl Workspace {
             let shell = pane.read(cx).shell_context();
             let previous = std::mem::replace(&mut prompt_revision, shell.prompt_revision);
             if previous != shell.prompt_revision {
+                if pane.read(cx).worktree_agent.is_some() {
+                    pane.update(cx, |pane, cx| pane.launch_worktree_agent(window, cx));
+                }
                 workspace.persist_ui(cx);
             }
             // An agent that reported during the command already announced its own end.
@@ -1126,6 +1163,7 @@ impl Workspace {
             };
             notify_agent(&mut seen, &shell, agent, hidden_tab, window, cx);
             if std::mem::replace(&mut seen.tab, tab) != tab {
+                workspace.refresh_agents(cx);
                 cx.notify();
             }
             if pane.read(cx).local_restart_needed() {
@@ -1324,6 +1362,19 @@ impl Workspace {
                                 Err(error) => {
                                     panel.update(cx, |panel, cx| panel.send_failed(error, cx));
                                 }
+                            }
+                        }
+                        crate::git::Event::Worktree(path, agent) => {
+                            if let Some(id) = this.spawn_pane(Some(path.clone()), window, cx) {
+                                this.views[&id].pane.update(cx, |pane, cx| {
+                                    pane.worktree_agent = Some((path.clone(), agent.clone()));
+                                    cx.notify();
+                                });
+                                this.git = None;
+                                this.show_new_tab(id, None, window, cx);
+                            } else {
+                                panel.update(cx, |panel, cx| panel.send_failed(
+                                    t("Worktree created. No tab available. See git worktree list."), cx));
                             }
                         }
                         crate::git::Event::Close => {
@@ -1662,6 +1713,23 @@ impl Workspace {
                         crate::notes::Event::Saved => {
                             this.closing = false;
                             this.request_quit(window, cx);
+                        }
+                        crate::notes::Event::Command(command) => {
+                            let inserted = this
+                                .tabs
+                                .get(this.active_tab)
+                                .and_then(|tab| this.views.get(&tab.active))
+                                .is_some_and(|view| {
+                                    view.pane.update(cx, |pane, cx| {
+                                        pane.composer_empty(cx)
+                                            && pane.insert_saved(command, true, window, cx).is_ok()
+                                    })
+                                });
+                            if inserted {
+                                this.close_notes(window, cx);
+                            } else if let Some((notes, _)) = &this.notes {
+                                notes.update(cx, |notes, cx| notes.command_unavailable(cx));
+                            }
                         }
                         crate::notes::Event::SaveFailed => this.confirm_quit_unsaved(window, cx),
                     });
@@ -2219,6 +2287,21 @@ impl Workspace {
         .detach();
     }
 
+    fn retire_panes(&mut self, ids: &[EntityId], cx: &mut Context<Self>) {
+        let mut sessions = self.sessions.borrow_mut();
+        for id in ids {
+            self.views.remove(id);
+            // A closed pane's grid and blocks are large.
+            crate::memory::release_after(std::time::Duration::from_secs(1), cx);
+            if let Some(worker) = sessions.active.remove(id) {
+                worker.stop();
+                sessions
+                    .retired
+                    .push((*id, cx.background_spawn(async move { worker.join() })));
+            }
+        }
+    }
+
     fn close(
         &mut self,
         ids: &[EntityId],
@@ -2232,20 +2315,14 @@ impl Workspace {
         }) else {
             return;
         };
-        {
-            let mut sessions = self.sessions.borrow_mut();
-            for id in ids {
-                self.views.remove(id);
-                // A closed pane's grid and blocks are large.
-                crate::memory::release_after(std::time::Duration::from_secs(1), cx);
-                if let Some(worker) = sessions.active.remove(id) {
-                    worker.stop();
-                    sessions
-                        .retired
-                        .push((*id, cx.background_spawn(async move { worker.join() })));
-                }
+        if ids.len() == self.tabs[index].layout.panes().len() {
+            let snapshot = self.tab_project(index, cx);
+            if self.recently_closed.len() == 16 {
+                self.recently_closed.remove(0);
             }
+            self.recently_closed.push(snapshot);
         }
+        self.retire_panes(ids, cx);
         let tab = &mut self.tabs[index];
         if let Some(layout) = tab.layout.remove(ids) {
             if ids.contains(&tab.active) {
@@ -2422,6 +2499,7 @@ impl Render for Workspace {
                     this.toggle_app_menu(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleExplorer, window, cx| {
@@ -2565,6 +2643,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &FocusDown, window, cx| {
                 this.directional(false, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &SaveRunbook, window, cx| {
+                this.open_notes(window, cx);
+                if let Some((notes, _)) = &this.notes {
+                    notes.update(cx, |notes, cx| notes.review_runbook(&action.0, window, cx));
+                }
             }))
             .on_action(cx.listener(|this, action: &SaveBlockCommand, window, cx| {
                 this.open_palette(">", window, cx);

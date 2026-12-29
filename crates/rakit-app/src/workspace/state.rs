@@ -21,6 +21,7 @@ pub(crate) struct State {
     pub explorer_tree: Option<Explorer>,
     pub monitor_sort: Option<(usize, bool)>,
     pub directories: BTreeMap<u32, PathBuf>,
+    pub remote_directories: BTreeMap<u32, (String, PathBuf)>,
     pub notes: Option<Notes>,
     pub database: Option<Database>,
     pub network_tab: usize,
@@ -217,6 +218,7 @@ mod tests {
         let mut state: State = serde_json::from_str(old).unwrap();
         let preview = state.previews.get_mut(&4).unwrap();
         assert_eq!(preview.dock, Dock::default());
+        assert!(state.remote_directories.is_empty());
         assert_eq!(preview.share, 0.37);
         assert!(preview.peers.is_empty() && preview.files.is_empty());
         let mut second = preview.clone();
@@ -247,6 +249,7 @@ mod tests {
             page: Page::Notes,
             explorer: true,
             directories: [(2, profile.path().to_owned())].into(),
+            remote_directories: [(3, ("user@server".into(), "/srv".into()))].into(),
             notes: Some(Notes {
                 note: Some(7),
                 cursor: 12,

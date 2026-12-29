@@ -31,3 +31,10 @@ pub fn icon_bytes(icon: &str) -> Option<Vec<u8>> {
 }
 
 pub mod menu_bar;
+
+pub(crate) fn signal_identity(pid: i32) -> Option<String> {
+    let start = monitor::process_start(pid)?;
+    process_actions::detailed_process_info(pid)?
+        .can_signal(pid)
+        .then(|| format!("{pid}:{start}"))
+}

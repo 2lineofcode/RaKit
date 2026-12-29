@@ -349,6 +349,11 @@ fn can_signal(pid: i32) -> bool {
         && pid as u32 != std::process::id()
         && fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == uid)
 }
+pub(crate) fn signal_identity(pid: i32) -> Option<String> {
+    let start = linux::process(pid)?.start;
+    can_signal(pid).then(|| format!("{pid}:{start}"))
+}
+
 pub fn stop_process(identity: &str, action: Action) -> Result<(), String> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let (pid, _) = target(identity)?;
