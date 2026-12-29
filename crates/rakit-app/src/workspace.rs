@@ -1364,17 +1364,24 @@ impl Workspace {
                                 }
                             }
                         }
+                        crate::git::Event::RemoveWorktree(row) => {
+                            let panes = this.views.values().filter_map(|view| {
+                                let shell = view.pane.read(cx).shell_context();
+                                shell.cwd.or(shell.local_cwd)
+                            }).collect();
+                            panel.update(cx, |panel, cx| panel.remove_worktree(row.clone(), panes, cx));
+                        }
                         crate::git::Event::Worktree(path, agent) => {
                             if let Some(id) = this.spawn_pane(Some(path.clone()), window, cx) {
                                 this.views[&id].pane.update(cx, |pane, cx| {
-                                    pane.worktree_agent = Some((path.clone(), agent.clone()));
+                                    pane.worktree_agent = agent.clone().map(|agent| (path.clone(), agent));
                                     cx.notify();
                                 });
                                 this.git = None;
                                 this.show_new_tab(id, None, window, cx);
                             } else {
                                 panel.update(cx, |panel, cx| panel.send_failed(
-                                    t("Worktree created. No tab available. See git worktree list."), cx));
+                                    if agent.is_some() {t("Worktree created. No tab available. See git worktree list.")} else {t("No tab available.")}, cx));
                             }
                         }
                         crate::git::Event::Close => {

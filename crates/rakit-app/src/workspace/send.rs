@@ -99,7 +99,7 @@ struct Broadcast {
 }
 
 // One submission only. Never forward raw keystrokes, interactive replies or SSH escapes.
-fn broadcast_command(command: &str) -> bool {
+pub(super) fn broadcast_command(command: &str) -> bool {
     !command.trim().is_empty()
         && command.len() <= 1023
         && !command.starts_with('~')

@@ -48,7 +48,8 @@ impl Workspace {
             .map(|tab| self.views[&tab.active].pane.clone());
         match choice {
             Choice::SaveProject(name) => self.save_project(name, cx),
-            Choice::OpenProject(name) => self.open_project(name, window, cx),
+            Choice::OpenProject(name) => self.open_project(name, false, window, cx),
+            Choice::StartProject(name) => self.open_project(name, true, window, cx),
             Choice::AgentPane(id) => {
                 if let Some(index) = self
                     .tabs

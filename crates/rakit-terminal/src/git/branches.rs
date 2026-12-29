@@ -78,6 +78,114 @@ pub fn list(repo: Repository, stopped: &AtomicBool) -> Result<Vec<Branch>, Strin
 #[path = "tests/branches.rs"]
 mod ported_tests;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worktree {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: String,
+    pub main: bool,
+    pub current: bool,
+    pub locked: bool,
+    pub missing: bool,
+    pub bare: bool,
+}
+
+impl Worktree {
+    pub fn removable(&self) -> bool {
+        self.branch.is_some()
+            && !self.main
+            && !self.current
+            && !self.locked
+            && !self.missing
+            && !self.bare
+    }
+
+    pub fn checked_path(&self, cwd: &str, stop: &AtomicBool) -> Result<std::path::PathBuf, String> {
+        if self.bare || self.missing || !worktrees(cwd, stop)?.contains(self) {
+            return Err("Worktree changed or unavailable. Refresh and try again.".into());
+        }
+        super::directory(&self.path)?;
+        let root = super::run(&self.path, &["rev-parse", "--show-toplevel"], stop)?;
+        let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        if root.strip_suffix('\n') != Some(self.path.as_str())
+            || super::run(&self.path, &common, stop)? != super::run(cwd, &common, stop)?
+        {
+            return Err("Worktree changed or unavailable. Refresh and try again.".into());
+        }
+        Ok(self.path.clone().into())
+    }
+
+    pub fn remove(&self, cwd: &str, stop: &AtomicBool) -> Result<(), String> {
+        if !self.removable() {
+            return Err("This worktree is protected.".into());
+        }
+        self.checked_path(cwd, stop)?;
+        // Git can delete ignored files such as .env even without --force.
+        let changes = super::run(
+            &self.path,
+            &[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+            stop,
+        )?;
+        if !changes.is_empty() {
+            return Err("Move or save all changes, untracked and ignored files first.".into());
+        }
+        super::run(cwd, &["worktree", "remove", "--", &self.path], stop)
+            .map_err(|_| "Could not remove worktree. Refresh and check its status.".to_owned())?;
+        Ok(())
+    }
+}
+
+pub fn worktrees(cwd: &str, stop: &AtomicBool) -> Result<Vec<Worktree>, String> {
+    super::directory(cwd)?;
+    let root = super::run(cwd, &["rev-parse", "--show-toplevel"], stop)?;
+    let output = super::run(cwd, &["worktree", "list", "--porcelain", "-z"], stop)?;
+    let mut rows = Vec::new();
+    for record in output.split("\0\0").filter(|s| !s.is_empty()) {
+        let mut fields = record.split('\0');
+        let path = fields
+            .next()
+            .and_then(|s| s.strip_prefix("worktree "))
+            .ok_or("Invalid worktree list.")?;
+        if rows.len() >= 500
+            || path.len() > 8192
+            || !std::path::Path::new(path).is_absolute()
+            || path.chars().any(char::is_control)
+        {
+            return Err("Unsupported worktree list.".into());
+        }
+        let mut row = Worktree {
+            path: path.into(),
+            main: rows.is_empty(),
+            current: root.strip_suffix('\n') == Some(path),
+            branch: None,
+            head: String::new(),
+            locked: false,
+            missing: false,
+            bare: false,
+        };
+        for field in fields {
+            match field.split_once(' ').unwrap_or((field, "")) {
+                ("HEAD", hash) => row.head = hash.into(),
+                ("branch", name) => {
+                    row.branch = Some(name.trim_start_matches("refs/heads/").into())
+                }
+                ("locked", _) => row.locked = true,
+                ("prunable", _) => row.missing = true,
+                ("bare", _) => row.bare = true,
+                _ => {}
+            }
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 /// Create a new sibling checkout from HEAD without touching the original index.
 pub fn agent_worktree(
     cwd: &str,
@@ -170,5 +278,31 @@ fn agent_worktree_is_a_separate_checkout_and_never_reuses_a_destination() {
             .trim(),
         "task-a"
     );
+    let rows = worktrees(cwd, &stop).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].main && rows[0].current);
+    assert!(rows[0].remove(cwd, &stop).is_err());
+    let linked = &rows[1];
+    assert_eq!(linked.checked_path(cwd, &stop).unwrap(), dest);
+    assert!(linked.remove(dest.to_str().unwrap(), &stop).is_err());
+    super::run(cwd, &["worktree", "lock", linked.path.as_str()], &stop).unwrap();
+    assert!(linked.remove(cwd, &stop).is_err());
+    super::run(cwd, &["worktree", "unlock", linked.path.as_str()], &stop).unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), ".env\n").unwrap();
+    std::fs::write(dest.join(".env"), "fixture").unwrap();
+    assert!(linked.remove(cwd, &stop).is_err());
+    assert!(dest.join(".env").exists());
+    std::fs::remove_file(dest.join(".env")).unwrap();
+    std::fs::write(dest.join("untracked"), "fixture").unwrap();
+    assert!(linked.remove(cwd, &stop).is_err());
+    std::fs::remove_file(dest.join("untracked")).unwrap();
+    std::fs::write(dest.join("staged"), "fixture").unwrap();
+    super::run(dest.to_str().unwrap(), &["add", "staged"], &stop).unwrap();
+    assert!(linked.remove(cwd, &stop).is_err());
+    super::run(dest.to_str().unwrap(), &["rm", "-f", "staged"], &stop).unwrap();
+    linked.remove(cwd, &stop).unwrap();
+    assert!(!dest.exists());
+    assert_eq!(worktrees(cwd, &stop).unwrap().len(), 1);
+    super::run(cwd, &["show-ref", "--verify", "refs/heads/task-a"], &stop).unwrap();
     assert!(agent_worktree(cwd, "task-a", &stop).is_err());
 }

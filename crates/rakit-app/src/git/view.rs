@@ -97,6 +97,131 @@ enum Entry<'a> {
 }
 
 impl GitPanel {
+    fn manage_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.loading || self.target.is_remote() || self.target.cwd().is_none() {
+            return;
+        }
+        self.action_focus.focus(window, cx);
+        self.ask = Some((Ask::Worktrees(Vec::new()), t("Worktree Manager")));
+        self.read(
+            cx,
+            |repo, stop| {
+                let git::Repository::Local(cwd) = repo else {
+                    return Err("Select a local repository.".into());
+                };
+                git::branches::worktrees(cwd, stop)
+            },
+            |panel, rows, _| {
+                if let Some((Ask::Worktrees(list), _)) = &mut panel.ask {
+                    *list = rows;
+                }
+            },
+        );
+    }
+
+    fn worktree_row(
+        &self,
+        index: usize,
+        row: &git::branches::Worktree,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let label = row
+            .branch
+            .as_deref()
+            .unwrap_or_else(|| if row.bare { "Bare" } else { t("Detached HEAD") });
+        let path = row.path.clone();
+        let mut item = ui::list_row(("worktree", index), row.current, theme)
+            .tooltip(move |window, cx| ui::tooltip(path.clone()).build(window, cx))
+            .cursor_default()
+            .p(px(8.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().truncate().child(label.to_owned()))
+                    .child(
+                        div()
+                            .text_color(rgb(theme.secondary))
+                            .truncate()
+                            .child(row.path.clone()),
+                    ),
+            );
+        for (show, label) in [
+            (row.main, t("Main")),
+            (row.current, t("Current")),
+            (row.locked, t("Locked")),
+            (row.missing, t("Missing")),
+        ] {
+            if show {
+                item = item.child(ui::badge(label.into(), None, theme));
+            }
+        }
+        if !row.current && !row.missing && !row.bare {
+            let open = row.clone();
+            item = item.child(
+                ui::dialog_button(
+                    ("open-worktree", index),
+                    t("Open"),
+                    ui::Kind::Plain,
+                    !self.loading && !self.busy,
+                    theme,
+                )
+                .debug_selector(move || format!("open-worktree-{index}"))
+                .when(!self.loading && !self.busy, |button| {
+                    button.on_click(cx.listener(move |panel, _, _, cx| {
+                        let open = open.clone();
+                        panel.read(
+                            cx,
+                            move |repo, stop| {
+                                let git::Repository::Local(cwd) = repo else {
+                                    return Err("Select a local repository.".into());
+                                };
+                                open.checked_path(cwd, stop)
+                            },
+                            |panel, path, cx| {
+                                if matches!(panel.ask, Some((Ask::Worktrees(_), _))) {
+                                    cx.emit(super::Event::Worktree(path, None));
+                                }
+                            },
+                        );
+                    }))
+                }),
+            );
+        }
+        if row.removable() {
+            let remove = row.clone();
+            item = item.child(
+                ui::dialog_button(
+                    ("remove-worktree", index),
+                    t("Remove"),
+                    ui::Kind::Danger,
+                    !self.loading && !self.busy,
+                    theme,
+                )
+                .debug_selector(move || format!("remove-worktree-{index}"))
+                .when(!self.loading && !self.busy, |button| {
+                    button.on_click(cx.listener(move |panel, _, window, cx| {
+                        let remove = remove.clone();
+                        let detail = format!(
+                            "{}\n\n{}",
+                            remove.path,
+                            t("The checkout directory will be deleted. The branch will be kept.")
+                        );
+                        panel.confirm(t("Remove worktree?"), &detail, window, cx, move |_, cx| {
+                            cx.emit(super::Event::RemoveWorktree(remove))
+                        });
+                    }))
+                }),
+            );
+        }
+        item
+    }
+
     fn ask_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy && self.target.cwd().is_some() && !self.target.is_remote() {
             self.error = None;
@@ -878,12 +1003,15 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (ask, title) = self.ask.as_ref()?;
-        let stash = self.offers_stash();
+        let manager = matches!(ask, Ask::Worktrees(_));
+        let stash = !manager && self.offers_stash();
         let (action, selection, mode) = match ask {
             Ask::Commit(action, selection, mode) => (*action, selection.as_str(), *mode),
             _ => ("", "", ""),
         };
-        let (field, multiline) = if stash {
+        let (field, multiline) = if manager {
+            ("", false)
+        } else if stash {
             (t("Optional stash message"), false)
         } else {
             match action {
@@ -895,7 +1023,9 @@ impl GitPanel {
                 _ => ("", false),
             }
         };
-        let (title, submit, detail, kind) = if stash {
+        let (title, submit, detail, kind) = if manager {
+            (*title, t("New agent worktree (W)"), "", ui::Kind::Primary)
+        } else if stash {
             (
                 t("Stash Current Local Changes"),
                 t("Stash and continue"),
@@ -913,7 +1043,9 @@ impl GitPanel {
             &self.answer
         };
         let ready = !self.busy
-            && if stash {
+            && if manager {
+                !self.loading
+            } else if stash {
                 self.stash_message_valid(cx)
             } else if action.is_empty() {
                 !input.read(cx).value().trim().is_empty()
@@ -966,6 +1098,17 @@ impl GitPanel {
             .flex()
             .flex_col()
             .gap(px(12.))
+            .map(|mut body| {
+                if let Ask::Worktrees(rows) = ask {
+                    if self.loading {
+                        body = body.child(t("Loading…"));
+                    }
+                    for (index, row) in rows.iter().enumerate() {
+                        body = body.child(self.worktree_row(index, row, theme, cx));
+                    }
+                }
+                body
+            })
             .children(context)
             .when(!detail.is_empty(), |body| {
                 body.child(div().text_color(rgb(theme.secondary)).child(detail))
@@ -1010,15 +1153,10 @@ impl GitPanel {
                         .text_color(rgb(theme.muted))
                         .child(t("Backup kept in Stashes.")),
                 )
-            })
-            .children(error.map(|error| {
-                div()
-                    .text_color(rgb(theme.error))
-                    .child(rakit_core::i18n::translate(error))
-            }));
+            });
         let dialog = ui::dialog(theme)
             .id("git-action-dialog")
-            .w(px(if multiline { 560. } else { 420. }))
+            .w(px(if multiline || manager { 560. } else { 420. }))
             .max_h(height - px(32.))
             .track_focus(&self.action_focus)
             .tab_group()
@@ -1036,6 +1174,15 @@ impl GitPanel {
             .child(
                 ui::dialog_header("git-branch", title, theme)
                     .flex_none()
+                    .when(manager && !self.busy && !self.loading, |header| {
+                        header.child(
+                            small_button("refresh-worktrees", "refresh", t("Refresh"), theme)
+                                .debug_selector(|| "refresh-worktrees".into())
+                                .on_click(cx.listener(|panel, _, window, cx| {
+                                    panel.manage_worktrees(window, cx)
+                                })),
+                        )
+                    })
                     .when(!self.busy, |header| {
                         header.child(ui::dialog_close("git-action-close", theme).on_click(
                             cx.listener(|panel, _, window, cx| panel.dismiss_action(window, cx)),
@@ -1043,13 +1190,19 @@ impl GitPanel {
                     }),
             )
             .child(body)
+            .children(error.map(|error| {
+                div()
+                    .flex_none()
+                    .text_color(rgb(theme.error))
+                    .child(rakit_core::i18n::translate(error))
+            }))
             .child(
                 ui::dialog_footer(theme)
                     .flex_none()
                     .child(
                         ui::dialog_button(
                             "ask-cancel",
-                            t("Cancel"),
+                            if manager { t("Close") } else { t("Cancel") },
                             ui::Kind::Plain,
                             !self.busy,
                             theme,
@@ -1068,7 +1221,9 @@ impl GitPanel {
                         )
                         .when(ready, |button| {
                             button.on_click(cx.listener(move |panel, _, window, cx| {
-                                if stash {
+                                if manager {
+                                    panel.ask_worktree(window, cx);
+                                } else if stash {
                                     panel.stash_and_continue(cx);
                                 } else {
                                     panel.answer(window, cx);
@@ -1258,7 +1413,7 @@ impl Render for GitPanel {
         let views = changes.then(|| {
             div()
                 .flex()
-                .gap(px(2.))
+                .gap(px(6.))
                 .child(
                     toggle("view-tree", "list-tree", t("View as tree"), tree).on_click(
                         cx.listener(|panel, _, _, cx| {
@@ -1329,19 +1484,20 @@ impl Render for GitPanel {
             .child(
                 div()
                     .flex()
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .children(views)
                     .when(!self.target.is_remote(), |bar| {
                         bar.child(
                             small_button(
                                 "agent-worktree",
                                 "git-branch",
-                                t("New agent worktree (W)"),
+                                t("Worktree Manager"),
                                 theme,
                             )
-                            .on_click(
-                                cx.listener(|panel, _, window, cx| panel.ask_worktree(window, cx)),
-                            ),
+                            .debug_selector(|| "worktree-manager".into())
+                            .on_click(cx.listener(
+                                |panel, _, window, cx| panel.manage_worktrees(window, cx),
+                            )),
                         )
                     })
                     .children(refresh),
@@ -1646,6 +1802,13 @@ impl Render for GitPanel {
                 if key.key == "escape" {
                     cx.stop_propagation();
                     panel.escape(window, cx);
+                } else if matches!(panel.ask, Some((Ask::Worktrees(_), _)))
+                    && key.key == "w"
+                    && !key.modifiers.modified()
+                    && !panel.loading
+                {
+                    cx.stop_propagation();
+                    panel.ask_worktree(window, cx);
                 } else if panel.ask.is_some() {
                 } else if !panel.focus.is_focused(window) {
                     panel.list_key(event, window, cx);
@@ -1695,6 +1858,93 @@ mod tests {
     };
     use gpui::{Modifiers, TestAppContext, size};
     use rakit_terminal::git::Change;
+
+    #[gpui::test]
+    fn worktree_manager_opens_existing_checkout_without_an_agent(cx: &mut TestAppContext) {
+        use std::sync::atomic::AtomicBool;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("project");
+        std::fs::create_dir(&repo).unwrap();
+        let cwd = repo.to_str().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "test",
+            ],
+        ] {
+            assert!(
+                rakit_terminal::git::command(cwd)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let path =
+            rakit_terminal::git::branches::agent_worktree(cwd, "task", &AtomicBool::new(false))
+                .unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Default::default()));
+        });
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let mut panel = GitPanel::new(window, cx);
+            panel.target = SessionTarget::Local(Some((cwd.to_owned(), 1)));
+            panel.focus.focus(window, cx);
+            panel
+        });
+        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+        let observed = opened.clone();
+        panel.update(cx, |_, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event: &crate::git::Event, _| {
+                if let crate::git::Event::Worktree(folder, None) = event {
+                    assert_eq!(folder, &path);
+                    observed.set(true);
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        cx.simulate_resize(size(px(640.), px(420.)));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("worktree-manager").unwrap();
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(&panel.ask, Some((super::Ask::Worktrees(rows), _)) if rows.len() == 2),
+                "{:?}",
+                panel.error
+            );
+        });
+        assert!(cx.debug_bounds("remove-worktree-0").is_none());
+        let remove = cx.debug_bounds("remove-worktree-1").unwrap();
+        let open = cx.debug_bounds("open-worktree-1").unwrap();
+        assert!(open.right() + px(6.) <= remove.left() && remove.right() <= px(640.));
+        cx.simulate_click(remove.center(), Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        let refresh = cx.debug_bounds("refresh-worktrees").unwrap();
+        cx.simulate_click(refresh.center(), Modifiers::default());
+        cx.run_until_parked();
+        let open = cx.debug_bounds("open-worktree-1").unwrap();
+        cx.simulate_click(open.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(opened.get());
+    }
 
     #[gpui::test]
     fn worktree_shortcut_asks_for_branch_then_agent(cx: &mut TestAppContext) {

@@ -87,6 +87,22 @@ impl Project {
         Ok(())
     }
 
+    fn validate_startup(&self) -> Result<(), &'static str> {
+        if self.drafts.is_empty() {
+            return Err("Save a workspace with a Saved Command draft in each service pane first.");
+        }
+        if self.drafts.iter().any(|(id, command)| {
+            !self.directories.contains_key(id)
+                || self.hosts.contains_key(id)
+                || !super::send::broadcast_command(command)
+        }) {
+            return Err(
+                "Project Startup requires short single-line commands in existing local folders.",
+            );
+        }
+        Ok(())
+    }
+
     fn load(data: &DataDir, name: &str) -> Result<Self, &'static str> {
         if !valid_name(name) {
             return Err(INVALID);
@@ -185,7 +201,7 @@ impl Workspace {
 
     pub(super) fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.recently_closed.pop()
-            && !self.open_copy(&project, window, cx)
+            && self.open_copy(&project, window, cx).is_none()
         {
             self.recently_closed.push(project);
         }
@@ -196,7 +212,7 @@ impl Workspace {
         project: &Project,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<HashMap<u32, EntityId>> {
         let tab = &project.layout.tabs[0];
         let mut panes = HashMap::new();
         let layout = self.restore_node(
@@ -211,7 +227,7 @@ impl Workspace {
             self.retire_panes(&panes.values().copied().collect::<Vec<_>>(), cx);
             self.error = Some("Unable to restore all panes. Close a pane or try again.");
             cx.notify();
-            return false;
+            return None;
         };
         for (id, draft) in &project.drafts {
             if let Some(pane) = panes.get(id) {
@@ -240,7 +256,7 @@ impl Workspace {
         );
         self.born_tab = Some((id, Instant::now()));
         self.select_tab(index, window, cx);
-        true
+        Some(panes)
     }
 
     pub(super) fn save_project(&mut self, name: String, cx: &mut Context<Self>) {
@@ -267,14 +283,151 @@ impl Workspace {
         .detach();
     }
 
+    fn start_project(
+        &mut self,
+        project: Project,
+        panes: HashMap<u32, EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut services = Vec::new();
+        for (id, command) in project.drafts {
+            let Some(&pane) = panes.get(&id) else {
+                self.error = Some(INVALID);
+                cx.notify();
+                return;
+            };
+            services.push((pane, project.directories[&id].clone(), command));
+        }
+        let tab = &self.tabs[self.active_tab];
+        let tab_id = tab.id;
+        let name = tab.name.clone().unwrap_or_default();
+        let order = tab.layout.panes();
+        services.sort_by_key(|(id, _, _)| order.iter().position(|pane| pane == id));
+        let targets = move |ws: &Workspace, cx: &App| {
+            let tab = ws.tabs.get(ws.active_tab)?;
+            if tab.id != tab_id
+                || tab.maximized
+                || ws.ssh_page.is_some()
+                || ws.network_visible
+                || ws.notes_visible
+                || ws.database_visible
+                || ws.monitor_visible
+            {
+                return None;
+            }
+            let ids = tab.layout.panes();
+            services
+                .iter()
+                .map(|(id, dir, command)| {
+                    let view = ws.views.get(id)?;
+                    let pane = view.pane.read(cx);
+                    let number = ids.iter().position(|pane| pane == id)? + 1;
+                    if view.preview.read(cx).covers_terminal(cx)
+                        || pane.in_ssh()
+                        || pane.composer_draft(cx).as_ref() != Some(command)
+                        || view.local_directory(cx).as_ref() != Some(dir)
+                    {
+                        return None;
+                    }
+                    Some((number, *id, command.clone(), pane.broadcast_target()?))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            // Wait for shell integration, never send input just because a timer elapsed.
+            let mut attempts = 100;
+            let plan = loop {
+                let Ok(current) = this.update(cx, |ws, cx| {
+                    if ws
+                        .tabs
+                        .get(ws.active_tab)
+                        .is_none_or(|tab| tab.id != tab_id)
+                    {
+                        return Err(());
+                    }
+                    let ready = targets(ws, cx);
+                    if ready.is_none() && attempts == 0 {
+                        ws.error = Some(
+                            "Project Startup stopped. Check shell readiness, folders and drafts.",
+                        );
+                        cx.notify();
+                        return Err(());
+                    }
+                    Ok(ready)
+                }) else {
+                    return;
+                };
+                match current {
+                    Ok(Some(plan)) => break plan,
+                    Ok(None) => (),
+                    Err(()) => return,
+                }
+                attempts -= 1;
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            };
+            let detail = plan
+                .iter()
+                .map(|(number, _, command, (_, _, label))| {
+                    let pane = tf("Pane {0}", &[&number.to_string()]);
+                    format!("{pane} · {label}\n{command}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    &tf("Start project “{0}”?", &[&name]),
+                    Some(&detail),
+                    &[t("Cancel"), t("Start project")],
+                    cx,
+                )
+            }) else {
+                return;
+            };
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = this.update_in(cx, |ws, window, cx| {
+                if targets(ws, cx).as_ref() != Some(&plan) {
+                    ws.error = Some("Project Startup cancelled because a pane or command changed.");
+                    cx.notify();
+                    return;
+                }
+                ws.error = None;
+                for (_, id, command, target) in plan {
+                    if !ws.views[&id].pane.update(cx, |pane, cx| {
+                        pane.broadcast_once(&command, target, true, window, cx)
+                    }) {
+                        ws.error =
+                            Some("Project Startup stopped. Check each pane before retrying.");
+                        break;
+                    }
+                }
+                ws.focus(ws.tabs[ws.active_tab].active, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn open_project(
         &mut self,
         name: String,
+        startup: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let data = self.data_dir.clone();
-        let task = cx.background_spawn(async move { Project::load(&data, &name) });
+        let task = cx.background_spawn(async move {
+            let project = Project::load(&data, &name)?;
+            if startup {
+                project.validate_startup()?;
+            }
+            Ok(project)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -286,7 +439,13 @@ impl Workspace {
                         return;
                     }
                 };
-                if !this.open_copy(&project, window, cx) {
+                let Some(panes) = this.open_copy(&project, window, cx) else {
+                    return;
+                };
+                if startup {
+                    this.error = None;
+                    this.tabs[this.active_tab].maximized = false;
+                    this.start_project(project, panes, window, cx);
                     return;
                 }
                 if !project.tunnels.is_empty() {
@@ -334,6 +493,119 @@ mod tests {
         });
     }
 
+    #[test]
+    fn project_startup_requires_local_folders_and_safe_drafts() {
+        let mut project = Project::default();
+        assert!(project.validate_startup().is_err());
+        project.drafts.insert(2, "make dev".into());
+        assert!(project.validate_startup().is_err());
+        project.directories.insert(2, "/project".into());
+        assert!(project.validate_startup().is_ok());
+        project.hosts.insert(2, Default::default());
+        assert!(project.validate_startup().is_err());
+        project.hosts.clear();
+        project.drafts.insert(2, "first\nsecond".into());
+        assert!(project.validate_startup().is_err());
+    }
+
+    #[gpui::test]
+    fn project_startup_confirms_distinct_saved_commands(cx: &mut gpui::TestAppContext) {
+        use super::{Sessions, Workspace, state};
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            time::{Duration, Instant},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+        setup(cx, &data);
+        let dirs = ["one", "two"].map(|name| root.path().canonicalize().unwrap().join(name));
+        let mut project = Project {
+            layout: split(),
+            ..Default::default()
+        };
+        for (id, dir) in [2, 3].into_iter().zip(&dirs) {
+            std::fs::create_dir(dir).unwrap();
+            let command = format!("printf {id} >> proof");
+            saved::save(
+                &data,
+                &saved::SavedCommand {
+                    name: format!("service {id}"),
+                    command: command.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            project.directories.insert(id, dir.clone());
+            project.drafts.insert(id, command);
+        }
+        project.save(&data, "Services").unwrap();
+        let sessions = Rc::new(RefCell::new(Sessions::default()));
+        cx.executor().allow_parking();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(
+                sessions.clone(),
+                data,
+                (Some(Default::default()), vec![]),
+                state::State::default(),
+                None,
+                window,
+                cx,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(35);
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(10));
+            cx.run_until_parked();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        for attempt in 0..3 {
+            view.update_in(cx, |ws, window, cx| {
+                ws.open_palette("project startup services", window, cx)
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            while !cx.has_pending_prompt() {
+                wait(cx);
+                view.read_with(cx, |ws, _| assert_eq!(ws.error, None));
+            }
+            assert!(dirs.iter().all(|d| !d.join("proof").exists()));
+            if attempt == 1 {
+                view.update_in(cx, |ws, window, cx| {
+                    let pane = ws.tabs[ws.active_tab].layout.panes()[1];
+                    ws.views[&pane]
+                        .pane
+                        .update(cx, |pane, cx| pane.set_draft("true", window, cx));
+                });
+            }
+            cx.simulate_prompt_answer(if attempt == 0 {
+                "Cancel"
+            } else {
+                "Start project"
+            });
+            cx.run_until_parked();
+            if attempt < 2 {
+                view.read_with(cx, |ws, cx| {
+                    assert_eq!(ws.error.is_some(), attempt == 1);
+                    let pane = ws.tabs[ws.active_tab].layout.panes()[0];
+                    assert_eq!(
+                        ws.views[&pane].pane.read(cx).composer_draft(cx).as_deref(),
+                        Some("printf 2 >> proof")
+                    );
+                });
+                view.update(cx, |ws, _| ws.error = None);
+            }
+        }
+        while !dirs.iter().zip([b"2", b"3"]).all(|(dir, expected)| {
+            std::fs::read(dir.join("proof")).is_ok_and(|bytes| bytes == expected)
+        }) {
+            wait(cx);
+        }
+        cx.update(|_, cx| sessions.borrow_mut().shutdown(cx).detach());
+    }
+
     #[gpui::test]
     fn local_project_broadcast_requires_confirmation_and_runs_once_per_cwd(
         cx: &mut gpui::TestAppContext,
@@ -347,7 +619,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let data = DataDir::new(root.path(), Some(root.path())).unwrap();
         setup(cx, &data);
-        let dirs = ["one", "two"].map(|name| root.path().join(name));
+        let dirs = ["one", "two"].map(|name| root.path().canonicalize().unwrap().join(name));
         for dir in &dirs {
             std::fs::create_dir(dir).unwrap();
         }
@@ -372,7 +644,7 @@ mod tests {
             )
         });
         view.update_in(cx, |ws, window, cx| {
-            ws.open_project("Local".into(), window, cx)
+            ws.open_project("Local".into(), false, window, cx)
         });
         let deadline = Instant::now() + Duration::from_secs(12);
         let wait = |cx: &mut gpui::VisualTestContext| {
@@ -459,7 +731,7 @@ mod tests {
                     .pane
                     .update(cx, |pane, cx| pane.set_draft("make build", window, cx));
                 let copy = ws.tab_project(0, cx);
-                assert!(ws.open_copy(&copy, window, cx));
+                assert!(ws.open_copy(&copy, window, cx).is_some());
                 ws.close(&ids, true, window, cx);
                 ids
             })

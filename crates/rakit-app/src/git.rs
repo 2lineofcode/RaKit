@@ -40,7 +40,8 @@ const PULL_STATES: [(&str, &str); 4] = [
 pub use send::SharedReview;
 
 pub enum Event {
-    Worktree(std::path::PathBuf, String),
+    Worktree(std::path::PathBuf, Option<String>),
+    RemoveWorktree(git::branches::Worktree),
     Close,
     Updated,
     /// Text for the CLI agent's input; `review` marks the pending comments.
@@ -153,6 +154,7 @@ enum Menu {
 /// What a typed name or message is for.
 #[derive(Clone)]
 enum Ask {
+    Worktrees(Vec<git::branches::Worktree>),
     Worktree,
     LaunchAgent(String),
     Commit(&'static str, String, &'static str),
@@ -601,6 +603,11 @@ impl GitPanel {
             return;
         }
         if let Some((ask, _)) = self.ask.take() {
+            if matches!(ask, Ask::Worktrees(_)) {
+                self.stop.store(true, Ordering::Release);
+                self.loading = false;
+                self.error = None;
+            }
             if matches!(ask, Ask::Commit(..)) {
                 self.stash_retry = None;
                 self.error = None;
@@ -619,7 +626,9 @@ impl GitPanel {
         match ask {
             Ask::Branch(..) => &self.catalog_focus,
             Ask::Commit(..) => &self.commits_focus,
-            Ask::Comment(..) | Ask::Worktree | Ask::LaunchAgent(_) => &self.focus,
+            Ask::Comment(..) | Ask::Worktrees(_) | Ask::Worktree | Ask::LaunchAgent(_) => {
+                &self.focus
+            }
         }
         .focus(window, cx);
     }
@@ -705,6 +714,30 @@ impl GitPanel {
                 cx.notify();
             });
         }));
+    }
+
+    pub fn remove_worktree(
+        &mut self,
+        row: git::branches::Worktree,
+        panes: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&self.ask, Some((Ask::Worktrees(rows), _)) if rows.contains(&row)) {
+            return;
+        }
+        self.write(cx, move |repo, stop| {
+            let git::Repository::Local(cwd) = repo else {
+                return Err("Select a local repository.".into());
+            };
+            if panes.iter().any(|path| {
+                let path = std::path::Path::new(path);
+                path.starts_with(&row.path)
+                    || path.canonicalize().is_ok_and(|p| p.starts_with(&row.path))
+            }) {
+                return Err("A terminal pane is using this worktree.".into());
+            }
+            row.remove(cwd, stop)
+        });
     }
 
     /// Show why text could not reach the agent.
@@ -823,9 +856,13 @@ impl GitPanel {
                             || notice.starts_with("The operation completed,")
                     })
                 {
-                    if matches!(panel.ask, Some((Ask::Commit(..), _))) {
+                    if matches!(panel.ask, Some((Ask::Commit(..) | Ask::Worktrees(_), _))) {
+                        let focus = if matches!(panel.ask, Some((Ask::Worktrees(_), _))) {
+                            panel.focus.clone()
+                        } else {
+                            panel.commits_focus.clone()
+                        };
                         panel.ask = None;
-                        let focus = panel.commits_focus.clone();
                         let _ = panel
                             .window
                             .update(cx, |_, window, cx| focus.focus(window, cx));
@@ -875,7 +912,7 @@ impl GitPanel {
             PromptLevel::Warning,
             title,
             Some(detail),
-            &[t("Cancel"), "Continue"],
+            &[t("Cancel"), t("Continue")],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -1022,7 +1059,7 @@ impl GitPanel {
         };
         self.focus_after_ask(&ask, window, cx);
         match ask {
-            Ask::Commit(..) => unreachable!(),
+            Ask::Commit(..) | Ask::Worktrees(_) => unreachable!(),
             Ask::Worktree => {
                 self.prompt_for(
                     Ask::LaunchAgent(text),
@@ -1054,7 +1091,7 @@ impl GitPanel {
                         git::branches::agent_worktree(cwd, &name, stop)
                             .map_err(|error| rakit_core::i18n::translate(&error))
                     },
-                    move |path, cx| cx.emit(Event::Worktree(path, text)),
+                    move |path, cx| cx.emit(Event::Worktree(path, Some(text))),
                 );
             }
             Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),

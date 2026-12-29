@@ -31,6 +31,7 @@ pub enum Choice {
     AgentPane(EntityId),
     SaveProject(String),
     OpenProject(String),
+    StartProject(String),
     /// Run a workspace action, named by its palette key.
     Action(&'static str),
     /// A saved command, and whether it was filled from a template.
@@ -688,6 +689,23 @@ impl Palette {
             groups.push(Group {
                 label: t("Project Workspaces"),
                 items: projects,
+            });
+            groups.push(Group {
+                label: t("Project Startup"),
+                items: self
+                    .projects
+                    .iter()
+                    .map(|name| Item {
+                        alias: "Project Startup",
+                        detail: t("Review local commands before running").into(),
+                        ..item(
+                            format!("startup:{name}"),
+                            tf("Start project · {0}", &[name]),
+                            "terminal",
+                            Target::Choice(Choice::StartProject(name.clone())),
+                        )
+                    })
+                    .collect(),
             });
             let chorded = |key, label, glyph, shortcut: &str| {
                 let chord = keybindings::shortcut_label(&self.shortcuts, shortcut);
