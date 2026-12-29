@@ -1,7 +1,8 @@
 //! Title bar, tab strip (horizontal or vertical), tab menu, app menu and rename.
 
 use super::{
-    CloseTab, OpenDocker, OpenSystemMonitor, Tab, Workspace,
+    CloseTab, OpenDatabase, OpenDocker, OpenNetwork, OpenNotes, OpenSsh, OpenSystemMonitor, Tab,
+    Workspace,
     panes::{DragPane, PaneTarget},
 };
 use crate::motion::{Motion, timing};
@@ -1291,73 +1292,53 @@ impl Workspace {
             return Vec::new();
         };
         let Some((id, _)) = menu.tab else {
+            // The key bound now, so a remap shows too.
+            let bound = |action: &dyn Action| -> SharedString {
+                window
+                    .highest_precedence_binding_for_action(action)
+                    .map(crate::ui::shortcut)
+                    .unwrap_or_default()
+                    .into()
+            };
             return vec![
                 Entry {
-                    shortcut: if cfg!(target_os = "linux") {
-                        "Alt+1"
-                    } else {
-                        "⌥1"
-                    }
-                    .into(),
+                    shortcut: bound(&OpenNetwork),
                     icon: Some("menu-network"),
                     ..entry(t("Network Tools"), |this, window, cx| {
                         this.open_network(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: if cfg!(target_os = "linux") {
-                        "Alt+2"
-                    } else {
-                        "⌥2"
-                    }
-                    .into(),
+                    shortcut: bound(&OpenNotes),
                     icon: Some("file-text"),
                     ..entry(t("Notes"), |this, window, cx| this.open_notes(window, cx))
                 },
                 Entry {
-                    shortcut: if cfg!(target_os = "linux") {
-                        "Alt+3"
-                    } else {
-                        "⌥3"
-                    }
-                    .into(),
+                    shortcut: bound(&OpenSsh),
                     icon: Some("menu-ssh"),
                     ..entry(t("SSH workspace"), |this, window, cx| {
                         this.open_ssh(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: if cfg!(target_os = "linux") {
-                        "Alt+4"
-                    } else {
-                        "⌥4"
-                    }
-                    .into(),
+                    shortcut: bound(&OpenDatabase),
                     icon: Some("database"),
                     ..entry(t("Database workspace"), |this, window, cx| {
                         this.open_database(window, cx)
                     })
                 },
                 Entry {
-                    shortcut: window
-                        .highest_precedence_binding_for_action(&OpenSystemMonitor)
-                        .map(crate::ui::shortcut)
-                        .unwrap_or_default()
-                        .into(),
+                    shortcut: bound(&OpenDocker),
+                    icon: Some("docker-container"),
+                    ..entry(t("Docker"), |this, window, cx| this.open_docker(window, cx))
+                },
+                Entry {
+                    shortcut: bound(&OpenSystemMonitor),
                     icon: Some("pulse"),
+                    separated: true,
                     ..entry(t("System Monitor"), |this, window, cx| {
                         this.open_monitor(window, cx)
                     })
-                },
-                Entry {
-                    shortcut: window
-                        .highest_precedence_binding_for_action(&OpenDocker)
-                        .map(crate::ui::shortcut)
-                        .unwrap_or_default()
-                        .into(),
-                    icon: Some("docker-container"),
-                    separated: true,
-                    ..entry(t("Docker"), |this, window, cx| this.open_docker(window, cx))
                 },
                 Entry {
                     icon: Some("terminal"),

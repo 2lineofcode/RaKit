@@ -539,14 +539,8 @@ mod shortcut_tests {
     fn page_shortcuts_yield_to_existing_remaps() {
         let defaults = parse(None);
         assert_eq!(defaults["workspace:menu"], ["alt-`"]);
-        let pages = [
-            "network",
-            "notes",
-            "ssh",
-            "database",
-            "system-monitor",
-            "docker",
-        ];
+        assert!(defaults["workspace:system-monitor"].is_empty());
+        let pages = ["network", "notes", "ssh", "database", "docker"];
         for (index, page) in pages.iter().enumerate() {
             let chord = format!("alt-{}", index + 1);
             let action = format!("workspace:{page}");

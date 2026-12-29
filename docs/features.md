@@ -8,7 +8,7 @@ Dashboard dan halaman Containers menampilkan pohon yang sama dengan halaman Comp
 
 Shell container mengikuti pengaturan opasitas latar terminal sejak tab dibuka.
 
-Buka lewat **Alt+6** (macOS **⌥6**), menu aplikasi, atau Command Palette → **Docker**. Status 🟨: diuji otomatis, tetapi tampilan dan klik di aplikasi yang berjalan belum diverifikasi.
+Buka lewat **Alt+5** (macOS **⌥5**), menu aplikasi, atau Command Palette → **Docker**. Status 🟨: diuji otomatis, tetapi tampilan dan klik di aplikasi yang berjalan belum diverifikasi.
 
 | Halaman | Isi dan batasan | Status |
 | --- | --- | --- |
@@ -322,7 +322,7 @@ The `rakit-network` tests passed. Native window and real LAN checks remain open.
 
 ### System Monitor
 
-Open the dashboard from the workspace menu, Command Palette or ⌥5. The macOS collector supplies eight metric cards, a process tree and PID details. Card order, width and visibility share a SQLite table. Isolated tests covered saved layouts containing the GPU column, metric collection, PID details and terminating a test child. Visual checks remain open. See [Linux](#linux) for collector differences.
+Open the dashboard from the workspace menu or Command Palette; it has no default shortcut. The macOS collector supplies eight metric cards, a process tree and PID details. Card order, width and visibility share a SQLite table. Isolated tests covered saved layouts containing the GPU column, metric collection, PID details and terminating a test child. Visual checks remain open. See [Linux](#linux) for collector differences.
 
 ### macOS menu bar
 
