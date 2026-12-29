@@ -136,6 +136,40 @@ fn xid(window: &Window) -> Option<u32> {
         _ => None,
     }
 }
+/// Only X11 lets a client ask the window manager for this.
+pub fn can_stay_on_top(window: &Window, _: &App) -> bool {
+    xid(window).is_some()
+}
+pub fn stay_on_top(window: &Window, on: bool, cx: &mut App) {
+    let Some(id) = xid(window) else { return };
+    // The window manager ignores the request until the window is mapped.
+    let mapped = cx
+        .background_executor()
+        .timer(std::time::Duration::from_millis(200));
+    gpui::AppContext::background_spawn(cx, async move {
+        mapped.await;
+        if let Err(error) = above(id, on) {
+            eprintln!("Unable to keep the window on top: {error}");
+        }
+    })
+    .detach();
+}
+fn above(id: u32, on: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use x11rb::{connection::Connection, protocol::xproto::*};
+    let (c, screen) = x11rb::connect(None)?;
+    let root = c.setup().roots[screen].root;
+    let state = c.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
+    let above = c.intern_atom(false, b"_NET_WM_STATE_ABOVE")?.reply()?.atom;
+    let event = ClientMessageEvent::new(32, id, state, [u32::from(on), above, 0, 1, 0]);
+    c.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        event,
+    )?
+    .check()?;
+    Ok(())
+}
 thread_local! {static ALT:Cell<(bool,bool)>=const{Cell::new((false,false))};}
 pub fn meta(mode: &str) -> bool {
     let (left, right) = ALT.get();

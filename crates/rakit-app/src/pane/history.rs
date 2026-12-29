@@ -3,9 +3,10 @@
 use super::Pane;
 use crate::motion::Motion;
 use crate::prefs::ui_text;
+use crate::recent::ago;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
-    history::History,
+    history::{self, Filters, Found, History, Outcome, Period, Sort},
     icons::{icon, icon_button},
     prefs::Prefs,
 };
@@ -14,7 +15,7 @@ use gpui_kit::component::input::{
     Escape, IndentInline, Input, MoveDown, MoveEnd, MoveRight, MoveToNextWord, MoveUp,
     OutdentInline,
 };
-use rakit_core::i18n::t;
+use rakit_core::i18n::{t, tf};
 use rakit_core::{
     DataDir,
     history::{self as stored_history, Entry, HistoryHost, LIMIT, Record, storable},
@@ -91,11 +92,20 @@ fn entered_ssh(run: Option<Scope>, now: Option<Scope>) -> bool {
     run == Some(Scope::Local) && matches!(now, Some(Scope::Remote(_)))
 }
 
+/// Every scope's history, with where each entry ran.
+type Everywhere = Arc<Vec<(Option<HistoryHost>, Entry)>>;
+
 #[derive(Default)]
 pub(super) struct ComposerHistory {
     scope: Option<Scope>,
     search_scope: Option<Scope>,
     search: Option<Search>,
+    filter: SearchFilter,
+    /// The stored executions of every server, read when the search opens.
+    everywhere: Option<Everywhere>,
+    /// The repository of the folder the search opened in.
+    project_root: Option<String>,
+    _catalog: Option<Task<()>>,
     remote: VecDeque<Entry>,
     remote_file: Vec<Entry>,
     remote_saved: Vec<Entry>,
@@ -114,9 +124,76 @@ pub(super) struct ComposerHistory {
     tried: u64,
 }
 
+/// Which executions the search covers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Hosts {
+    /// Where this pane's shell is, as ↑ and suggestions see it.
+    #[default]
+    Current,
+    Every,
+    /// This computer, from a remote shell.
+    Local,
+    Server(HistoryHost),
+}
+
+/// The choices of the filter row. They last until the search closes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SearchFilter {
+    directory: bool,
+    project: bool,
+    hosts: Hosts,
+    outcome: Outcome,
+    period: Period,
+    sort: Sort,
+}
+
+impl SearchFilter {
+    fn active(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+/// One of the filter row's choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Chip {
+    Directory,
+    Project,
+    Hosts,
+    Outcome,
+    Period,
+    Sort,
+    Clear,
+}
+
+impl Chip {
+    /// Alt with this letter does what clicking the chip does.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Directory => "d",
+            Self::Project => "p",
+            Self::Hosts => "h",
+            Self::Outcome => "s",
+            Self::Period => "t",
+            Self::Sort => "o",
+            Self::Clear => "x",
+        }
+    }
+
+    const EVERY: [Self; 7] = [
+        Self::Directory,
+        Self::Project,
+        Self::Hosts,
+        Self::Outcome,
+        Self::Period,
+        Self::Sort,
+        Self::Clear,
+    ];
+}
+
 struct Search {
     query: String,
-    results: Option<Vec<String>>,
+    filter: SearchFilter,
+    results: Option<Vec<Found>>,
     _task: Task<()>,
     stop: Arc<AtomicBool>,
 }
@@ -135,6 +212,9 @@ impl ComposerHistory {
         self.scope = scope;
         self.search_scope = None;
         self.search = None;
+        self.filter = SearchFilter::default();
+        self.everywhere = None;
+        self.project_root = None;
         self.remote.clear();
         self.remote_file.clear();
         self.remote_saved.clear();
@@ -266,6 +346,14 @@ pub(super) struct Running {
 impl Running {
     pub(super) fn command(&self) -> &str {
         &self.command
+    }
+}
+
+fn milliseconds(ms: f64) -> String {
+    if ms < 1000. {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{:.2} s", ms / 1000.)
     }
 }
 
@@ -787,7 +875,40 @@ impl Pane {
         });
         self.search.focus_handle(cx).focus(window, cx);
         self.history_scroll.scroll_to_bottom();
+        self.command_history.filter = SearchFilter::default();
+        self.load_catalog(scope, cx);
         self.refresh_search(cx);
+    }
+
+    /// The other servers' history and this folder's repository, both read off
+    /// the main thread.
+    fn load_catalog(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.command_history.everywhere = None;
+        self.command_history.project_root = None;
+        let cwd = (scope == Scope::Local)
+            .then(|| self.terminal.shell_context().cwd)
+            .flatten();
+        let read = cx.background_spawn(async move {
+            let data = DataDir::from_env().ok()?;
+            let root = cwd.and_then(|cwd| {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                rakit_core::projects::root_of(cwd.as_ref(), home.as_deref())?
+                    .into_os_string()
+                    .into_string()
+                    .ok()
+            });
+            Some((stored_history::load_all(&data).unwrap_or_default(), root))
+        });
+        self.command_history._catalog = Some(cx.spawn(async move |this, cx| {
+            let Some((everywhere, root)) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |pane, cx| {
+                pane.command_history.everywhere = Some(Arc::new(everywhere));
+                pane.command_history.project_root = root;
+                pane.refresh_search(cx);
+            });
+        }));
     }
 
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -798,6 +919,8 @@ impl Pane {
     pub(super) fn dismiss_search(&mut self, cx: &mut Context<Self>) {
         self.command_history.search_scope = None;
         self.command_history.search = None;
+        self.command_history.everywhere = None;
+        self.command_history._catalog = None;
         self.search_open = false;
         cx.notify();
     }
@@ -882,18 +1005,45 @@ impl Pane {
             return;
         };
         let query = self.search.read(cx).value().to_string();
+        let filter = self.command_history.filter.clone();
         if self
             .command_history
             .search
             .as_ref()
-            .is_some_and(|search| search.query == query)
+            .is_some_and(|search| search.query == query && search.filter == filter)
         {
             return;
         }
-        let entries: Vec<_> = self.history_entries(scope, cx).cloned().collect();
+        let current = self.current_host(scope);
+        // Entries of the pane's own scope, unless the filter looks elsewhere.
+        let mut own = matches!(filter.hosts, Hosts::Current | Hosts::Every)
+            || matches!(&filter.hosts, Hosts::Server(host) if Some(host) == current.as_ref())
+            || filter.hosts == Hosts::Local && scope == Scope::Local;
+        let entries: Vec<Entry> = if own {
+            self.history_entries(scope, cx).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        // A remote pane with no known host has only what is in memory.
+        own = own && (scope == Scope::Local || current.is_some());
+        let everywhere = self.command_history.everywhere.clone();
+        let shell = self.terminal.shell_context();
+        let filters = Filters {
+            directory: filter
+                .directory
+                .then(|| shell.remote_cwd.clone().or(shell.cwd.clone()))
+                .flatten(),
+            project: filter
+                .project
+                .then(|| self.command_history.project_root.clone())
+                .flatten(),
+            outcome: filter.outcome,
+            period: filter.period,
+            sort: filter.sort,
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
-        let current = stop.clone();
+        let done = stop.clone();
         let session = match scope {
             Scope::Local => History::session_commands(cx, self.history_owner),
             Scope::Remote(_) => {
@@ -914,18 +1064,42 @@ impl Pane {
                 session
             }
         };
+        let hosts = filter.hosts.clone();
         let searched = cx.background_spawn({
             let query = query.clone();
             async move {
-                let entries = entries
+                // Stored rows the pane's own list does not already hold.
+                let other = |host: &Option<HistoryHost>| match &hosts {
+                    Hosts::Current => false,
+                    Hosts::Every => !(own && *host == current),
+                    Hosts::Local => !own && host.is_none(),
+                    Hosts::Server(wanted) => !own && host.as_ref() == Some(wanted),
+                };
+                let stored = everywhere.as_deref().map(Vec::as_slice).unwrap_or_default();
+                let mut all: Vec<(Option<&HistoryHost>, &Entry)> = entries
                     .iter()
+                    .map(|entry| (current.as_ref(), entry))
+                    .collect();
+                all.extend(
+                    stored
+                        .iter()
+                        .rev()
+                        .filter(|(host, _)| other(host))
+                        .map(|(host, entry)| (host.as_ref(), entry)),
+                );
+                if hosts == Hosts::Every {
+                    // Interleave the sources; a stable sort keeps undated lines in order.
+                    all.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.started_at));
+                }
+                let all = all
+                    .into_iter()
                     .take_while(|_| !cancelled.load(Ordering::Acquire));
-                crate::history::search(entries, &query, RESULTS, &session)
+                history::query(all, &query, &filters, RESULTS, &session)
             }
         });
         let task = cx.spawn(async move |this, cx| {
             let results = searched.await;
-            if current.load(Ordering::Acquire) {
+            if done.load(Ordering::Acquire) {
                 return;
             }
             let _ = this.update(cx, |pane, cx| {
@@ -937,6 +1111,7 @@ impl Pane {
         });
         self.command_history.search = Some(Search {
             query,
+            filter,
             results: None,
             _task: task,
             stop,
@@ -944,14 +1119,107 @@ impl Pane {
         cx.notify();
     }
 
-    fn results(&self, cx: &App) -> &[String] {
+    /// The server of the pane's own history; `None` for this computer.
+    fn current_host(&self, scope: Scope) -> Option<HistoryHost> {
+        match scope {
+            Scope::Local => None,
+            Scope::Remote(_) => self.command_history.remote_host.clone(),
+        }
+    }
+
+    /// Step one filter to its next value and search again.
+    pub(super) fn step_filter(&mut self, chip: Chip, cx: &mut Context<Self>) {
+        let Some(scope) = self.active_search(cx) else {
+            return;
+        };
+        let current = self.current_host(scope);
+        let history = &mut self.command_history;
+        let filter = &mut history.filter;
+        match chip {
+            Chip::Directory => filter.directory = !filter.directory,
+            Chip::Project => {
+                filter.project = !filter.project && history.project_root.is_some();
+            }
+            Chip::Hosts => {
+                let mut choices = vec![Hosts::Current, Hosts::Every];
+                if matches!(scope, Scope::Remote(_)) {
+                    choices.push(Hosts::Local);
+                }
+                let mut servers: Vec<HistoryHost> = Vec::new();
+                for host in history
+                    .everywhere
+                    .iter()
+                    .flat_map(|stored| stored.iter())
+                    .filter_map(|(host, _)| host.as_ref())
+                {
+                    if Some(host) != current.as_ref() && !servers.contains(host) {
+                        servers.push(host.clone());
+                    }
+                }
+                choices.extend(servers.into_iter().map(Hosts::Server));
+                let at = choices.iter().position(|choice| *choice == filter.hosts);
+                filter.hosts = choices[at.map_or(0, |at| (at + 1) % choices.len())].clone();
+            }
+            Chip::Outcome => {
+                filter.outcome = match filter.outcome {
+                    Outcome::Any => Outcome::Succeeded,
+                    Outcome::Succeeded => Outcome::Failed,
+                    Outcome::Failed => Outcome::Any,
+                }
+            }
+            Chip::Period => {
+                filter.period = match filter.period {
+                    Period::Any => Period::Hour,
+                    Period::Hour => Period::Day,
+                    Period::Day => Period::Week,
+                    Period::Week => Period::Month,
+                    Period::Month => Period::Any,
+                }
+            }
+            Chip::Sort => {
+                filter.sort = match filter.sort {
+                    Sort::Match => Sort::Recent,
+                    Sort::Recent => Sort::MostUsed,
+                    Sort::MostUsed => Sort::Duration,
+                    Sort::Duration => Sort::Match,
+                }
+            }
+            Chip::Clear => *filter = SearchFilter::default(),
+        }
+        self.search_index = 0;
+        self.history_scroll.scroll_to_bottom();
+        self.update_search(cx);
+        cx.notify();
+    }
+
+    fn results(&self, cx: &App) -> &[Found] {
         if self.active_search(cx).is_some()
             && let Some(search) = &self.command_history.search
             && search.query == *self.search.read(cx).value()
+            && search.filter == self.command_history.filter
         {
             return search.results.as_deref().unwrap_or_default();
         }
         &[]
+    }
+
+    fn result_command(&self, index: usize, cx: &App) -> Option<&str> {
+        self.results(cx)
+            .get(index)
+            .map(|found| found.command.as_str())
+    }
+
+    /// Whether ⌘Enter may run the highlighted result at once: not one that was
+    /// only run on another computer.
+    pub(super) fn selection_runs_here(&self, cx: &App) -> bool {
+        let Some(scope) = self.active_search(cx) else {
+            return false;
+        };
+        let results = self.results(cx);
+        let index = self.search_index.min(results.len().saturating_sub(1));
+        results
+            .get(index)
+            .is_some_and(|found| found.host == self.current_host(scope))
     }
 
     /// The command highlighted in history, which ⌘S saves.
@@ -963,18 +1231,15 @@ impl Pane {
         }
         let results = self.results(cx);
         let index = self.search_index.min(results.len().checked_sub(1)?);
-        results.get(index).cloned()
+        self.result_command(index, cx).map(str::to_owned)
     }
 
     pub(super) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.read(cx).is_composing() {
             return;
         }
-        let results = self.results(cx);
-        if let Some(command) = results
-            .get(index.min(results.len().saturating_sub(1)))
-            .cloned()
-        {
+        let last = self.results(cx).len().saturating_sub(1);
+        if let Some(command) = self.result_command(index.min(last), cx).map(str::to_owned) {
             self.set_draft(&command, window, cx);
             self.close_search(window, cx);
         }
@@ -1136,15 +1401,22 @@ impl Pane {
     fn history_rows(
         &self,
         commands: Vec<String>,
+        found: &[Found],
         selected: usize,
         query: &str,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let details = self
-            .history_scope()
-            .map(|scope| History::details(self.history_entries(scope, cx), &commands))
-            .unwrap_or_else(|| vec![Entry::default(); commands.len()]);
+        let scope = self.history_scope();
+        let current = scope.and_then(|scope| self.current_host(scope));
+        let by_duration = self.search_open && self.command_history.filter.sort == Sort::Duration;
+        let details = if found.is_empty() {
+            scope
+                .map(|scope| History::details(self.history_entries(scope, cx), &commands))
+                .unwrap_or_else(|| vec![Entry::default(); commands.len()])
+        } else {
+            found.iter().map(|found| found.latest.clone()).collect()
+        };
         let count = commands.len();
         let now = now_ms();
         let home = self.terminal.shell_context().catalog.home.clone();
@@ -1175,17 +1447,28 @@ impl Pane {
                             }
                             _ => cwd.to_owned(),
                         });
+                let stats = found.get(index);
+                let uses = stats
+                    .filter(|found| found.uses > 1)
+                    .map(|found| format!("×{}", found.uses));
+                let longest = stats
+                    .filter(|_| by_duration)
+                    .and_then(|found| found.longest_ms)
+                    .map(milliseconds);
+                // Another computer's command is named, and can't be forgotten here.
+                let elsewhere = stats.filter(|found| found.host != current).map(|found| {
+                    found
+                        .host
+                        .as_ref()
+                        .map_or_else(|| t("Local").to_owned(), HistoryHost::label)
+                });
                 // The row stays quiet; everything recorded is in its tooltip.
                 let details = [
+                    elsewhere.clone(),
                     entry.cwd.clone(),
                     entry.exit_code.map(|code| format!("Exit {code}")),
-                    entry.duration_ms.map(|ms| {
-                        if ms < 1000. {
-                            format!("{ms:.0} ms")
-                        } else {
-                            format!("{:.2} s", ms / 1000.)
-                        }
-                    }),
+                    entry.duration_ms.map(milliseconds),
+                    stats.map(|found| tf("Used {0} times", &[&found.uses.to_string()])),
                     when.clone(),
                 ]
                 .into_iter()
@@ -1196,22 +1479,28 @@ impl Pane {
                 let saved = command.clone();
                 // The newest command sits at the bottom even in a short list.
                 let top = index + 1 == count;
-                let meta = div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(10.))
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(theme.muted))
-                    .group_hover("history-row", |meta| meta.invisible())
-                    .children(folder.map(|folder| div().min_w_0().truncate().child(folder)))
-                    .children(failed.map(|code| {
-                        div()
-                            .flex_none()
-                            .text_color(rgb(theme.error))
-                            .child(format!("Exit {code}"))
-                    }))
-                    .children(when.map(|when| div().flex_none().child(when)));
+                let meta =
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(10.))
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.muted))
+                        .group_hover("history-row", |meta| meta.invisible())
+                        .children(elsewhere.clone().map(|host| {
+                            div().flex_none().text_color(rgb(theme.accent)).child(host)
+                        }))
+                        .children(uses.map(|uses| div().flex_none().child(uses)))
+                        .children(longest.map(|longest| div().flex_none().child(longest)))
+                        .children(folder.map(|folder| div().min_w_0().truncate().child(folder)))
+                        .children(failed.map(|code| {
+                            div()
+                                .flex_none()
+                                .text_color(rgb(theme.error))
+                                .child(format!("Exit {code}"))
+                        }))
+                        .children(when.map(|when| div().flex_none().child(when)));
                 // The actions take the details' place while the row is hovered.
                 let actions = div()
                     .absolute()
@@ -1225,7 +1514,7 @@ impl Pane {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if this.search_open {
-                                    if this.results(cx).get(index) != Some(&saved) {
+                                    if this.result_command(index, cx) != Some(saved.as_str()) {
                                         return;
                                     }
                                     this.search_index = index;
@@ -1235,7 +1524,7 @@ impl Pane {
                                 window.dispatch_action(Box::new(crate::workspace::SaveCommand), cx);
                             })),
                     )
-                    .child(
+                    .children(elsewhere.is_none().then(|| {
                         icon_button(
                             ("history-forget", index),
                             "x",
@@ -1246,8 +1535,8 @@ impl Pane {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.forget(forgotten.clone(), cx)
-                        })),
-                    );
+                        }))
+                    }));
                 crate::ui::list_row(("history-row", index), chosen, theme)
                     .group("history-row")
                     .relative()
@@ -1257,7 +1546,7 @@ impl Pane {
                     .when(top, |row| row.mt_auto())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.search_open {
-                            if this.results(cx).get(index) == Some(&command) {
+                            if this.result_command(index, cx) == Some(command.as_str()) {
                                 this.choose(index, window, cx);
                             }
                         } else if let Some(mut nav) = this.nav.take() {
@@ -1313,6 +1602,115 @@ impl Pane {
             .children(rows)
     }
 
+    /// The filters of the search, each a button that steps to its next value.
+    fn filter_row(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let history = &self.command_history;
+        let filter = &history.filter;
+        let hosts = match &filter.hosts {
+            Hosts::Current => t("This host").to_owned(),
+            Hosts::Every => t("All hosts").to_owned(),
+            Hosts::Local => t("Local").to_owned(),
+            Hosts::Server(host) => host.label(),
+        };
+        let outcome = match filter.outcome {
+            Outcome::Any => t("Any status"),
+            Outcome::Succeeded => t("Succeeded"),
+            Outcome::Failed => t("Failed"),
+        };
+        let period = match filter.period {
+            Period::Any => t("Any time"),
+            Period::Hour => t("Last hour"),
+            Period::Day => t("Last 24 hours"),
+            Period::Week => t("Last 7 days"),
+            Period::Month => t("Last 30 days"),
+        };
+        let sort = match filter.sort {
+            Sort::Match => t("Best match"),
+            Sort::Recent => t("Recent"),
+            Sort::MostUsed => t("Most used"),
+            Sort::Duration => t("Longest"),
+        };
+        let chips = Chip::EVERY
+            .into_iter()
+            .filter(|chip| *chip != Chip::Clear || filter.active())
+            .map(|chip| {
+                let (id, label, on, enabled, hint) = match chip {
+                    Chip::Directory => (
+                        "filter-directory",
+                        t("This folder").to_owned(),
+                        filter.directory,
+                        true,
+                        t("Only commands run in the current folder"),
+                    ),
+                    Chip::Project => (
+                        "filter-project",
+                        t("This project").to_owned(),
+                        filter.project,
+                        history.project_root.is_some(),
+                        t("Only commands run in the current Git repository"),
+                    ),
+                    Chip::Hosts => (
+                        "filter-hosts",
+                        hosts.clone(),
+                        filter.hosts != Hosts::Current,
+                        true,
+                        t("Choose the host"),
+                    ),
+                    Chip::Outcome => (
+                        "filter-outcome",
+                        outcome.to_owned(),
+                        filter.outcome != Outcome::Any,
+                        true,
+                        t("Filter by exit status"),
+                    ),
+                    Chip::Period => (
+                        "filter-period",
+                        period.to_owned(),
+                        filter.period != Period::Any,
+                        true,
+                        t("Filter by time"),
+                    ),
+                    Chip::Sort => (
+                        "filter-sort",
+                        format!("↕ {sort}"),
+                        filter.sort != Sort::Match,
+                        true,
+                        t("Sort order"),
+                    ),
+                    Chip::Clear => (
+                        "filter-clear",
+                        t("Clear filters").to_owned(),
+                        false,
+                        true,
+                        t("Show all history again"),
+                    ),
+                };
+                let tooltip = format!("{hint} (Alt+{})", chip.key().to_uppercase());
+                crate::ui::chip(id, label, on, enabled, theme)
+                    .debug_selector(move || id.into())
+                    .tooltip(move |window, cx| {
+                        crate::ui::tooltip(tooltip.clone()).build(window, cx)
+                    })
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.step_filter(chip, cx);
+                            this.search.focus_handle(cx).focus(window, cx);
+                        }))
+                    })
+            });
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(5.))
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .children(chips)
+    }
+
     /// RaKit's history panels: by prefix on ↑, searchable on Ctrl+R.
     pub(super) fn render_history(
         &self,
@@ -1344,7 +1742,14 @@ impl Pane {
                 .left_0()
                 .right_0()
                 .max_h(px(260.).min(height * 0.35))
-                .child(self.history_rows(nav.matches.clone(), nav.index, &nav.draft, theme, cx))
+                .child(self.history_rows(
+                    nav.matches.clone(),
+                    &[],
+                    nav.index,
+                    &nav.draft,
+                    theme,
+                    cx,
+                ))
                 .child(
                     footer()
                         .gap(px(12.))
@@ -1364,6 +1769,8 @@ impl Pane {
                 )
         } else if self.search_open {
             let results = self.results(cx).to_vec();
+            let filtered = self.command_history.filter.active();
+            let chips = self.filter_row(theme, cx);
             let count = results.len();
             let selected = self.search_index.min(count.saturating_sub(1));
             let query = self.search.read(cx).value();
@@ -1378,7 +1785,7 @@ impl Pane {
                 .left_0()
                 .w(self.history_width)
                 .max_w_full()
-                .max_h(px(300.).min(height * 0.5))
+                .max_h(px(340.).min(height * 0.6))
                 // Older results sit higher up.
                 .key_context(super::COMPOSER_KEYS)
                 .capture_action(cx.listener(Self::search_shortcut))
@@ -1397,6 +1804,17 @@ impl Pane {
                 .capture_action(|_: &OutdentInline, _, cx| cx.stop_propagation())
                 .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
+                    if key.modifiers.alt
+                        && !key.modifiers.control
+                        && !key.modifiers.platform
+                        && !this.search.read(cx).is_composing()
+                        && let Some(chip) =
+                            Chip::EVERY.into_iter().find(|chip| chip.key() == key.key)
+                    {
+                        cx.stop_propagation();
+                        this.step_filter(chip, cx);
+                        return;
+                    }
                     if !key.modifiers.control
                         || key.modifiers.platform
                         || key.modifiers.alt
@@ -1445,15 +1863,19 @@ impl Pane {
                                 .is_some_and(|search| search.results.is_none())
                             {
                                 t("Searching command history…")
+                            } else if filtered {
+                                t("No command matches these filters.")
                             } else {
                                 t("No matching command history.")
                             },
                         )
                         .into_any_element()
                 } else {
-                    self.history_rows(results, selected, &query, theme, cx)
+                    let commands = results.iter().map(|found| found.command.clone()).collect();
+                    self.history_rows(commands, &results, selected, &query, theme, cx)
                         .into_any_element()
                 })
+                .child(chips)
                 .child(
                     footer()
                         .gap(px(8.))
@@ -1536,29 +1958,6 @@ fn matched(line: &str, query: &str) -> Vec<(std::ops::Range<usize>, HighlightSty
         .filter(|(index, _)| indices.binary_search(index).is_ok())
         .map(|(_, (byte, c))| (byte..byte + c.len_utf8(), bold))
         .collect()
-}
-
-/// "3 days ago", as RaKit words it.
-fn ago(elapsed: i64) -> String {
-    const HOUR: i64 = 3_600_000;
-    let elapsed = elapsed.max(0);
-    for (unit, size) in [
-        ("year", 365 * 24 * HOUR),
-        ("month", 30 * 24 * HOUR),
-        ("week", 7 * 24 * HOUR),
-        ("day", 24 * HOUR),
-        ("hour", HOUR),
-    ] {
-        let count = elapsed / size;
-        if count > 0 {
-            let plural = if count == 1 { "" } else { "s" };
-            return format!("{count} {unit}{plural} ago");
-        }
-    }
-    match elapsed / 60_000 {
-        0 => t("just now").into(),
-        minutes => format!("{minutes} min ago"),
-    }
 }
 
 #[cfg(test)]
@@ -1652,5 +2051,117 @@ mod scope_tests {
         assert!(history.sync(Scope::at(&shell, false)));
         assert!(history.search_scope.is_none());
         assert!(history.remote.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::{Entry, History, Pane, now_ms};
+    use crate::{pane::bind_composer, prefs::Prefs};
+    use rakit_terminal::{Size, Terminal};
+    use std::time::{Duration, Instant};
+
+    #[gpui::test]
+    fn search_filters_combine_and_clear_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let size = Size { cols: 80, rows: 24 };
+        let (terminal, _changes, worker) =
+            Terminal::start(size, Some(folder.clone()), || Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while terminal.shell_context().prompt_revision == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_composer(cx);
+            cx.set_global(Prefs::new(Default::default()));
+            cx.set_global(History::default());
+            cx.bind_keys(crate::workspace::bindings(
+                &rakit_core::keybindings::parse(None),
+                cx,
+            ));
+        });
+        cx.executor().allow_parking();
+        let (pane, cx) = cx.add_window_view(|window, cx| Pane::new(terminal, size, window, cx));
+        pane.update_in(cx, |pane, window, cx| {
+            pane.input_focus(cx).focus(window, cx)
+        });
+        let here = folder.to_str().unwrap().to_owned();
+        pane.update(cx, |pane, cx| {
+            let owner = pane.history_owner;
+            for (command, cwd, code) in [
+                ("zzfilter other", "/elsewhere", 0),
+                ("zzfilter broken", here.as_str(), 1),
+                ("zzfilter fine", here.as_str(), 0),
+                ("zzfilter broken", here.as_str(), 2),
+            ] {
+                let entry = Entry {
+                    command: command.into(),
+                    cwd: Some(cwd.into()),
+                    started_at: Some(now_ms()),
+                    exit_code: Some(code),
+                    duration_ms: Some(1.),
+                };
+                History::push(cx, entry, owner, Instant::now());
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-r");
+        cx.simulate_input("zzfilter");
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |pane, cx| {
+                let mut shown: Vec<_> = pane
+                    .results(cx)
+                    .iter()
+                    .map(|found| (found.command.clone(), found.uses))
+                    .collect();
+                shown.sort();
+                shown
+            })
+        };
+        let of = |commands: &[(&str, usize)]| {
+            commands
+                .iter()
+                .map(|(command, uses)| (format!("zzfilter {command}"), *uses))
+                .collect::<Vec<_>>()
+        };
+        let all = of(&[("broken", 2), ("fine", 1), ("other", 1)]);
+        assert_eq!(shown(cx), all);
+        let press = |cx: &mut gpui::VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+        press(cx, "alt-s");
+        assert_eq!(shown(cx), of(&[("fine", 1), ("other", 1)]));
+        press(cx, "alt-d");
+        assert_eq!(shown(cx), of(&[("fine", 1)]));
+        press(cx, "alt-s");
+        assert_eq!(shown(cx), of(&[("broken", 2)]));
+        press(cx, "alt-x");
+        assert_eq!(shown(cx), all);
+        press(cx, "alt-o");
+        press(cx, "alt-o");
+        assert_eq!(
+            pane.read_with(cx, |pane, cx| pane.results(cx)[0].command.clone()),
+            "zzfilter broken"
+        );
+        // The query and the arrows still work with a filter on, and Enter fills
+        // the composer without running anything.
+        press(cx, "down");
+        press(cx, "enter");
+        pane.read_with(cx, |pane, cx| {
+            assert!(!pane.search_open);
+            assert!(pane.composer.read(cx).value().starts_with("zzfilter "));
+            assert!(!pane.session_busy());
+        });
+        press(cx, "ctrl-r");
+        pane.read_with(cx, |pane, _| {
+            assert!(!pane.command_history.filter.active());
+        });
+        worker.stop();
+        worker.join();
     }
 }

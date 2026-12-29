@@ -377,3 +377,11 @@ Profiles with the value `shell` use this editor. Shell (Raw) uses `raw` in the s
 - RaKit tidak memakai sudo, tidak menjalankan prune, tidak memakai `--force`, dan tidak menyimpan log.
 
 Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stats` butuh sekitar dua detik. Pertimbangkan API Engine bila pengukuran menunjukkan biaya ini terlalu besar.
+
+## D56. Zen Mode, the floating terminal and synchronized scrolling are session state
+
+**29 December 2026, at the project owner’s request.** Zen Mode, scroll links between panes and the floating terminal’s shell are not saved with the layout, so no existing file format changes. Only the floating window’s geometry and keep-on-top setting are kept, in a new file. The floating terminal is one extra window of the same process with a workspace-owned session outside every tab. Keeping it on top is offered on macOS and X11 only.
+
+## D57. Keep recent projects in their own file
+
+**29 December 2026, at the project owner’s request.** Recent projects go to `recent-projects.json` instead of a new SQLite table, so the profile schema needs no migration. A project is the Git repository a local shell works in. Opening one only starts a shell; saved commands still run through the reviewed Project Startup flow.

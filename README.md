@@ -29,6 +29,9 @@ To install from source, follow [Build and install](#build-and-install). The macO
 | Open [System Monitor](docs/features.md#system-monitor) | Option+5 |
 | Open [Docker Manager](docs/features.md#docker-manager) | Option+6 |
 | Open Settings | ⌘, |
+| Toggle Zen Mode | ⌘⌥Z |
+| Open the floating terminal | ⌘⌥T |
+| Scroll split panes together | ⌘⌥L |
 
 ### Make the terminal yours
 

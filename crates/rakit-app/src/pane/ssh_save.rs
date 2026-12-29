@@ -33,6 +33,9 @@ struct Found {
 impl Pane {
     /// Once the server's shell is up, so the login worked, look the target up.
     pub(super) fn update_ssh_offer(&mut self, shell: &ShellContext, cx: &mut Context<Self>) {
+        if self.floating {
+            return;
+        }
         if self.ssh_offer.session != shell.remote_session {
             self.ssh_offer.found = None;
         }

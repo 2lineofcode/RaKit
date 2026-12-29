@@ -33,6 +33,21 @@ Pada 29 Desember 2026 di Linux dengan Docker 29.10.2 dan Compose 5.8.1:
 - `scripts/cargo-agent test -p rakit-app docker` adalah test integrasi GPUI dengan CLI tiruan.
 - Belum diuji: macOS, Docker Desktop, Podman, context jarak jauh, permission denied pada daemon asli, dan pull yang berhasil dari registry.
 
+## Terminal UX dan produktivitas
+
+Shortcut ditulis untuk macOS. Di Linux, `⌘` adalah **Super** dan `⌥` adalah **Alt**. Semua shortcut aksi bisa diubah di Keyboard Shortcuts, kecuali tombol filter di dalam panel history.
+
+| Fitur | Cara pakai dan batasan | Status |
+| --- | --- | --- |
+| Filter history | Di `Ctrl+R`: `⌥D` folder ini, `⌥P` repository ini, `⌥H` host, `⌥S` berhasil atau gagal, `⌥T` rentang waktu, `⌥O` urutan (cocok, terbaru, paling sering, terlama), `⌥X` hapus filter. Filter bisa digabung dan selalu direset saat panel dibuka. Filter proyek tidak tersedia di pane SSH. `⌘↵` tidak menjalankan perintah dari host lain. Jumlah pemakaian dan durasi hanya sebanyak yang tersimpan di history. | 🟨 |
+| Proyek terakhir | Repository Git tempat shell lokal bekerja muncul di layar terminal kosong dan di Command Palette (`projects:`). Klik membuka tab baru tanpa menjalankan perintah. Menu baris: sematkan, hapus dari daftar (folder tidak disentuh), buka workspace atau Project Startup terkait, dan cari folder yang dipindahkan. Folder `$HOME` tidak menjadikan seluruh subfoldernya satu proyek. Sesi SSH tidak dicatat. Maksimum 50. | 🟨 |
+| Zen Mode | `⌘⌥Z` atau Command Palette. Menyembunyikan tab bar, rail tab, Explorer dan tombol judul; tombol **Exit Zen Mode** tetap terlihat. Pane, composer, Maximize Pane dan fullscreen tetap bekerja. Membuka Explorer atau halaman lain keluar dari Zen Mode. Tidak disimpan saat aplikasi ditutup. | 🟨 |
+| Terminal mengambang | `⌘⌥T` atau Command Palette membuka satu shell lokal di jendela tersendiri, dalam proses yang sama. Shortcut yang sama membawanya ke depan atau me-minimize. Tombol pin mengaktifkan selalu di atas pada macOS dan X11; Wayland tidak mengizinkannya dan juga menentukan posisi jendela sendiri. Ukuran, posisi dan pin diingat. Menutup jendela mengakhiri shell, dengan konfirmasi jika sibuk. Tidak masuk layout tab. Tidak punya Explorer, panel Git, Command Palette, split atau pratinjau file. | 🟨 |
+| Scroll tersinkron | `⌘⌥L`, tombol di header pane, atau Command Palette. Arah dan jarak scroll diulang ke pane lain yang tergabung dalam tab yang sama; tidak ada input yang dikirim ke shell. Dijeda untuk alternate screen dan program yang menangkap mouse. History yang lebih pendek berhenti di ujungnya sendiri. Status tidak disimpan. | 🟨 |
+| Jalankan ulang block | Menu block **Rerun command** atau tombol di header block, hanya saat shell menunggu prompt. Draf composer tidak dihapus. Konfirmasi muncul jika folder atau koneksi berubah, atau perintah tampak merusak. Deteksi itu heuristik dan tidak lengkap. Perintah agent CLI tidak bisa dijalankan ulang. | 🟨 |
+
+Validasi Linux memakai profil terisolasi dan test GPUI tanpa jendela dengan shell sungguhan. Belum diperiksa di aplikasi berjendela, di macOS, atau di Wayland; always-on-top X11, pemindahan antar monitor dan interaksi dengan Quake Mode juga belum diperiksa. Performa belum diukur dengan build release. Dua test Git worktree yang sudah ada gagal di mesin ini karena Git 2.34 tidak mendukung `git worktree list -z`.
+
 ## Alur proyek dan otomasi
 
 Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes workspace lulus. Dua tes yang biasanya dilewati juga lulus saat dijalankan terpisah, yaitu pencetakan bingkai animasi dan integrasi PostgreSQL 16.4 dalam container sementara. Skrip instalasi dan pembersihan Linux lulus.

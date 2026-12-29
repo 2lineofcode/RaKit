@@ -2,7 +2,7 @@
 
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
 use gpui::{App, EntityId, Global};
-use rakit_core::history::{Entry, LIMIT, storable};
+use rakit_core::history::{Entry, HistoryHost, LIMIT, storable};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -112,51 +112,202 @@ impl History {
     }
 }
 
-/// Search all query words, with newest executions winning ties.
-pub fn search<'a>(
-    entries: impl Iterator<Item = &'a Entry>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// Match quality with recency, session and failure priors.
+    #[default]
+    Match,
+    Recent,
+    MostUsed,
+    Duration,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Outcome {
+    #[default]
+    Any,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Period {
+    #[default]
+    Any,
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+impl Period {
+    fn millis(self) -> Option<i64> {
+        const HOUR: i64 = 3_600_000;
+        match self {
+            Self::Any => None,
+            Self::Hour => Some(HOUR),
+            Self::Day => Some(24 * HOUR),
+            Self::Week => Some(7 * 24 * HOUR),
+            Self::Month => Some(30 * 24 * HOUR),
+        }
+    }
+}
+
+/// Narrowing that combines: an execution has to pass every part.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filters {
+    /// Only executions in exactly this folder.
+    pub directory: Option<String>,
+    /// Only executions in this folder or below it.
+    pub project: Option<String>,
+    pub outcome: Outcome,
+    pub period: Period,
+    pub sort: Sort,
+}
+
+impl Filters {
+    /// Executions without the metadata a filter asks for do not pass it.
+    fn admits(&self, entry: &Entry, now: i64) -> bool {
+        let cwd = entry.cwd.as_deref();
+        self.directory
+            .as_deref()
+            .is_none_or(|directory| cwd == Some(directory))
+            && self.project.as_deref().is_none_or(|root| {
+                cwd.and_then(|cwd| cwd.strip_prefix(root.trim_end_matches('/')))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            && match self.outcome {
+                Outcome::Any => true,
+                Outcome::Succeeded => entry.exit_code == Some(0),
+                Outcome::Failed => entry.exit_code.is_some_and(|code| code != 0),
+            }
+            && self.period.millis().is_none_or(|length| {
+                entry
+                    .started_at
+                    .is_some_and(|started| started >= now.saturating_sub(length))
+            })
+    }
+}
+
+/// One command of a search, with what its matching executions add up to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub command: String,
+    /// The newest matching execution.
+    pub latest: Entry,
+    /// The server of `latest`; `None` for this computer.
+    pub host: Option<HistoryHost>,
+    pub uses: usize,
+    pub longest_ms: Option<f64>,
+}
+
+fn epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// Search all query words over `entries`, newest first.
+pub fn query<'a>(
+    entries: impl Iterator<Item = (Option<&'a HistoryHost>, &'a Entry)>,
     query: &str,
+    filters: &Filters,
     limit: usize,
     session: &HashSet<String>,
-) -> Vec<String> {
+) -> Vec<Found> {
     if query.chars().take(257).count() > 256 {
         return Vec::new();
     }
     let terms: Vec<_> = query.split_whitespace().collect();
     let normalized = terms.join(" ");
     let letters: usize = terms.iter().map(|term| term.chars().count()).sum();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0., |elapsed| elapsed.as_secs_f64() * 1000.);
-    let mut seen = HashSet::new();
-    let mut ranked = Vec::new();
-    for entry in entries.filter(|entry| seen.insert(entry.command.as_str())) {
-        let Some((mut quality, _)) = fuzzy(&entry.command, &terms) else {
+    let now = epoch_ms();
+    struct Group<'a> {
+        host: Option<&'a HistoryHost>,
+        latest: &'a Entry,
+        quality: Option<i64>,
+        /// Executions RaKit recorded, and lines only a shell history file has.
+        recorded: usize,
+        imported: usize,
+        longest: Option<f64>,
+    }
+    let mut order = Vec::new();
+    let mut groups: HashMap<&str, Group> = HashMap::new();
+    for (host, entry) in entries {
+        if !filters.admits(entry, now) {
             continue;
-        };
-        if entry.command.eq_ignore_ascii_case(&normalized) {
-            quality += 12;
         }
-        if letters != 0 && quality < 8 * letters as i64 {
-            continue;
-        }
-        let recency = entry.started_at.map_or(0.5, |start| {
-            let age_days = (now - start as f64).max(0.) / 86_400_000.;
-            (-std::f64::consts::LN_2 * age_days / 3.).exp()
+        let group = groups.entry(&entry.command).or_insert_with(|| {
+            order.push(entry.command.as_str());
+            let quality = fuzzy(&entry.command, &terms).map(|(mut quality, _)| {
+                if entry.command.eq_ignore_ascii_case(&normalized) {
+                    quality += 12;
+                }
+                quality
+            });
+            Group {
+                host,
+                latest: entry,
+                quality: quality.filter(|quality| letters == 0 || *quality >= 8 * letters as i64),
+                recorded: 0,
+                imported: 0,
+                longest: None,
+            }
         });
-        let failed = f64::from(entry.exit_code.is_some_and(|code| code != 0));
-        let current = f64::from(session.contains(&entry.command));
-        let prior = ((0.10 * recency + 0.05 * current - 0.03 * failed + 0.03) / 0.18).clamp(0., 1.);
-        ranked.push((quality as f64 * (0.8 + 0.4 * prior), entry.command.as_str()));
-        if terms.is_empty() && ranked.len() >= limit {
-            break;
+        if entry.started_at.is_some() || entry.exit_code.is_some() {
+            group.recorded += 1;
+        } else {
+            group.imported += 1;
+        }
+        if let Some(duration) = entry.duration_ms {
+            group.longest = Some(group.longest.map_or(duration, |max| max.max(duration)));
         }
     }
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The newest first, which every order keeps for its ties.
+    let mut ranked: Vec<(f64, &str)> = order
+        .into_iter()
+        .filter_map(|command| {
+            let group = &groups[command];
+            let quality = group.quality?;
+            // The same run can be in both lists, so they are not added up.
+            let uses = group.recorded.max(group.imported);
+            let score = match filters.sort {
+                Sort::Match => {
+                    let entry = group.latest;
+                    let recency = entry.started_at.map_or(0.5, |start| {
+                        let age_days = (now - start).max(0) as f64 / 86_400_000.;
+                        (-std::f64::consts::LN_2 * age_days / 3.).exp()
+                    });
+                    let failed = f64::from(entry.exit_code.is_some_and(|code| code != 0));
+                    let current = f64::from(session.contains(command));
+                    let prior = ((0.10 * recency + 0.05 * current - 0.03 * failed + 0.03) / 0.18)
+                        .clamp(0., 1.);
+                    quality as f64 * (0.8 + 0.4 * prior)
+                }
+                Sort::Recent => 0.,
+                Sort::MostUsed => uses as f64,
+                Sort::Duration => group.longest.unwrap_or(-1.),
+            };
+            Some((score, command))
+        })
+        .collect();
+    // Without a query, Best match means the newest.
+    if !(terms.is_empty() && filters.sort == Sort::Match) {
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    }
     ranked
         .into_iter()
         .take(limit)
-        .map(|(_, command)| command.to_owned())
+        .map(|(_, command)| {
+            let group = &groups[command];
+            Found {
+                command: command.to_owned(),
+                latest: group.latest.clone(),
+                host: group.host.cloned(),
+                uses: group.recorded.max(group.imported),
+                longest_ms: group.longest,
+            }
+        })
         .collect()
 }
 
@@ -208,7 +359,20 @@ mod tests {
 
     fn values(entries: &[Entry], query: &str, current: &[&str]) -> Vec<String> {
         let current = current.iter().map(|command| command.to_string()).collect();
-        search(entries.iter(), query, 100, &current)
+        found(entries, query, &Filters::default(), &current)
+    }
+
+    fn found(
+        entries: &[Entry],
+        query: &str,
+        filters: &Filters,
+        session: &HashSet<String>,
+    ) -> Vec<String> {
+        let entries = entries.iter().map(|entry| (None, entry));
+        super::query(entries, query, filters, 100, session)
+            .into_iter()
+            .map(|found| found.command)
+            .collect()
     }
 
     #[test]
@@ -287,5 +451,127 @@ mod tests {
         });
         assert_eq!(values(&entries, "cmt gt", &[]), ["git commit"]);
         assert_eq!(values(&entries, "", &[]), ["git log", "git commit"]);
+    }
+
+    fn run(command: &str, cwd: &str, days: i64, code: i64, ms: f64) -> Entry {
+        Entry {
+            cwd: Some(cwd.into()),
+            duration_ms: Some(ms),
+            ..entry(command, Some(days), code)
+        }
+    }
+
+    #[test]
+    fn filters_combine_and_skip_executions_without_the_metadata() {
+        // Newest first, as the panel supplies them.
+        let entries = [
+            run("make test", "/work/app", 0, 0, 10.),
+            run("make test", "/work/app/sub", 2, 1, 20.),
+            run("make deploy", "/work/application", 2, 1, 30.),
+            run("ls", "/tmp", 40, 0, 1.),
+            Entry {
+                command: "from histfile".into(),
+                ..Entry::default()
+            },
+        ];
+        let none = HashSet::new();
+        let with = |filters: Filters| found(&entries, "", &filters, &none);
+        assert_eq!(with(Filters::default()).len(), 4);
+        let directory = Filters {
+            directory: Some("/work/app".into()),
+            ..Filters::default()
+        };
+        assert_eq!(with(directory), ["make test"]);
+        // A sibling that shares a prefix is another project.
+        let project = Filters {
+            project: Some("/work/app".into()),
+            ..Filters::default()
+        };
+        assert_eq!(with(project.clone()), ["make test"]);
+        let failed = Filters {
+            outcome: Outcome::Failed,
+            ..project
+        };
+        assert_eq!(with(failed), ["make test"]);
+        let succeeded = Filters {
+            outcome: Outcome::Succeeded,
+            ..Filters::default()
+        };
+        assert_eq!(with(succeeded), ["make test", "ls"]);
+        let week = Filters {
+            period: Period::Week,
+            outcome: Outcome::Failed,
+            ..Filters::default()
+        };
+        assert_eq!(with(week), ["make test", "make deploy"]);
+        let hour = Filters {
+            period: Period::Hour,
+            ..Filters::default()
+        };
+        assert_eq!(with(hour), ["make test"]);
+    }
+
+    #[test]
+    fn sorts_by_recency_use_and_longest_duration_with_frequency() {
+        let entries = [
+            run("new", "/a", 0, 0, 5.),
+            run("twice", "/a", 1, 0, 1.),
+            run("slow", "/a", 2, 0, 900.),
+            run("twice", "/a", 3, 0, 7.),
+            // The shell's history file repeats what RaKit already recorded.
+            Entry {
+                command: "twice".into(),
+                ..Entry::default()
+            },
+        ];
+        let none = HashSet::new();
+        let sorted = |sort| {
+            let filters = Filters {
+                sort,
+                ..Filters::default()
+            };
+            found(&entries, "", &filters, &none)
+        };
+        assert_eq!(sorted(Sort::Recent), ["new", "twice", "slow"]);
+        assert_eq!(sorted(Sort::MostUsed), ["twice", "new", "slow"]);
+        assert_eq!(sorted(Sort::Duration), ["slow", "twice", "new"]);
+        let all = super::query(
+            entries.iter().map(|entry| (None, entry)),
+            "twice",
+            &Filters::default(),
+            100,
+            &none,
+        );
+        assert_eq!(all[0].uses, 2);
+        assert_eq!(all[0].longest_ms, Some(7.));
+    }
+
+    #[test]
+    fn a_full_history_is_searched_quickly() {
+        let entries: Vec<_> = (0..LIMIT)
+            .map(|at| {
+                run(
+                    &format!("git commit -m 'change {}'", at % 4000),
+                    "/work/app",
+                    1,
+                    0,
+                    1.,
+                )
+            })
+            .collect();
+        let filters = Filters {
+            project: Some("/work".into()),
+            sort: Sort::MostUsed,
+            ..Filters::default()
+        };
+        let results = super::query(
+            entries.iter().map(|entry| (None, entry)),
+            "git commit",
+            &filters,
+            100,
+            &HashSet::new(),
+        );
+        assert_eq!(results.len(), 100);
+        assert_eq!(results[0].uses, 3);
     }
 }

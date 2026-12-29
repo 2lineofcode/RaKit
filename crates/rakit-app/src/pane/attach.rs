@@ -496,16 +496,17 @@ impl Pane {
                     action("attach-image", "attach", t("Attach image"))
                         .on_click(cx.listener(|this, _, window, cx| this.pick_image(window, cx))),
                 )
-                // Explorer and Git read this Mac or the SSH session, like their shortcuts.
-                .child(
+                // Explorer and Git read this Mac or the SSH session, like their
+                // shortcuts. The floating window has neither.
+                .children((!self.floating).then(|| {
                     action("agent-explorer", "files", t("Explorer")).on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(ToggleExplorer), cx)
-                    }),
-                )
-                .child(
+                    })
+                }))
+                .children((!self.floating).then(|| {
                     action("agent-changes", "file-diff", t("Git Changes"))
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleGit), cx)),
-                )
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleGit), cx))
+                }))
                 .children(status.map(|status| {
                     div()
                         .min_w_0()

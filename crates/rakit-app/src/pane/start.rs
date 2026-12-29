@@ -75,6 +75,15 @@ pub struct OpenHost(pub ssh::Host);
 
 impl EventEmitter<OpenHost> for Pane {}
 
+/// A recent project was chosen: open it, or with `menu` offer what else can be
+/// done with it.
+pub struct ChooseProject {
+    pub path: std::path::PathBuf,
+    pub menu: bool,
+}
+
+impl EventEmitter<ChooseProject> for Pane {}
+
 fn read(data: &DataDir) -> (Vec<String>, Vec<ssh::Host>, Vec<saved::SavedCommand>) {
     let mut seen = HashSet::new();
     let folders = history::load(data)
@@ -149,6 +158,83 @@ fn text(label: String) -> Div {
     div().flex_1().min_w_0().truncate().child(label)
 }
 
+/// Opening never runs a command; it starts a shell in the folder.
+fn project_row(
+    index: usize,
+    project: &rakit_core::projects::Project,
+    theme: Theme,
+    cx: &Context<Pane>,
+) -> AnyElement {
+    let missing = crate::recent::is_missing(&project.path, cx);
+    let name = project.name();
+    let note = if missing {
+        Some(t("Folder not found").to_owned())
+    } else {
+        project.branch.clone()
+    };
+    let hover = SharedString::from(format!(
+        "{}\n{}",
+        super::short_path(&project.path.to_string_lossy()),
+        crate::recent::ago(crate::recent::now() - project.opened_at)
+    ));
+    let open = project.path.clone();
+    let menu = project.path.clone();
+    let right = project.path.clone();
+    row(("start-project", index), name.clone(), theme)
+        .debug_selector(move || format!("start-project-{index}"))
+        .child(icon(
+            if project.pinned { "pin" } else { "folder" },
+            14.,
+            if missing { theme.warning } else { theme.accent },
+        ))
+        .child(text(name))
+        .children(note.map(|note| {
+            div()
+                .max_w(px(70.))
+                .truncate()
+                .text_size(ui_text(11.))
+                .text_color(rgb(if missing { theme.warning } else { theme.muted }))
+                .child(note)
+        }))
+        .child(
+            crate::ui::icon_button(
+                ("start-project-actions", index),
+                "ellipsis",
+                t("Project actions"),
+                theme,
+            )
+            .size(px(crate::ui::COMPACT_HEIGHT))
+            .mr(px(-6.))
+            .tab_index(0)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ChooseProject {
+                    path: menu.clone(),
+                    menu: true,
+                });
+            })),
+        )
+        .tooltip(move |window, cx| crate::ui::tooltip(hover.clone()).build(window, cx))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ChooseProject {
+                    path: right.clone(),
+                    menu: true,
+                });
+            }),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(ChooseProject {
+                path: open.clone(),
+                menu: false,
+            })
+        }))
+        .into_any_element()
+}
+
 impl Pane {
     /// Read the cards' contents off the main thread, once per prompt.
     pub(super) fn load_start(&mut self, cx: &mut Context<Self>) {
@@ -160,6 +246,8 @@ impl Pane {
             .cwd
             .filter(|_| !shell.remote && !self.terminal.is_ssh());
         self.start.tasks.clear();
+        // Folders may have been moved since the last prompt.
+        crate::recent::check(cx);
         let task = cx.background_spawn(async move {
             let tasks = cwd
                 .as_deref()
@@ -182,16 +270,19 @@ impl Pane {
     /// The greeting and cards. A remote shell shows the greeting alone: the
     /// cards are about this Mac.
     pub(super) fn start_cards(&self, theme: Theme, area: Size<Pixels>, cx: &Context<Self>) -> Div {
-        let local = !self.terminal.is_ssh() && !self.terminal.shell_context().remote;
+        let local =
+            !self.floating && !self.terminal.is_ssh() && !self.terminal.shell_context().remote;
+        let projects = crate::recent::list(cx);
         let wanted = if local {
             [
                 self.composer_ready() && !self.start.tasks.is_empty(),
+                !projects.is_empty(),
                 !self.start.folders.is_empty(),
                 !self.start.hosts.is_empty(),
                 self.composer_ready() && !self.start.saved.is_empty(),
             ]
         } else {
-            [false; 4]
+            [false; 5]
         };
         let fit = fit(
             f32::from(area.width).min(664.),
@@ -226,6 +317,14 @@ impl Pane {
             cards = cards.child(card("Project tasks", rows.collect(), theme));
         }
         if shown[1] {
+            let rows = projects
+                .iter()
+                .take(fit.rows)
+                .enumerate()
+                .map(|(index, project)| project_row(index, project, theme, cx));
+            cards = cards.child(card("Recent projects", rows.collect(), theme));
+        }
+        if shown[2] {
             let rows = self
                 .start
                 .folders
@@ -246,7 +345,7 @@ impl Pane {
                 });
             cards = cards.child(card("Recent folders", rows.collect(), theme));
         }
-        if shown[2] {
+        if shown[3] {
             let rows = self
                 .start
                 .hosts
@@ -274,7 +373,7 @@ impl Pane {
                 });
             cards = cards.child(card("SSH hosts", rows.collect(), theme));
         }
-        if shown[3] {
+        if shown[4] {
             let rows = self
                 .start
                 .saved

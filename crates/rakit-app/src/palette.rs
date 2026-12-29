@@ -12,12 +12,14 @@ use rakit_core::i18n::{t, tf};
 use rakit_core::{
     DataDir, database,
     keybindings::{self, Overrides},
+    projects::Project,
     saved::{self, SavedCommand},
     ssh,
 };
 use std::{
     cell::Cell,
     collections::HashMap,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -32,6 +34,10 @@ pub enum Choice {
     SaveProject(String),
     OpenProject(String),
     StartProject(String),
+    /// Open a new tab in a recent project's folder.
+    ProjectFolder(PathBuf),
+    /// Choose where a moved project is now.
+    LocateProject(PathBuf),
     /// Run a workspace action, named by its palette key.
     Action(&'static str),
     /// A saved command, and whether it was filled from a template.
@@ -142,6 +148,39 @@ fn ssh_item(host: ssh::Host) -> Item {
     }
 }
 
+/// Recent projects as list rows, pinned first.
+fn project_items(cx: &App) -> Vec<Item> {
+    crate::recent::list(cx)
+        .iter()
+        .map(|project| {
+            let note = if crate::recent::is_missing(&project.path, cx) {
+                Some(t("Folder not found").to_owned())
+            } else {
+                project.branch.clone()
+            };
+            let detail = [
+                note,
+                Some(crate::icons::short_path(&project.path.to_string_lossy())),
+                Some(crate::recent::ago(crate::recent::now() - project.opened_at)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            Item {
+                alias: "Recent projects",
+                detail,
+                ..item(
+                    format!("recent:{}", project.path.display()),
+                    project.name(),
+                    if project.pinned { "pin" } else { "folder" },
+                    Target::Project(project.clone()),
+                )
+            }
+        })
+        .collect()
+}
+
 fn database_item(profile: database::Profile) -> Option<Item> {
     let detail = if let Some(path) = &profile.path {
         format!("SQLite · {}", path.display())
@@ -172,8 +211,30 @@ fn database_item(profile: database::Profile) -> Option<Item> {
 enum Target {
     Choice(Choice),
     Saved(SavedCommand),
+    /// A recent project, which has its own actions menu.
+    Project(Project),
     NewSaved,
 }
+
+/// What the actions menu is about.
+#[derive(Clone)]
+enum Menu {
+    Saved(SavedCommand),
+    Project(Project),
+}
+
+#[derive(Clone, Copy)]
+enum ProjectAction {
+    Open,
+    Workspace,
+    Start,
+    Pin,
+    Locate,
+    Remove,
+}
+
+/// Recent projects listed before anything is typed.
+const RECENT_PROJECTS: usize = 5;
 
 struct Field {
     value: Entity<InputState>,
@@ -212,8 +273,13 @@ pub struct Palette {
     selected: usize,
     mode: Mode,
     scroll: ScrollHandle,
-    /// The saved command whose menu is open, and where.
-    menu: Option<(SavedCommand, Point<Pixels>)>,
+    /// The saved command or project whose menu is open, and where.
+    menu: Option<(Menu, Point<Pixels>)>,
+    /// The query the list was last built for.
+    queried: SharedString,
+    /// The highlighted row of a project's menu.
+    menu_row: usize,
+    _recent: Subscription,
     /// Where the selected row was last painted, to anchor its menu.
     row: Rc<Cell<Point<Pixels>>>,
     projects: Vec<String>,
@@ -256,10 +322,21 @@ impl Palette {
                 secondary: false,
                 shift: false,
             } => match this.menu.take() {
-                Some((entry, _)) => this.edit(entry, window, cx),
+                Some((Menu::Saved(entry), _)) => this.edit(entry, window, cx),
+                Some((Menu::Project(project), position)) => {
+                    this.menu = Some((Menu::Project(project.clone()), position));
+                    if let Some(action) = this.project_actions(&project, cx).get(this.menu_row) {
+                        let action = action.1;
+                        this.run_project_action(project, action, cx);
+                    }
+                }
                 None => this.choose(this.selected, window, cx),
             },
-            InputEvent::Change => this.query_changed(window, cx),
+            // Text put in by the palette itself is reported later, by which
+            // time the list it belongs to may have a menu open.
+            InputEvent::Change if this.query.read(cx).value() != this.queried => {
+                this.query_changed(window, cx)
+            }
             _ => {}
         });
         query.focus_handle(cx).focus(window, cx);
@@ -270,6 +347,9 @@ impl Palette {
             mode: Mode::List,
             scroll: ScrollHandle::new(),
             menu: None,
+            menu_row: 0,
+            queried: SharedString::default(),
+            _recent: cx.observe_global::<crate::recent::Recent>(|_, cx| cx.notify()),
             row: Rc::default(),
             projects: Vec::new(),
             tasks: Vec::new(),
@@ -290,12 +370,14 @@ impl Palette {
             files: None,
             searching: None,
         };
+        crate::recent::check(cx);
         palette.reload(cx);
         palette.query_changed(window, cx);
         palette
     }
 
     fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.queried = self.query.read(cx).value();
         self.selected = 0;
         self.menu = None;
         self.scroll.scroll_to_item(0);
@@ -516,6 +598,19 @@ impl Palette {
                 items,
             }];
         }
+        if let Some(query) = raw.strip_prefix("projects:") {
+            let query = query.trim().to_lowercase();
+            let mut items = project_items(cx);
+            items.retain(|item| {
+                format!("{} {}", item.label, item.detail)
+                    .to_lowercase()
+                    .contains(&query)
+            });
+            return vec![Group {
+                label: t("Recent projects"),
+                items,
+            }];
+        }
         if raw.starts_with('@') {
             let items = match &self.files {
                 Some(Ok((items, _))) => items.clone(),
@@ -713,6 +808,14 @@ impl Palette {
                     })
                     .collect(),
             });
+            let mut recent_projects = project_items(cx);
+            if raw.trim().is_empty() {
+                recent_projects.truncate(RECENT_PROJECTS);
+            }
+            groups.push(Group {
+                label: t("Recent projects"),
+                items: recent_projects,
+            });
             let chorded = |key, label, glyph, shortcut: &str| {
                 let chord = keybindings::shortcut_label(&self.shortcuts, shortcut);
                 Item {
@@ -749,6 +852,19 @@ impl Palette {
                         "terminal:maximize",
                     ),
                     chorded("close-pane", "Close Pane", "terminal", "workspace:close"),
+                    chorded("zen", "Toggle Zen Mode", "screen-full", "workspace:zen"),
+                    chorded(
+                        "floating",
+                        "Toggle Floating Terminal",
+                        "window",
+                        "workspace:floating-terminal",
+                    ),
+                    chorded(
+                        "sync-scroll",
+                        "Toggle Synchronized Scrolling",
+                        "terminal",
+                        "terminal:sync-scroll",
+                    ),
                 ],
             });
             groups.push(Group {
@@ -906,6 +1022,11 @@ impl Palette {
         }
         match item.target {
             Target::Choice(choice) => cx.emit(Event::Choose(choice)),
+            // A folder that is gone offers to be located or forgotten.
+            Target::Project(project) if crate::recent::is_missing(&project.path, cx) => {
+                self.open_menu(Menu::Project(project), self.row.get(), cx)
+            }
+            Target::Project(project) => cx.emit(Event::Choose(Choice::ProjectFolder(project.path))),
             Target::NewSaved => self.edit(SavedCommand::default(), window, cx),
             Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
                 let mut events = Vec::new();
@@ -1219,7 +1340,8 @@ impl Palette {
                 index += 1;
                 let chosen = at == selected;
                 let saved = match &item.target {
-                    Target::Saved(entry) => Some(entry.clone()),
+                    Target::Saved(entry) => Some(Menu::Saved(entry.clone())),
+                    Target::Project(project) => Some(Menu::Project(project.clone())),
                     _ => None,
                 };
                 let category = item
@@ -1255,12 +1377,11 @@ impl Palette {
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.choose(at, window, cx)),
                         )
-                        .when_some(saved, |row, entry| {
+                        .when_some(saved, |row, menu| {
                             row.on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    this.menu = Some((entry.clone(), event.position));
-                                    cx.notify();
+                                    this.open_menu(menu.clone(), event.position, cx);
                                 }),
                             )
                         })
@@ -1352,20 +1473,17 @@ impl Palette {
             Target::Choice(Choice::Ssh(_) | Choice::Database(_)) => "Connect",
             Target::NewSaved | Target::Choice(Choice::Action("new-note" | "new-ssh")) => "Create",
             Target::Choice(Choice::SaveProject(_)) => "Save",
-            Target::Choice(_) => "Open",
+            Target::Choice(_) | Target::Project(_) => "Open",
         });
-        let saved = current.and_then(|item| match item.target {
-            Target::Saved(entry) => Some(entry),
-            _ => None,
-        });
-        let has_saved = saved.is_some();
+        let has_actions = current
+            .is_some_and(|item| matches!(item.target, Target::Saved(_) | Target::Project(_)));
         let actions_chord = self.shortcuts.clone();
         div()
             .flex()
             .flex_col()
             .min_h_0()
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.arrow(false, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.arrow(true, cx)))
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
                 let defaults = ["cmd+k".to_owned()];
@@ -1431,7 +1549,7 @@ impl Palette {
                     .child(hint("↑↓".into(), "Select"))
                     .children(primary.map(|verb| hint("↵".into(), verb)))
                     .children(
-                        (has_saved && !actions_hint.is_empty())
+                        (has_actions && !actions_hint.is_empty())
                             .then(|| hint(actions_hint, "Actions")),
                     )
                     .child(div().flex_1())
@@ -1440,25 +1558,123 @@ impl Palette {
             )
     }
 
-    /// The actions of the selected saved command, below its row.
+    /// The actions of the selected saved command or project, below its row.
     fn open_actions(&mut self, cx: &mut Context<Self>) {
-        let entry = self
+        let menu = self
             .entries(cx)
             .into_iter()
             .nth(self.selected)
             .and_then(|item| match item.target {
-                Target::Saved(entry) => Some(entry),
+                Target::Saved(entry) => Some(Menu::Saved(entry)),
+                Target::Project(project) => Some(Menu::Project(project)),
                 _ => None,
             });
-        if let Some(entry) = entry {
-            self.menu = Some((entry, self.row.get()));
-            cx.notify();
+        if let Some(menu) = menu {
+            self.open_menu(menu, self.row.get(), cx);
+        }
+    }
+
+    fn open_menu(&mut self, menu: Menu, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some((menu, position));
+        self.menu_row = 0;
+        cx.notify();
+    }
+
+    /// Up and down move within a project's menu while it is open.
+    fn arrow(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((Menu::Project(project), _)) = &self.menu else {
+            return self.step(forward, cx);
+        };
+        cx.stop_propagation();
+        let count = self.project_actions(project, cx).len();
+        self.menu_row = (self.menu_row + if forward { 1 } else { count - 1 }) % count;
+        cx.notify();
+    }
+
+    fn project_actions(&self, project: &Project, cx: &App) -> Vec<(String, ProjectAction)> {
+        let missing = crate::recent::is_missing(&project.path, cx);
+        let mut actions = Vec::new();
+        if missing {
+            actions.push((t("Locate folder…").to_owned(), ProjectAction::Locate));
+        } else {
+            actions.push((t("Open in new tab").to_owned(), ProjectAction::Open));
+        }
+        if let Some(name) = project
+            .workspace
+            .as_ref()
+            .filter(|name| self.projects.contains(name))
+        {
+            actions.push((
+                tf("Open workspace · {0}", &[name]),
+                ProjectAction::Workspace,
+            ));
+            actions.push((tf("Start project · {0}", &[name]), ProjectAction::Start));
+        }
+        let pin = if project.pinned {
+            "Unpin project"
+        } else {
+            "Pin project"
+        };
+        actions.push((t(pin).to_owned(), ProjectAction::Pin));
+        actions.push((t("Remove from recent").to_owned(), ProjectAction::Remove));
+        actions
+    }
+
+    fn run_project_action(
+        &mut self,
+        project: Project,
+        action: ProjectAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        let choice = match action {
+            ProjectAction::Open => Choice::ProjectFolder(project.path),
+            ProjectAction::Locate => Choice::LocateProject(project.path),
+            ProjectAction::Workspace => Choice::OpenProject(project.workspace.unwrap_or_default()),
+            ProjectAction::Start => Choice::StartProject(project.workspace.unwrap_or_default()),
+            // The list stays open to manage more.
+            ProjectAction::Pin => {
+                crate::recent::set_pinned(&self.data, project.path, !project.pinned, cx);
+                return cx.notify();
+            }
+            ProjectAction::Remove => {
+                crate::recent::remove(&self.data, project.path, cx);
+                return cx.notify();
+            }
+        };
+        cx.emit(Event::Choose(choice));
+    }
+
+    /// Show the recent projects with the actions of one of them open.
+    pub fn show_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |query, cx| {
+            query.set_value("", window, cx);
+            query.insert("projects:", window, cx);
+        });
+        self.query_changed(window, cx);
+        let found = self
+            .entries(cx)
+            .into_iter()
+            .enumerate()
+            .find_map(|(at, item)| match item.target {
+                Target::Project(project) if project.path == path => Some((at, project)),
+                _ => None,
+            });
+        if let Some((at, project)) = found {
+            self.selected = at;
+            let viewport = window.viewport_size();
+            let position = point(viewport.width / 2., viewport.height / 2.);
+            self.open_menu(Menu::Project(project), position, cx);
         }
     }
 
     fn command_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (entry, position) = self.menu.clone()?;
         let theme = Prefs::get(cx).theme;
+        let entry = match entry {
+            Menu::Saved(entry) => entry,
+            Menu::Project(project) => return Some(self.project_menu(project, position, cx)),
+        };
         let menu = div()
             .occlude()
             .p(px(5.))
@@ -1498,6 +1714,54 @@ impl Palette {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+
+    fn project_menu(
+        &self,
+        project: Project,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Prefs::get(cx).theme;
+        let rows = self
+            .project_actions(&project, cx)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, action))| {
+                let project = project.clone();
+                ui::menu_item(
+                    ("project-action", index),
+                    label,
+                    false,
+                    self.menu_row == index,
+                    theme,
+                )
+                .debug_selector(move || format!("project-action-{index}"))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.menu_row != index {
+                        this.menu_row = index;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.run_project_action(project.clone(), action, cx);
+                }))
+            })
+            .collect::<Vec<_>>();
+        let menu = ui::menu(theme)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .children(rows);
+        deferred(
+            anchored()
+                .position(position)
+                .child(menu.menu_in("project-menu")),
+        )
+        .with_priority(2)
+        .into_any_element()
     }
 
     /// The save and fill forms, headed like RaKit's dialogs.

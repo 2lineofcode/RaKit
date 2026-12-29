@@ -21,6 +21,7 @@ mod prefs;
 mod preview;
 #[cfg_attr(target_os = "linux", path = "quake_linux.rs")]
 mod quake;
+mod recent;
 mod settings;
 mod settings_writer;
 mod ssh_passwords;

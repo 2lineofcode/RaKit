@@ -8,6 +8,8 @@ pub mod layout;
 pub mod linux;
 pub mod notes;
 pub mod process_wait;
+pub mod projects;
+pub mod risk;
 pub mod saved;
 pub mod settings;
 pub mod ssh;

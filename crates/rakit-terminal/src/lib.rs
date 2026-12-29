@@ -779,6 +779,16 @@ impl Terminal {
         true
     }
 
+    /// Whether the program asked for mouse reports, and so owns the wheel.
+    pub fn mouse_tracking(&self) -> bool {
+        self.shared
+            .grid
+            .lock()
+            .unwrap()
+            .mode()
+            .intersects(TermMode::MOUSE_MODE)
+    }
+
     /// Whether the program wants pointer movement without a held button.
     pub fn mouse_motion(&self) -> bool {
         self.shared

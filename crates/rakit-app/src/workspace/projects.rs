@@ -259,6 +259,76 @@ impl Workspace {
         Some(panes)
     }
 
+    /// A new tab in a recent project. It only starts a shell there.
+    pub(super) fn open_project_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = path.clone();
+        let exists = cx.background_spawn(async move { folder.is_dir() });
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = exists.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if exists {
+                    this.open_tab_at(path, window, cx);
+                } else {
+                    crate::recent::check(cx);
+                    this.open_project_actions(path, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_project_actions(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette("projects:", window, cx);
+        if let Some((palette, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.show_project(&path, window, cx));
+        }
+    }
+
+    /// Choose where a moved project folder is now.
+    pub(super) fn locate_project(
+        &mut self,
+        from: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(to) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                crate::recent::relocate(&this.data_dir, from, to, cx);
+                crate::recent::check(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Remember which saved workspace goes with these projects.
+    fn associate_projects(&self, folders: Vec<PathBuf>, workspace: &str, cx: &mut Context<Self>) {
+        for folder in folders {
+            crate::recent::visit(&self.data_dir, folder, Some(workspace.to_owned()), true, cx);
+        }
+    }
+
     pub(super) fn save_project(&mut self, name: String, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             return;
@@ -272,10 +342,15 @@ impl Workspace {
             .as_ref()
             .and_then(|db| db.read(cx).connected_profile());
         let data = self.data_dir.clone();
+        let folders: Vec<PathBuf> = project.directories.values().cloned().collect();
+        let workspace = name.clone();
         let task = cx.background_spawn(async move { project.save(&data, &name) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    this.associate_projects(folders, &workspace, cx);
+                }
                 this.error = result.err();
                 cx.notify();
             });
@@ -423,6 +498,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let data = self.data_dir.clone();
+        let workspace = name.clone();
         let task = cx.background_spawn(async move {
             let project = Project::load(&data, &name)?;
             if startup {
@@ -444,6 +520,8 @@ impl Workspace {
                 let Some(panes) = this.open_copy(&project, window, cx) else {
                     return;
                 };
+                let folders = project.directories.values().cloned().collect();
+                this.associate_projects(folders, &workspace, cx);
                 if startup {
                     this.error = None;
                     this.tabs[this.active_tab].maximized = false;

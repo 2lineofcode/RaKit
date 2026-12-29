@@ -160,6 +160,7 @@ assets![
     "layout-sidebar-left",
     "layout-sidebar-left-off",
     "arrow-down",
+    "sync-scroll",
     "x",
 ];
 

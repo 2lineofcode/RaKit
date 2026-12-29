@@ -28,6 +28,8 @@ All relative paths below start at `DataDir::root()`.
 | `native-settings.json` | Additional preferences including `terminal.agentBar`, `terminal.agentCommands` and native AI feature switches |
 | `terminal-background-<id>.jpg` | Prepared custom background image |
 | `native-window-frame.json` | Window geometry |
+| `floating-window-frame.json` | Floating terminal geometry and its keep-on-top setting |
+| `recent-projects.json` | Recent projects, format version 1: folder path, Git branch, last opened time, pin and saved workspace name. No commands or output. A damaged file is left untouched. |
 | `native-workspace-state.json` | View state, local paths and references to saved files |
 | `notes/` | Note files |
 | `queries/<connection-id>/` | SQL files for a connection unless a linked folder is selected |

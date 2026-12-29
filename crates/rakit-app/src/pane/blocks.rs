@@ -618,6 +618,28 @@ impl BlockList {
         true
     }
 
+    #[cfg(test)]
+    pub(super) fn scroll_position(&self) -> (Pixels, Pixels) {
+        (self.scroll.top(), self.scroll.max_top())
+    }
+
+    #[cfg(test)]
+    pub(super) fn viewport(&self) -> Bounds<Pixels> {
+        self.scroll.list.viewport_bounds()
+    }
+
+    /// Move the list as a linked pane moved, stopping at either end.
+    pub(super) fn scroll_by(&mut self, delta: Pixels) {
+        self.glide = None;
+        let top = self.scroll.top() + delta;
+        if top >= self.scroll.max_top() {
+            self.jump_to_bottom();
+        } else {
+            self.away.set(true);
+            self.scroll.scroll_to(top);
+        }
+    }
+
     pub(super) fn jump_to_bottom(&self) {
         self.away.set(false);
         self.scroll.scroll_to_bottom();
@@ -1201,6 +1223,19 @@ impl Pane {
                     )
                 },
             )
+            .when(
+                shown && self.can_rerun(&block, cx) && self.broadcast_target().is_some(),
+                |row| {
+                    row.child(
+                        action("block-rerun", "debug-restart", t("Rerun command")).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.rerun(id, window, cx);
+                            }),
+                        ),
+                    )
+                },
+            )
             .when(shown || filtering, |row| {
                 row.child(
                     action("block-filter", "filter", t("Filter block output"))
@@ -1576,6 +1611,16 @@ impl Pane {
                 }
             }),
         );
+        let rerun = !many
+            && chosen
+                .first()
+                .is_some_and(|block| self.can_rerun(block, cx));
+        item(
+            t("Rerun command"),
+            rerun && self.broadcast_target().is_some(),
+            true,
+            Box::new(move |this, window, cx| this.rerun(id, window, cx)),
+        );
         item(
             if many {
                 t("Reuse selected commands")
@@ -1583,7 +1628,7 @@ impl Pane {
                 t("Reuse command")
             },
             self.composer_ready() && !reusable.is_empty(),
-            true,
+            false,
             Box::new(move |this, window, cx| {
                 this.set_draft(&reusable, window, cx);
                 this.composer.focus_handle(cx).focus(window, cx);
@@ -2523,6 +2568,7 @@ impl Pane {
                 None => area.pb(px(4.)),
             })
             .id("block-list")
+            .on_scroll(cx.listener(|this, event, _, cx| this.blocks_wheel(event, cx)))
             // A click on the empty space around the blocks drops the selection.
             .on_mouse_down(
                 MouseButton::Left,

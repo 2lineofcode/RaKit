@@ -904,6 +904,8 @@ impl Workspace {
         content.update(cx, |pane, _| pane.alone = !split);
         let focused = tab.is_some_and(|tab| tab.active == pane);
         let group = SharedString::from(format!("pane-{pane}"));
+        let linked = content.read(cx).scroll_linked();
+        let compatible = content.read(cx).can_sync_scroll();
         let header = split.then(|| {
             let ssh = content.read(cx).in_ssh();
             let folder =
@@ -985,6 +987,42 @@ impl Workspace {
                 .font_family("Menlo")
                 .text_color(rgb(theme.muted))
                 .child(title)
+                .children(linked.then(|| {
+                    crate::ui::badge(
+                        t(if compatible {
+                            "Sync scroll"
+                        } else {
+                            "Sync paused"
+                        })
+                        .to_owned(),
+                        compatible.then_some(theme.accent),
+                        theme,
+                    )
+                    .debug_selector(move || format!("sync-badge-{pane}"))
+                }))
+                .child(
+                    icon_button(
+                        ("pane-sync", pane),
+                        "sync-scroll",
+                        t(if linked {
+                            "Leave synchronized scrolling"
+                        } else {
+                            "Scroll with other panes"
+                        }),
+                        theme,
+                    )
+                    .size(px(22.))
+                    .debug_selector(move || format!("pane-sync-{pane}"))
+                    .when(linked, |button| button.bg(rgb(theme.accent_soft)))
+                    .when(!linked, |button| {
+                        button
+                            .invisible()
+                            .group_hover(group.clone(), |button| button.visible())
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_scroll_linked(pane, !linked, cx);
+                    })),
+                )
                 .child(
                     button(
                         "pane-maximize",

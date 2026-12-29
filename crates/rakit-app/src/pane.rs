@@ -9,6 +9,9 @@ mod attach;
 pub(crate) use attach::is_agent_executable;
 mod block_tools;
 mod blocks;
+mod rerun;
+mod sync_scroll;
+pub use sync_scroll::Scrolled;
 mod completion;
 mod composer;
 mod drop;
@@ -19,7 +22,7 @@ mod keys;
 mod picker;
 mod select;
 mod start;
-pub use start::OpenHost;
+pub use start::{ChooseProject, OpenHost};
 mod ssh_prompt;
 mod ssh_save;
 pub use ssh_save::SaveHost;
@@ -82,6 +85,9 @@ pub struct Pane {
     blink_at: Option<(usize, usize)>,
     _blink: Task<()>,
     scroll_remainder: f32,
+    /// This pane scrolls with the other linked panes of its tab.
+    scroll_linked: bool,
+    synced_remainder: f32,
     /// The cell of the last pointer report, so movement inside it is not repeated.
     pointer_cell: (usize, usize),
     marked: String,
@@ -116,6 +122,8 @@ pub struct Pane {
     inline_height: Pixels,
     ssh_startup: ssh_startup::StartupDisplay,
     ssh_offer: ssh_save::SshOffer,
+    /// In the floating window, which leaves out what needs the workspace.
+    pub(crate) floating: bool,
     ssh_prompt: Option<ssh_prompt::PromptDialog>,
     pub(crate) worktree_agent: Option<(std::path::PathBuf, String)>,
     prompt_revision: u64,
@@ -557,6 +565,7 @@ impl Pane {
     /// Wheel and trackpad. Agents over SSH scroll RaKit's history first, as in RaKit.
     fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let mut moved = event.delta.pixel_delta(self.line).y / self.line;
+        self.report_scroll(moved, cx);
         let agent = self.detected_agent().is_some();
         if agent && event.delta.precise() {
             moved *= 0.5;
@@ -682,9 +691,11 @@ impl Pane {
                         return;
                     }
                     let command = this.search_selection(cx);
+                    let runs = this.selection_runs_here(cx);
                     this.choose(this.search_index, window, cx);
                     // ⌘Enter runs it right away.
                     if *secondary
+                        && runs
                         && let Some(command) = command
                         && this.run_command(&command, window, cx)
                     {
@@ -734,6 +745,8 @@ impl Pane {
             blink_at: None,
             _blink: Task::ready(()),
             scroll_remainder: 0.,
+            scroll_linked: false,
+            synced_remainder: 0.,
             pointer_cell: (0, 0),
             marked: String::new(),
             marked_selection: 0..0,
@@ -761,6 +774,7 @@ impl Pane {
             inline_height: px(0.),
             ssh_startup: Default::default(),
             ssh_offer: Default::default(),
+            floating: false,
             ssh_prompt: None,
             worktree_agent: None,
             prompt_revision: 0,
@@ -996,8 +1010,11 @@ impl Pane {
                         .lines
                         .as_ref()
                         .is_some_and(|lines| lines.added == 0 && lines.removed == 0);
-                let chip = chip("chip-changes", theme.secondary).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::workspace::ToggleGit), cx)
+                // The floating window has no Git panel to open.
+                let chip = chip("chip-changes", theme.secondary).when(!self.floating, |chip| {
+                    chip.on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::workspace::ToggleGit), cx)
+                    })
                 });
                 if clean {
                     return chip.child("±").child("0");

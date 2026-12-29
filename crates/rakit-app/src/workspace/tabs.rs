@@ -29,7 +29,7 @@ const COLORS: [(&str, &str, u32, u32); 6] = [
     ("teal", "Teal", 0x59d6cb, 0x21736d),
 ];
 
-const TITLE_HEIGHT: f32 = 40.;
+pub(super) const TITLE_HEIGHT: f32 = 40.;
 
 #[derive(Clone)]
 pub(super) struct DragTab {
@@ -880,7 +880,7 @@ impl Workspace {
     }
 
     pub(super) fn pane_over_tab_strip(&mut self, mouse: Point<Pixels>, vertical: bool) {
-        if !self.tab_scroll.bounds().contains(&mouse) {
+        if self.zen.is_some() || !self.tab_scroll.bounds().contains(&mouse) {
             return;
         }
         let point = mouse - self.tab_scroll.offset();

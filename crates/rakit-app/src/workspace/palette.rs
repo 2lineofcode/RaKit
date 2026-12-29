@@ -57,6 +57,8 @@ impl Workspace {
             Choice::SaveProject(name) => self.save_project(name, cx),
             Choice::OpenProject(name) => self.open_project(name, false, window, cx),
             Choice::StartProject(name) => self.open_project(name, true, window, cx),
+            Choice::ProjectFolder(path) => self.open_project_folder(path, window, cx),
+            Choice::LocateProject(path) => self.locate_project(path, window, cx),
             Choice::AgentPane(id) => {
                 if let Some(index) = self
                     .tabs
@@ -145,7 +147,8 @@ impl Workspace {
                     self.close_monitor(window, cx);
                     self.close_docker(window, cx);
                 }
-                "new-tab" | "split-right" | "split-down" | "maximize-pane" | "close-pane" => {
+                "new-tab" | "split-right" | "split-down" | "maximize-pane" | "close-pane"
+                | "sync-scroll" | "zen" => {
                     self.close_dashboard(window, cx);
                     // These act on the terminal, so bring it to the front.
                     self.close_network(window, cx);
@@ -158,10 +161,13 @@ impl Workspace {
                         "split-right" => Box::new(SplitRight),
                         "split-down" => Box::new(SplitDown),
                         "maximize-pane" => Box::new(Maximize),
+                        "sync-scroll" => Box::new(super::SyncScroll),
+                        "zen" => Box::new(super::ToggleZen),
                         _ => Box::new(ClosePane),
                     };
                     window.dispatch_action(action, cx);
                 }
+                "floating" => self.toggle_floating(window, cx),
                 "notes" => self.open_notes(window, cx),
                 "database" => self.open_database(window, cx),
                 "new-note" => self.new_note(window, cx),

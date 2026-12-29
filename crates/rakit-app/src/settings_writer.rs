@@ -69,6 +69,14 @@ fn queue<T: Send + 'static>(
     QUEUE.as_ref()?.push(key, limit, job).then_some(result)
 }
 
+/// Wait until the writes queued so far are done.
+#[cfg(test)]
+pub fn flush_blocking() {
+    if let Some(done) = queue(None, false, || ()) {
+        let _ = done.recv_blocking();
+    }
+}
+
 /// Queue a write. The receiver gets its result, or closes if a newer write with
 /// the same key replaced it. `None` when too many writes are waiting.
 pub fn submit<T: Send + 'static>(

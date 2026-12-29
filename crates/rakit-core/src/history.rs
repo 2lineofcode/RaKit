@@ -7,7 +7,7 @@ use rusqlite::params;
 pub const LIMIT: usize = 10_000;
 
 /// The field order matches the JSON key used by the legacy app.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryHost {
     pub shell: String,
     pub user: String,
@@ -39,7 +39,7 @@ pub struct Record {
     pub exit_code: u8,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     pub command: String,
     pub cwd: Option<String>,
@@ -57,6 +57,55 @@ pub fn storable(command: &str) -> bool {
         && !command
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+}
+
+impl HistoryHost {
+    /// `user@hostname`, as the history filter names a server.
+    pub fn label(&self) -> String {
+        format!("{}@{}", self.user, self.hostname)
+    }
+}
+
+/// Every stored execution with the server it ran on, oldest first. `None` is
+/// this computer. The table keeps at most [`LIMIT`] rows.
+pub fn load_all(data: &DataDir) -> Result<Vec<(Option<HistoryHost>, Entry)>, &'static str> {
+    const UNREADABLE: &str = "Command history could not be read.";
+    let Some(connection) = layout::open_read(data)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT command, cwd, CAST(COALESCE(started_at, completed_at - duration_ms, completed_at) AS INTEGER), exit_code, duration_ms, host \
+             FROM terminal_history \
+             ORDER BY COALESCE(started_at, completed_at - duration_ms, completed_at, 0), id",
+        )
+        .map_err(|_| UNREADABLE)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(5)?,
+                Entry {
+                    command: row.get(0)?,
+                    cwd: row.get(1)?,
+                    started_at: row.get(2)?,
+                    exit_code: row.get(3)?,
+                    duration_ms: row.get(4)?,
+                },
+            ))
+        })
+        .map_err(|_| UNREADABLE)?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|(_, entry)| storable(&entry.command))
+        .filter_map(|(key, entry)| {
+            if key.is_empty() {
+                return Some((None, entry));
+            }
+            // A scope this version cannot read stays out rather than posing as local.
+            let host = serde_json::from_str::<HistoryHost>(&key).ok()?;
+            Some((Some(host), entry))
+        })
+        .collect())
 }
 
 /// Local executions, oldest first.
@@ -193,6 +242,19 @@ mod tests {
         assert_eq!(entries[1].duration_ms, Some(2.));
         assert_eq!(entries[0].exit_code, None);
         assert_eq!(entries[0].duration_ms, None);
+        let all = load_all(&data).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(
+            all.iter()
+                .filter(|(found, _)| found.as_ref() == Some(&host))
+                .count(),
+            2
+        );
+        assert!(
+            all.iter()
+                .any(|(found, entry)| found.is_none() && entry.command == "pwd")
+        );
+        assert_eq!(host.label(), "ops@server.test");
         forget_for(&data, "pwd", Some(&host)).unwrap();
         assert_eq!(load_for(&data, Some(&host)).unwrap()[0].command, "ls");
         assert_eq!(load(&data).unwrap()[0].command, "pwd");

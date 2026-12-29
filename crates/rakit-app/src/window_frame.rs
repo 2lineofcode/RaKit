@@ -21,7 +21,16 @@ fn decode([x, y, width, height]: [f32; 4]) -> Option<Bounds<Pixels>> {
         .then(|| Bounds::new(point(px(x), px(y)), size(px(width), px(height))))
 }
 
-pub fn fit((uuid, frame): Frame, cx: &App) -> Option<(Option<DisplayId>, Bounds<Pixels>)> {
+pub fn fit(frame: Frame, cx: &App) -> Option<(Option<DisplayId>, Bounds<Pixels>)> {
+    fit_with(frame, minimum_size(), cx)
+}
+
+/// `fit` for a window that may be smaller than the main one.
+pub fn fit_with(
+    (uuid, frame): Frame,
+    minimum: Size<Pixels>,
+    cx: &App,
+) -> Option<(Option<DisplayId>, Bounds<Pixels>)> {
     let frame = decode(frame)?;
     let display = uuid.and_then(|uuid| {
         cx.displays()
@@ -31,17 +40,18 @@ pub fn fit((uuid, frame): Frame, cx: &App) -> Option<(Option<DisplayId>, Bounds<
     if let Some(display) = display {
         return Some((
             Some(display.id()),
-            fit_on_display(frame, display.visible_bounds()),
+            fit_on_display(frame, display.visible_bounds(), minimum),
         ));
     }
-    Some((
-        None,
-        Bounds::centered(None, frame.size.max(&minimum_size()), cx),
-    ))
+    Some((None, Bounds::centered(None, frame.size.max(&minimum), cx)))
 }
 
-fn fit_on_display(frame: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
-    let size = frame.size.max(&minimum_size()).min(&screen.size);
+fn fit_on_display(
+    frame: Bounds<Pixels>,
+    screen: Bounds<Pixels>,
+    minimum: Size<Pixels>,
+) -> Bounds<Pixels> {
+    let size = frame.size.max(&minimum).min(&screen.size);
     if !frame.intersects(&screen) {
         return Bounds::centered_at(screen.center(), size);
     }
@@ -135,11 +145,14 @@ mod tests {
 
         let screen = decode([0., 24., 1000., 760.]).unwrap();
         assert_eq!(
-            fit_on_display(restored, screen),
+            fit_on_display(restored, screen, minimum_size()),
             decode([0., 79., 1000., 650.]).unwrap()
         );
         assert!(decode([0., 0., -1., 100.]).is_none());
         let tiny = decode([20., 60., 150., 70.]).unwrap();
-        assert_eq!(fit_on_display(tiny, screen).size, minimum_size());
+        assert_eq!(
+            fit_on_display(tiny, screen, minimum_size()).size,
+            minimum_size()
+        );
     }
 }

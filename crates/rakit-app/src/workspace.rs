@@ -1,5 +1,6 @@
 mod dashboard;
 mod docker;
+mod floating;
 mod palette;
 mod panes;
 pub(crate) mod projects;
@@ -7,8 +8,15 @@ mod send;
 mod sftp;
 mod ssh;
 pub(crate) mod state;
+mod sync_scroll;
 mod tab_card;
 mod tabs;
+mod zen;
+use tabs::TITLE_HEIGHT;
+#[cfg(test)]
+mod recent_tests;
+#[cfg(test)]
+mod test_support;
 mod tunnels;
 
 pub(crate) use ssh::endpoint as ssh_endpoint;
@@ -89,6 +97,9 @@ actions!(
         StickyAll,
         SaveCommand,
         OpenWorkspaceMenu,
+        SyncScroll,
+        ToggleZen,
+        ToggleFloating,
     ]
 );
 
@@ -314,6 +325,9 @@ fn shortcut_bindings(
                 "terminal:pane-up" => bind!(FocusUp),
                 "terminal:pane-down" => bind!(FocusDown),
                 "terminal:maximize" => bind!(Maximize),
+                "terminal:sync-scroll" => bind!(SyncScroll),
+                "workspace:zen" => bind!(ToggleZen),
+                "workspace:floating-terminal" => bind!(ToggleFloating),
                 "terminal:focus" | "terminal:focus-pane" => bind!(FocusComposer),
                 "terminal:save" => bind!(SaveCommand),
                 "terminal:explorer" => bind!(ToggleExplorer),
@@ -522,6 +536,11 @@ pub struct Workspace {
     error: Option<&'static str>,
     explorer: Entity<Explorer>,
     explorer_visible: bool,
+    zen: Option<zen::Zen>,
+    floating: floating::Floating,
+    /// The floating shell while its window is being made.
+    pending_floating: Option<EntityId>,
+    main_window: Option<AnyWindowHandle>,
     explorer_slot: crate::motion::Reveal,
     /// The tab opened last, and where one was just closed, for their motion.
     born_tab: Option<(u32, std::time::Instant)>,
@@ -668,6 +687,7 @@ impl Workspace {
                 this.sync_docker(window, cx);
             });
         });
+        crate::recent::load(&data_dir, cx);
         let network = cx.new(|cx| crate::network::NetworkTools::new(data, cx));
         let network_events = cx.subscribe_in(
             &network,
@@ -698,6 +718,10 @@ impl Workspace {
             explorer,
             _explorer: inserted,
             explorer_visible: ui_state.explorer,
+            zen: None,
+            floating: Default::default(),
+            pending_floating: None,
+            main_window: Some(window.window_handle()),
             explorer_slot: Default::default(),
             born_tab: None,
             closed_tab: None,
@@ -1060,7 +1084,13 @@ impl Workspace {
             .collect();
         next.directories
             .retain(|id, _| self.views.values().any(|view| view.id == *id));
-        for view in self.views.values().filter(|view| view.ssh.is_none()) {
+        let floating = self.floating_pane();
+        for view in self
+            .views
+            .iter()
+            .filter_map(|(id, view)| (Some(*id) != floating).then_some(view))
+            .filter(|view| view.ssh.is_none())
+        {
             if let Some(cwd) = view.local_directory(cx) {
                 next.directories.insert(view.id, cwd);
             }
@@ -1147,12 +1177,14 @@ impl Workspace {
             }
         });
         let mut seen = AgentSeen::default();
+        let mut folder = None;
         let mut prompt_revision = 0;
         let cwd = cx.observe_in(&pane, window, move |workspace, pane, window, cx| {
-            let hidden_tab = workspace
-                .tabs
-                .get(workspace.active_tab)
-                .is_some_and(|tab| !tab.layout.panes().contains(&id));
+            let hidden_tab = !pane.read(cx).floating
+                && workspace
+                    .tabs
+                    .get(workspace.active_tab)
+                    .is_some_and(|tab| !tab.layout.panes().contains(&id));
             let shell = pane.read(cx).shell_context();
             let previous = std::mem::replace(&mut prompt_revision, shell.prompt_revision);
             if previous != shell.prompt_revision {
@@ -1160,6 +1192,18 @@ impl Workspace {
                     pane.update(cx, |pane, cx| pane.launch_worktree_agent(window, cx));
                 }
                 workspace.persist_ui(cx);
+                // Again after each command, for a branch switched in place.
+                let local = workspace
+                    .views
+                    .get(&id)
+                    .is_some_and(|view| view.ssh.is_none());
+                if local && !shell.remote {
+                    let moved = folder != shell.cwd;
+                    folder = shell.cwd.clone();
+                    if let Some(folder) = &folder {
+                        crate::recent::visit(&workspace.data_dir, folder.into(), None, moved, cx);
+                    }
+                }
             }
             // An agent that reported during the command already announced its own end.
             let reported = previous != shell.prompt_revision && {
@@ -1224,8 +1268,27 @@ impl Workspace {
         cx.subscribe_in(
             &pane,
             window,
+            |workspace, _, event: &crate::pane::ChooseProject, window, cx| {
+                if event.menu || crate::recent::is_missing(&event.path, cx) {
+                    workspace.open_project_actions(event.path.clone(), window, cx);
+                } else {
+                    workspace.open_project_folder(event.path.clone(), window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &pane,
+            window,
             |workspace, _, event: &crate::pane::SaveHost, window, cx| {
                 workspace.save_ssh_host(event.0.clone(), event.1.clone(), window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &pane,
+            move |workspace, _, event: &crate::pane::Scrolled, cx| {
+                workspace.forward_scroll(id, event.0, cx);
             },
         )
         .detach();
@@ -1513,6 +1576,7 @@ impl Workspace {
     }
 
     fn show_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_zen(window, cx);
         self.explorer_visible = true;
         self.explorer.update(cx, |explorer, cx| {
             explorer.timeline = true;
@@ -1528,7 +1592,10 @@ impl Workspace {
     }
 
     fn toggle_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.explorer_visible = !self.explorer_visible;
+        // Zen Mode hides the panel, so asking for it leaves and shows it.
+        let hidden = self.zen.is_some();
+        self.leave_zen(window, cx);
+        self.explorer_visible = hidden || !self.explorer_visible;
         self.sync_explorer(window, cx);
         if !self.explorer_visible {
             self.focus_active(window, cx);
@@ -1546,7 +1613,7 @@ impl Workspace {
     }
 
     fn show_explorer(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.explorer_visible {
+        if !self.explorer_visible || self.zen.is_some() {
             self.toggle_explorer(window, cx);
         }
         self.explorer.update(cx, |explorer, cx| {
@@ -2387,6 +2454,10 @@ impl Workspace {
             }
             tab.layout = layout;
             tab.maximized = false;
+            let remaining = tab.layout.panes();
+            if let [only] = remaining[..] {
+                self.set_scroll_linked(only, false, cx);
+            }
         } else {
             self.tabs.remove(index);
             let turn = self.closed_tab.map_or(0, |(_, turn, _)| turn + 1);
@@ -2406,9 +2477,20 @@ impl Workspace {
             });
             self.persist();
             cx.notify();
-            cx.hide();
+            // Hiding the application would hide the floating terminal too.
+            if self.floating_pane().is_some() {
+                window.minimize_window();
+            } else {
+                cx.hide();
+            }
         }
     }
+}
+
+/// Whether a floating terminal is open, for code that would hide the app.
+#[cfg(target_os = "macos")]
+pub fn floating_is_open(cx: &mut App) -> bool {
+    floating::is_open(cx)
 }
 
 impl Render for Workspace {
@@ -2475,6 +2557,11 @@ impl Render for Workspace {
             && !self.monitor_visible
             && !self.docker_visible
             && self.ssh_page.is_none();
+        // Opening another page ends Zen Mode.
+        if !terminals {
+            self.zen = None;
+        }
+        let zen = self.zen.is_some();
         let terminal_shortcuts = terminals
             && self.settings.is_none()
             && self.palette.is_none()
@@ -2556,6 +2643,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceMenu, window, cx| {
                 if !this.ignores_shortcut(cx) {
+                    this.leave_zen(window, cx);
                     this.toggle_app_menu(window, cx);
                 }
             }))
@@ -2796,6 +2884,17 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &Maximize, _, cx| this.toggle_maximize(cx)))
+            .on_action(cx.listener(|this, _: &SyncScroll, _, cx| this.toggle_scroll_sync(cx)))
+            .on_action(cx.listener(|this, _: &ToggleFloating, window, cx| {
+                if !this.ignores_shortcut(cx) {
+                    this.toggle_floating(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleZen, window, cx| {
+                if !this.ignores_shortcut(cx) {
+                    this.toggle_zen(window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette("", window, cx)),
             )
@@ -2805,7 +2904,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSavedCommands, window, cx| {
                 this.open_palette(">", window, cx)
             }))
-            .child(self.title_bar(vertical, window, cx))
+            .child(if zen {
+                self.zen_bar(window, cx)
+            } else {
+                self.title_bar(vertical, window, cx)
+            })
             .child({
                 let frame = Prefs::get(cx).frame_fill(theme.frame);
                 // Everything under the title bar sits in cards on the frame.
@@ -2821,17 +2924,20 @@ impl Render for Workspace {
                 } else if terminals {
                     let explorer_handle = self
                         .explorer_visible
-                        .then(|| self.explorer.read(cx).handle(theme));
+                        .then(|| self.explorer.read(cx).handle(theme))
+                        .filter(|_| !zen);
 
+                    let vertical = vertical && !zen;
                     content
                         .children(vertical.then(|| ui::card(self.tab_rail(cx), frame).flex_none()))
                         .children(
                             (vertical && !Prefs::get(cx).settings.vertical_tabs_collapsed)
                                 .then(|| self.rail_handle(theme)),
                         )
-                        .children(self.explorer_slot.present().then(|| {
+                        .children((!zen && self.explorer_slot.present()).then(|| {
                             let width = self.explorer.read(cx).width();
-                            let card = ui::card(self.explorer.clone(), frame);
+                            let card = ui::card(self.explorer.clone(), frame)
+                                .debug_selector(|| "explorer-card".into());
                             self.explorer_slot.wrap(card, width, ui::GAP)
                         }))
                         .children(explorer_handle)

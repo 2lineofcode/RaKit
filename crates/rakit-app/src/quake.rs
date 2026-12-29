@@ -14,8 +14,9 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAnimationContext, NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
-    NSWindowButton, NSWindowCollectionBehavior, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
+    NSAnimationContext, NSApplication, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
+    NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
+    NSWindowLevel, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use rakit_core::i18n::t;
@@ -65,6 +66,20 @@ pub(crate) fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     // SAFETY: GPUI hands out its live NSView and this runs on the main thread.
     let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     view.window()
+}
+
+pub fn can_stay_on_top(window: &Window, _: &App) -> bool {
+    native_window(window).is_some()
+}
+
+pub fn stay_on_top(window: &Window, on: bool, _: &mut App) {
+    if let Some(native) = native_window(window) {
+        native.setLevel(if on {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        });
+    }
 }
 
 pub(crate) fn is_presented(window: &Window) -> bool {
@@ -167,9 +182,14 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
                 // Hiding lands later than the restore, which would flash the
                 // normal window, so it stays clear until the app is gone.
                 native.setAlphaValue(0.);
-                let app = MainThreadMarker::new().map(NSApplication::sharedApplication);
-                if let Some(app) = &app {
-                    app.hide(None);
+                // Hiding the application would take the floating terminal
+                // with it, so then only this window leaves.
+                let app = MainThreadMarker::new()
+                    .map(NSApplication::sharedApplication)
+                    .filter(|_| !cx.update(crate::workspace::floating_is_open));
+                match &app {
+                    Some(app) => app.hide(None),
+                    None => native.orderOut(None),
                 }
                 restore(&native, &previous);
                 for _ in 0..25 {
