@@ -22,14 +22,14 @@ pub struct Snapshot {
     pub changes: Vec<Change>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Summary {
     pub branch: String,
     pub files: usize,
     pub lines: Option<LineCounts>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct LineCounts {
     pub added: u64,
     pub removed: u64,

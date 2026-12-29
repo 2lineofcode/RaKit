@@ -41,6 +41,21 @@ The former relative thresholds in [D9](decisions.md#d9-terminal-status-bar-and-b
 
 Formal macOS measurements remain outstanding. See [framework research](research.md) for the earlier UI prototypes.
 
+### macOS composer Git watcher pilot, 30 December 2026
+
+A temporary release harness used `7d8ce03` plus the local composer Git watcher changes on an 8 GB Apple M1, macOS 26.7.1, battery power, Rust 1.100.0 and Apple Git 2.54.0. Each of three runs paired a watcher and a control against the same fresh local copy of the commit (612 tracked files) with separate temporary profiles. Both read the initial Git summary before measurement. The control then waited without a watcher or prompt events. The harness used the app's file event filter and refresh loop, the release terminal crate and native FSEvents, with a Tokio timer in place of GPUI. It excluded the UI, startup, the file writer and the separate running development app.
+
+Values are medians (ranges). CPU is the percentage of one core over each interval from `proc_pid_rusage` user and system time, including reaped child times converted with `mach_timebase_info`. Memory is `phys_footprint` in MiB, checked with `footprint -p` at idle. Peaks sum the harness and live descendants sampled at nominal 1 ms intervals during edits and 10 ms otherwise. Brief peaks can be missed.
+
+| Workload | Refreshes | CPU (%) | End footprint (MiB) | Observed peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Idle, 30 s | 0 | 0.00 | 2.34 (2.33–2.38) | 2.34 (2.34–2.38) |
+| 1,000 ignored 4 KiB files under `target/`, 5 s | 0 | 0.34 (0.32–0.36) | 2.47 (2.45–2.50) | 2.52 (2.52–2.53) |
+| 9 tracked file saves one second apart, 10 s | 9 | 6.92 (5.94–7.33) | 2.67 (2.53–2.69) | 5.86 (5.75–5.91) |
+| 100 saves in one second, 3 s observation | 1 | 2.86 (2.82–2.98) | 2.67 (2.53–2.69) | 5.85 (5.75–5.86) |
+
+The control used 1.72 (1.67–1.75) MiB at idle. The paired idle increase was 0.63 (0.61–0.67) MiB. For separate saves, Git children accounted for 96.2 (96.2–96.6)% of CPU time. The median time from write start to summary delivery was 418 (398–425) ms across runs. The burst produced one refresh with the final count in every run. The measurements cover a single worktree and do not establish full-window S0 or S1 performance.
+
 ### Linux terminal pilot, 29 December 2026
 
 Release builds used `5f4e1ca` and the same revision with local changes to the PTY worker, shell decoder, and grid archive. The test ran on an i7-12700KF under x86_64 Linux, XRDP X11 at 50 Hz, in a 1040 × 709 px window with DejaVu Sans Mono 13. Each run used a fresh temporary profile with cursor blink and background disabled. A temporary driver injected XTest input and sampled window pixels with XGetImage roughly every 4 ms. CPU came from user and kernel time deltas in `/proc` across the app and helpers, excluding shells and PTY programs.

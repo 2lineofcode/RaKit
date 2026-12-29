@@ -16,6 +16,7 @@ mod completion;
 mod composer;
 mod drop;
 mod find;
+mod git_watch;
 mod highlight;
 mod history;
 mod keys;
@@ -78,6 +79,7 @@ pub struct Pane {
     caret_cell: (usize, usize),
     /// Branch and change counts of the shell's folder, shown above the composer.
     git_summary: Option<rakit_terminal::git::Summary>,
+    git_watch: Option<git_watch::Watch>,
     _git: Task<()>,
     /// The hidden half of a cursor blink.
     blinked: bool,
@@ -740,6 +742,7 @@ impl Pane {
             cursor: None,
             caret_cell: (0, 0),
             git_summary: None,
+            git_watch: None,
             _git: Task::ready(()),
             blinked: false,
             blink_at: None,
@@ -855,27 +858,6 @@ impl Pane {
                 }
             }
         })
-    }
-
-    /// Read the repository state off the main thread after each prompt.
-    pub fn refresh_git(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
-        self.git_summary = None;
-        let remote = self.remote_tools();
-        self._git = cx.spawn(async move |this, cx| {
-            let summary = cx
-                .background_spawn(async move {
-                    let stop = AtomicBool::new(false);
-                    match remote {
-                        Some(target) => target.git_summary(&stop).ok(),
-                        None => rakit_terminal::git::summary::inspect(cwd.as_deref()?, &stop).ok(),
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.git_summary = summary;
-                cx.notify();
-            });
-        });
     }
 
     /// The folder, branch and change chips of RaKit's composer.

@@ -35,6 +35,46 @@ pub fn line_counts(text: &str) -> Result<LineCounts, String> {
     Ok(counts)
 }
 
+/// Linked worktrees keep their index and HEAD outside the checkout.
+pub fn watch_paths(cwd: &str, stopped: &AtomicBool) -> Option<(String, String)> {
+    let paths = run(
+        cwd,
+        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        stopped,
+    )
+    .ok()?;
+    let (root, git) = paths.strip_suffix('\n')?.split_once('\n')?;
+    [root, git]
+        .iter()
+        .all(|path| std::path::Path::new(path).is_absolute() && !path.chars().any(char::is_control))
+        .then(|| (root.into(), git.into()))
+}
+
+/// Git excludes directories with tracked entries from this result, even after add -f.
+pub fn ignored_outputs(root: &str, stopped: &AtomicBool) -> Vec<std::path::PathBuf> {
+    // check-ignore rejects literal pathspec magic. Only pass fixed directory names.
+    run(
+        root,
+        &[
+            "--no-literal-pathspecs",
+            "check-ignore",
+            "--",
+            "target/",
+            "node_modules/",
+            "build/",
+            "dist/",
+            ".next/",
+            ".gradle/",
+            ".venv/",
+        ],
+        stopped,
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(|name| std::path::Path::new(root).join(name))
+    .collect()
+}
+
 pub fn inspect(cwd: &str, stopped: &AtomicBool) -> Result<Summary, String> {
     let branch = run(
         cwd,
