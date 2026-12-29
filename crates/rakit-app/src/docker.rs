@@ -155,6 +155,7 @@ const FILTERS: [&str; 4] = ["All states", "Running", "Paused", "Stopped"];
 struct Inspect {
     title: String,
     lines: Arc<Vec<SharedString>>,
+    scroll: UniformListScrollHandle,
 }
 
 enum Overlay {
@@ -749,6 +750,7 @@ impl DockerView {
                 match result {
                     Ok(text) => {
                         view.overlay = Overlay::Inspect(Inspect {
+                            scroll: UniformListScrollHandle::new(),
                             title: name,
                             lines: Arc::new(
                                 text.lines().map(|line| line.to_owned().into()).collect(),

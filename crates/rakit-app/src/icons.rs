@@ -55,6 +55,7 @@ assets![
     "symbol-field",
     "table",
     "discard",
+    "redo",
     "dock",
     "ellipsis",
     "apps",

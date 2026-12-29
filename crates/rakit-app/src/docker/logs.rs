@@ -285,6 +285,7 @@ impl DockerView {
         let lines = logs.shown.clone();
         let selection = logs.selection;
         let scroll = logs.scroll.clone();
+        let scroll_bar = scroll.clone();
         let names = if logs.names.len() > 1 {
             logs.names.clone()
         } else {
@@ -370,7 +371,7 @@ impl DockerView {
                 .enumerate()
                 .max_by_key(|(_, line)| line.text.len())
                 .map(|(index, _)| index);
-            uniform_list("docker-log-lines", lines.len(), move |range, _, _| {
+            let list = uniform_list("docker-log-lines", lines.len(), move |range, _, _| {
                 range
                     .map(|index| {
                         let line = &lines[index];
@@ -416,8 +417,8 @@ impl DockerView {
             .track_scroll(&scroll)
             .size_full()
             .font_family(font)
-            .text_size(ui_text(11.))
-            .into_any_element()
+            .text_size(ui_text(11.));
+            crate::ui::sideways_list("docker-log-across", list, &scroll_bar).into_any_element()
         };
 
         let mut status = vec![tf("{0} lines", &[&ui::grouped(count)])];

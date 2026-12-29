@@ -266,6 +266,10 @@ fn small_windows_take_turns_and_closing_asks_about_drafts(cx: &mut TestAppContex
     let (panel, cx) = open(&cwd, (640., 420.), cx);
     for control in [
         "accept-current",
+        "accept-reversed",
+        "reset-conflict",
+        "conflict-undo",
+        "conflict-redo",
         "conflict-result",
         "save-result",
         "mark-resolved",

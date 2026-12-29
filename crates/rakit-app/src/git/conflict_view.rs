@@ -24,6 +24,8 @@ use std::{ops::Range, sync::Arc};
 /// Below either size the versions and the result take turns in one editor.
 const NARROW: Pixels = px(640.);
 const SHORT: Pixels = px(700.);
+/// Below this the line that names both sides is dropped.
+const TIGHT: Pixels = px(500.);
 const RESULT: usize = 3;
 
 /// One conflicted file that was opened. Kept while the dialog lives, so a draft
@@ -809,7 +811,51 @@ fn bar() -> Div {
         .py(px(4.))
 }
 
+/// The hover text of an action, with its key when it has one.
+fn action_hint(id: &str, hint: &'static str) -> String {
+    // Alt with a digit alone opens the app's pages, so these add Ctrl or ⌘.
+    let key = match id {
+        "accept-current" => Some("1"),
+        "accept-incoming" => Some("2"),
+        "accept-both" => Some("3"),
+        "reset-conflict" => Some("0"),
+        _ => None,
+    };
+    let chord = match key {
+        Some(key) if cfg!(target_os = "macos") => format!(" (⌥⌘{key})"),
+        Some(key) => format!(" (Ctrl+Alt+{key})"),
+        None => String::new(),
+    };
+    format!("{}{chord}", t(hint))
+}
+
 impl GitPanel {
+    /// An action on the result itself, drawn as an icon where room is short.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_button(
+        &self,
+        compact: bool,
+        id: &'static str,
+        glyph: &'static str,
+        label: &'static str,
+        hint: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        if !compact {
+            return self.action_button(id, label, hint, enabled, cx, run);
+        }
+        icon_button(id, glyph, action_hint(id, hint), Prefs::get(cx).theme)
+            .size(px(ui::COMPACT_HEIGHT))
+            .debug_selector(move || id.to_owned())
+            .tab_index(0)
+            .enabled(enabled)
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |panel, _, window, cx| run(panel, window, cx)))
+            })
+    }
+
     fn action_button(
         &self,
         id: &'static str,
@@ -819,27 +865,10 @@ impl GitPanel {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        // Alt with a digit alone opens the app's pages, so these add Ctrl or ⌘.
-        let key = match id {
-            "accept-current" => Some("1"),
-            "accept-incoming" => Some("2"),
-            "accept-both" => Some("3"),
-            "reset-conflict" => Some("0"),
-            _ => None,
-        };
-        let chord = key.map(|key| {
-            if cfg!(target_os = "macos") {
-                format!(" (⌥⌘{key})")
-            } else {
-                format!(" (Ctrl+Alt+{key})")
-            }
-        });
+        let hint = action_hint(id, hint);
         ui::button(id, t(label), Prefs::get(cx).theme)
             .flex_none()
-            .tooltip(move |window, cx| {
-                let chord = chord.as_deref().unwrap_or_default();
-                ui::tooltip(format!("{}{chord}", t(hint))).build(window, cx)
-            })
+            .tooltip(move |window, cx| ui::tooltip(hint.clone()).build(window, cx))
             .debug_selector(move || id.to_owned())
             .tab_index(0)
             .enabled(enabled)
@@ -1002,12 +1031,26 @@ impl GitPanel {
                 .size(px(ui::COMPACT_HEIGHT))
                 .debug_selector(move || id.to_owned())
         };
+        let context = format!(
+            "{} · {} · {} · {}",
+            sides.0,
+            kind_text(conflict.kind),
+            sides.1,
+            sides.2
+        );
+        // The shortest windows have no line to spare: the path carries it.
+        let tight = window.viewport_size().height < TIGHT;
+        let about = context.clone();
         let mut header = bar().border_b_1().border_color(rgb(theme.line)).child(
             div()
+                .id("conflict-path")
                 .flex_1()
                 .min_w(px(60.))
                 .truncate()
                 .text_color(rgb(theme.heading))
+                .when(tight, |path| {
+                    path.tooltip(move |window, cx| ui::tooltip(about.clone()).build(window, cx))
+                })
                 .child(conflict.path.clone()),
         );
         if text {
@@ -1061,21 +1104,16 @@ impl GitPanel {
             ));
         }
 
-        let context = format!(
-            "{} · {} · {} · {}",
-            sides.0,
-            kind_text(conflict.kind),
-            sides.1,
-            sides.2
-        );
         let hint = context.clone();
-        let mut column = column.child(header).child(
-            note("", theme.secondary)
-                .id("conflict-context")
-                .truncate()
-                .tooltip(move |window, cx| ui::tooltip(hint.clone()).build(window, cx))
-                .child(context),
-        );
+        let mut column = column.child(header).when(!tight, |column| {
+            column.child(
+                note("", theme.secondary)
+                    .id("conflict-context")
+                    .truncate()
+                    .tooltip(move |window, cx| ui::tooltip(hint.clone()).build(window, cx))
+                    .child(context),
+            )
+        });
         if resolver.stale {
             column = column.child(note(t(conflict::STALE), theme.error));
         } else if let Some(failure) = &resolver.failure {
@@ -1147,10 +1185,8 @@ impl GitPanel {
                 .child(self.reload_bar(theme, cx));
         }
 
+        // A small window wraps the row, so that no action ends up out of sight.
         let mut actions = bar()
-            .id("conflict-actions")
-            // A small window scrolls one row instead of losing height to wrapped rows.
-            .when(compact, |bar| bar.flex_nowrap().overflow_x_scroll())
             .child(self.action_button(
                 "accept-current",
                 "Accept Current",
@@ -1183,24 +1219,30 @@ impl GitPanel {
                 cx,
                 |panel, window, cx| panel.change_region(Some(Choice::Reversed), window, cx),
             ))
-            .child(self.action_button(
+            .child(self.edit_button(
+                compact,
                 "reset-conflict",
+                "debug-restart",
                 "Reset",
                 "Reset this conflict",
                 choosing,
                 cx,
                 |panel, window, cx| panel.change_region(None, window, cx),
             ))
-            .child(self.action_button(
+            .child(self.edit_button(
+                compact,
                 "conflict-undo",
+                "discard",
                 "Undo",
                 "Undo the last change to the result",
                 editing,
                 cx,
                 |panel, window, cx| panel.history(true, window, cx),
             ))
-            .child(self.action_button(
+            .child(self.edit_button(
+                compact,
                 "conflict-redo",
+                "redo",
                 "Redo",
                 "Redo the last undone change",
                 editing,

@@ -1474,6 +1474,21 @@ pub fn scrollbar<H: ScrollbarHandle + Clone>(
         )
 }
 
+const SCROLL_LANE: f32 = 12.;
+
+/// A list of long lines with the scrollbar that shows it moves sideways.
+/// `list` must be tracked by `handle`.
+pub fn sideways_list(id: &'static str, list: UniformList, handle: &UniformListScrollHandle) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .size_full()
+        // The bar gets its own lane, so it never covers the last line.
+        .child(div().size_full().pb(px(SCROLL_LANE)).child(list))
+        .child(scrollbar(id, handle, Axis::Horizontal, 0.))
+}
+
 /// Width of the grabbable area of a resize handle.
 pub const HANDLE_SIZE: f32 = 5.;
 

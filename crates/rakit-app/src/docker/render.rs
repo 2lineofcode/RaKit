@@ -1000,6 +1000,7 @@ impl DockerView {
             return ui::page(theme);
         };
         let lines = inspect.lines.clone();
+        let scroll = inspect.scroll.clone();
         let text = lines.join("\n");
         let widest = lines
             .iter()
@@ -1044,9 +1045,11 @@ impl DockerView {
         })
         .with_width_from_item(widest)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(&scroll)
         .size_full()
         .font_family(font)
         .text_size(ui_text(11.));
+        let list = crate::ui::sideways_list("docker-inspect-across", list, &scroll);
         let head = div().h(px(4.));
         ui::page(theme)
             .child(toolbar)
