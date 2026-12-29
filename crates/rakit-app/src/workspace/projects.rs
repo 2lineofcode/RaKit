@@ -312,6 +312,7 @@ impl Workspace {
                 || ws.network_visible
                 || ws.notes_visible
                 || ws.database_visible
+                || ws.dashboard.is_some()
                 || ws.monitor_visible
             {
                 return None;
@@ -467,10 +468,10 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{DataDir, LIMIT, Project, names, saved};
 
-    fn split() -> rakit_core::layout::Workspace {
+    pub(in crate::workspace) fn split() -> rakit_core::layout::Workspace {
         serde_json::from_value(serde_json::json!({
             "tabs":[{"id":1,"activePane":2,"layout":{"kind":"split","id":4,"axis":"x","ratio":0.4,
                 "first":{"kind":"pane","id":2},"second":{"kind":"pane","id":3}}}],
@@ -479,7 +480,7 @@ mod tests {
         .unwrap()
     }
 
-    fn setup(cx: &mut gpui::TestAppContext, data: &DataDir) {
+    pub(in crate::workspace) fn setup(cx: &mut gpui::TestAppContext, data: &DataDir) {
         use super::Prefs;
         cx.update(|cx| {
             gpui_kit::init(cx);

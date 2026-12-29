@@ -23,6 +23,7 @@ Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes
 | Tugas proyek | Layar terminal kosong dan grup **Project tasks** menawarkan skrip npm dan target Makefile literal dalam cwd lokal. Batas tiap berkas 64 KiB dan 128 tugas per sumber. Pilihan mengisi composer. | 🟨 |
 | Git worktree | Tekan `W` di dialog Git lokal. Pilih nama cabang baru dari HEAD dan CLI agent. RaKit membuat direktori saudara `<repo>-<cabang>`, lalu membuka tab dan memeriksa cwd sebelum menjalankan agent. Menutup tab tidak menghapus worktree. | 🟨 |
 | Worktree Manager | Klik ikon cabang di toolbar dialog Git lokal untuk melihat cabang, folder, dan status setiap worktree (maksimal 500). **Buka** membuat tab terminal tanpa menjalankan agent. **Hapus** meminta konfirmasi dan mempertahankan cabang. Worktree utama, aktif, terkunci, hilang, bare, atau tanpa cabang tidak dapat dihapus. RaKit juga menolak penghapusan jika pane masih memakai folder atau Git menemukan perubahan, berkas yang belum dilacak, atau berkas yang diabaikan. Klik ikon muat ulang di judul dialog untuk memperbarui daftar. | 🟨 |
+| Agent Dashboard | Pilih **Dasbor Agen** di menu ruang kerja atau palet perintah. Cari nama atau direktori, lalu saring status, agen, dan proyek. Klik baris untuk membuka pane, **Kotak masuk agen** untuk daftar ringkas atau **Kelola Worktree** untuk repositori lokal. | 🟨 |
 | Agent Inbox | Buka **Agent Inbox** di palet atau ketik `agents:` untuk melihat status dan berpindah ke pane agent. | 🟨 |
 | Broadcast | Isi satu draf lalu pilih **Broadcast draft to all panes in this tab**. Konfirmasi menampilkan perintah dan tujuan. Hanya sekali kirim, maksimal 1.023 byte, ke semua split yang terlihat di tab aktif. Semua shell harus siap, tanpa prompt autentikasi atau draf lain. Pengiriman bisa berhenti di tengah jika pane berubah. | 🟨 |
 | Local Ports | Tombol **Terminate** meminta konfirmasi sebelum mengirim SIGTERM. System Monitor memeriksa kepemilikan dan identitas proses. Proses dapat mengabaikan sinyal. | 🟨 |
@@ -30,6 +31,12 @@ Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes
 | EXPLAIN | Editor query SQLite dan PostgreSQL menampilkan pohon rencana tanpa ANALYZE, menandai pemindaian penuh dan menawarkan tinjauan SQL AI bila aktif. | 🟨 |
 | Wiki-link | Ketik `[[` di Notes untuk melihat saran. Tautan dan **Backlinks** membuka catatan terkait. Untuk judul ganda gunakan jalur seperti `[[/Tim/Rilis]]`. | 🟨 |
 | Runbook | Di Live Preview atau mode baca Notes, **Send to terminal** mengisi composer kosong dari blok shell. Di terminal, pilih satu atau beberapa blok lalu **Save commands as note…** dan tinjau sebelum menyimpan. Output terminal tidak disertakan. Periksa kembali rahasia dalam perintah karena penyaring hanya mengenali pola tertentu. | 🟨 |
+
+### Validasi Dasbor Agen
+
+Pada Linux dengan profil terisolasi, tes GPUI membuka dasbor dari palet, menjalankan dua CLI simulasi bernama `codex` di PTY, mengeklik pane kedua, lalu memeriksa sesi yang berhenti dan pane yang ditutup. Lima siklus buka-tutup memeriksa pelepasan referensi kolom pencarian dan filter serta sinyal pembatalan Git. Tes unit mencakup filter status, agen, dan proyek, pencarian, serta dua direktori dalam satu worktree. Tes Worktree Manager juga lulus pada Git 2.34.1 dengan format tanpa `-z`.
+
+Validasi visual di macOS dan Linux, hook penyedia sungguhan, SSH, dan pengukuran `phys_footprint` versi rilis masih terbuka.
 
 ## Linux
 

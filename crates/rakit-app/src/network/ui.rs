@@ -207,7 +207,7 @@ pub(crate) fn search_box(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Tone {
+pub(crate) enum Tone {
     Accent,
     Neutral,
     Success,
@@ -342,7 +342,7 @@ pub(super) fn table(head: Div, body: impl IntoElement, theme: Theme) -> Div {
 }
 
 /// A row of counters.
-pub(super) fn stats(items: Vec<(&'static str, String, Tone)>, theme: Theme) -> Div {
+pub(crate) fn stats(items: Vec<(&'static str, String, Tone)>, theme: Theme) -> Div {
     div()
         .flex_none()
         .flex()

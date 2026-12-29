@@ -1134,7 +1134,8 @@ impl Workspace {
         let menu_open = self.menu.as_ref().is_some_and(|menu| menu.tab.is_none());
         // Network Tools and the SSH page replace the terminals, so their tabs leave
         // the title bar and the menu button leads back.
-        let secondary = self.network_visible
+        let secondary = self.dashboard.is_some()
+            || self.network_visible
             || self.notes_visible
             || self.database_visible
             || self.monitor_visible
@@ -1216,7 +1217,9 @@ impl Workspace {
                     )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.monitor_visible {
+                        if this.dashboard.is_some() {
+                            this.close_dashboard(window, cx)
+                        } else if this.monitor_visible {
                             this.close_monitor(window, cx)
                         } else if this.database_visible {
                             this.close_database(window, cx)
@@ -1330,6 +1333,12 @@ impl Workspace {
                     icon: Some("database"),
                     ..entry(t("Database workspace"), |this, window, cx| {
                         this.open_database(window, cx)
+                    })
+                },
+                Entry {
+                    icon: Some("terminal"),
+                    ..entry(t("Agent Dashboard"), |this, window, cx| {
+                        this.open_dashboard(window, cx)
                     })
                 },
                 Entry {

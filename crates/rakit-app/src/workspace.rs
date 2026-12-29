@@ -1,3 +1,4 @@
+mod dashboard;
 mod palette;
 mod panes;
 pub(crate) mod projects;
@@ -198,8 +199,6 @@ struct AgentSeen {
     counts: [u64; 3],
     at_prompt: [u64; 3],
     at: [Option<Instant>; 3],
-    /// What the tab showed last, to redraw it only on a change.
-    tab: Option<(&'static str, Option<rakit_terminal::AgentStatus>)>,
 }
 
 pub(crate) fn composer_shortcut(action: &str) -> Option<Box<dyn Action>> {
@@ -436,6 +435,7 @@ struct Tab {
 }
 
 struct View {
+    agent_session: Option<dashboard::Session>,
     id: u32,
     pane: Entity<Pane>,
     preview: Entity<crate::preview::PreviewGroup>,
@@ -562,6 +562,7 @@ pub struct Workspace {
     _activation: Subscription,
     _visibility: Subscription,
     rename: Option<tabs::Rename>,
+    dashboard: Option<dashboard::Dashboard>,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     network: (
@@ -720,6 +721,7 @@ impl Workspace {
             _activation: activation,
             _visibility: visibility,
             rename: None,
+            dashboard: None,
             palette: None,
             settings: None,
             network: (network, network_events, network_ssh),
@@ -1157,12 +1159,13 @@ impl Workspace {
             {
                 notify_finished(duration, exit, cx);
             }
-            let (agent, tab) = {
-                let pane = pane.read(cx);
-                (pane.detected_agent(), pane.tab_agent())
-            };
+            let agent = pane.read(cx).detected_agent();
             notify_agent(&mut seen, &shell, agent, hidden_tab, window, cx);
-            if std::mem::replace(&mut seen.tab, tab) != tab {
+            let changed = workspace.views.get_mut(&id).is_some_and(|view| {
+                dashboard::Session::observe(&mut view.agent_session, agent, &shell)
+            });
+            if changed {
+                workspace.sync_dashboard(cx);
                 workspace.refresh_agents(cx);
                 cx.notify();
             }
@@ -1250,6 +1253,7 @@ impl Workspace {
         self.views.insert(
             id,
             View {
+                agent_session: None,
                 id: node,
                 pane,
                 preview,
@@ -1600,6 +1604,7 @@ impl Workspace {
     }
 
     fn open_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dashboard(window, cx);
         self.close_monitor(window, cx);
         // One page at a time, as in RaKit.
         self.hide_ssh(window, cx);
@@ -1624,6 +1629,7 @@ impl Workspace {
     }
 
     fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dashboard(window, cx);
         self.close_monitor(window, cx);
         self.close_notes(window, cx);
         self.close_network(window, cx);
@@ -1648,7 +1654,9 @@ impl Workspace {
     /// ⌘W and ⇧⌘W over a page act on that page, never on the terminal it
     /// covers. False when the terminal is what's showing.
     fn close_in_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.monitor_visible {
+        if self.dashboard.is_some() {
+            self.close_dashboard(window, cx);
+        } else if self.monitor_visible {
             self.close_monitor(window, cx);
         } else if self.database_visible {
             self.close_database_tab(window, cx);
@@ -1699,6 +1707,7 @@ impl Workspace {
     }
 
     fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dashboard(window, cx);
         self.close_monitor(window, cx);
         self.close_database(window, cx);
         let notes = match &self.notes {
@@ -1846,6 +1855,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         crate::menu_bar::refresh(cx);
         prefs::apply_appearance(window, cx);
+        self.sync_dashboard(cx);
         if let Some(error) = crate::quake::apply(cx) {
             self.error = Some(error);
         }
@@ -1862,7 +1872,9 @@ impl Workspace {
     fn focus(&self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_explorer(window, cx);
         // Closing an overlay above the SSH page gives the keyboard back to it.
-        if self.ssh_page == Some(self.ssh_anchor()) {
+        if let Some(dashboard) = &self.dashboard {
+            dashboard.focus(window, cx);
+        } else if self.ssh_page == Some(self.ssh_anchor()) {
             self.ssh_focus.focus(window, cx);
         } else if let Some(view) = self.views.get(&id) {
             let preview = view.preview.read(cx);
@@ -1923,6 +1935,7 @@ impl Workspace {
     }
 
     fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dashboard(window, cx);
         self.close_network(window, cx);
         self.close_notes(window, cx);
         self.close_database(window, cx);
@@ -1980,6 +1993,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_dashboard(window, cx);
         self.close_network(window, cx);
         self.close_notes(window, cx);
         self.close_database(window, cx);
@@ -2000,6 +2014,7 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dashboard(window, cx);
         self.close_monitor(window, cx);
         self.close_network(window, cx);
         self.close_notes(window, cx);
@@ -2295,9 +2310,12 @@ impl Workspace {
     }
 
     fn retire_panes(&mut self, ids: &[EntityId], cx: &mut Context<Self>) {
-        let mut sessions = self.sessions.borrow_mut();
         for id in ids {
             self.views.remove(id);
+        }
+        self.sync_dashboard(cx);
+        let mut sessions = self.sessions.borrow_mut();
+        for id in ids {
             // A closed pane's grid and blocks are large.
             crate::memory::release_after(std::time::Duration::from_secs(1), cx);
             if let Some(worker) = sessions.active.remove(id) {
@@ -2346,6 +2364,7 @@ impl Workspace {
             }
             self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
         }
+        self.refresh_agents(cx);
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.focus(tab.active, window, cx);
         } else {
@@ -2417,7 +2436,8 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         });
-        let terminals = !self.network_visible
+        let terminals = self.dashboard.is_none()
+            && !self.network_visible
             && !self.notes_visible
             && !self.database_visible
             && !self.monitor_visible
@@ -2755,7 +2775,9 @@ impl Render for Workspace {
                     .gap(px(ui::GAP))
                     .px(px(ui::GAP))
                     .pb(px(ui::GAP));
-                if terminals {
+                if self.dashboard.is_some() {
+                    content.child(ui::card(self.dashboard_page(window, cx), frame).flex_1())
+                } else if terminals {
                     let explorer_handle = self
                         .explorer_visible
                         .then(|| self.explorer.read(cx).handle(theme));

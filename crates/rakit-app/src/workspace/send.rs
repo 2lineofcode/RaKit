@@ -114,6 +114,7 @@ impl Workspace {
             || self.network_visible
             || self.notes_visible
             || self.database_visible
+            || self.dashboard.is_some()
             || self.monitor_visible
             || tab.maximized
         {

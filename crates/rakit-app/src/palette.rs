@@ -605,6 +605,7 @@ impl Palette {
             let monitor_chord =
                 keybindings::shortcut_label(&self.shortcuts, "workspace:system-monitor");
             let mut go = vec![
+                action("agent-dashboard", "Agent Dashboard", "terminal"),
                 action("agent-inbox", "Agent Inbox", "terminal"),
                 action(
                     "broadcast",

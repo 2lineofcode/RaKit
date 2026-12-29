@@ -29,7 +29,9 @@ impl Workspace {
                 Event::Close => None,
             };
             this.palette = None;
-            if let Some(tab) = this.tabs.get(this.active_tab) {
+            if let Some(dashboard) = &this.dashboard {
+                dashboard.focus(window, cx);
+            } else if let Some(tab) = this.tabs.get(this.active_tab) {
                 this.focus(tab.active, window, cx);
             }
             if let Some(choice) = choice {
@@ -41,7 +43,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn run_choice(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_choice(
+        &mut self,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pane = self
             .tabs
             .get(self.active_tab)
@@ -127,15 +134,18 @@ impl Workspace {
             Choice::Action(name) => match name {
                 "name-project" => self.open_palette("workspace: ", window, cx),
                 "reopen-tab" => self.reopen_tab(window, cx),
+                "agent-dashboard" => self.open_dashboard(window, cx),
                 "agent-inbox" => self.open_palette("agents:", window, cx),
                 "broadcast" => self.broadcast(window, cx),
                 "terminal" => {
+                    self.close_dashboard(window, cx);
                     self.close_network(window, cx);
                     self.close_notes(window, cx);
                     self.close_database(window, cx);
                     self.close_monitor(window, cx);
                 }
                 "new-tab" | "split-right" | "split-down" | "maximize-pane" | "close-pane" => {
+                    self.close_dashboard(window, cx);
                     // These act on the terminal, so bring it to the front.
                     self.close_network(window, cx);
                     self.close_notes(window, cx);

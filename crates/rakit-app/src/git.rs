@@ -607,6 +607,9 @@ impl GitPanel {
                 self.stop.store(true, Ordering::Release);
                 self.loading = false;
                 self.error = None;
+                if self.data.is_none() {
+                    self.refresh(cx);
+                }
             }
             if matches!(ask, Ask::Commit(..)) {
                 self.stash_retry = None;

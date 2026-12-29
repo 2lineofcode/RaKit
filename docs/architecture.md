@@ -52,6 +52,12 @@ The [vendored Alacritty grid](../vendor/alacritty_terminal/src/grid/mod.rs) keep
 | Scrollback | 100–20,000 lines per pane |
 | Input | 64 queued messages per session, up to 64 KiB per raw send. A composer draft must be shorter than 64 KiB. |
 
+### Dasbor Agen
+
+[Dasbor Agen](../crates/rakit-app/src/workspace/dashboard.rs) memakai deteksi yang sama dengan bilah agen dan Agent Inbox. Setiap pane menyimpan nama agen, waktu deteksi, revisi prompt, lokasi, jenis koneksi, dan status hook selama agen terdeteksi. Durasi dihitung sejak deteksi. Tanpa status hook, aktivitas ditampilkan sebagai **Tidak diketahui**. Selesai dan gagal merujuk ke giliran yang dilaporkan oleh agen. Jumlah aktif mencakup semua sesi yang masih terdeteksi, termasuk sesi dengan giliran selesai. Saat proses berhenti atau pane ditutup, entri hilang. Dasbor tidak menyimpan riwayat.
+
+Saat halaman dibuka, daftar direktori lokal berubah, atau pengguna memilih **Perbarui Git**, satu task latar membaca akar worktree dan ringkasan Git sekali per akar. Filter proyek memakai akar tersebut atau direktori kerja jika akar tidak tersedia. Angka perubahan milik seluruh worktree. Jumlah baris mengikuti diff terhadap HEAD dan tidak mencakup berkas baru yang belum dilacak. Untuk SSH, dasbor hanya memakai ringkasan yang sudah tersedia di pane. Penutupan halaman membatalkan pembacaan Git dan melepas timer tampilan durasi beserta langganan kontrol.
+
 ## Concurrency and shutdown
 
 Keep the GPUI event loop free of blocking file access, database calls, DNS lookups and child waits. Use background tasks or dedicated workers for blocking services. Async clients such as PostgreSQL use Tokio. Pass the executable and arguments separately and validate working directories, paths and sizes at service boundaries.

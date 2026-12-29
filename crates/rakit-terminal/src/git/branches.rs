@@ -144,7 +144,30 @@ impl Worktree {
 pub fn worktrees(cwd: &str, stop: &AtomicBool) -> Result<Vec<Worktree>, String> {
     super::directory(cwd)?;
     let root = super::run(cwd, &["rev-parse", "--show-toplevel"], stop)?;
-    let output = super::run(cwd, &["worktree", "list", "--porcelain", "-z"], stop)?;
+    let output =
+        super::run(cwd, &["worktree", "list", "--porcelain", "-z"], stop).or_else(|_| {
+            // Git 2.34 lacks -z. Reject ambiguous records before using line separators.
+            let text = super::run(cwd, &["worktree", "list", "--porcelain"], stop)?;
+            for record in text.split("\n\n").filter(|record| !record.is_empty()) {
+                let mut lines = record.split('\n');
+                if !lines
+                    .next()
+                    .is_some_and(|line| line.starts_with("worktree /"))
+                    || !lines
+                        .next()
+                        .is_some_and(|line| line == "bare" || line.starts_with("HEAD "))
+                    || lines.any(|line| {
+                        !matches!(
+                            line.split(' ').next(),
+                            Some("branch" | "detached" | "locked" | "prunable")
+                        )
+                    })
+                {
+                    return Err("Invalid worktree list.".to_owned());
+                }
+            }
+            Ok(text.replace('\n', "\0"))
+        })?;
     let mut rows = Vec::new();
     for record in output.split("\0\0").filter(|s| !s.is_empty()) {
         let mut fields = record.split('\0');

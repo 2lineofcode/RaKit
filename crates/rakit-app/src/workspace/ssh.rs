@@ -382,6 +382,7 @@ impl Workspace {
                 }
             });
         } else {
+            self.close_dashboard(window, cx);
             self.close_monitor(window, cx);
             self.close_network(window, cx);
             self.close_notes(window, cx);

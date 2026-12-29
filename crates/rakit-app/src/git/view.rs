@@ -97,8 +97,8 @@ enum Entry<'a> {
 }
 
 impl GitPanel {
-    fn manage_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.loading || self.target.is_remote() || self.target.cwd().is_none() {
+    pub(crate) fn manage_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.target.is_remote() || self.target.cwd().is_none() {
             return;
         }
         self.action_focus.focus(window, cx);
