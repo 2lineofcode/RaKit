@@ -90,7 +90,7 @@ pub(super) struct Vault {
     /// The page's own focus; holding it means "restore the last control".
     focus: FocusHandle,
     last_focus: Option<FocusHandle>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     _events: [Subscription; 4],
 }
 
@@ -476,7 +476,7 @@ impl Vault {
                     InputEvent::Change => {
                         cx.stop_active_drag(window);
                         vault.current = None;
-                        vault.scroll.set_offset(point(px(0.), px(0.)));
+                        vault.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
                         cx.notify();
                     }
                     InputEvent::PressEnter {
@@ -530,7 +530,7 @@ impl Vault {
             opener: None,
             focus,
             last_focus: None,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             _events: [searched, from_sftp, from_tunnels, visibility],
         };
         vault.load(cx);
@@ -784,6 +784,9 @@ impl Vault {
     fn visible(&self, cx: &App) -> impl Iterator<Item = &Host> {
         let query = self.search.read(cx).value().trim().to_lowercase();
         self.hosts.iter().filter(move |host| {
+            if query.is_empty() {
+                return true;
+            }
             let port = host.port.map(|port| port.to_string()).unwrap_or_default();
             format!("{} {} {} {port}", host.label, host.address, host.username)
                 .to_lowercase()
@@ -806,7 +809,10 @@ impl Vault {
         if let Some(handles) = self.handles.get(&id) {
             handles[CONNECT].focus(window, cx);
         }
-        self.scroll.scroll_to_item(index);
+        self.scroll.scroll_to_item(
+            index / usize::from(crate::ui::card_grid_columns(window)),
+            ScrollStrategy::Center,
+        );
         cx.notify();
     }
 
@@ -1095,13 +1101,16 @@ impl Vault {
         let order: Vec<i64> = self.hosts.iter().map(|host| host.id).collect();
         let sortable = self.writable && !self.pending && !modal && self.hosts.len() > 1;
         let columns = crate::ui::card_grid_columns(window);
-        let cards = rows.into_iter().map(|host| {
+        let count = rows.len();
+        let order = std::rc::Rc::new(order);
+        let card = cx.processor(move |vault, index: usize, window, cx| {
+            let host = &rows[index];
             let id = host.id;
-            let handles = &self.handles[&id];
+            let handles = &vault.handles[&id];
             let tab_stop = !modal && current == Some(id);
             let handle = |control: usize| handles[control].clone().tab_stop(tab_stop);
             let focused = handles.iter().any(|handle| handle.is_focused(window));
-            let mut address = endpoint(&host);
+            let mut address = endpoint(host);
             // The card shows an explicit port even when it is the default.
             if host.port == Some(22) {
                 address.push_str(":22");
@@ -1125,8 +1134,9 @@ impl Vault {
                         .group_hover(group, |actions| actions.visible())
                 })
             };
-            let initial = host_initial(&host);
+            let initial = host_initial(host);
             crate::ui::grid_card(("ssh-host", id as usize), theme)
+                .debug_selector(move || format!("ssh-host-{id}"))
                 .group(group.clone())
                 .when(focused, |row| row.bg(rgb(theme.raised)))
                 .when(sortable, |row| {
@@ -1192,7 +1202,7 @@ impl Vault {
                 )
                 .child(div().flex().items_center().gap(px(2.)).map(|actions| {
                     actions
-                        .when(self.writable, |actions| {
+                        .when(vault.writable, |actions| {
                             actions.child(
                                 icon_button(
                                     ("ssh-grip", id as usize),
@@ -1243,7 +1253,7 @@ impl Vault {
                                     )
                                 })
                         })
-                        .when(self.writable, |row| {
+                        .when(vault.writable, |row| {
                             row.child(
                                 icon_button(
                                     ("ssh-edit", id as usize),
@@ -1284,10 +1294,9 @@ impl Vault {
                 }))
         });
         parts.push(
-            crate::ui::card_grid("ssh-host-grid", columns)
+            crate::ui::virtual_card_grid("ssh-host-grid", columns, count, card)
                 .track_scroll(&self.scroll)
                 .on_key_down(cx.listener(Self::host_grid_key))
-                .children(cards.map(|card| div().min_w_0().child(card)))
                 .into_any_element(),
         );
         parts
@@ -1794,7 +1803,7 @@ mod phase3_headless {
         cx.update(|window, cx| {
             vault.update(cx, |vault, cx| {
                 vault.set_hosts(
-                    (1..=5)
+                    (1..=500)
                         .map(|id| Host {
                             id,
                             label: format!("Host {id}"),
@@ -1808,21 +1817,27 @@ mod phase3_headless {
             });
         });
         settle(cx);
-        let bounds =
-            |index| vault.read_with(cx, |vault, _| vault.scroll.bounds_for_item(index).unwrap());
-        assert!(bounds(1).left() > bounds(0).left());
-        assert_eq!(bounds(0).top(), bounds(2).top());
-        assert!(bounds(3).top() > bounds(0).top());
+        let bounds = ["ssh-host-1", "ssh-host-2", "ssh-host-3", "ssh-host-4"]
+            .map(|id| cx.debug_bounds(id).unwrap());
+        assert!(bounds[1].left() > bounds[0].left());
+        assert!(bounds[2].right() > px(900.));
+        assert_eq!(bounds[0].size.width, bounds[3].size.width);
+        assert_eq!(bounds[0].top(), bounds[2].top());
+        assert!(bounds[3].top() > bounds[0].top());
         cx.simulate_keystrokes("right down");
         settle(cx);
         assert_eq!(vault.read_with(cx, |vault, _| vault.current), Some(5));
+        assert!(cx.debug_bounds("ssh-host-500").is_none());
+        cx.simulate_keystrokes("end");
+        settle(cx);
+        assert!(cx.debug_bounds("ssh-host-500").is_some());
+        cx.simulate_keystrokes("home");
+        settle(cx);
         cx.simulate_resize(size(px(490.), px(640.)));
         settle(cx);
-        assert!(vault.read_with(cx, |vault, _| {
-            let first = vault.scroll.bounds_for_item(0).unwrap();
-            let second = vault.scroll.bounds_for_item(1).unwrap();
-            first.left() == second.left() && first.top() < second.top()
-        }));
+        let first = cx.debug_bounds("ssh-host-1").unwrap();
+        let second = cx.debug_bounds("ssh-host-2").unwrap();
+        assert!(first.left() == second.left() && first.top() < second.top());
         cx.update(|window, cx| {
             vault.update(cx, |vault, cx| {
                 vault.tab_focus[0].focus(window, cx);

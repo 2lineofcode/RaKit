@@ -45,6 +45,36 @@ pub fn card_grid(id: &'static str, columns: u16) -> Stateful<Div> {
         .overflow_y_scroll()
 }
 
+/// Virtualize whole rows so the final partial row keeps the same column widths.
+pub fn virtual_card_grid(
+    id: &'static str,
+    columns: u16,
+    count: usize,
+    card: impl Fn(usize, &mut Window, &mut App) -> Stateful<Div> + 'static,
+) -> UniformList {
+    let width = usize::from(columns);
+    uniform_list(id, count.div_ceil(width), move |range, window, cx| {
+        range
+            .map(|row| {
+                let first = row * width;
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(px(CARD_GRID_GAP))
+                    .px(px(CARD_GRID_PADDING))
+                    .pb(px(CARD_GRID_GAP))
+                    .children(
+                        (first..(first + width).min(count))
+                            .map(|i| div().min_w_0().child(card(i, window, cx))),
+                    )
+            })
+            .collect()
+    })
+    .flex_1()
+    .min_h_0()
+}
+
 pub fn grid_card(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)

@@ -330,14 +330,20 @@ mod tests {
 // RaKit's archive is lossless. UTF-8 holds the cell characters, a byte per cell
 // selects a style, and rare extras retain their original shared allocation.
 #[allow(clippy::type_complexity)]
-fn pack_cells(cells: &[Cell]) -> Option<(Vec<u8>, Vec<(usize, Cell)>)> {
+fn pack_cells(cells: &[Cell], occupied: usize) -> Option<(Vec<u8>, Vec<(usize, Cell)>)> {
     let blank = Cell::default();
+    // After the last edit the entire tail is identical, including its background.
+    let cells = if cells.last() == Some(&blank) {
+        &cells[..occupied.min(cells.len())]
+    } else {
+        cells
+    };
     let used = cells.iter().rposition(|cell| *cell != blank).map_or(0, |at| at + 1);
     let used_u16 = u16::try_from(used).ok()?;
     let mut bytes = Vec::with_capacity(2 + 2 * used);
     bytes.extend_from_slice(&used_u16.to_le_bytes());
     bytes.resize(2 + used, 0);
-    let mut styles = vec![blank];
+    let mut styles = vec![(usize::MAX, blank)];
     let mut extras = Vec::new();
     let mut last_style = 0;
     for (index, cell) in cells[..used].iter().enumerate() {
@@ -347,19 +353,22 @@ fn pack_cells(cells: &[Cell]) -> Option<(Vec<u8>, Vec<(usize, Cell)>)> {
         let same = |style: &Cell| {
             style.fg == cell.fg && style.bg == cell.bg && style.flags == cell.flags
         };
-        if !same(&styles[last_style]) {
-            last_style = styles.iter().position(same).unwrap_or_else(|| {
+        if !same(&styles[last_style].1) {
+            last_style = styles.iter().position(|(_, style)| same(style)).unwrap_or_else(|| {
                 let index = styles.len();
-                styles.push(Cell { c: ' ', extra: None, ..cell.clone() });
+                styles.push((usize::MAX, Cell { c: ' ', extra: None, ..cell.clone() }));
                 index
             });
         }
         bytes[2 + index] = u8::try_from(last_style).ok()?;
-        bytes.extend_from_slice(cell.c.encode_utf8(&mut [0; 4]).as_bytes());
+        if cell.c.is_ascii() {
+            bytes.push(cell.c as u8);
+        } else {
+            bytes.extend_from_slice(cell.c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
     }
-    let mut metadata = styles.into_iter().map(|style| (usize::MAX, style)).collect::<Vec<_>>();
-    metadata.extend(extras);
-    Some((bytes, metadata))
+    styles.extend(extras);
+    Some((bytes, styles))
 }
 
 fn unpack_cells(packed: &grid::Packed<Cell>) -> Vec<Cell> {

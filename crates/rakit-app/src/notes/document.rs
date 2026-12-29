@@ -49,6 +49,7 @@ pub struct Document {
     spans: Vec<(Range<usize>, Style)>,
     /// Punctuation with the line range that reveals it again.
     marks: Vec<(Range<usize>, Range<usize>, Replace)>,
+    max_inline_len: usize,
     pub blocks: Vec<Block>,
     headings: Vec<(Range<usize>, u8)>,
     quotes: Vec<Range<usize>>,
@@ -88,6 +89,15 @@ impl Document {
         let mut document = Self::default();
         if let Ok(tree) = markdown::to_mdast(text, &parse_options()) {
             document.walk(text, &tree, true);
+            document.marks.sort_by_key(|(range, _, _)| range.start);
+            document.spans.sort_by_key(|(range, _)| range.start);
+            document.max_inline_len = document
+                .marks
+                .iter()
+                .map(|(r, _, _)| r.len())
+                .chain(document.spans.iter().map(|(r, _)| r.len()))
+                .max()
+                .unwrap_or(0);
         }
         document
     }
@@ -350,7 +360,13 @@ impl Document {
     ) -> (Vec<(Range<usize>, Style)>, Vec<Cut>) {
         let mut cuts = Vec::new();
         let mut syntax = Vec::new();
-        for (range, reveal, with) in &self.marks {
+        // Nested styles can start on earlier lines and end in a different order.
+        let earliest = line.start.saturating_sub(self.max_inline_len);
+        let marks = &self.marks[self.marks.partition_point(|(r, _, _)| r.start < earliest)
+            ..self.marks.partition_point(|(r, _, _)| r.start < line.end)];
+        let spans = &self.spans[self.spans.partition_point(|(r, _)| r.start < earliest)
+            ..self.spans.partition_point(|(r, _)| r.start < line.end)];
+        for (range, reveal, with) in marks {
             if range.end <= line.start || range.start >= line.end {
                 continue;
             }
@@ -365,8 +381,7 @@ impl Document {
         cuts.sort_by_key(|cut| cut.range.start);
         cuts.dedup_by(|next, previous| next.range.start < previous.range.end);
         let mut edges = vec![line.start, line.end];
-        let spans = self.spans.iter().map(|(range, _)| range);
-        for range in spans.chain(&syntax) {
+        for range in spans.iter().map(|(range, _)| range).chain(&syntax) {
             for edge in [range.start, range.end] {
                 if edge > line.start && edge < line.end {
                     edges.push(edge);
@@ -383,7 +398,7 @@ impl Document {
                     syntax: syntax.iter().any(covers),
                     ..Style::default()
                 };
-                for (_, span) in self.spans.iter().filter(|(range, _)| covers(range)) {
+                for (_, span) in spans.iter().filter(|(range, _)| covers(range)) {
                     style.bold |= span.bold;
                     style.italic |= span.italic;
                     style.strike |= span.strike;
@@ -829,6 +844,16 @@ mod tests {
         }
         out.push_str(&text[at..line.end]);
         out
+    }
+
+    #[test]
+    fn inline_styles_cross_lines_and_keep_nested_markers() {
+        let text = "**first *nested*\nsecond**\n\nafter";
+        let document = Document::parse(text);
+        let start = text.find("second").unwrap();
+        let (runs, cuts) = document.runs(&(start..start + 8), Some(&(text.len()..text.len())));
+        assert!(runs[0].1.bold && !runs[0].1.italic);
+        assert_eq!(cuts[0].range, start + 6..start + 8);
     }
 
     #[test]

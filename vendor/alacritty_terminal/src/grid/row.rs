@@ -65,6 +65,8 @@ impl<T: Default> Row<T> {
             return;
         }
 
+        // The old trailing cells may have a different background than the new ones.
+        self.occ = self.len();
         self.cells_mut().resize_with(columns, T::default);
     }
 
@@ -99,7 +101,8 @@ impl<T: Default> Row<T> {
         if let Some(packed) = self.packed.take() {
             let columns = packed.columns;
             self.inner.resize_with(columns, T::default);
-            self.occ = columns;
+            // Fresh cells only need resetting when the template differs below.
+            self.occ = 0;
         }
         debug_assert!(!self.inner.is_empty());
 
@@ -148,14 +151,14 @@ impl<T> Row<T> {
 
     pub(crate) fn pack(
         &mut self,
-        encode: fn(&[T]) -> Option<(Vec<u8>, Vec<(usize, T)>)>,
+        encode: fn(&[T], usize) -> Option<(Vec<u8>, Vec<(usize, T)>)>,
         decode: fn(&Packed<T>) -> Vec<T>,
     ) {
         if let Some(packed) = self.packed.as_mut() {
             packed.decoded.take();
             return;
         }
-        let Some((bytes, extras)) = encode(&self.inner) else { return; };
+        let Some((bytes, extras)) = encode(&self.inner, self.occ) else { return; };
         if bytes.len() + extras.len() * std::mem::size_of::<(usize, T)>()
             >= self.inner.len() * std::mem::size_of::<T>()
         {
@@ -193,7 +196,7 @@ impl<T> Row<T> {
     where
         T: GridCell,
     {
-        self.occ += vec.len();
+        self.occ = self.len() + vec.len();
         self.cells_mut().append(vec);
     }
 

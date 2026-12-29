@@ -26,6 +26,8 @@ Status: ⬜ belum · 🟨 sebagian · ✅ terverifikasi
 
 Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. Uji awal mencakup input zsh, vim, less, htop, peluncuran Claude Code, cleanup, dead key, aksen, reflow, seleksi, dan pencarian. Pengujian CJK serta benchmark resmi masuk tahap validasi.
 
+[Pilot Linux](benchmark.md#pilot-linux-29-desember-2026) mencakup input composer dan TUI, output panjang, scroll, tab, split, dan cleanup. Worker PTY mengurangi pemeriksaan saat diam. Decoder melewatkan pencarian penanda integrasi pada potongan yang pasti bebas penanda. Scrollback memakai ulang daftar gaya saat mengarsipkan baris dan menghindari reset ganda saat latar sel baru sudah sesuai.
+
 ## Fase 1: Terminal inti
 
 | Fitur | Status |
@@ -131,7 +133,7 @@ Batasan yang diketahui:
 - Tawaran simpan host (D48): muncul setelah shell server siap, dan **Simpan** membuka form host yang sudah terisi. Tidak muncul bila host sudah tersimpan, profil hanya-baca, shell server bukan Zsh atau Bash 4.4+, atau command memakai `-i`, `-J`, `-F`, `-o`, `-b`, `-c`, `-m`, opsi yang ditulis menempel (`-p2222`), atau URI `ssh://`. Tes mencakup wrapper Zsh dengan klien tiruan, parsing target, dan daftar abaikan. Bar dan form belum diperiksa di jendela native.
 - `ssh user@host` manual memakai password host tersimpan (D49). Tes mencakup wrapper Zsh dan askpass dengan klien tiruan, serta aturan pencocokan. Belum diverifikasi dengan OpenSSH dan server sungguhan, maupun di macOS.
 - Pertanyaan OpenSSH tampil sebagai dialog di pane (D50). Tes memakai klien tiruan. Teks prompt host key dan password sudah dicocokkan dengan OpenSSH 8.9 lewat `sshd` loopback. Tampilan dialog belum diperiksa di jendela native.
-- Kartu di tab Host tersusun dalam grid yang menyesuaikan lebar jendela. Tombol panah memindahkan fokus antar kartu, dan Home/End menuju host pertama atau terakhir.
+- Kartu di tab Host tersusun dalam grid yang menyesuaikan lebar jendela. GPUI hanya membuat kartu untuk baris yang diperlukan saat tampilan digulir. Tes navigasi mencakup 500 host. Tombol panah memindahkan fokus antar kartu, dan Home/End menuju host pertama atau terakhir.
 - Port Forwarding menampilkan grid kartu tunnel yang menyesuaikan lebar jendela. Setiap kartu memuat alamat lokal, tujuan, status, serta aksi Start/Stop, Edit, Remove, dan pengurutan. Escape menutup dropdown host dan mempertahankan draft tunnel. Polling berhenti saat tampilan tersembunyi, sementara tunnel tetap aktif. Uji loopback melewatkan HTTP melalui tunnel dan memeriksa bahwa listener dilepas setelah Stop dan penutupan backend.
 - SFTP memuat dua panel, operasi file, drag antar-panel, menu konteks AppKit, peran tabel untuk aksesibilitas, tooltip shortcut, preview, dan antrean serial. Uji loopback mencakup upload, download, konfirmasi overwrite dan relay melalui dua koneksi SSH. Tes SFTP lokal juga mencakup pembatalan, operasi file, dan isolasi token panel. Jika jalur transfer terputus, worker menutup koneksi transfer dan mencoba menghapus file `.part` milik job lewat koneksi baru ke tujuan. Jika tujuan masih tidak tersedia, penghapusan dicoba lagi saat tujuan tersambung selama aplikasi masih berjalan. Uji loopback memastikan pembatalan menghapus file parsial, termasuk saat koneksi cleanup pertama gagal dan tujuan baru tersambung kemudian. Antrean cleanup tersimpan di memori.
 - Quit dari aplikasi membatalkan transfer dan koneksi SFTP yang sedang dibuka, menghentikan tunnel, serta menunggu worker Terminal sebelum memanggil Quit GPUI. Hook GPUI tetap menjadi jalur cadangan saat aplikasi keluar lewat jalur lain.
@@ -161,6 +163,8 @@ System Monitor dibuka lewat menu workspace, Command Palette, atau `⌥5`. Dashbo
 Settings → General → Menu Bar memakai key `systray`. Klik kiri membuka popup System Monitor di bawah item. Klik kanan menampilkan Open RaKit dan Exit. Latensi mengambil hasil dari Ping yang sudah berjalan. Kecepatan menjumlahkan unduh dan unggah dari adaptor `en*`. Popup membaca CPU, GPU, RAM, jaringan, dan latensi saat terbuka, dengan grafik delapan sampel dan bagian yang bisa dibuka sesuai preferensi. Ping, SSH, dan Notes bisa dibuka langsung dari bagian masing-masing. Database menampilkan ringkasan profil. Popup sudah diperiksa (tema gelap Aura, bahasa Inggris, profil terisolasi): tampilan tertutup, Top Processes terbuka, popover CPU dan RAM, menu klik kanan, serta buka dan tutup lewat klik. Popup dan jendela utama memakai turunan warna yang sama (D26). Tema terang, bahasa Indonesia, bagian Ping, SSH, Notes, dan Database dalam keadaan terbuka, VoiceOver, serta beberapa layar belum diperiksa.
 
 ## Fase 5: Notes
+
+Editor mengurutkan penanda dan gaya Markdown saat parsing agar tiap baris hanya memeriksa rentang yang mungkin bertumpang tindih. Tes mencakup gaya bersarang yang melintasi batas baris.
 
 | Fitur | Status |
 | --- | --- |

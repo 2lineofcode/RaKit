@@ -535,6 +535,11 @@ impl Decoder {
         mut emit: impl FnMut(Chunk<'_>),
         context: &mut ShellContext,
     ) {
+        // Every integration frame starts with ESC ], possibly split across reads.
+        if self.pending.is_empty() && !bytes.contains(&b']') && !bytes.ends_with(b"\x1b") {
+            emit(Chunk::Output(bytes));
+            return;
+        }
         self.pending.extend_from_slice(bytes);
         let mut pending = self.pending.as_slice();
         loop {

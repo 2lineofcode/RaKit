@@ -1363,7 +1363,7 @@ fn run_shell(
         let mut cwd: Option<String> = None;
         let mut remote_session = shared.shell_context.lock().unwrap().remote_session;
         while !commands.is_closed() {
-            {
+            let submission_pending = {
                 let mut context = shared.shell_context.lock().unwrap();
                 let mut submission = shared.ssh_submission.lock().unwrap();
                 if submission
@@ -1382,7 +1382,8 @@ fn run_shell(
                     }
                     let _ = changed.try_send(());
                 }
-            }
+                submission.is_some()
+            };
             if let Some(size) = shared.size.lock().unwrap().take() {
                 pair.master
                     .resize(size.pty().map_err(|_| failed)?)
@@ -1399,7 +1400,9 @@ fn run_shell(
                 }
             }
             write_pending(&mut write, &input, &mut input_offset).map_err(|_| failed)?;
-            let idle_poll = Duration::from_millis(100);
+            // PTY activity, input, resize and stop wake the poller directly. Keep
+            // the shorter fallback for SSH receipts and check for orphaned PTYs otherwise.
+            let idle_poll = Duration::from_millis(if submission_pending { 100 } else { 500 });
             let sync_wait = parser
                 .sync_timeout()
                 .sync_timeout()

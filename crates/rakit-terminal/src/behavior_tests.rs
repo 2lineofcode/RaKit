@@ -198,6 +198,48 @@ fn scrollback_is_bounded_between_100_and_20_000_lines() {
 }
 
 #[test]
+fn archived_rows_keep_colored_padding_after_growing() {
+    use alacritty_terminal::grid::{GridCell, Row};
+    use alacritty_terminal::term::cell::Cell;
+
+    let blue = Cell::from(Color::Indexed(4));
+    let mut row = Row::<Cell>::new(40);
+    row.reset(&blue);
+    row[Column(0)].c = 'A';
+    row.grow(80);
+    Cell::archive(&mut row);
+    assert_eq!(row[Column(0)].c, 'A');
+    assert_eq!(row[Column(39)], blue);
+    assert_eq!(row[Column(40)], Cell::default());
+}
+
+#[test]
+fn archived_rows_preserve_styles_and_reset_to_the_current_background() {
+    let mut screen = Screen::new(40, 4);
+    screen.0.configure(Colors::default(), 100, Caret::Block, "");
+    screen.feed("\x1b[31m語e\u{301}\x1b[0m\r\n".repeat(1_200).as_bytes());
+    screen.0.scroll_lines(100);
+    let runs = screen.0.frame().runs;
+    assert!(
+        runs.iter()
+            .any(|run| run.text == "語" && run.fg == Colors::default().ansi[1])
+    );
+    assert!(runs.iter().any(|run| run.text == "e\u{301}"));
+    screen.0.scroll_lines(-100);
+    screen.feed(b"\x1b[44m\r\n");
+    assert!(
+        screen
+            .0
+            .frame()
+            .runs
+            .iter()
+            .any(|run| { run.row == 3 && run.width == 40 && run.bg == Colors::default().ansi[4] })
+    );
+    screen.feed(b"\x1b[0m\r\n");
+    assert!(screen.0.frame().runs.iter().all(|run| run.row != 3));
+}
+
+#[test]
 fn scrolled_history_stays_put_while_output_arrives() {
     let mut screen = Screen::new(10, 3);
     screen.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
