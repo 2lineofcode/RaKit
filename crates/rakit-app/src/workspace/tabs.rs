@@ -16,19 +16,9 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use rakit_core::i18n::t;
-use rakit_core::theme::Theme;
+use rakit_core::theme::{ACCENTS, Theme};
 use rakit_terminal::AgentStatus;
 use std::{rc::Rc, time::Duration};
-
-/// RaKit's accent colors for tabs: name, label, dark and light.
-const COLORS: [(&str, &str, u32, u32); 6] = [
-    ("blue", "Blue", 0x79a9ff, 0x315caa),
-    ("purple", "Purple", 0xbd96ff, 0x7546ac),
-    ("pink", "Pink", 0xff8cbd, 0xa83970),
-    ("orange", "Orange", 0xffb066, 0x9b4f16),
-    ("green", "Green", 0x78d99a, 0x456d30),
-    ("teal", "Teal", 0x59d6cb, 0x21736d),
-];
 
 pub(super) const TITLE_HEIGHT: f32 = 40.;
 
@@ -166,7 +156,7 @@ fn split_path(path: &str) -> (&str, Option<&str>) {
 
 fn tint(tab: &Tab, theme: Theme) -> Option<u32> {
     let name = tab.color.as_deref()?;
-    COLORS
+    ACCENTS
         .iter()
         .find(|(color, ..)| *color == name)
         .map(|&(_, _, dark, light)| if theme.dark { dark } else { light })
@@ -1467,7 +1457,7 @@ impl Workspace {
         let current = tab.color.as_deref();
         for (number, color) in [None]
             .into_iter()
-            .chain(COLORS.iter().map(Some))
+            .chain(ACCENTS.iter().map(Some))
             .enumerate()
         {
             let name = color.map(|(name, ..)| *name);

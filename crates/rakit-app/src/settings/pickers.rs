@@ -861,9 +861,12 @@ impl SettingsPanel {
             .enumerate()
             .filter_map(|(index, (id, name))| {
                 let preset = presets.iter().find(|preset| preset.id == *id)?;
-                let swatches = preset
-                    .ansi
-                    .map(|color| div().size(px(7.)).rounded(px(1.)).bg(rgb(color)));
+                let swatches = preset.ansi.as_chunks::<8>().0.iter().map(|row| {
+                    div().flex().gap(px(2.)).children(
+                        row.iter()
+                            .map(|&color| div().size(px(7.)).rounded(px(1.)).bg(rgb(color))),
+                    )
+                });
                 Some(
                     choice_row(index, id.clone(), name.clone(), *id == selected, theme, cx).child(
                         div()
@@ -879,7 +882,8 @@ impl SettingsPanel {
                             .font_family("Menlo")
                             .text_size(ui_text(10.))
                             .child("Aa")
-                            .child(div().flex().gap(px(3.)).children(swatches)),
+                            .child(div().size(px(12.)).rounded_full().bg(rgb(preset.accent)))
+                            .child(div().flex().flex_col().gap(px(2.)).children(swatches)),
                     ),
                 )
             })

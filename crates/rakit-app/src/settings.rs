@@ -20,7 +20,7 @@ use rakit_core::i18n::{self, t, tf};
 use rakit_core::{
     DataDir,
     settings::{self, FONTS, POPUP_SECTIONS, SHOW_TERMINAL_SHORTCUTS, Settings, TerminalInput},
-    theme::Theme,
+    theme::{ACCENTS, Theme},
 };
 use rakit_terminal::agent::hooks;
 use serde_json::{Value, json};
@@ -1695,18 +1695,10 @@ impl SettingsPanel {
 
     fn swatches(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let current = Prefs::get(cx).settings.accent.clone();
-        let colors: [(&'static str, u32, u32); 6] = [
-            ("blue", 0x79a9ff, 0x315caa),
-            ("purple", 0xbd96ff, 0x7546ac),
-            ("pink", 0xff8cbd, 0xa83970),
-            ("orange", 0xffb066, 0x9b4f16),
-            ("green", 0x78d99a, 0x456d30),
-            ("teal", 0x59d6cb, 0x21736d),
-        ];
         div()
             .flex()
             .gap(px(6.))
-            .children(colors.into_iter().map(|(name, dark, light)| {
+            .children(ACCENTS.into_iter().map(|(name, _, dark, light)| {
                 let chosen = current == name;
                 div()
                     .id(name)
@@ -1726,14 +1718,11 @@ impl SettingsPanel {
                             .rounded_full()
                             .border_2()
                             .border_color(rgba(if chosen { (theme.text << 8) | 0xff } else { 0 }))
-                            .child(
-                                div()
-                                    .size(px(18.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(theme.control_border))
-                                    .bg(rgb(if theme.dark { dark } else { light })),
-                            ),
+                            .child(div().size(px(18.)).rounded_full().bg(rgb(if theme.dark {
+                                dark
+                            } else {
+                                light
+                            }))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set("/general/accentColor", name.into(), cx)

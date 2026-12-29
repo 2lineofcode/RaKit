@@ -117,7 +117,10 @@ impl Prefs {
             Colors {
                 foreground: colors.foreground,
                 background: colors.background,
-                selection: self.theme.accent_soft,
+                selection: colors
+                    .selection
+                    .map_or(self.theme.accent_soft, |(bg, _)| bg),
+                selection_text: colors.selection.map(|(_, fg)| fg),
                 highlight: mix(colors.background, self.theme.warning),
                 ansi: colors.ansi,
             },

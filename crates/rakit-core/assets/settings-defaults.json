@@ -17,8 +17,8 @@
     "closeToTray": true,
     "hideFromDock": false,
     "appearance": {
-      "dark": "rose-pine",
-      "light": "alabaster",
+      "dark": "catppuccin-mocha",
+      "light": "rakit-light",
       "customDark": null,
       "customLight": null
     }

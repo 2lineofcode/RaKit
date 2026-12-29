@@ -40,6 +40,8 @@ pub struct Theme {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TerminalColors {
+    /// Background and text overrides for selected cells.
+    pub selection: Option<(u32, u32)>,
     pub foreground: u32,
     pub background: u32,
     pub ansi: [u32; 16],
@@ -72,15 +74,21 @@ impl Theme {
     }
 }
 
+/// Selectable accents: name, label, dark and light (D63).
+pub const ACCENTS: [(&str, &str, u32, u32); 6] = [
+    ("blue", "Blue", 0x4c8dff, 0x1663e8),
+    ("purple", "Purple", 0xa675ff, 0x7c3aed),
+    ("pink", "Pink", 0xff5ca8, 0xd01b72),
+    ("orange", "Orange", 0xff9633, 0xbc4f08),
+    ("green", "Green", 0x2fd67b, 0x0d7d40),
+    ("teal", "Teal", 0x14d3c2, 0x087a75),
+];
+
 fn accent(name: &str, dark: bool) -> u32 {
-    let (night, day) = match name {
-        "blue" => (0x79a9ff, 0x315caa),
-        "purple" => (0xbd96ff, 0x7546ac),
-        "pink" => (0xff8cbd, 0xa83970),
-        "green" => (0x78d99a, 0x456d30),
-        "teal" => (0x59d6cb, 0x21736d),
-        _ => (0xffb066, 0x9b4f16),
-    };
+    let (.., night, day) = ACCENTS
+        .into_iter()
+        .find(|(accent, ..)| *accent == name)
+        .unwrap_or(ACCENTS[0]);
     if dark { night } else { day }
 }
 
@@ -128,20 +136,21 @@ fn full(entry: &Value, dark: bool) -> Option<Theme> {
         syntax_number: color("syntax-number")?,
         accent_contrast: 0,
         terminal: TerminalColors {
-            foreground: text,
+            selection: color("terminal-selection").zip(color("selection-text")),
+            foreground: color("terminal-foreground").unwrap_or(text),
             background,
             ansi: ansi(entry.get("ansi"))?,
         },
     })
 }
 
-/// A compact community theme: background, foreground, accent and ANSI only.
-/// The mixes and contrast passes are RaKit's `preset` in `themes.ts`.
+/// Keep terminal colors intact and apply contrast adjustments only to UI roles.
 fn compact(entry: &Value, dark: bool) -> Option<Theme> {
     let background = hex(entry.get("background"))?;
     let foreground = hex(entry.get("foreground"))?;
     let ansi = ansi(entry.get("ansi"))?;
     let tone = |amount| mix(background, foreground, amount);
+    let layer = |name: &str, amount| hex(entry.get(name)).unwrap_or_else(|| tone(amount));
     let accent = readable(hex(entry.get("accent"))?, background);
     let selection = mix(background, accent, 0.22);
     // Text also has to stay readable on the selection color.
@@ -152,19 +161,19 @@ fn compact(entry: &Value, dark: bool) -> Option<Theme> {
     let text = legible(foreground);
     Some(Theme {
         dark,
-        frame: tone(0.045),
+        frame: layer("toolbar", 0.045),
         surface: background,
-        card: tone(0.035),
-        raised: tone(0.1),
+        card: layer("card", 0.035),
+        raised: layer("hover", 0.1),
         line: tone(0.13),
         text,
         muted: legible(tone(0.66)),
         accent,
         accent_soft: selection,
         warning: status(3, 11),
-        cursor: accent,
-        panel: tone(0.025),
-        control: tone(0.065),
+        cursor: hex(entry.get("cursor")).unwrap_or(accent),
+        panel: layer("panel", 0.025),
+        control: layer("control", 0.065),
         success: status(2, 10),
         error: status(1, 9),
         secondary: legible(tone(0.8)),
@@ -177,7 +186,8 @@ fn compact(entry: &Value, dark: bool) -> Option<Theme> {
         syntax_number: readable(ansi[3], background),
         accent_contrast: 0,
         terminal: TerminalColors {
-            foreground: text,
+            selection: hex(entry.get("terminal-selection")).zip(hex(entry.get("selection-text"))),
+            foreground,
             background,
             ansi,
         },
@@ -284,23 +294,24 @@ pub struct Preset {
     pub name: String,
     pub background: u32,
     pub foreground: u32,
-    /// ANSI red through cyan.
-    pub ansi: [u32; 6],
+    pub accent: u32,
+    pub ansi: [u32; 16],
 }
 
 /// Presets of one mode followed by its custom theme, in picker order.
 pub fn previews(settings: &Settings, dark: bool) -> Vec<Preset> {
     let mode = if dark { "dark" } else { "light" };
-    let preset = |id: &str, name: &str, theme: Theme| {
-        let mut ansi = [0; 6];
-        ansi.copy_from_slice(&theme.terminal.ansi[1..7]);
-        Preset {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            background: theme.terminal.background,
-            foreground: theme.terminal.foreground,
-            ansi,
-        }
+    let preset = |id: &str, name: &str, theme: Theme| Preset {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        background: theme.terminal.background,
+        foreground: theme.terminal.foreground,
+        accent: if id == "rakit-dark" || id == "rakit-light" {
+            accent(&settings.accent, dark)
+        } else {
+            theme.accent
+        },
+        ansi: theme.terminal.ansi,
     };
     let mut list: Vec<Preset> = [
         (include_str!("../assets/base.json"), true),
@@ -405,10 +416,16 @@ pub fn parse_file(text: &str) -> Result<(Value, bool), &'static str> {
         && !name.trim().is_empty()
         && name.chars().count() <= 60
         && !name.chars().any(char::is_control)
-        && colors.len() == ROLES.len()
-        && ROLES
-            .iter()
-            .all(|role| colors.get(*role).is_some_and(color))
+        && ROLES.iter().all(|role| colors.contains_key(*role))
+        && colors.contains_key("terminal-selection") == colors.contains_key("selection-text")
+        && colors.iter().all(|(role, value)| {
+            color(value)
+                && (ROLES.contains(&role.as_str())
+                    || matches!(
+                        role.as_str(),
+                        "terminal-foreground" | "terminal-selection" | "selection-text"
+                    ))
+        })
         && ansi.len() == 16
         && ansi.iter().all(color);
     valid.then_some((value, dark)).ok_or(INVALID)
@@ -432,7 +449,7 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
     }
     let hex = |color: u32| Value::from(format!("#{color:06x}"));
     let ansi = theme.terminal.ansi;
-    let colors: serde_json::Map<String, Value> = ROLES
+    let mut colors: serde_json::Map<String, Value> = ROLES
         .iter()
         .map(|&role| {
             let color = match role {
@@ -464,6 +481,13 @@ pub fn export(settings: &Settings, system_dark: bool) -> Value {
             (role.to_owned(), hex(color))
         })
         .collect();
+    if theme.terminal.foreground != theme.text {
+        colors.insert("terminal-foreground".into(), hex(theme.terminal.foreground));
+    }
+    if let Some((background, text)) = theme.terminal.selection {
+        colors.insert("terminal-selection".into(), hex(background));
+        colors.insert("selection-text".into(), hex(text));
+    }
     let name = presets(theme.dark)
         .into_iter()
         .find(|(preset, _)| preset == id)
@@ -532,10 +556,85 @@ mod tests {
     }
 
     #[test]
+    fn community_palettes_survive_resolution_preview_and_export() {
+        let entries: Vec<Value> =
+            serde_json::from_str(include_str!("../assets/community.json")).unwrap();
+        let mut settings = Settings::default();
+        for dark in [false, true] {
+            let list = previews(&settings, dark);
+            for entry in entries
+                .iter()
+                .filter(|e| e["mode"] == if dark { "dark" } else { "light" })
+            {
+                let id = entry["id"].as_str().unwrap();
+                settings.appearance_dark = id.into();
+                settings.appearance_light = id.into();
+                let theme = resolve(&settings, dark);
+                let preview = list.iter().find(|p| p.id == id).unwrap();
+                assert_eq!(
+                    theme.terminal.ansi,
+                    ansi(entry.get("ansi")).unwrap(),
+                    "{id}"
+                );
+                assert_eq!(
+                    theme.terminal.foreground,
+                    hex(entry.get("foreground")).unwrap()
+                );
+                assert_eq!(
+                    theme.terminal.background,
+                    hex(entry.get("background")).unwrap()
+                );
+                assert_eq!(preview.ansi, theme.terminal.ansi);
+                assert_eq!(preview.foreground, theme.terminal.foreground);
+                assert_eq!(preview.accent, theme.accent);
+                let (value, _) = parse_file(&export(&settings, dark).to_string()).unwrap();
+                let custom = full(&value, dark).unwrap();
+                assert_eq!(custom.terminal.foreground, theme.terminal.foreground);
+                assert_eq!(custom.terminal.selection, theme.terminal.selection);
+                assert_eq!(custom.cursor, theme.cursor);
+                assert_eq!(custom.text, theme.text);
+                assert_eq!(custom.terminal.ansi, theme.terminal.ansi);
+            }
+        }
+    }
+
+    #[test]
+    fn rakit_light_keeps_colored_terminal_text_visible() {
+        let settings = Settings {
+            appearance_light: "rakit-light".into(),
+            ..Settings::default()
+        };
+        let terminal = resolve(&settings, false).terminal;
+        for slot in (1..7).chain(8..15) {
+            assert!(ratio(terminal.ansi[slot], terminal.background) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn legacy_theme_files_still_use_ui_text_and_selection() {
+        let base: Vec<Value> = serde_json::from_str(include_str!("../assets/base.json")).unwrap();
+        for mut entry in base {
+            entry.as_object_mut().unwrap().remove("id");
+            let (value, dark) = parse_file(&entry.to_string()).unwrap();
+            let theme = full(&value, dark).unwrap();
+            assert_eq!(theme.terminal.foreground, theme.text);
+            assert_eq!(theme.terminal.selection, None);
+        }
+    }
+
+    #[test]
     fn custom_theme_files_are_bounded_and_strict() {
         let valid = export(&Settings::default(), true);
         assert!(parse_file(&valid.to_string()).is_ok());
-        let mutations: [fn(&mut Value); 9] = [
+        let mutations: [fn(&mut Value); 11] = [
+            |v| {
+                v["colors"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("selection-text");
+                v["colors"]["terminal-selection"] = "#abcdef".into();
+            },
+            |v| v["colors"]["terminal-foreground"] = "#abc".into(),
             |v| v["colors"]["canvas"] = "url(secret)".into(),
             |v| {
                 v["colors"].as_object_mut().unwrap().remove("text");

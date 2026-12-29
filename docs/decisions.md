@@ -404,3 +404,13 @@ Each read starts a process and a `docker stats` sample takes about two seconds. 
 ## D62. Align defaults with the owner’s active profile
 
 **29 December 2026.** New and reset profiles use 10,000 scrollback lines to match the owner’s preference. This supersedes the default discussed in D3. The maximum remains 20,000 lines. Defaults exclude personal images and host IDs. Users must still enable AI explicitly.
+
+## D63. Improve contrast in the RaKit and light community palettes
+
+**29 December 2026, at the project owner’s request.** The colors were hard to read, mostly in light mode. RaKit Dark and Light get new palettes with more distinct surfaces and a dimmer bright black in dark mode. This replaces the base colors kept by D26. The accent still follows the accent setting, and its six colors are more saturated because the earlier ones looked washed out. Tab colors and Git diff colors share them.
+
+Light community themes darken ANSI slots 1–6 and 8–14 just enough to reach 3:1 against their background. Black and white are unchanged because programs use them as backgrounds. Dark themes, custom themes and the bundled community JSON are unchanged.
+
+## D64. Preserve community terminal palettes
+
+**29 December 2026, at the project owner’s request.** D63 changed light ANSI colors and D26 reused UI text for terminal output. Both made presets diverge from their sources. Supersede those adjustments for community terminals. Keep the published foreground, background, cursor, selection and all 16 ANSI colors where available, even when contrast is low. Keep contrast correction for UI text and accents. Use curated surface roles with D26 mixes as fallbacks. See [palette sources](reuse.md#community-terminal-palettes).

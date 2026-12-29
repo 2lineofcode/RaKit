@@ -36,3 +36,15 @@ Winc served as a visual reference only. See the [design guide](design.md) for th
 - [AccessKit macOS 0.26.3](../vendor/accesskit_macos/) includes the KVO teardown fix from 0.27.3 for GPUI's 0.26 dependency. See the [backport notes](../vendor/accesskit_macos/README.md) and [Apache](../vendor/accesskit_macos/LICENSE-APACHE) and [MIT](../vendor/accesskit_macos/LICENSE-MIT) licenses.
 - [Static CLI completion metadata](../vendor/cli-specs/) derives from `withfig/autocomplete` at `aef52acff84c45edde61ae610cc2c964802b9a38` under the [MIT license](../vendor/cli-specs/LICENSE). RaKit reads bundled records without running upstream generators.
 - The original port carried over Codicons and the [SQLite logo](../crates/rakit-app/assets/icons/driver-sqlite.svg). See the [Codicons license](../crates/rakit-app/assets/icons/LICENSE-CODICONS).
+
+## Community terminal palettes
+
+The [catalog](../crates/rakit-core/assets/community.json) stores RGB values locally. Compare background, foreground, cursor, selection background and foreground, and color0 through color15 with the following Kitty configurations.
+
+- Four [Catppuccin flavors](https://github.com/catppuccin/kitty/tree/177d447f0c3626959ef001b4605f5d844541fd63/themes) use their flavor names.
+- [Tokyo Night](https://github.com/folke/tokyonight.nvim/tree/590951094a8f0b422b17c45788500fd719de86aa/extras/kitty) uses the night and day configurations.
+- [Rosé Pine](https://github.com/rose-pine/kitty/tree/d254b3c5a119ab4cc9ded9cb9f72260c8fa88016/dist) uses the main, moon and dawn configurations.
+- The six Hacker Matrix, Amber and Cyber variants keep the existing RaKit values. No external source was identified.
+- The other 83 presets follow the [iTerm2 Color Schemes collection](https://github.com/mbadolato/iTerm2-Color-Schemes/tree/76947939522a9f595f907b032e9afc0f9ccdd3d1/kitty), a community reference. Match names ignoring case, spacing and hyphens. Use GitHub Dark/Light Default, Everforest Dark/Light Med, iTerm2 Solarized Dark/Light, Dark+ and Dracula without the plus sign.
+
+UI accent and layer assignments are RaKit choices. Palette references include [Catppuccin](https://github.com/catppuccin/palette), [Rosé Pine](https://github.com/rose-pine/palette), [Everforest](https://github.com/sainnhe/everforest/blob/master/autoload/everforest.vim) and [Nightfox](https://github.com/EdenEast/nightfox.nvim/tree/main/lua/nightfox/palette). See [upstream notices](theme-notices.txt).

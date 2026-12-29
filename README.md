@@ -44,7 +44,7 @@ In **Settings → Terminal → Input**, choose an **Input type** for new tabs an
 - **Shell (PS1)** keeps your shell prompt and places the editor next to it when shell integration reports that the prompt is ready.
 - **Shell (Raw)** sends keystrokes directly to the terminal. Choose this if you rely on shell-specific editing shortcuts.
 
-New profiles follow the system appearance with Rosé Pine in dark mode and Alabaster in light mode. In **Settings → General → Appearance**, choose a RaKit color theme to show **Accent color**. Other themes supply their own accent.
+New profiles follow the system appearance with Rosé Pine in dark mode and Alabaster in light mode. In **Settings → General → Appearance**, choose a RaKit color theme to show **Accent color**. Other themes supply their own accent. The picker shows the accent beside the normal and bright ANSI rows. Community themes preserve their [terminal palettes](docs/reuse.md#community-terminal-palettes), so some light colors may have low contrast.
 
 Search Settings for **Terminal Background** to pick a photo, an ASCII animation, or **Off**. For photos, adjust zoom and position, choose **Use as background**, then **Apply**. Lower the opacity to make text easier to read, even in an empty pane.
 

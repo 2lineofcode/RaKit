@@ -129,6 +129,25 @@ fn draws_colors_attributes_and_wide_or_combining_characters() {
 }
 
 #[test]
+fn selected_cells_use_the_terminal_palette() {
+    let mut screen = Screen::new(10, 4);
+    let colors = Colors {
+        selection_text: Some(0xabcdef),
+        ..Colors::default()
+    };
+    screen.0.configure(colors, 100, Caret::Block, "");
+    screen.feed(b"abc");
+    screen.0.select(0, 0, false, false);
+    screen.0.select(0, 1, true, true);
+    let frame = screen.0.frame();
+    assert_eq!(
+        (frame.runs[0].fg, frame.runs[0].bg),
+        (0xabcdef, colors.selection)
+    );
+    assert_eq!(frame.runs[1].fg, colors.foreground);
+}
+
+#[test]
 fn cjk_text_wraps_selects_copies_finds_and_links() {
     let mut screen = Screen::new(10, 4);
     screen.feed("漢字かなカナ한글".as_bytes());

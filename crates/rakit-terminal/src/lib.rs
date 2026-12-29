@@ -54,6 +54,7 @@ pub struct Colors {
     pub foreground: u32,
     pub background: u32,
     pub selection: u32,
+    pub selection_text: Option<u32>,
     pub highlight: u32,
     pub ansi: [u32; 16],
 }
@@ -64,6 +65,7 @@ impl Default for Colors {
             foreground: 0xdce2ea,
             background: 0x171b23,
             selection: 0x334d70,
+            selection_text: None,
             highlight: 0x72562e,
             ansi: [
                 0x151921, 0xeb7886, 0x9bc38d, 0xe7c384, 0x87abe8, 0xc99dde, 0x81c9ce, 0xd9dfe7,
@@ -1111,6 +1113,7 @@ impl Terminal {
                 .is_some_and(|range| range.contains(cell.point))
             {
                 bg = palette.selection;
+                fg = palette.selection_text.unwrap_or(fg);
             } else if highlight.is_some_and(|range| range.contains(&cell.point)) {
                 bg = palette.highlight;
             }
