@@ -397,3 +397,7 @@ Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stat
 ## D60. Halaman Docker memakai gerak penuh
 
 **29 Desember 2026, atas permintaan pemilik proyek.** Pengecualian D16 kedua setelah D37: halaman Docker memakai fade dan geser seperti Git. Halaman dan tab memudar masuk, baris dan kartu muncul berurutan, garis tab meluncur, menu baris dan notifikasi memudar, dan lebar menu samping beranimasi. Baris log tidak beranimasi. Reduce Motion mematikan semuanya. Halaman lain tetap mengikuti D16.
+
+## D61. Explorer menggeser folder yang dibuka dan ditutup
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Saat folder di File Explorer dibuka atau ditutup, isinya melebar atau menyusut selama 150 ms dan mendorong baris di bawahnya, tanpa fade, sejalan dengan D16. Acuannya gerak yang terlihat di Winc (hanya diamati). Reduce Motion mematikannya.

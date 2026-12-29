@@ -60,6 +60,19 @@ impl Render for DraggedPath {
 
 impl EventEmitter<Event> for Explorer {}
 
+/// How long a folder takes to open or close.
+const FOLD: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The folder whose rows are sliding open or shut.
+struct Fold {
+    path: String,
+    open: bool,
+    /// Tells one slide from the next, so each plays from its start.
+    turn: usize,
+    /// Puts the tree back to plain rows afterwards.
+    _done: Task<()>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Naming {
     New,
@@ -76,6 +89,10 @@ pub struct Explorer {
     /// Listings of the root and every folder that was opened.
     listings: HashMap<String, Directory>,
     expanded: HashSet<String>,
+    fold: Option<Fold>,
+    folds: usize,
+    /// A folder opened before it was ever read; it slides once it is.
+    unread: Option<String>,
     restore_tree: Option<crate::workspace::state::Explorer>,
     restore_selection: Option<String>,
     /// Changed files, and the folders that contain them.
@@ -204,6 +221,9 @@ impl Explorer {
             folder: None,
             listings: HashMap::new(),
             expanded: HashSet::new(),
+            fold: None,
+            folds: 0,
+            unread: None,
             restore_tree: None,
             restore_selection: None,
             marks: HashMap::new(),
@@ -756,7 +776,12 @@ impl Explorer {
                     cx.notify();
                     return;
                 }
-                this.listed(path, listed, cx);
+                let unread = this.unread.as_deref() == Some(path.as_str());
+                this.listed(path.clone(), listed, cx);
+                if unread {
+                    this.unread = None;
+                    this.slide(path, true, cx);
+                }
             });
         })
         .detach();
@@ -766,10 +791,36 @@ impl Explorer {
         if self.ssh_context && self.loading {
             return;
         }
-        if !self.expanded.remove(&path) {
+        if self.expanded.remove(&path) {
+            self.unread = None;
+            self.slide(path, false, cx);
+        } else {
             self.expanded.insert(path.clone());
+            if self.listings.contains_key(&path) {
+                self.slide(path.clone(), true, cx);
+            } else {
+                self.unread = Some(path.clone());
+            }
             self.list(path, window, cx);
         }
+        cx.notify();
+    }
+
+    fn slide(&mut self, path: String, open: bool, cx: &mut Context<Self>) {
+        self.folds += 1;
+        let done = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FOLD).await;
+            let _ = this.update(cx, |this, cx| {
+                this.fold = None;
+                cx.notify();
+            });
+        });
+        self.fold = Some(Fold {
+            path,
+            open,
+            turn: self.folds,
+            _done: done,
+        });
         cx.notify();
     }
 

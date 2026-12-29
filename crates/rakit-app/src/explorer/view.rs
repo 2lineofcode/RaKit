@@ -1,7 +1,7 @@
 //! Rendering of the Explorer.
 
 use super::{DraggedPath, Event, Explorer, Mark, Naming};
-use crate::motion::Motion;
+use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
 use crate::ui;
 use crate::ui::{HandleLine, resize_handle};
@@ -98,6 +98,23 @@ fn row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> 
         .my(px(1.))
         .gap(px(5.))
         .pr(px(8.))
+}
+
+/// The rows of one folder, growing from or shrinking into its own row and
+/// pushing the rows below along.
+fn sliding(rows: Vec<AnyElement>, open: bool, turn: usize) -> AnyElement {
+    // Every row is as tall as the next, with a pixel of margin above and below.
+    let height = px((ROW + 2.) * rows.len() as f32);
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .overflow_hidden()
+        .children(rows)
+        .with_animation(("fold", turn), timing(150), move |folder, delta| {
+            folder.h(height * if open { delta } else { 1. - delta })
+        })
+        .into_any_element()
 }
 
 /// The icon and the fixed tint the original RaKit gives each kind of file.
@@ -339,8 +356,20 @@ impl Explorer {
         for entry in entries {
             let index = rows.len();
             rows.push(self.entry_row(entry.clone(), depth, index, theme, cx));
-            if entry.is_dir && self.expanded.contains(&entry.path) {
-                self.tree(&entry.path, depth + 1, rows, theme, cx);
+            if !entry.is_dir {
+                continue;
+            }
+            match self.fold.as_ref().filter(|fold| fold.path == entry.path) {
+                // A folder sliding shut keeps its rows until it is gone.
+                Some(fold) => {
+                    let mut inside = Vec::new();
+                    self.tree(&entry.path, depth + 1, &mut inside, theme, cx);
+                    rows.push(sliding(inside, fold.open, fold.turn));
+                }
+                None if self.expanded.contains(&entry.path) => {
+                    self.tree(&entry.path, depth + 1, rows, theme, cx);
+                }
+                None => {}
             }
         }
     }
