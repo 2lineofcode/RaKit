@@ -1339,12 +1339,6 @@ impl Workspace {
                     })
                 },
                 Entry {
-                    icon: Some("terminal"),
-                    ..entry(t("Agent Dashboard"), |this, window, cx| {
-                        this.open_dashboard(window, cx)
-                    })
-                },
-                Entry {
                     shortcut: window
                         .highest_precedence_binding_for_action(&OpenSystemMonitor)
                         .map(crate::ui::shortcut)
@@ -1362,7 +1356,14 @@ impl Workspace {
                         .unwrap_or_default()
                         .into(),
                     icon: Some("server"),
+                    separated: true,
                     ..entry(t("Docker"), |this, window, cx| this.open_docker(window, cx))
+                },
+                Entry {
+                    icon: Some("terminal"),
+                    ..entry(t("Agent Dashboard"), |this, window, cx| {
+                        this.open_dashboard(window, cx)
+                    })
                 },
                 Entry {
                     shortcut: if cfg!(target_os = "linux") {
