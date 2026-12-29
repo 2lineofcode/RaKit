@@ -1,47 +1,57 @@
-# Data dan profil
+# Data and profiles
 
-## Lokasi
+**Both debug and release builds use `~/Documents/RaKit` by default, including on Linux.** Running `make run` can change real data. Run only one instance at a time. Two writers can overwrite each other's workspace layout.
 
-Profil normal ada di `~/Documents/RaKit`, dipakai build debug maupun release ([D11](decisions.md#d11-profil-normal-memakai-direktori-data-rakit), [D24](decisions.md#d24-profil-normal-dibuka-untuk-ditulis)).
+## Choose a profile
 
-| Data | Tempat |
+- Use `make run-isolated` for development. It selects `target/dev-profile` in the checkout. For tests and benchmarks, set `RAKIT_DATA_DIR` to an absolute path in a dedicated temporary directory.
+- [DataDir](../crates/rakit-core/src/lib.rs) requires an absolute home directory and resolves override paths one component at a time. It rejects paths into the normal profile, including aliases through symbolic links and a redirected Documents directory.
+- An isolated profile is writable immediately. It skips credential migration, disables the Quake shortcut by default and blocks Codex setup and agent hook changes in Settings. The macOS menu bar item marks the development profile.
+- Isolation changes RaKit's storage root. Shell commands, linked folders and external tools can still access files outside it.
+
+## First write to the normal profile
+
+[The backup routine](../crates/rakit-core/src/backup.rs) checks the existing database before unlocking writes, even when a backup already exists. For an existing profile without `backups/before-native/`, it builds a temporary copy and renames it into place after success.
+
+The copy includes regular files named `settings.json`, `keybindings.json` and `terminal-background-*`. SQLite's `VACUUM INTO` captures the database including committed changes still in the write-ahead log. A failed check or backup leaves the profile read-only. A new profile has no previous files to copy.
+
+**This is a one-time snapshot.** It excludes note and query files, credentials and native view settings. Back up the profile and any externally linked folders separately. Keep existing profiles readable and require a tested migration for schema or format changes.
+
+## Storage map
+
+All relative paths below start at `DataDir::root()`.
+
+| Path | Contents |
 | --- | --- |
-| SQLite | `rakit.sqlite3`, lewat SQLite bawaan macOS |
-| Settings dan shortcut | `settings.json`, `keybindings.json`, `native-settings.json` |
-| Tampilan dan jendela | `native-workspace-state.json`, `native-window-frame.json` |
-| Notes | `notes/` |
-| File kueri | `queries/<ID koneksi>/` atau folder tertaut |
-| Kata sandi SSH | `ssh-passwords/` ([D34](decisions.md#d34-kata-sandi-ssh-disimpan-di-file-lokal), D35) |
-| Host SSH yang tidak ditawari simpan | `ssh-ignored.json` ([D48](decisions.md#d48-tawaran-simpan-host-setelah-ssh-manual)) |
-| Kata sandi PostgreSQL | `database-passwords.json`, bila diingat ([D32](decisions.md#d32-kata-sandi-postgresql-bisa-diingat-di-file-lokal), D35) |
-| API key AI | `ai-keys.json` ([D23](decisions.md#d23-api-key-ai-disimpan-di-file), D35) |
+| `rakit.sqlite3` | [Profile schema](../crates/rakit-core/assets/001-initial-schema.sql), including terminal layout, history, saved commands, SSH hosts and database profiles. RaKit uses system SQLite on macOS and bundled SQLite on Linux. |
+| `settings.json`, `keybindings.json` | Shared preference groups and shortcut overrides |
+| `native-settings.json` | Additional preferences including `terminal.agentBar`, `terminal.agentCommands` and native AI feature switches |
+| `terminal-background-<id>.jpg` | Prepared custom background image |
+| `native-window-frame.json` | Window geometry |
+| `native-workspace-state.json` | View state, local paths and references to saved files |
+| `notes/` | Note files |
+| `queries/<connection-id>/` | SQL files for a connection unless a linked folder is selected |
+| `ssh-ignored.json` | Manual SSH destinations excluded from save suggestions |
+| `ssh-passwords/` | One file per saved SSH password |
+| `database-passwords.json` | Remembered PostgreSQL passwords |
+| `ai-keys.json` | Saved provider API keys |
 
-File kredensial berizin `0600` dan berisi teks biasa, jadi bisa ikut sinkronisasi Documents atau backup. Keychain tidak dipakai untuk menyimpannya. Bundle ID aplikasi adalah `dev.rakit.native.dev`. Saat membuka profil normal yang bisa ditulis, RaKit memigrasikan file kredensial dari `~/Library/Application Support/RaKit Native/` bila tersedia ([D35](decisions.md#d35-file-kredensial-berada-di-direktori-profil)).
+SQL files use UTF-8 and have a 64 KiB limit. The [query editor](../crates/rakit-app/src/database/files.rs) waits 600 ms after an edit before saving a file and checks its revision. Unlinking a folder or removing the connection profile preserves the files. The database workspace supports SQLite and PostgreSQL. Preserve records for unsupported connectors.
 
-## Aturan
+## Credential safety
 
-1. Semua path profil berasal dari `DataDir`.
-2. `make run` memakai profil normal. `make run-isolated`, tes, dan benchmark memakai `RAKIT_DATA_DIR` yang absolut dan terisolasi; penjaga menolak symlink atau pengalih menuju profil normal.
-3. Sebelum tulisan pertama ke profil normal, settings, shortcut, gambar latar, dan database disalin ke `backups/before-native/`. Bila gagal, profil tetap hanya-baca.
-4. Data yang sudah ada di profil harus tetap terbaca. Migrasi SQLite bersifat append-only dan punya jalur kembali yang teruji.
+**Saved credentials are plaintext.** Files use mode `0600` and the SSH password directory uses `0700`. Other programs running under the same account can read them. Documents sync and backups may copy them. Never attach a profile or credential file to a bug report.
 
-## Perilaku per data
+The [credential store](../crates/rakit-app/src/credential_files.rs) checks file type, ownership, permissions and size, and refuses to follow a final symlink. [SSH password storage](../crates/rakit-app/src/ssh_passwords.rs) also checks the directory and validates file IDs. A manual SSH command can use a saved password only for a recognized matching destination, including explicit user, address and port. Keep askpass replies in memory. Never log authentication input, terminal output, secrets or agent prompts.
 
-| Data | Perilaku |
-| --- | --- |
-| `native-settings.json` | Field yang tidak ada di `settings.json`, misalnya `terminal.agentBar` dan `terminal.agentCommands` |
-| File SQL | UTF-8 hingga 64 KiB. Draf ditulis setelah 600 ms tanpa perubahan, dengan pemeriksaan revisi. Melepas tautan atau menghapus profil mempertahankan file |
-| Layout terminal | Format v1, termasuk layout dengan host SSH. Pane SSH dipulihkan terputus dan host dibaca ulang saat Reconnect. Layout yang gagal dipulihkan tidak ditimpa |
+On writable normal startup, RaKit checks `~/Library/Application Support/RaKit Native/` for earlier file-backed credentials. Migration selects JSON accounts for this profile, leaves other accounts in place and checks existing destinations before removing source entries. Conflicts produce a notice instead of overwriting newer credentials. The macOS bundle ID remains `dev.rakit.native.dev`. RaKit does not use Keychain for these files. Never access `dev.rakit.desktop.*` Keychain services.
 
-## Pemulihan tampilan
+## What reopens
 
-`native-workspace-state.json` berada di root profil dan menyimpan halaman terakhir, direktori kerja terminal lokal, serta posisi tampilan Notes, Database, SSH, Network Tools, Git, Settings, dan pratinjau file lokal. Layout tab dan split terminal disimpan di SQLite. State ditulis secara atomik oleh worker layout.
+[Terminal layout v1](../crates/rakit-core/src/layout.rs) stores the tab order, split trees, active panes and SSH host references in SQLite. Failed layout restoration must leave the saved layout intact. SSH panes reopen disconnected. Reconnect reads the host again.
 
-Untuk setiap terminal, pratinjau lokal menyimpan posisi dan ukuran pane, urutan tab, jalur file, mode Markdown, dan tab yang dipilih. Profil lama yang hanya menyimpan satu file tetap dibuka sebagai satu pane di kanan. File SSH dan isi draf tidak disimpan dalam state tampilan.
+The layout worker also writes [workspace state](../crates/rakit-app/src/workspace/state.rs) atomically. It records the current page, local working directories, Explorer and tab rail state, monitor sorting and view choices for Notes, Database, SSH, SFTP, Network Tools, Git and Settings.
 
-Pemulihan membuka kembali rujukan ke file kueri yang sudah disimpan. Tab kueri baru dapat dibuka kembali dalam keadaan kosong. Riwayat undo, isi terminal, isian sensitif, draf editor yang belum disimpan, proses, koneksi, transfer, dan kueri yang sedang berjalan tidak dimulai ulang.
+Local previews retain pane placement and size, tab order, file paths, Markdown mode and selection. An older single-file preview reopens on the right. Remote file contents and unsaved editor text stay out of view state. Saved SQL files reopen by reference. A new query tab may reopen empty.
 
-## Hal yang perlu diperhatikan saat dev
-
-- Jalankan satu instance RaKit pada satu waktu. Dua instance pada profil yang sama dapat saling menimpa layout.
-- Profil terisolasi menonaktifkan hotkey Quake secara default, menolak setup Codex, dan memberi tanda pada ikon menu bar.
+Restoring a layout does not replay terminal output, undo stacks, sensitive fields or unsaved drafts. It does not resume previous processes, connections, transfers or running queries.

@@ -1,341 +1,358 @@
-# Keputusan
+# Decisions
 
-Tambahkan keputusan baru di bawah. Keputusan yang berubah ditandai "diganti oleh", bukan dihapus.
+Append new decisions below. Mark earlier decisions as “superseded by” their replacements and keep them in the record. D36 explains how to interpret references to the original RaKit.
 
-## D1. GPUI, bukan CPUI
+## D1. Choose GPUI over CPUI
 
-**24 Desember 2026. Berlaku, menunggu bukti Fase 0.**
+**24 December 2026. In effect pending Phase 0 evidence.**
 
-Memakai GPUI 0.3 dari Zed dan [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.1.
+Use Zed’s GPUI 0.3 and [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.1.
 
-- Selisih memori kecil terhadap masalahnya. Pada spike, GPUI memakai 38 MB lebih banyak saat diam dan 18 MB saat aktif. RaKit memakai 466 MB.
-- GPUI memakai CPU lebih sedikit saat empat split mencetak output, yaitu 27% dibanding 41% satu core. Scroll dan ketik setara.
-- Notes dan Database butuh editor kode, tabel virtual, dan Markdown. GPUI Kit sudah punya; di CPUI harus dibuat sendiri.
-- Quake dan background blur butuh panel non-activating dan blur jendela. GPUI punya, CPUI belum.
-- CPUI baru berumur sekitar empat minggu dan sebagian besar dikerjakan satu orang.
-- Tampilan seperti [Winc](design.md) tidak bergantung pada CPUI. Editor, Markdown, dan diff Winc berada di kode GPL-nya sendiri, jadi tidak ikut didapat dengan memilih CPUI.
+- The memory difference was small relative to the problem. In the prototype, GPUI used 38 MB more at idle and 18 MB more under load. RaKit used 466 MB.
+- With four splits printing output, GPUI used 27% of one CPU core compared with 41% for CPUI. Scrolling and typing were comparable.
+- Notes and Database need a code editor, virtualized tables and Markdown. GPUI Kit already provides them. With CPUI we would have to build them ourselves.
+- Quake and background blur require nonactivating panels and window blur. Only GPUI supported both at the time.
+- CPUI was about four weeks old and largely the work of one person.
+- A [Winc](design.md) look does not depend on CPUI. Winc implements its editor, Markdown and diff views in its own GPL code. Choosing CPUI would give us none of those components.
 
-Yang dikorbankan: footprint dasar dan binary lebih besar, Rust 1.100, dan API yang masih sering berubah sebelum 1.0.
+The trade-offs are a larger baseline footprint and binary, a Rust 1.100 requirement and frequent API changes before 1.0.
 
-**Dibuka lagi bila** salah satu ini terjadi: IME gagal di Terminal dan tidak bisa ditambal; latensi input melewati ambang [benchmark](benchmark.md) karena GPUI; atau footprint di luar grid melebihi 150 MB pada S1. CPUI menjadi pembanding pertama.
+**Reopen this decision** if Terminal IME fails and cannot be patched, GPUI pushes input latency past the [benchmark](benchmark.md) threshold, or the footprint excluding the grid exceeds 150 MB in S1. Compare against CPUI first.
 
-## D2. Satu framework, tanpa lapisan abstraksi UI
+## D2. Use one framework without a UI abstraction layer
 
-CPUI 0.4.3 dan GPUI 0.3.0 tidak bisa berada di satu `Cargo.lock`, dan lapisan abstraksi untuk keduanya hanya menambah kode. Yang dijaga adalah batasnya: crate selain `rakit-app` tidak boleh bergantung pada GPUI. Bila framework diganti, yang ditulis ulang hanya UI.
+CPUI 0.4.3 and GPUI 0.3.0 cannot coexist in one `Cargo.lock`. An abstraction over both would only add code. Keep the dependency boundary at `rakit-app`, the only crate allowed to depend on GPUI. Switching frameworks would then require rewriting only the UI.
 
-## D3. Grid tetap `alacritty_terminal`, scrollback harus dipadatkan
+## D3. Keep the `alacritty_terminal` grid and compact scrollback
 
-RaKit sudah memakai `alacritty_terminal` 0.26 beserta tesnya, jadi perilaku terminal ikut terbawa. Masalahnya memori: setiap sel 24 byte dan setiap baris disimpan selebar kolom, walaupun isinya kosong. Sembilan grid 120 kolom dengan 20.000 baris, yaitu default RaKit, memakan **572 MB** sebelum UI digambar.
+RaKit already used `alacritty_terminal` 0.26 with its tests, preserving terminal behavior. Memory was the problem. Each cell occupied 24 bytes and every row took up the full column width, even when empty. Nine 120-column grids with RaKit’s default 20,000 lines of history took **572 MB** before drawing the UI.
 
-Tanpa perubahan di sini, target footprint S1 tidak mungkin tercapai dengan framework apa pun. Urutan yang diuji di Fase 0:
+No framework could meet the S1 footprint target without a change here. Test these options in order during Phase 0.
 
-1. Grid alacritty menyimpan riwayat pendek, baris lama pindah ke penyimpanan padat (teks UTF-8 + rentang gaya).
-2. `libghostty-vt`, bila opsi pertama merusak reflow, seleksi, atau pencarian.
+1. Keep a short history in the Alacritty grid and move older rows to compact storage (UTF-8 text and style spans).
+2. Try `libghostty-vt` if the first option breaks reflow, selection or search.
 
-Mengecilkan default scrollback bukan solusi, karena itu mengurangi fitur.
+Reducing the default scrollback would sacrifice functionality.
 
-## D4. Renderer Terminal memakai primitif GPUI
+## D4. Render Terminal with GPUI primitives
 
-Baris digambar lewat `canvas` dan `shape_line`. Renderer Metal lama tidak dibawa. Renderer Metal sendiri hanya dipertimbangkan bila profil gerbang benchmark menunjukkan jalur GPUI sebagai penyebab kegagalan.
+Draw rows with `canvas` and `shape_line`. Leave the old Metal renderer behind. Consider a custom Metal renderer only if profiling traces a benchmark failure to the GPUI rendering path.
 
-## D5. Data dev terpisah dari build apa pun
+## D5. Isolate development data from all other builds
 
-**Diganti oleh D11.**
+**Superseded by D11.**
 
-Root, bundle ID, dan Keychain sendiri, dengan penjaga yang menolak folder RaKit. Rinciannya di [data](data.md).
+Use a separate data root, bundle ID and Keychain namespace, with a guard that rejects the RaKit directory. See [data](data.md).
 
-## D6. Terminal inti, lalu gerbang benchmark
+## D6. Benchmark after completing the terminal core
 
-**Diganti oleh D13.**
+**Superseded by D13.**
 
-Fase 2 dan seterusnya tidak dimulai sebelum [benchmark](benchmark.md) lulus. Fase 1 dibatasi pada hal yang diperlukan agar perbandingannya adil.
+Phase 1 covers only what a fair comparison requires. Phase 2 and later phases must wait until the [benchmarks](benchmark.md) pass.
 
-## D7. Bahasa UI
+## D7. UI language
 
-Teks milik aplikasi berbahasa Inggris secara default dengan terjemahan Indonesia, sama seperti RaKit. Pustaka terjemahan dipilih saat Settings dikerjakan.
+App text defaults to English with an Indonesian translation, as in RaKit. Choose a localization library when implementing Settings.
 
-## D8. Rupa mengikuti Winc, perilaku mengikuti RaKit
+## D8. Follow Winc for appearance and RaKit for behavior
 
-**24 Desember 2026, atas permintaan pemilik proyek.** Winc menjadi acuan UI/UX. Batas penerapannya, termasuk lisensi GPL dan hal yang tetap milik RaKit, ada di [desain](design.md).
+**24 December 2026, at the project owner’s request.** Use Winc as the UI and UX reference. The [design guide](design.md) sets the limits, including GPL constraints and which aspects remain specific to RaKit.
 
-## D9. Status bar Terminal dan ambang benchmark disetujui
+<a id="d9-status-bar-terminal-dan-ambang-benchmark-disetujui"></a>
 
-**24 Desember 2026, disetujui pemilik proyek.**
+## D9. Terminal status bar and benchmark thresholds approved
 
-Status bar tipis mengikuti [desain](design.md). Isinya path, branch, dan pengalih fitur saat tersedia. Ambang di [benchmark](benchmark.md#syarat-lulus) dikunci sebelum pengukuran resmi.
+**24 December 2026, approved by the project owner.**
 
-## D10. Satu worker PTY untuk prototipe satu pane
+Follow the [design guide](design.md) for a slim status bar showing the path, branch and feature switcher as available. Freeze the [benchmark thresholds](benchmark.md#release-gates) before formal measurements.
 
-Worker Fase 0 membaca PTY nonblocking dan langsung memproses satu potongan ke grid. Tekanan balik memakai buffer PTY milik sistem. Antrean input berbatas dan sinyal perubahan ke UI menyimpan paling banyak satu notifikasi. Evaluasi kebutuhan pemisahan pembaca dan parser dari hasil profil beban panjang.
+## D10. One PTY worker for the single-pane prototype
 
+The Phase 0 worker reads the PTY in nonblocking mode and processes each chunk directly into the grid. The system PTY buffer provides backpressure. The input queue is bounded and the UI change channel holds at most one notification. Profile sustained workloads to decide whether to separate reading from parsing.
 
-## D11. Profil normal memakai direktori data RaKit
+<a id="d11-profil-normal-memakai-direktori-data-rakit"></a>
 
-**24 Desember 2026, atas arahan pemilik proyek.** Lokasi standar adalah `~/Documents/RaKit` agar data RaKit bisa dipakai kembali. Tes dan benchmark memakai profil terisolasi. Setiap fitur membuktikan kompatibilitas baca dan tulis sebelum mengaktifkan penulisan ke profil normal. Bundle ID dan Keychain RaKit Native tetap memakai namespace sendiri.
+## D11. Use the RaKit data directory for the normal profile
 
+**24 December 2026, at the project owner’s direction.** Default to `~/Documents/RaKit` to reuse existing RaKit data. Use isolated profiles for tests and benchmarks. Each feature must demonstrate read and write compatibility before enabling writes to the normal profile. RaKit Native keeps its own bundle ID and Keychain namespace.
 
-## D12. Baris dingin Alacritty disimpan padat di dalam grid
+<a id="d12-baris-dingin-alacritty-disimpan-padat-di-dalam-grid"></a>
 
-Prototipe mengikuti D3 dengan menyimpan 64 baris riwayat terbaru sebagai sel biasa. Baris yang lebih lama menyimpan karakter UTF-8, indeks gaya, dan atribut tambahan. Pembacaan mengembangkan baris sesuai kebutuhan. Penyimpanan terintegrasi dengan ring buffer Alacritty agar clear scrollback, alternate screen, reflow, seleksi, dan pencarian tetap lewat implementasi yang sama. Baris dengan kombinasi gaya yang lebih besar dalam format padat akan tetap memakai sel biasa.
+## D12. Compact older Alacritty rows inside the grid
 
+Following D3, the prototype keeps the 64 most recent history rows as regular cells. Older rows store UTF-8 characters, style indices and extra attributes. Reads expand rows on demand. Integrating storage into Alacritty’s ring buffer preserves the existing implementations of scrollback clearing, alternate screen handling, reflow, selection and search. Rows whose style combinations would take more space in compact form keep regular cells.
 
-## D13. Porting fitur didahulukan
+## D13. Port features first
 
-**24 Desember 2026, atas arahan pemilik proyek.** Lanjutkan porting mengikuti urutan inventaris. Tes fitur, uji IME manual, dan pengukuran resmi dijalankan setelah porting. Hasil benchmark tetap menjadi syarat rilis. Ambang D9 tetap berlaku.
+**24 December 2026, at the project owner’s direction.** Continue porting in inventory order. Run feature tests, manual IME checks and formal measurements after porting. Passing the benchmarks remains a release requirement. The D9 thresholds still apply.
 
-## D14. Susunan UI mengikuti RaKit lama
+## D14. Follow the original RaKit layout
 
-Dibandingkan berdampingan, UI native yang hanya berfungsi terasa jauh di bawah RaKit lama. Untuk Terminal, susunan RaKit lama menjadi acuan lebih dulu: title bar berisi tab, composer dengan chip folder dan Git, command block dengan aksi saat disorot, dan Explorer berbentuk tree. Kartu bergaya Winc di [desain](design.md) ditunda sampai paritas rupa dengan RaKit tercapai.
+A side-by-side comparison showed that the functional native UI fell well short of the original RaKit. Start with the original Terminal layout, including tabs in the title bar, a composer with folder and Git chips, command blocks with hover actions and a tree in Explorer. Defer the Winc-style cards in the [design guide](design.md) until the UI matches the original RaKit visually.
 
-Ukuran, warna, dan jarak diambil dari CSS RaKit lama. Ikonnya sama dengan RaKit lama: Codicons (CC BY 4.0) dan Simple Icons (CC0); atribusinya ada di `crates/rakit-app/assets/icons/LICENSE-CODICONS`.
+Dimensions, colors and spacing came from the original RaKit CSS. The icons were the same Codicons (CC BY 4.0) and Simple Icons (CC0) used in the original. See `crates/rakit-app/assets/icons/LICENSE-CODICONS` for attribution.
 
-## D15. Kode Warp boleh diadaptasi
+<a id="d15-kode-warp-boleh-diadaptasi"></a>
 
-**24 Desember 2026, atas permintaan pemilik proyek.** RaKit Native dipakai sendiri, jadi kode Warp boleh dibaca dan diadaptasi agar perilaku terminalnya matang. RaKit lama tetap menentukan fitur apa yang ada.
+## D15. Allow adaptations of Warp code
 
-`warpui` dan `warpui_core` berlisensi MIT, sisanya AGPL v3. Kewajiban AGPL berlaku saat aplikasi dibagikan: sebelum itu, proyek harus dilepas sebagai AGPL v3 beserta source-nya, atau bagian hasil adaptasi ditulis ulang. Karena itu tiap berkas hasil adaptasi diberi penanda asal dan lisensi.
+**24 December 2026, at the project owner’s request.** RaKit Native was for personal use, so the project allowed reading and adapting Warp code to improve terminal behavior. The original RaKit still determined the feature set.
 
-## D16. Gerak hanya berupa slide
+`warpui` and `warpui_core` use the MIT license. The rest uses AGPL v3. Distribution triggers AGPL obligations. Before sharing the app, either release the project and its source under AGPL v3 or rewrite the adapted portions. Mark each file containing adapted code with its source and license.
 
-**24 Desember 2026, atas permintaan pemilik proyek.** Modal, menu, drawer, panel, dan bar muncul dengan geser 140–200 ms, tanpa fade. Latar gelap modal tampil langsung. Isi grid Terminal tetap tanpa animasi, dan Reduce Motion mematikan semua gerak. Kodenya ada di `crates/rakit-app/src/motion.rs`.
+## D16. Use slide transitions only
 
-## D17. Binary dicap SDK macOS 15
+**24 December 2026, at the project owner’s request.** Modals, menus, drawers, panels and bars slide in over 140–200 ms without fading. Modal backdrops appear immediately. Terminal grid content stays unanimated. Reduce Motion disables all motion. See `crates/rakit-app/src/motion.rs`.
 
-**24 Desember 2026, atas permintaan pemilik proyek.** Tombol window harus seukuran RaKit lama (12pt, jarak 20pt). macOS 26 memilih ukuran itu dari versi SDK di binary, jadi `crates/rakit-app/build.rs` mencapnya 15.0. Akibatnya kontrol AppKit lain, termasuk dialog konfirmasi native, juga memakai rupa sebelum macOS 26.
+## D17. Stamp the binary with macOS SDK 15
 
-## D18. Lampiran gambar agent mengikuti Warp
+**24 December 2026, at the project owner’s request.** Window buttons must match the original RaKit dimensions (12 pt with 20 pt spacing). macOS 26 chooses the size from the SDK version in the binary, so `crates/rakit-app/build.rs` stamps it with 15.0. Other AppKit controls, including native confirmation dialogs, consequently retain their pre-macOS 26 appearance.
 
-**26 Desember 2026, atas permintaan pemilik proyek.** Ini menyimpang dari RaKit lama, yang mengirim path atau file URL ke semua agent. Sekarang di sesi lokal, setiap gambar dimasukkan ke clipboard sistem, lalu RaKit mengirim Ctrl+V (`0x16`) ke PTY. Agent membaca gambar dari clipboard seperti saat pengguna menekan paste sendiri. Jeda 300 ms dipasang antar gambar. Cara ini diambil dari Warp (`use_agent_footer` di `app/src/terminal/view/use_agent_footer/mod.rs`); kodenya tidak disalin dan logikanya ditulis ulang.
+## D18. Follow Warp for agent image attachments
 
-Dampaknya: clipboard pengguna ikut berganti. Tombol lampiran juga muncul untuk semua agent yang terdeteksi.
+**26 December 2026, at the project owner’s request.** The original RaKit sent paths or file URLs to all agents. In local sessions, RaKit now puts each image on the system clipboard and sends Ctrl+V (`0x16`) to the PTY. The agent reads the image just as it would on a manual paste. RaKit waits 300 ms between images. The approach came from Warp (`use_agent_footer` in `app/src/terminal/view/use_agent_footer/mod.rs`). The logic was rewritten without copying code.
 
-Sesi SSH tetap memakai jalur upload dan path. Clipboard Mac tidak bisa dibaca agent di server. Agent yang dikenali lewat SSH memakai file URL untuk Codex dan OpenCode, dan path biasa untuk agent lain.
+This replaces the contents of the user’s clipboard. The attachment button appears for every detected agent.
 
-Deteksi agent memakai command yang dilacak dari composer. Kalau command tidak dilacak, RaKit membaca proses foreground PTY lewat `tcgetpgrp` dan `ps -o args=`, sekali per detik selama command berjalan. Argumen proses hanya dipakai untuk mengenali nama agent dan tidak disimpan.
+SSH sessions still upload files and pass their paths because remote agents cannot read the Mac clipboard. For recognized agents over SSH, RaKit sends file URLs to Codex and OpenCode and plain paths to other agents.
 
-## D19. Quake mengikuti pilihan animasi RaKit
+Detection uses the command tracked by the composer. For untracked commands, RaKit checks the foreground PTY process once per second while the command runs, using `tcgetpgrp` and `ps -o args=`. It uses process arguments only to identify the agent and never stores them.
 
-Quake menerapkan Off, Slide, Fade, dan Genie untuk transisi buka dan tutup. Genie memakai penyusutan persegi panjang seperti RaKit lama. Reduce Motion mematikan semua transisi. D16 tetap berlaku untuk gerak panel dan menu biasa.
+## D19. Support RaKit’s Quake animation choices
 
-## D20. Perender Markdown Terminal berjalan di Rust
+Quake supports Off, Slide, Fade and Genie when opening and closing. Genie uses the original RaKit’s shrinking rectangle effect. Reduce Motion disables all transitions. D16 still governs ordinary panels and menus.
 
-**Mermaid dan rumus diganti oleh D33.**
+## D20. Render Terminal Markdown in Rust
 
-Preview Terminal memakai RaTeX dengan font KaTeX untuk rumus dan mermaid-rs-renderer untuk diagram. Keduanya berjalan di worker dan menghasilkan gambar di memori. Perender diagram membatasi ukuran keluaran dan menolak referensi gambar eksternal. Cakupan rumus dan diagram mengikuti pustaka native dan perlu dibandingkan dengan RaKit lama. Editor Notes dibahas pada fasenya.
+**Superseded by D33 for Mermaid and math.**
 
-## D21. CLI agent mengikuti Warp
+The Terminal preview used RaTeX with KaTeX fonts for math and mermaid-rs-renderer for diagrams. Both ran on a worker and produced images in memory. The diagram renderer limited output size and rejected external image references. Math and diagram support depended on the native libraries and still needed comparison with the original RaKit. The Notes editor was left for its own phase.
 
-**25 Desember 2026, atas permintaan pemilik proyek.** Perlakuan untuk CLI agent (Codex, Claude Code, dan lainnya) mengikuti Warp. Ini menambah fitur di luar RaKit lama. Agent Mode cloud milik Warp tidak termasuk.
+## D21. Follow Warp for CLI agents
 
-- Tidak ada input prompt tambahan. Pengguna mengetik di input bawaan agent; input terpisah gaya Warp sempat dicoba dan ditolak pemilik proyek.
-- Saat agent berjalan, tombol edit Mac diterjemahkan untuk input bawaan agent: Cmd+←/→ ke awal/akhir baris, Cmd+Backspace hapus baris, Option+←/→ per kata, Option+Backspace hapus kata, Shift+Enter baris baru. Klik di baris kursor memindahkan kursor. Seleksi di baris itu bisa dihapus, dipotong (Cmd+X), atau diganti dengan mengetik dan paste. Kodenya di `pane/agent_keys.rs`.
-- Terminal Background disembunyikan selama CLI agent berjalan dan untuk program layar penuh.
-- Drag di output agent membuat seleksi RaKit (Cmd+C), sedangkan klik biasa tetap diteruskan ke agent. Permintaan salin dari program (OSC 52) ditulis ke clipboard; program tidak bisa membacanya.
-- Bar agent menampilkan logo agent (nama di tooltip, seperti RaKit lama) dan tombol berlabel.
-- Bar agent memuat tombol lampiran, Explorer, dan Git Changes.
-- Deteksi memakai command dari composer, lalu proses foreground PTY, sehingga alias ikut dikenali di sesi lokal.
+**25 December 2026, at the project owner’s request.** Follow Warp’s handling of CLI agents such as Codex and Claude Code. This extends the original RaKit feature set and excludes Warp’s cloud Agent Mode.
 
-## D22. Status CLI agent dan kirim konteks ke agent
+- Users type directly into the agent’s own input. The project owner rejected a trial of a separate Warp-style prompt.
+- While an agent runs, RaKit translates Mac editing shortcuts for its input. Cmd+←/→ moves to the start or end of the line, Cmd+Backspace deletes the line, Option+←/→ moves by word, Option+Backspace deletes a word and Shift+Enter inserts a newline. Clicking on the cursor line moves the cursor. Users can delete a selection on that line, cut it with Cmd+X or replace it by typing or pasting. See `pane/agent_keys.rs`.
+- Hide Terminal Background while a CLI agent or full-screen program runs.
+- Dragging across agent output creates a RaKit selection for Cmd+C. Ordinary clicks pass through to the agent. Programs can write to the clipboard via OSC 52 copy requests but cannot read it.
+- The agent bar shows the agent logo with its name in a tooltip, as in the original RaKit, alongside labeled buttons.
+- The bar includes buttons for attachments, Explorer and Git Changes.
+- Detection checks the composer command first and then the foreground PTY process, so local sessions also recognize aliases.
 
-**25 Desember 2026, atas permintaan pemilik proyek.** Lanjutan D21.
+## D22. Show CLI agent status and send context to agents
 
-- Status agent (Claude Code dan Codex) dibaca dari hook milik agent, bukan dari menebak isi terminal. Hook dipasang atau dihapus hanya lewat tombol di Settings, digabung dengan konfigurasi pengguna dan dibackup. Hook diam di luar pane RaKit dan hanya mengirim jenis kejadian. Bila tidak ada kabar 2 detik setelah Ctrl+C, giliran dianggap dibatalkan. Sesi SSH belum didukung.
-- Seleksi kode dari preview, hunk, file, dan komentar review dari Git Changes bisa ditempel ke input agent dengan format prompt seperti Warp. Teks tidak pernah dikirim otomatis.
-- Settings → Terminal → Input memuat pilihan bar agent (`terminal.agentBar`) dan daftar command tambahan yang dianggap agent (`terminal.agentCommands`). Kedua key ini baru dan tidak ada di RaKit lama.
+**25 December 2026, at the project owner’s request.** Extends D21.
 
-## D23. API key AI disimpan di file
+- Claude Code and Codex report status through their own hooks. RaKit does not infer status from terminal content. Only the Settings buttons install or remove hooks. RaKit backs up the user’s configuration and merges the changes. Hooks stay silent outside RaKit panes and send only event types. After Ctrl+C, two seconds of silence means the turn was canceled. SSH sessions were unsupported at this stage.
+- Users can paste selected code from a preview, or hunks, files and review comments from Git Changes, into the agent input as a Warp-style prompt. RaKit never submits the text automatically.
+- Settings → Terminal → Input originally held the agent bar option (`terminal.agentBar`) and a list of additional commands to recognize as agents (`terminal.agentCommands`). Both keys were new to RaKit Native. D38 later moved these controls.
 
-**25 Desember 2026, atas permintaan pemilik proyek.** Mengubah bagian Keychain pada D5 untuk API key AI saja.
+<a id="d23-api-key-ai-disimpan-di-file"></a>
 
-- Build dev ditandatangani ad-hoc, sehingga Keychain meminta password lagi setelah setiap rebuild.
-- API key disimpan sebagai teks biasa di `~/Library/Application Support/RaKit Native/ai-keys.json` (folder `0700`, file `0600`), dibedakan menurut profil dan URL server. Lokasinya di luar `~/Documents` agar tidak ikut tersinkron.
-- Risiko yang diterima: program lain yang berjalan sebagai user yang sama bisa membacanya, dan file bisa ikut backup.
-- Key lama di Keychain tidak dibaca; isi ulang sekali di Settings → AI. Password SSH dan database tetap di Keychain.
+## D23. Store AI API keys in a file
 
-## D24. Profil normal dibuka untuk ditulis
+**25 December 2026, at the project owner’s request.** Changes the Keychain provision in D5 for AI API keys only. D35 later moved the file.
 
-**25 Desember 2026, atas permintaan pemilik proyek.** RaKit Native memakai dan menulis `~/Documents/RaKit`.
+- Development builds use ad hoc signing, so Keychain prompted for a password after every rebuild.
+- The original location was `~/Library/Application Support/RaKit Native/ai-keys.json` (directory `0700`, file `0600`). Keys were stored in plain text by profile and server URL, outside `~/Documents` to avoid syncing.
+- The owner accepted that other programs running under the same user account could read the file and backups could include it.
+- RaKit leaves old Keychain keys unread. Re-enter them once in Settings → AI. At this point SSH and database passwords still used Keychain.
 
-- Diperiksa: skema SQLite (`001-initial-schema.sql`), bentuk layout Terminal, ID shortcut, daftar font dan motif sama dengan RaKit lama. Diperiksa dari kode dan tes fixture, belum dengan menjalankan kedua aplikasi bergantian.
-- `terminal.agentBar` dan `terminal.agentCommands` pindah ke `native-settings.json`.
-- Sebelum tulisan pertama, settings, shortcut, gambar latar, dan database disalin ke `backups/before-native/`. Bila gagal, profil tetap hanya-baca.
-- Password SSH milik RaKit lama tetap hanya bisa dipakai di RaKit lama. Password yang disimpan RaKit Native juga tidak bisa dipakai di RaKit lama.
-- Jangan menjalankan kedua aplikasi bersamaan: layout tab yang ditutup terakhir menimpa yang lain.
+<a id="d24-profil-normal-dibuka-untuk-ditulis"></a>
 
-## D25. Editor Notes ditulis sendiri di GPUI
+## D24. Enable writes to the normal profile
 
-**25 Desember 2026.** Editor bawaan GPUI Kit tidak bisa menyembunyikan penanda Markdown per baris atau memakai ukuran teks berbeda, sehingga Live Preview RaKit tidak bisa dibuat di atasnya.
+**25 December 2026, at the project owner’s request.** RaKit Native reads and writes `~/Documents/RaKit`.
 
-- `rakit-app/src/notes/editor.rs` menggambar satu elemen teks per baris dan menangani IME, seleksi, undo, serta kursor sendiri. Mode Source memakai editor yang sama.
-- Blok kode, math, tabel, dan paragraf bertautan dirender dengan perender Markdown yang sudah ada.
-- Penyimpanan (`rakit-core/src/notes`) disalin dari `src-tauri/src/notes` pada `3cab6227` beserta tesnya.
-- Semua baris digambar tanpa virtualisasi; batas 64 KiB per catatan menjadi batas atasnya. Ukur pada benchmark, tambahkan virtualisasi bila perlu.
+- Code review and fixture tests confirmed that the SQLite schema (`001-initial-schema.sql`), Terminal layout structure, shortcut IDs, fonts and patterns matched the original RaKit. Alternating between the two running applications had yet to be tested.
+- `terminal.agentBar` and `terminal.agentCommands` moved to `native-settings.json`.
+- Before the first write, copy settings, shortcuts, background images and the database to `backups/before-native/`. If the backup fails, keep the profile read-only.
+- Each application could use only its own saved SSH passwords.
+- Avoid running both applications at once. The last one to close overwrites the other’s tab layout.
 
-## D26. Warna tema komunitas mengikuti RaKit lama
+## D25. Build a custom Notes editor in GPUI
 
-**25 Desember 2026, atas permintaan pemilik proyek.** Warna tema komunitas di seluruh aplikasi, bukan hanya popup menu bar, diturunkan dengan rumus `preset` di `themes.ts` RaKit lama, termasuk penyesuaian kontras teks dan aksen. Untuk warna, ini menggantikan acuan Winc di [desain](design.md); susunan dan kontrol tidak berubah. Peran `card` ditambahkan untuk blok yang di RaKit lama memakai `--card`.
+**25 December 2026.** GPUI Kit’s editor could neither hide Markdown markers on individual lines nor mix text sizes, both necessary for RaKit’s Live Preview.
 
-## D27. Quake mengubah jendela utama menjadi panel selama tampil
+- `rakit-app/src/notes/editor.rs` draws one text element per line and handles IME, selection, undo and the cursor. Source mode uses the same editor.
+- The existing Markdown renderer handles code blocks, math, tables and paragraphs with links.
+- The storage implementation (`rakit-core/src/notes`) and tests came from `src-tauri/src/notes` at `3cab6227`.
+- The editor draws all lines without virtualization. The 64 KiB limit per note bounds the work. Measure it during benchmarking and add virtualization if needed.
 
-Seperti RaKit lama, Quake harus berupa NSPanel non-activating agar tetap di atas Space lain dan app fullscreen. GPUI tidak bisa memindahkan workspace antar jendela, jadi class jendela utama ditukar ke `GPUIPanel` saat tampil dan dikembalikan saat ditutup. Ini bergantung pada internal GPUI (ivar dan method kedua class identik) serta selector privat `_setPreventsActivation:`. Periksa ulang setiap upgrade GPUI.
+## D26. Derive community theme colors as in the original RaKit
 
-## D28. Kata sandi PostgreSQL hanya disimpan di memori
+**25 December 2026, at the project owner’s request.** Apply the `preset` formula from the original RaKit’s `themes.ts` throughout the app, including the menu bar popup. Keep the text and accent contrast adjustments. This supersedes the Winc color reference in the [design guide](design.md). Layout and controls stay the same. Add a `card` role for blocks that used `--card` in the original RaKit.
 
-**26 Desember 2026, atas keputusan pemilik proyek.** RaKit Native meminta kata sandi saat membuka koneksi PostgreSQL. Kata sandi yang diterima server dapat dipakai selama koneksi terbuka. Menutup koneksi, mengganti target, atau keluar dari aplikasi mengakhiri masa pakainya.
+## D27. Turn the main window into a panel while Quake is visible
 
-Keputusan ini menggantikan ketentuan Keychain untuk PostgreSQL di D23. Referensi kredensial pada profil lama dipertahankan agar RaKit lama tetap dapat memakai profil tersebut.
+As in the original RaKit, Quake needs a nonactivating NSPanel to stay above other Spaces and full-screen apps. GPUI cannot move a workspace between windows, so RaKit switches the main window’s class to `GPUIPanel` when showing Quake and restores it on close. This depends on GPUI internals (identical instance variables and methods in both classes) and the private selector `_setPreventsActivation:`. Recheck on every GPUI upgrade.
 
-## D29. Rupa Winc diterapkan sekarang lewat sistem desain
+## D28. Keep PostgreSQL passwords in memory only
 
-**26 Desember 2026, atas permintaan pemilik proyek.** Penundaan kartu bergaya Winc di D14 berakhir: UI dirapikan mengikuti [sistem desain](design.md) tanpa menunggu paritas rupa dengan RaKit. Perilaku tetap mengikuti RaKit, dan warna tetap dari tema RaKit (D26).
+**26 December 2026, by the project owner’s decision.** RaKit Native prompted for a password when opening a PostgreSQL connection. Once accepted by the server, the password remained available until the connection closed, the target changed or the app quit.
 
-## D30. Database Workspace hanya membuka satu koneksi
+This superseded D23’s Keychain provision for PostgreSQL. Existing profiles retained their credential references so the original RaKit could keep using them. D32 later allowed local password storage.
 
-**26 Desember 2026, atas permintaan pemilik proyek.** Membuka koneksi lain menutup koneksi yang sedang terbuka. Tab tabel dari koneksi lama ikut tertutup, sedangkan tab query tetap ada dalam keadaan terlepas. Selama koneksi lama masih menjalankan sesuatu, pergantian ditolak.
+## D29. Apply Winc styling through the design system now
 
-## D31. Profil server dengan password lama boleh diedit
+**26 December 2026, at the project owner’s request.** End D14’s deferral of Winc-style cards. Apply the [design system](design.md) without waiting for visual parity with RaKit. Keep RaKit behavior and theme colors (D26).
 
-**26 Desember 2026, dipilih pemilik proyek.** Profil yang menyimpan referensi Keychain dari RaKit lama sekarang bisa diedit. Kalau target koneksi (host, port, database, user, atau opsi lain) berubah, referensi password dilepas dan password diisi ulang saat menyambung. Kalau hanya nama yang berubah, referensi tetap disimpan. RaKit Native tidak pernah membaca atau menghapus item Keychain lama, jadi item itu tertinggal. Profil seperti ini juga boleh dihapus, dengan item Keychain yang sama tertinggal.
+## D30. Allow one open connection in Database Workspace
 
-## D32. Kata sandi PostgreSQL bisa diingat di file lokal
+**26 December 2026, at the project owner’s request.** Opening another connection closes the current one and its table tabs. Query tabs stay open but detached. Reject the switch while the current connection is busy.
 
-**26 Desember 2026, dipilih pemilik proyek.** Mengubah D28: kata sandi tidak lagi hanya di memori.
+## D31. Allow edits to server profiles with legacy passwords
 
-- Centang **Ingat password** (bawaan aktif) ada di dialog sambung dan di wizard.
-- Disimpan sebagai teks biasa di `~/Library/Application Support/RaKit Native/database-passwords.json` (file `0600`), terikat pada profil dan target koneksinya. Target yang berubah tidak memakai kata sandi lama.
-- Kata sandi yang ditolak server dan profil yang dihapus membuang entrinya.
-- Risiko yang diterima sama dengan D23: program lain yang berjalan sebagai user yang sama bisa membacanya, dan file bisa ikut backup.
-- Keychain tidak dipakai karena build dev ditandatangani ad-hoc.
+**26 December 2026, chosen by the project owner.** Users can edit profiles containing Keychain references from the original RaKit. Changing the connection target (host, port, database, user or other options) removes the password reference and requires re-entry on connection. Renaming alone preserves the reference. RaKit Native never reads or deletes the old Keychain item. It stays in Keychain even if the user deletes the profile.
 
+<a id="d32-kata-sandi-postgresql-bisa-diingat-di-file-lokal"></a>
 
-## D33. Aplikasi dibuat ringan: database hanya SQLite dan PostgreSQL
+## D32. Allow PostgreSQL passwords to be saved locally
 
-**26 Desember 2026, dipilih pemilik proyek.** RaKit Native pada dasarnya aplikasi terminal, jadi yang jarang dipakai dibuang.
+**26 December 2026, chosen by the project owner.** Amends D28 to allow persistent storage.
 
-- Database hanya SQLite dan PostgreSQL. MySQL, MariaDB, TiDB, CockroachDB, YugabyteDB, TimescaleDB, Redshift, ClickHouse, Redis, Valkey, Elasticsearch, OpenSearch, dan MongoDB dihapus. Menggantikan bagian paritas untuk konektor itu.
-- Profil konektor yang dihapus tetap tersimpan di vault, tampil dengan ikon server, dan tidak dibuka.
-- Pratinjau Markdown tidak lagi menggambar Mermaid dan rumus LaTeX; keduanya tampil sebagai teks.
-- Grammar sorotan Swift, C++, dan Ruby dihapus. File itu tampil tanpa warna.
+- **Remember password** defaults to checked in both the connection dialog and the wizard.
+- The original file was `~/Library/Application Support/RaKit Native/database-passwords.json` (mode `0600`). D35 later moved it. Plaintext passwords are tied to the profile and connection target. Changing the target prevents reuse.
+- Remove the entry if the server rejects the password or the user deletes the profile.
+- The owner accepted the same risks as in D23. Other programs running as the same user can read the file and backups may include it.
+- Ad hoc signing of development builds ruled out Keychain.
 
-## D34. Kata sandi SSH disimpan di file lokal
+## D33. Keep the app lightweight and limit Database to SQLite and PostgreSQL
 
-**27 Desember 2026, atas permintaan pemilik proyek.** Penyimpanan password SSH di Keychain pada D23 diganti file lokal. Terminal SSH, SFTP, dan Port Forwarding memakai penyimpanan yang sama.
+**26 December 2026, chosen by the project owner.** RaKit Native is primarily a terminal, so the project dropped rarely used features.
 
-- Setiap password yang disimpan memakai satu file di `~/Library/Application Support/RaKit Native/ssh-passwords/` dengan izin file `0600` dan direktori `0700`. Profil terisolasi memakai subdirektori `ssh-passwords` di root profilnya.
-- File berisi teks biasa. Password terikat ke profil dan alamat, pengguna, serta port SSH. Mengganti atau menghapus password membersihkan file lama setelah perubahan profil berhasil.
-- Referensi lama tetap bisa dibaca dari vault. Isi ulang password sekali lewat Edit host untuk mengganti referensi Keychain Native dengan referensi file. Item Keychain yang lama tidak dibaca atau dihapus oleh RaKit Native.
+- Keep SQLite and PostgreSQL. Remove MySQL, MariaDB, TiDB, CockroachDB, YugabyteDB, TimescaleDB, Redshift, ClickHouse, Redis, Valkey, Elasticsearch, OpenSearch and MongoDB. This supersedes parity requirements for those connectors.
+- Profiles for removed connectors remain in the vault and appear with a server icon. RaKit cannot open them.
+- Markdown previews display Mermaid diagrams and LaTeX formulas as text.
+- Remove the Swift, C++ and Ruby highlighting grammars. These files appear without syntax highlighting.
 
-## D35. File kredensial berada di direktori profil
+<a id="d34-kata-sandi-ssh-disimpan-di-file-lokal"></a>
 
-Atas permintaan pemilik proyek, lokasi file pada D23, D32, dan D34 dipindahkan ke root profil. Profil normal memakai `~/Documents/RaKit/` untuk `ai-keys.json`, `database-passwords.json`, dan `ssh-passwords/`. Profil terisolasi memakai root masing-masing.
+## D34. Store SSH passwords in local files
 
-Saat profil normal dibuka, RaKit memindahkan kredensial file dari Application Support sebelum jendela ditampilkan. Entri JSON milik profil lain tetap di lokasi lama. File lama dibersihkan setelah salinannya berhasil disimpan. Keychain tetap tidak diakses.
+**27 December 2026, at the project owner’s request.** Local files replace D23’s SSH Keychain storage. Terminal SSH, SFTP and Port Forwarding share the same store.
 
-File tetap berupa teks biasa dengan izin `0600`. Pemilik proyek menerima bahwa file bisa ikut sinkronisasi Documents dan backup.
+- Each saved password has its own file (mode `0600`, directory `0700`). The original normal profile location was `~/Library/Application Support/RaKit Native/ssh-passwords/` until D35. Isolated profiles use an `ssh-passwords` subdirectory at the profile root.
+- Each plaintext password is tied to the profile, SSH address, username and port. When replacing or deleting a password, remove the old file only after the profile update succeeds.
+- The vault can still load legacy references. Re-enter the password once through Edit host to replace a Native Keychain reference with a file reference. RaKit Native leaves old Keychain items unread and untouched.
 
-## D36. RaKit berdiri sendiri
+<a id="d35-file-kredensial-berada-di-direktori-profil"></a>
 
-**27 Desember 2026, atas permintaan pemilik proyek.** Aplikasi ini bernama RaKit dan tidak lagi mengacu ke versi Tauri lama.
+## D35. Keep credential files in the profile directory
 
-- Perilaku yang diharapkan ditentukan oleh repo ini ([fitur](features.md), [desain](design.md), dan keputusan). Repo lama bukan lagi acuan. Ini menggantikan "perilaku mengikuti RaKit" di D8, D14, D15, D21, dan D29 sebagai syarat.
-- Paritas bukan lagi syarat rilis, dan ambang benchmark yang relatif terhadap aplikasi lama (D9) dicabut.
-- Data yang sudah ada di `~/Documents/RaKit` harus tetap terbaca.
-- Bundle ID tetap `dev.rakit.native.dev`. Lokasi lama `Application Support/RaKit Native` tetap dikenali sebagai sumber migrasi kredensial pada D35.
-- Keputusan lama yang menyebut "RaKit Native" atau "RaKit lama" dibiarkan sebagai sejarah.
+At the project owner’s request, move the files from D23, D32 and D34 to the profile root. The normal profile stores `ai-keys.json`, `database-passwords.json` and `ssh-passwords/` under `~/Documents/RaKit/`. Each isolated profile uses its own root.
 
-## D37. Dialog Git memakai fade dan slide
+When opening the normal profile, RaKit migrates file-based credentials from Application Support before showing the window. JSON entries belonging to other profiles stay in the old location. RaKit cleans up old files only after saving the copies successfully. It never accesses Keychain.
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Di dialog Git, D16 tidak lagi membatasi gerak ke slide saja. Dialog dan latarnya muncul dengan fade dan geser (260 ms) serta hilang dalam 150 ms. Isi tab, menu, dialog aksi, baris daftar (bergantian), dan diff yang baru dibuka ikut fade. Indikator tab meluncur, dan panah perubahan menggulir halus. Reduce Motion tetap mematikan semuanya. Dialog dan panel lain masih mengikuti D16.
+Files remain in plain text with mode `0600`. The project owner accepts that Documents sync and backups may include them.
 
-## D38. Settings dirapikan menurut fungsinya
+<a id="d36-rakit-berdiri-sendiri"></a>
 
-**28 Desember 2026, atas permintaan pemilik proyek.**
+## D36. RaKit stands on its own
 
-- Terminal mendapat tab Agents: agent bar, perintah agent tambahan, notifikasi agent, relay SSH, dan hook status. Ini memindahkan agent bar dan perintah tambahan dari Terminal → Input (D22). Tab Notifications hanya berisi notifikasi command panjang.
-- Input type pindah ke Terminal → Input. Close to menu bar dan Hide from Dock pindah ke General → Menu Bar. Pengaturan font Notes pindah ke General → Appearance.
-- Field Name pada AI dihapus dari UI. Key `/ai/name` tetap dibaca dan ditulis preset, jadi format data tidak berubah.
-- Key baru `/nativeAi/commit` (default aktif) mengatur draf pesan commit AI di Git.
-- Kontrol yang sedang tidak berpengaruh tampil nonaktif. Dock tidak disembunyikan bila menu bar tidak punya item.
+**27 December 2026, at the project owner’s request.** The app is named RaKit. The original Tauri version is no longer a reference.
 
-## D39. Composer menjadi kartu mengambang
+- This repository defines expected behavior through the [feature inventory](features.md), [design guide](design.md) and decision record. This supersedes the requirement in D8, D14, D15, D21 and D29 to follow the original RaKit’s behavior.
+- Parity is no longer a release requirement. D9 benchmark thresholds relative to the original app are withdrawn.
+- Existing data in `~/Documents/RaKit` must remain readable.
+- The bundle ID stays `dev.rakit.native.dev`. RaKit still recognizes the old `Application Support/RaKit Native` location as a migration source for D35.
+- Earlier references to “RaKit Native” and “the original RaKit” remain as historical context.
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Composer tidak lagi menyatu dengan kartu pane dengan satu garis pemisah. Ia tampil sebagai kartu sendiri, dan mendapat border serta glow warna aksen saat fokus. Tidak ada animasi terus-menerus.
+## D37. Combine fades and slides in the Git dialog
 
-## D40. Layar awal terminal dan penanda command selesai
+**28 December 2026, at the project owner’s request.** Lift D16’s slide-only restriction for Git. The dialog and backdrop fade and slide in over 260 ms and disappear over 150 ms. Tab content, menus, action dialogs, staggered list rows and newly opened diffs also fade in. The tab indicator slides and the change arrows scroll smoothly. Reduce Motion disables all of these effects. Other dialogs and panels still follow D16.
 
-**28 Desember 2026, atas permintaan pemilik proyek.**
+## D38. Organize Settings by function
 
-- Terminal kosong menampilkan sapaan, folder terakhir, host SSH, command tersimpan, dan shortcut. Pengaturan lama (`show terminal shortcuts`) mengatur seluruh layar ini. Kartu hanya muncul di shell lokal. Command tersimpan hanya diisikan ke composer, tidak dijalankan.
-- Di layar ini motif background muncul dengan fade sekali. Command yang berjalan 5 detik atau lebih meninggalkan garis hijau atau merah yang memudar di atas composer. Ini pengecualian dari D16. Tidak ada animasi terus-menerus, dan Reduce Motion mematikan keduanya.
-- Block yang sukses mendapat garis tepi hijau, seperti block gagal yang sudah bergaris merah.
+**28 December 2026, at the project owner’s request.**
 
-## D41. Hanya kegagalan yang ditandai
+- Add an Agents tab under Terminal for the agent bar, additional agent commands, agent notifications, SSH relay and status hooks. The agent bar and additional commands move here from Terminal → Input (D22). Notifications now covers only long-running commands.
+- Move Input type to Terminal → Input, Close to menu bar and Hide from Dock to General → Menu Bar, and Notes font settings to General → Appearance.
+- Remove the AI Name field from the UI. Presets still read and write `/ai/name`, preserving the data format.
+- Add `/nativeAi/commit` (enabled by default) to control AI commit message drafts in Git.
+- Disable controls that currently have no effect. Keep the Dock icon visible when there is no menu bar item.
 
-**28 Desember 2026, atas permintaan pemilik proyek.**
+## D39. Float the composer in its own card
 
-- Menggantikan bagian D40 tentang warna hijau: block sukses tidak punya garis tepi, dan command lama yang sukses tidak memunculkan kilatan.
-- Block gagal tetap bergaris merah, dan command yang gagal setelah 5 detik atau lebih tetap memunculkan kilatan merah.
+**28 December 2026, at the project owner’s request.** Previously, a single divider separated the composer from the rest of the pane card. Give the composer its own card with an accent-colored border and glow on focus. No continuous animation.
 
-## D42. Gerak di popup menu bar
+## D40. Add a terminal welcome screen and command completion indicators
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Saat dibuka dan ditutup, seluruh window popup (termasuk bayangannya) fade sambil turun atau naik 10 pt lewat animasi AppKit (220 ms masuk, 160 ms keluar). Popup dibuka dengan data terakhir supaya tidak terisi bertahap. Angka CPU, GPU, dan RAM, grafik batang, serta meter RAM bergerak ke nilai baru tiap sampel. Bagian yang dibuka ikut fade dan chevron-nya berputar. Tidak ada animasi terus-menerus, dan Reduce Motion tetap mematikan semuanya.
+**28 December 2026, at the project owner’s request.**
 
-## D43. Tombol lompat Terminal meluncur dan menggulir halus
+- An empty terminal shows a greeting, recent folders, SSH hosts, saved commands and shortcuts. The existing `show terminal shortcuts` setting controls the entire screen. Cards appear only in local shells. Selecting a saved command fills the composer without running it.
+- The background pattern fades in once on this screen. Commands that run for at least 5 seconds leave a fading green or red line above the composer. These are exceptions to D16. Neither animation loops and Reduce Motion disables both.
+- Give successful blocks a green border to complement the existing red border on failed blocks.
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Tombol "Jump to command start" dan "Jump to bottom" menjadi pill yang meluncur masuk dan keluar (180 ms, tanpa fade, sesuai D16). Klik keduanya menggulir daftar block dengan halus (280 ms) sampai tujuan; jarak yang lebih dari satu setengah layar dilompati lebih dulu. Scroll manual membatalkan gerak, dan Reduce Motion membuatnya langsung. Ini pengecualian D16 untuk daftar block; grid live tetap tanpa animasi.
+## D41. Mark failures only
 
-## D44. Predictive echo di Terminal
+**28 December 2026, at the project owner’s request.**
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Saat mengetik langsung ke grid lewat koneksi lambat, huruf digambar bergaris bawah sebelum server menjawab, mengikuti gagasan mosh. Prediksi baru tampil setelah server meng-echo satu huruf di baris yang sama dan delay echo-nya minimal 30 ms, sehingga prompt password tidak pernah menampilkan ketikan. Enter, tombol kontrol, escape sequence, resize, gerak kursor dari output lain, echo yang salah, atau echo lebih dari 3 detik mengulang dari awal. Program layar penuh tidak diprediksi. Deteksi SSH tidak dipakai karena tidak selalu tersedia; shell lokal menjawab terlalu cepat untuk memicunya. Kodenya ada di `crates/rakit-terminal/src/predict.rs`.
+- Supersede D40’s green indicators. Successful blocks have no border and long-running commands that succeed produce no flash.
+- Failed blocks keep their red border. Commands that fail after at least 5 seconds still trigger a red flash.
 
-## D45. Prototipe background ASCII Rosette
+## D42. Animate the menu bar popup
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Terminal Background mendapat satu pilihan beranimasi, ASCII Rosette, sekitar 10 fps. Animasi hanya jalan saat window aktif dan background terlihat; di belakang, saat tersembunyi, atau saat Reduce Motion aktif ia berhenti. Ini pengecualian dari D16 dan dari aturan tanpa animasi terus-menerus. Motif SVG tetap diam. Pilihan ini tetap prototipe sampai biaya CPU dan `phys_footprint` diukur pada build release. Kodenya ada di `crates/rakit-app/src/background/ascii.rs`.
+**28 December 2026, at the project owner’s request.** AppKit fades the entire popup window, including its shadow, while moving it 10 pt down on opening (220 ms) or up on closing (160 ms). Open with the latest data so the popup fills in all at once. CPU, GPU and RAM figures, bar charts and the RAM meter animate to each new sample. Expanding sections fade in and their chevrons rotate. No animation loops. Reduce Motion disables all effects.
 
-Hasil pilot (release, `ab0da2c` + perubahan lokal, daya AC, satu pane kosong, 3 run, sampel 30 detik): window depan 5,9–6,4% satu core dengan rosette, 0,5–8,9% tanpa (baseline tidak stabil). Window belakang 0,5% untuk keduanya pada run yang fokusnya benar-benar pindah. `phys_footprint` 69–78 MB dengan rosette, 62–75 MB tanpa. `WindowServer` tidak diukur.
+## D43. Slide Terminal jump buttons and scroll smoothly
 
-## D46. Terminal Background: Custom Image, ASCII Rosette, dan Off
+**28 December 2026, at the project owner’s request.** “Jump to command start” and “Jump to bottom” are pill-shaped buttons that slide in and out over 180 ms without fading, in line with D16. Either button scrolls the block list smoothly to its destination over 280 ms. For longer distances, jump straight to within one and a half screens of the destination first. Manual scrolling cancels the animation. Reduce Motion makes the jump instant. This exception to D16 applies to the block list. The live grid stays unanimated.
 
-**28 Desember 2026, atas permintaan pemilik proyek.** 81 motif SVG dihapus, sehingga bagian D45 tentang motif SVG diam tidak berlaku lagi. Nilai `backgroundAnimation` lama menampilkan ASCII Rosette tanpa menulis ulang `settings.json`; Off dan opacity 0% tetap menyembunyikan background.
+## D44. Predictive echo in Terminal
 
-ASCII Rosette diperkecil (font maksimal 9 pt, dari 14), berjalan sekitar 11 fps (tick 90 ms, sempat 4 fps), dan berhenti setelah 30 detik tanpa input keyboard atau mouse. Output terminal tidak dihitung sebagai input. Angka CPU di D45 diukur pada 10 fps dan ukuran lama; konfigurasi ini belum diukur ulang.
+**28 December 2026, at the project owner’s request.** Following an idea from mosh, Terminal underlines characters typed directly into the grid on slow connections while waiting for the server to reply. Prediction starts only after the server echoes a character on the same line with a delay of at least 30 ms. This keeps typing hidden at password prompts that disable echo. Enter, control keys, escape sequences, resizing, cursor movement caused by unrelated output, a mismatched echo or a delay over 3 seconds resets prediction. Full-screen programs are excluded. SSH detection is unreliable, so prediction relies on echo timing. Local shells respond too quickly to trigger it. See `crates/rakit-terminal/src/predict.rs`.
 
-## D47. 35 animasi ASCII
+## D45. Prototype the ASCII Rosette background
 
-**28 Desember 2026, atas permintaan pemilik proyek.** Terminal Background menawarkan 35 animasi ASCII, ASCII Rosette salah satunya, selain Custom Image dan Off. Semuanya memakai timer, ukuran, dan aturan berhenti yang sama (D46). Tiap animasi adalah fungsi murni dari waktu di `crates/rakit-app/src/background/patterns.rs`, tanpa state tersimpan. Biaya CPU per animasi belum diukur; pola yang mengisi banyak sel, seperti Plasma dan Clouds, kemungkinan lebih berat daripada Rosette.
+**28 December 2026, at the project owner’s request.** Add one animated Terminal Background option, ASCII Rosette, at about 10 fps. It runs only while the window is active and the background is visible. It stops when the window loses focus, the background is hidden or Reduce Motion is enabled. This is an exception to D16 and the rule against continuous animation. SVG patterns remain static. Treat the option as a prototype pending release measurements of CPU use and `phys_footprint`. See `crates/rakit-app/src/background/ascii.rs`.
 
+Pilot conditions were a release build at `ab0da2c` plus local changes, AC power, one empty pane, three runs and 30-second samples. With the window in front, Rosette used 5.9–6.4% of one core. The baseline was unstable at 0.5–8.9% without Rosette. In runs where focus actually moved away, the background window used 0.5% in both cases. `phys_footprint` was 69–78 MB with Rosette and 62–75 MB without it. The pilot did not measure `WindowServer`.
 
-## D48. Tawaran simpan host setelah `ssh` manual
+## D46. Limit Terminal Background to Custom Image, ASCII Rosette and Off
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Setelah `ssh` yang diketik manual berhasil login, pane menawarkan menyimpan host ke vault. Password tidak pernah diambil dari input login. Command dengan opsi yang tidak bisa disimpan di vault tidak ditawari. **Jangan tanya untuk host ini** disimpan di `ssh-ignored.json` di root profil (maksimal 200 entri). Untuk membatalkannya, hapus entri dari file itu.
+**28 December 2026, at the project owner’s request.** Remove all 81 SVG patterns, retiring D45’s provision for static SVGs. Legacy `backgroundAnimation` values display ASCII Rosette without rewriting `settings.json`. Off and 0% opacity still hide the background.
 
-## D49. `ssh` manual memakai password vault
+Reduce the maximum Rosette font size from 14 pt to 9 pt. Run at about 11 fps (90 ms ticks, briefly 4 fps during development) and stop after 30 seconds without keyboard or mouse input. Terminal output does not count as input. D45’s CPU figures came from the larger version at 10 fps. The revised configuration has yet to be measured.
 
-**29 Desember 2026, atas permintaan pemilik proyek.** `ssh user@host` yang diketik di shell lokal memakai password host tersimpan lewat askpass, tanpa mengetikkannya ke terminal.
+## D47. Offer 35 ASCII animations
 
-- User harus disebut di command dan sama dengan host tersimpan. Alamat dan port juga harus cocok. Command dengan opsi yang tidak bisa disimpan di vault (D48) tidak memakai password.
-- Env askpass hanya dipasang pada proses `ssh` itu. Socket hanya melayani anak proses tersebut, dan proses itu harus anak shell pane. Password tersimpan diberikan sekali.
-- Saat password dipakai, `StrictHostKeyChecking=ask` dipaksakan seperti pada host tersimpan. Berbeda dari tab vault, metode login lain (kunci, agent) tetap dicoba lebih dulu.
-- Password yang ditolak diminta ulang di terminal. Belum ada tombol untuk mematikan perilaku ini.
+**28 December 2026, at the project owner’s request.** Terminal Background offers 35 ASCII animations including ASCII Rosette, alongside Custom Image and Off. All share the timer, sizing and stop conditions from D46. Each animation is a pure function of time in `crates/rakit-app/src/background/patterns.rs` and stores no state. CPU use per animation remains unmeasured. Patterns that fill many cells, such as Plasma and Clouds, may cost more than Rosette.
 
-## D50. Pertanyaan OpenSSH tampil sebagai dialog
+<a id="d48-tawaran-simpan-host-setelah-ssh-manual"></a>
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Konfirmasi host key, password, passphrase, dan kode verifikasi tampil sebagai dialog di pane, untuk `ssh` manual maupun host tersimpan.
+## D48. Offer to save a host after a manual `ssh` login
 
-- Jawaban hanya disimpan di memori, diteruskan ke OpenSSH lewat askpass, dan tidak ditulis ke disk. Password yang diketik di dialog disimpan sementara di memori. Bila login berhasil, tawaran D48 mengisikannya (tersamar) ke form host, juga untuk host tersimpan yang belum punya password. Password baru ditulis ke disk saat pengguna menyimpan form.
-- Batal (atau Escape) mengakhiri percobaan login.
-- Jalur yang tidak memakai dialog tetap bertanya di terminal: jump host, `ssh` dengan `RemoteCommand` atau multiplexing kustom, `command ssh`, SFTP, dan Port Forwarding.
+**29 December 2026, at the project owner’s request.** After a successful login through a manually typed `ssh` command, the pane offers to save the host to the vault. RaKit never captures passwords from terminal login input. Commands with options the vault cannot store get no offer. **Don't ask for this host** records the choice in `ssh-ignored.json` at the profile root (up to 200 entries). Remove the entry from that file to undo the choice.
 
-## D51. Fokus composer sedikit diperhalus
+## D49. Use vault passwords for manual `ssh` commands
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Border dan glow `accent` saat fokus (D39) tetap ada, tetapi lebih tipis: border sekitar 56% dan glow sekitar 14%.
+**29 December 2026, at the project owner’s request.** Typing `ssh user@host` in a local shell uses the saved host password through askpass without typing it into the terminal.
 
-## D52. Cahaya sekali putar saat composer fokus
+- The command must specify a username matching the saved host. The address and port must also match. Commands with options the vault cannot store (D48) cannot use the password.
+- Set the askpass environment only for that `ssh` process. The socket serves only its children, and that process must itself be a child of the pane’s shell. Supply the saved password once.
+- When using a password, enforce `StrictHostKeyChecking=ask` as for saved hosts. Unlike vault tabs, manual commands still try other login methods (keys and agents) first.
+- At this stage, a rejected password prompted a retry in the terminal. There was no switch to disable this behavior. D50 later moved supported prompts into dialogs.
 
-**29 Desember 2026, atas permintaan pemilik proyek.** Setiap kali composer mendapat fokus, seberkas cahaya `accent` mengelilingi bordernya sekali (700 ms), lalu diam. Ini pengecualian dari D16. Tidak ada animasi terus-menerus, sehingga D39 tetap berlaku, dan Reduce Motion mematikannya. Biaya CPU belum diukur.
+## D50. Show OpenSSH prompts in dialogs
 
-## D53. Shell (PS1) menggunakan editor composer di samping prompt
+**29 December 2026, at the project owner’s request.** Show host key confirmation, password, passphrase and verification code prompts in pane dialogs for both manual `ssh` commands and saved hosts.
 
-**29 Desember 2026, atas permintaan pemilik proyek.** RaKit mempertahankan prompt dan output asli di grid. Saat shell terintegrasi siap, editor composer muncul di posisi kursor tanpa kartu D39. Editor berbagi pintasan dan jalur pengiriman dengan composer biasa. Program interaktif, layar alternatif, dan sesi tanpa penanda prompt tetap menerima input PTY. Perlakuan khusus agent di D21 tetap berlaku.
+- Keep replies in memory and pass them to OpenSSH through askpass without writing them to disk. Temporarily retain a password entered in the dialog. After a successful login, the D48 offer prefills the host form with the masked password, including for saved hosts that lack one. Write the password to disk only when the user saves the form.
+- Cancel or Escape ends the login attempt.
+- Jump hosts, `ssh` with `RemoteCommand` or custom multiplexing, `command ssh`, SFTP and Port Forwarding still prompt in the terminal.
 
-Profil dengan nilai `shell` memakai editor ini. Pilihan Shell (Raw) memakai nilai `raw` pada pengaturan yang sama untuk pengguna yang membutuhkan pemrosesan setiap ketikan oleh shell. Pendekatan ini mengikuti pemisahan prompt dan editor di Warp. Implementasi memakai komponen RaKit sendiri.
+## D51. Soften the composer focus effect
+
+**29 December 2026, at the project owner’s request.** Keep the focused composer’s `accent` border and glow from D39. Reduce the border opacity to about 56% and the glow to about 14%.
+
+## D52. Highlight the composer border once on focus
+
+**29 December 2026, at the project owner’s request.** Each time the composer gains focus, a streak of `accent` light travels around its border once over 700 ms and stops. This is an exception to D16. The animation does not loop, so D39 still applies. Reduce Motion disables it. CPU use remains unmeasured.
+
+## D53. Place the composer editor beside the Shell (PS1) prompt
+
+**29 December 2026, at the project owner’s request.** RaKit keeps the original prompt and output in the grid. When the integrated shell is ready, the composer editor appears at the cursor without the D39 card. It shares shortcuts and the command submission path with the regular composer. Interactive programs, alternate screens and sessions without prompt markers continue to receive PTY input. D21’s special handling for agents still applies.
+
+Profiles with the value `shell` use this editor. Shell (Raw) uses `raw` in the same setting for users who need the shell to process every keystroke. The approach follows Warp’s separation of prompt and editor, implemented with RaKit’s own components.

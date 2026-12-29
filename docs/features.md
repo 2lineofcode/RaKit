@@ -1,245 +1,344 @@
-# Inventaris fitur
+# Feature inventory
 
-Daftar ini menjelaskan cakupan RaKit dan status verifikasinya. Sebuah baris selesai bila alurnya berjalan dari entry point normal aplikasi, punya tes, dan batasannya tercatat.
-
-Status: ⬜ belum · 🟨 sebagian · ✅ terverifikasi
+A feature earns ✅ when it has tests, works through its normal entry point in the app, and has documented limits. 🟨 means partial implementation or incomplete validation. ⬜ means unavailable. Test counts below describe past runs. Unless a section says otherwise, validation refers to macOS.
 
 ## Linux
-- Jendela Linux memakai ID yang sama dengan peluncur desktop. Pada X11, ikon RaKit 64×64 dan WM_CLASS sudah diverifikasi melalui `xprop` saat `make run`. Tes instalasi memeriksa ikon dan StartupWMClass. Tampilan dock Wayland belum diverifikasi.
-- Shell lokal Linux menonaktifkan Instant Prompt Powerlevel10k agar pesan autocomplete dan prompt pertama langsung sampai ke terminal. Tema tetap dimuat.
-- Bilah tab mengikuti tepi kiri jendela. Terminal memilih font monospace yang tersedia bila font pilihan tidak terpasang, tanpa mengubah preferensi tersimpan.
 
-🟨 Dukungan eksperimental. Build debug dan pembukaan jendela X11 diuji pada Ubuntu 22.04 x86_64 dengan profil terpisah. Terminal menjalankan Zsh, lalu aplikasi keluar normal. Backend Wayland ikut dikompilasi, tetapi belum diuji di sesi Wayland. Status fitur di bawah tetap merujuk ke macOS.
+🟨 **Experimental.** An isolated debug build on Ubuntu 22.04 x86_64 opened an X11 window, ran Zsh and quit normally. The Wayland backend compiled but has yet to run in a Wayland session.
 
-- Tes lokal mencakup PTY, resize, penghentian proses anak, Notes, Explorer, SFTP lokal, askpass, pratinjau file, Ping loopback, dan Local Ports. SSH ke server nyata belum diverifikasi.
-- System Monitor membaca CPU, RAM, swap, tekanan memori (PSI), penyimpanan, jaringan, waktu mulai proses dan jumlah byte baca/tulis dari Linux. PSI memakai persentase waktu tunggu selama sepuluh detik terakhir dengan ambang peringatan 1% dan kritis 10%. Penghentian proses menggunakan pidfd dan dibatasi ke proses pengguna sendiri.
-- System Monitor mengelompokkan aplikasi dan mengambil ikon dari jendela X11 yang menyediakan PID dan ikon. Lokasi executable dapat dibuka di pengelola file. Di Linux dengan glibc, RaKit juga dapat mengembalikan memori bebas ke sistem.
-- Sensor bergantung pada sysfs dan, untuk NVIDIA, `nvidia-smi`. Kolom tanpa sumber data tetap kosong. CPU time share menunjukkan porsi waktu CPU di antara proses yang terlihat. Est. CPU W membagi daya CPU menurut porsi itu. Angka ini perkiraan dan tidak setara dengan Energy Impact macOS.
-- Quake memakai hotkey global X11, posisi tengah atas dan ukuran sesuai pengaturan. Di Wayland, aktifkan secara manual dan izinkan pintasan melalui portal GlobalShortcuts jika tersedia. Kompositor mengatur posisi jendela dan dukungan blur. RaKit membaca preferensi animasi GNOME saat dibuka.
-- Baki sistem memakai StatusNotifier melalui D-Bus. Menu menampilkan statistik CPU, memori dan jaringan. Saat baki aktif, X11 mendukung sembunyikan dari taskbar dan tutup ke baki. Di Wayland, RaKit meminta jendela diminimalkan. Ikon baki dan aktivasi hotkey belum diuji langsung.
-- Menu konteks Notes dan SFTP mendukung navigasi keyboard. Hasil kueri memakai pengurutan teks ICU sesuai bahasa. Pengaturan font menyaring pilihan yang tidak terpasang. X11 mendukung pilihan Alt kiri atau kanan, sedangkan Wayland memperlakukan keduanya sama. RaKit mencegah pengulangan pintasan Super. Input database memakai Ctrl+A, Ctrl+C dan Ctrl+Enter.
-- **Network Tools → Perangkat Lokal** menampilkan entri ARP dan Neighbor IPv6 dari `iproute2`, termasuk alamat IP, MAC, antarmuka dan status kernel. Nama berasal dari `/etc/hosts` atau pencarian balik cache mDNS melalui `resolvectl --network=no` untuk 256 entri pertama. Daftar diperbarui tiap lima detik selama tab terlihat. Perangkat yang belum tercatat tidak akan muncul dan entri lama tidak membuktikan perangkat masih aktif. **Local Ports** menampilkan soket TCP/UDP komputer sendiri.
-- Traceroute memakai paket sistem atau `~/.local/bin/traceroute`. IP Scanner dan Port Scan belum tersedia di Linux.
-- Target Linux mencakup pemantau perubahan, instalasi per pengguna, dan paket Debian melalui `make bundle-linux`. Tes Git Linux mencakup rebase, perlindungan indeks konflik, penanda HEAD dan diff merge pada Git 2.34.1. Pengujian riwayat remote memakai simulasi lokal. Saat unduhan SFTP akan menimpa file lokal di Linux, isi tujuan diperiksa saat pratinjau dan sebelum penggantian.
+### Desktop and terminal
 
-## Fase 0
+- The window ID matches the desktop launcher. On X11, `xprop` confirmed the 64×64 RaKit icon and `WM_CLASS` during `make run`. Installation tests check the icon and `StartupWMClass`. The Wayland dock still needs a visual check.
+- The local shell requires `/bin/zsh`. RaKit disables Powerlevel10k Instant Prompt so completion messages and the first prompt reach the terminal immediately. The theme still loads.
+- Tabs start at the left edge of the window. The font picker lists installed fonts. If a preferred terminal font is missing, RaKit uses an available monospace font and keeps the saved preference.
+- Super replaces Command. RaKit suppresses repeated Super shortcuts. The terminal also accepts Ctrl+Shift+C/V for copy and paste. X11 distinguishes left and right Alt for Meta. Wayland treats them alike. Database inputs use Ctrl+A, Ctrl+C and Ctrl+Enter. Query results use locale-aware ICU text sorting. Notes and SFTP context menus support keyboard navigation.
+- Quake uses an X11 global hotkey and opens at the top center at the configured size. On Wayland, enable Quake manually and authorize the shortcut through the GlobalShortcuts portal if available. The compositor controls positioning and blur. RaKit reads GNOME animation preferences at startup.
+- The system tray uses StatusNotifier over D-Bus. Its menu shows CPU, memory and network statistics. With the tray active, X11 supports hiding the taskbar entry and closing to the tray. On Wayland, RaKit requests minimization. The tray icon and hotkey activation still need live testing.
 
-Fondasi lokal sudah mencakup PTY, hook zsh, dan scrollback padat 20.000 baris. Uji awal mencakup input zsh, vim, less, htop, peluncuran Claude Code, cleanup, dead key, aksen, reflow, seleksi, dan pencarian. Pengujian CJK serta benchmark resmi masuk tahap validasi.
+### Monitoring and networking
 
-[Pilot Linux](benchmark.md#pilot-linux-29-desember-2026) mencakup input composer dan TUI, output panjang, scroll, tab, split, dan cleanup. Worker PTY mengurangi pemeriksaan saat diam. Decoder melewatkan pencarian penanda integrasi pada potongan yang pasti bebas penanda. Scrollback memakai ulang daftar gaya saat mengarsipkan baris dan menghindari reset ganda saat latar sel baru sudah sesuai.
+- System Monitor reads CPU, RAM, swap, memory pressure (PSI), storage, network, process start times and bytes read and written. PSI measures stall time over the last ten seconds, with warning and critical thresholds of 1% and 10%. Process termination uses pidfds and is limited to the current user's processes.
+- RaKit groups applications and takes icons from X11 windows that expose a PID and icon. Users can open an executable's location in the file manager. On glibc systems, RaKit can also return unused memory to the OS.
+- Sensors depend on sysfs and, for NVIDIA, `nvidia-smi`. Missing readings stay blank. **CPU time share** measures each process's share of visible CPU time. **Est. CPU W** allocates CPU power by that share. This estimate is distinct from macOS Energy Impact.
+- **Network Tools → Local Devices** shows IPv4 ARP and IPv6 neighbor entries from `iproute2`, including IP, MAC, interface and kernel state. Names come from `/etc/hosts` or cached reverse mDNS lookups via `resolvectl --network=no` for the first 256 entries. The visible tab refreshes every five seconds. Unrecorded devices are absent and stale entries do not prove reachability. **Local Ports** lists this computer's TCP and UDP sockets.
+- Traceroute uses the system package or `~/.local/bin/traceroute`. Port Scan and IP Scanner are macOS-only.
 
-## Fase 1: Terminal inti
+### Packaging and validation
 
-| Fitur | Status |
+Linux targets include a development watcher, per-user installation and Debian packaging via `make bundle-linux`. Local tests cover PTYs, resize, child termination, Notes, Explorer, local SFTP, askpass, file preview, loopback Ping and Local Ports. Linux Git tests cover rebase, protection of conflicted indexes, HEAD markers and merge diffs on Git 2.34.1. Remote history tests use a local simulation. SFTP downloads that overwrite a local file on Linux check its contents at preview time and again before replacement. Live SSH on Linux remains unverified.
+
+## Phase 0
+
+The local terminal foundation includes a PTY, Zsh hooks and compact scrollback for 20,000 lines. Early checks covered Zsh input, Vim, less, htop, launching Claude Code, cleanup, dead keys, accents, reflow, selection and search. CJK input and formal benchmarks remain open.
+
+The [Linux pilot](benchmark.md) covers composer and TUI input, long output, scrolling, tabs, splits and cleanup. The PTY worker checks less often while idle. The decoder skips integration marker searches for chunks known to contain none. Scrollback reuses style lists when archiving rows and avoids a second reset when the new cell already has the right background.
+
+## Phase 1 — Core terminal
+
+| Feature | Status |
 | --- | --- |
-| PTY lokal zsh login/interaktif, `ZDOTDIR` pengguna, cwd, cleanup proses turunan | 🟨 |
-| Grid: ANSI, truecolor, Unicode lebar dan gabungan, alternate screen, scrollback 100–20.000 | 🟨 |
-| Balasan DSR/DA/OSC, bracketed paste, mode keyboard aplikasi, mouse tracking | 🟨 |
-| Input langsung ke TUI, IME, Option as Meta | 🟨 |
-| Composer: multiline, soft wrap, Undo/Redo, submit terserialisasi, draft per pane | 🟨 |
-| Command block: cwd, durasi, exit, salin, lipat, sticky header | 🟨 |
-| Seleksi, salin, tempel, Smart Select, tautan | 🟨 |
-| Tab dan split: maks. 4 pane per tab, 16 total, fokus arah, maximize, konfirmasi tutup | 🟨 |
-| Simpan dan pulihkan layout | 🟨 |
-| Shortcut default, konteks halaman, dan `keybindings.json` | 🟨 |
-| Tema gelap/terang, font, ukuran, kursor | 🟨 |
+| Local interactive login Zsh, user `ZDOTDIR`, working directory and descendant cleanup | 🟨 |
+| ANSI, true color, wide and combining characters, alternate screen and 100–20,000 scrollback lines | 🟨 |
+| DSR, DA and OSC replies, bracketed paste, application keyboard modes and mouse tracking | 🟨 |
+| Direct TUI input, IME and Option as Meta | 🟨 |
+| Multiline composer, soft wrap, undo/redo, serialized submission and per-pane drafts | 🟨 |
+| Command blocks with working directory, duration, exit status, copy, folding and sticky headers | 🟨 |
+| Selection, copy, paste, Smart Select and links | 🟨 |
+| Tabs and splits, up to 4 panes per tab and 16 overall, directional focus, maximize and close confirmation | 🟨 |
+| Save and restore layouts | 🟨 |
+| Default shortcuts, page contexts and `keybindings.json` | 🟨 |
+| Light and dark themes, font, size and cursor | 🟨 |
 
-Pintasan Terminal, Notes, Database, dan System Monitor mengikuti halaman aktif. Kombinasi yang sama dapat dipakai di halaman berbeda. Pintasan workspace, seperti membuka Settings atau berpindah halaman, tetap tersedia lintas halaman.
+Terminal, Notes, Database and System Monitor shortcuts follow the active page. Pages can reuse the same shortcut. Workspace shortcuts such as opening Settings and switching pages remain available across pages.
 
-## Fase 2: Terminal lengkap
+## Phase 2 — Extended terminal
 
-| Fitur | Status |
+| Feature | Status |
 | --- | --- |
-| Shell (PS1) dengan editor di samping prompt asli | 🟨 Tes GPUI di Linux mencakup ⌘Delete, hapus ke kanan, seleksi, Shift+Enter, potong/tempel, undo/redo, Ctrl+R dan peralihan ke program interaktif. Tampilan macOS, IME dan SSH nyata belum diverifikasi. |
-| Shell (Raw) untuk plugin dan pemetaan tombol shell | 🟨 Pilihan profil diuji. Input langsung ke PTY. |
-| History SQLite, prefix ↑/↓, Ctrl+R, autosuggestion | 🟨 |
-| Completion: Fig statis, path, Git, Makefile, variabel, alias | 🟨 |
-| Find, filter blok, bookmark, Command Timeline | 🟨 |
-| Reorder tab, drag pane antar-tab, tab vertikal, pin, warna | 🟨 |
-| Explorer, preview, edit, Global Search | 🟨 |
-| Git: Changes, History, Branches, Stashes, Pull Requests, aksi commit | 🟨 |
-| Saved Commands dan template | 🟨 |
-| Command Palette dan Recent | 🟨 |
-| Quake: hotkey global, animasi, fullscreen, multi-monitor | 🟨 |
-| Notifikasi command panjang dan Codex; lampiran gambar agent (clipboard + Ctrl+V, D18); bar agent (D21); status agent, kirim konteks ke agent, dan command agent tambahan | 🟨 |
-| Terminal Background (35 animasi ASCII, foto, Off), opacity, blur, ligatur, thin strokes | 🟨 |
-| Settings lengkap, 100 tema, impor/ekspor tema, bahasa Inggris/Indonesia | 🟨 |
+| Shell (PS1) editor at the original prompt | 🟨 Linux GPUI tests cover ⌘Delete, forward deletion, selection, Shift+Enter, cut/paste, undo/redo, Ctrl+R and switching to interactive programs. macOS rendering, IME and live SSH remain open. |
+| Shell (Raw) for shell plugins and key bindings | 🟨 Profile selection tested. Keystrokes go directly to the PTY. |
+| SQLite history, prefix ↑/↓, Ctrl+R and autosuggestions | 🟨 |
+| Static Fig completions, paths, Git, Makefiles, variables and aliases | 🟨 |
+| Find, block filters, bookmarks and Command Timeline | 🟨 |
+| Tab reordering, dragging panes between tabs, vertical tabs, pins and colors | 🟨 |
+| Explorer, preview, editing and Global Search | 🟨 |
+| Git Changes, History, Branches, Stashes, Pull Requests and commit actions | 🟨 |
+| Saved Commands and templates | 🟨 |
+| Command Palette and Recent | 🟨 |
+| Quake global hotkey, animation, full screen and multiple displays | 🟨 |
+| Long command and Codex notifications, agent images, agent bar, status, context sharing and custom agent commands | 🟨 |
+| Terminal Background, opacity, blur, ligatures and thin strokes | 🟨 |
+| Settings, 100 themes, theme import/export, English and Indonesian | 🟨 |
 
-### Implementasi dan selisih di Fase 1 dan 2
+### Input and shell integration
 
-Status 🟨 menandai fitur yang masih punya selisih atau belum menyelesaikan validasi. Tes terisolasi mencakup beberapa alur, dan sidebar Timeline sudah dibuka lewat Ctrl+3 di jendela native.
+**Settings → Terminal → Input** applies to new tabs and connections.
 
-- Bahasa Indonesia: Settings → General → Language menerapkan kamus terjemahan pada UI Terminal. Teks tanpa entri terjemahan memakai bahasa Inggris. Pemeriksaan visual tiap layar masih terbuka.
-- Quake: Off, Slide, Fade, dan Genie berlaku saat buka dan tutup. Reduce Motion mematikan transisi. Quake masih memakai jendela utama. Selama Quake tampil, tombol window disembunyikan dan jendela utama menjadi panel non-activating (`GPUIPanel`) supaya tetap di atas Space lain dan app fullscreen. Quake menutup sendiri saat fokus pindah ke app lain. Fokus panel, IME, fullscreen Space, dan multi-monitor menunggu verifikasi di jendela macOS.
-- Terminal Background mendukung Custom Image, 35 animasi ASCII (D47), dan Off. Foto mengikuti pengaturan opasitas meski terminal kosong. Saat memilih foto, atur perbesaran (10–300%) serta posisi horizontal dan vertikal. Ruang kosong saat foto diperkecil diisi dengan warna latar terminal saat disimpan. Potongan mengikuti rasio panel saat Settings dibuka. Jika ukuran panel berubah, tepi gambar bisa terpotong lagi. Nilai motif lama menampilkan ASCII Rosette.
-- Layar awal terminal kosong (D40): sapaan, folder terakhir, host SSH, command tersimpan, dan shortcut. Belum diverifikasi di GUI.
-- Jendela: ukuran minimum 640 × 420 pt. Ukuran, posisi, dan layar jendela normal dipulihkan dari profil aktif saat restart.
-- History menggabungkan riwayat RaKit dan ekor `HISTFILE` lokal di memori. Ctrl+R memakai pencarian fuzzy dan menampilkan direktori, durasi, serta exit code jika tersedia.
-- Block: daftar virtual memakai tinggi baris yang mengikuti jarak pembatas dan header. Command Timeline ada di sidebar Explorer dengan pencarian, filter status, dan lompatan ke blok. Seleksi dan penyalinan teks dibatasi ke pane asal.
-- Find: menghitung dan menavigasi hasil dari grid command yang sedang berjalan.
-- Settings: Customize mengubah nama, warna tema, dan 16 warna ANSI di slot Light/Dark dengan preview sebelum Apply. Option as Meta memakai sisi tombol dari event AppKit. Kedua jalur masih perlu diuji di jendela native. Contoh input Shell (PS1) memuat teks prompt dari PTY Zsh terpisah dengan waktu tunggu terbatas. General → Appearance memuat UI font size 90–120% dengan key `general.uiFontScale`. Composer dan grid tetap memakai ukuran font Terminal. Pengaturan disimpan jika profil bisa ditulis.
+- **RaKit** (`rakit`, default) uses a floating composer and command blocks. On focus, an accent light travels around the border once in 700 ms unless Reduce Motion is on. The composer shrinks while a command runs and returns when it finishes.
+- **Shell (PS1)** (`shell`) keeps the original prompt and output in the grid. At an integrated prompt, the editor appears at the cursor without the floating card. It shares composer selection, word and subword navigation, history, suggestions, completion, syntax colors, paired punctuation and submission rules. ⌘Delete deletes to the beginning of the line, Fn+⌘Delete to the end. Shift+Enter inserts a newline. When scrolled above the prompt, the first Enter brings the draft back into view without running it. Interactive programs, alternate screens and sessions without prompt markers receive PTY input.
+- **Shell (Raw)** (`raw`) sends keystrokes straight to the PTY so shell widgets, bindings and completion can handle them. Output stays in the grid.
 
-- Warna tema komunitas diturunkan dengan rumus di D26.
-- Git memakai toolbar ringkas. Satu kotak pencarian History mencocokkan pesan, penulis, hash (minimal 4 karakter), dan nama file; Pull Requests memakai dropdown status dan tampilan penuh saat daftar kosong. Changes memakai tampilan pohon secara default dan file baru tampil dengan nomor baris. Diff Changes tampil berdampingan dengan font terminal dan warna sintaks. Tiap sisi hanya memuat barisnya sendiri; kurva di tengah, di antara kedua kolom nomor baris, menghubungkan blok perubahan dan menyempit ke titik sisipan atau penghapusan di sisi lainnya. Warna membedakan edit, sisipan, dan penghapusan, dengan sorotan pada kata yang berubah. Baris yang tidak berubah di luar konteks diringkas menjadi satu bilah; klik bilahnya untuk membukanya, termasuk sisa file di bawah hunk terakhir. Pada file berstatus Modified, tiap bilah hunk punya **Stage hunk** (grup Unstaged) atau **Unstage hunk** (grup Staged). Keduanya hanya mengubah index, dan ditolak jika diff sudah berubah sejak ditampilkan. File baru, terhapus, atau di-rename tetap di-stage per file. Header menampilkan jumlah baris, posisi perubahan, dan panah ke perubahan sebelum atau berikutnya; strip di tepi kanan menandai letak perubahan dan bisa diklik. Geser horizontal menggeser kedua sisi bersama, sedangkan nomor baris tetap di tempat. Lebar daftar file menyesuaikan jendela sampai diatur manual. Klik ganda pada pembatas untuk kembali ke lebar otomatis. Arahkan kursor ke nama file atau folder untuk melihat jalur lengkapnya. Tiap baris commit menampilkan jenis conventional commit sebagai chip, avatar penulis, dan tanggal singkat; arahkan kursor untuk melihat judul lengkapnya. Tab dapat diganti dengan tombol panah saat bilah tab fokus. Daftar commit di History, Branches, dan Stashes meminta halaman berikutnya saat digulir mendekati akhir. Daftar commit dan branch mendukung multi-select dan navigasi keyboard. Aksi Rebase Onto, Squash/Fixup, dan Compare sudah tersambung ke backend Git. Menu commit bisa menyalin info Git lengkap dan menyimpan patch. Aksi mutasi menangkap HEAD dan ref sebelum meminta konfirmasi atau membuka form. Aksi commit memakai dialog terpusat dengan konteks branch, hash, dan dampak operasi. Squash dan Edit Commit Message memakai editor multiline yang mempertahankan draf jika operasi gagal. Stash and continue menerima pesan opsional dan menawarkan terapkan ulang secara default.
-- Kotak pesan commit di Git Changes dapat membuat draf dengan provider AI yang dipilih. Permintaan berisi nama dan status hingga 32 file, dengan prioritas file staged. Draf dapat diedit sebelum pengguna menjalankan commit.
-- Command Palette: fallback fuzzy memakai skor Skim. Grup SSH menampilkan host tersimpan beserta endpoint dan mendukung koneksi serta Recent. Grup Notes membuka catatan dan grup Database membuka profil koneksi. Profil yang bisa ditulis juga menyediakan aksi New SSH host dan New note. Grup Terminal berisi New Tab, Split Right, Split Down, Maximize Pane, dan Close Pane beserta shortcutnya. Tab dengan satu pane yang masih kosong menampilkan petunjuk split di pojok kanan atas, yang bisa diklik untuk membelah pane. Keduanya belum diperiksa di jendela native.
-- Output block: baris logis panjang mengikuti lebar pane hingga batas retensi blok. Find menuju baris visual yang memuat hasil. Command yang sedang berjalan memakai grid terminal. Tautan HTTP(S) teks dan OSC 8 dapat dibuka dari klik atau menu konteks.
-- **Settings → Terminal → Input** berlaku untuk tab dan koneksi baru. **Shell (PS1)** menampilkan prompt asli di grid. Saat prompt terintegrasi siap, editor memakai fitur composer untuk seleksi, navigasi kata dan subkata, riwayat, saran, completion, warna sintaks dan pasangan tanda baca. ⌘Delete menghapus ke awal baris, Fn+⌘Delete ke akhir baris. Shift+Enter membuat baris baru. Saat melihat riwayat output di atas prompt, Enter pertama menampilkan kembali draf tanpa menjalankannya. Perintah yang dikirim mengikuti aturan riwayat composer. **Shell (Raw)** meneruskan ketikan langsung agar widget dan completion shell dapat mengolahnya. Kedua mode mempertahankan output di grid.
-- Composer: shortcut Ctrl+R dan Ctrl+Space mengikuti override. Option+. mengambil argumen terakhir saat Option as Meta aktif. Smart Select berlaku di composer dan output blok. Home/End menuju batas draft. Shift+End, Cmd+Shift+→, Ctrl+E, Cmd+Backspace, dan Cmd+Delete memakai batas baris logis. Ctrl+U dan Ctrl+K memotong baris logis untuk Ctrl+Y. Saran inline tampil di semua baris dan membungkus dari kiri; composer ikut membesar. Lebar bungkus dan saran yang tampil dari riwayat SSH belum diuji langsung. Composer menyusut dan naik kembali saat command berjalan dan selesai.
-- Explorer: Enter membuka preview file yang dipilih dari hasil ⌘F. Drop dari Finder ke folder menyalin file ke situ sebagai tambahan native.
-- Completion: heredoc menahan completion pada delimiter dan isi. Command substitution, backtick, dan process substitution memakai konteks perintah terdalam. Host untuk `ssh` diambil dari profil tersimpan, `~/.ssh/config` dan `known_hosts` di Mac ini. Di composer SSH, target Makefile dan alias Git dibaca dari server.
-- Panel preview membuka beberapa file dalam tab per terminal. Klik tab untuk berpindah atau seret ke tab lain untuk mengubah urutan tanpa mengganti file aktif. Titik menandai draf dan × menutup tab tersebut. Menu File terbuka memudahkan pemilihan tab di panel sempit. Jika isi file tetap sama, editor mempertahankan posisi kursor dan riwayat undo. Penyimpanan berjalan per file. Tab yang sedang disimpan baru bisa ditutup setelah proses selesai. Saat aplikasi dibuka ulang, susunan pane dan tab lokal dipulihkan.
-- Satu terminal bisa memiliki sampai 16 pane preview. Seret pegangan di kiri header untuk memindahkan satu pane beserta semua tabnya. Tepi pane tujuan membagi area itu, sedangkan tepi terluar membagi seluruh area kerja. Sorotan menunjukkan tujuan dan Escape membatalkan pemindahan.
-- Seret satu tab ke tepi untuk memisahkannya atau ke tengah maupun baris tab preview lain untuk menggabungkannya. Tunggu penyimpanan selesai sebelum memindahkan satu tab ke pane lain. Seret pembatas untuk mengubah ukuran dan klik ganda pada header untuk memperbesar atau mengembalikan pane.
-- Preview file: mode Source memakai lipatan dari parser editor dan shortcut Cmd+Option+[ / Cmd+Option+]. Preview gambar lokal dan SSH menampilkan dimensi piksel, Fit, dan 100%, termasuk format BMP dan ICO. Warna sintaks mengikuti tema. Mermaid dan rumus LaTeX di Markdown tampil sebagai teks (D33).
-- Shell lokal: setelah shell yang sudah siap keluar, pane yang sama memulai PTY baru setelah cleanup. Draft dan blok tetap berada di pane. Output command tanpa prompt akhir disimpan di memori dengan status Unknown.
-- Notifikasi: command panjang dan event Codex memakai notifikasi sistem GPUI. Event Codex dari tab lain memberi badge serta toast saat jendela aktif. Settings → Terminal → Agents menyediakan salin konfigurasi relay untuk SSH.
-- Tab: tab bisa difokus dan diurutkan melalui keyboard. Saat drag, pratinjau seukuran tab mengikuti pointer, target diberi garis, dan strip menggulir di tepinya. Escape membatalkan drag. Preview dan draft melekat pada pane. Menutup pane, tab, jendela, atau aplikasi meminta konfirmasi jika ada draft file.
+Ctrl+R and Ctrl+Space respect shortcut overrides. Option+. retrieves the last argument with Option as Meta enabled. Smart Select works in the composer and block output. Home/End move to draft boundaries. Shift+End, Cmd+Shift+→, Ctrl+E, Cmd+Backspace and Cmd+Delete use logical line boundaries. Ctrl+U and Ctrl+K cut logical line text for Ctrl+Y. Inline suggestions can span lines and wrap from the left as the composer grows. Wrap width and SSH history suggestions still need live checks.
 
-### Validasi fase 1 dan 2 (26 Desember 2026)
+History combines RaKit entries with the tail of the local `HISTFILE` in memory. Ctrl+R uses fuzzy search and shows directory, duration and exit code when available. Completion pauses for heredoc delimiters and bodies. Command substitution, backticks and process substitution use the innermost command context. Local `ssh` completions use saved hosts, `~/.ssh/config` and `known_hosts`. SSH completion reads Makefile targets and Git aliases on the server.
 
-`cargo test --workspace --locked`: 460 lulus. Alur utama tiap baris Fase 1 dan 2 (kecuali Quake, notifikasi, dan agent) sudah dijalankan di jendela native dengan profil terisolasi. Semua baris tetap 🟨 karena masing-masing masih punya bagian yang belum diverifikasi.
+After a ready local shell exits, cleanup runs and the pane starts a new PTY. The pane retains its draft and blocks. Output without a final prompt stays in memory with an Unknown status.
 
-Belum diverifikasi di jendela:
+### Output, tabs and navigation
 
-- IME (termasuk CJK) dan Option as Meta.
-- Quake, notifikasi, dan alur agent.
-- Restart shell setelah `exit`, batas scrollback dan reflow, batas 16 pane, buka tautan, Smart Select, override `keybindings.json`.
-- Font, ukuran, kursor, opacity, blur, foto latar, impor/ekspor tema, ligatur, thin strokes.
-- Completion path/variabel/alias, prefix ↑, bookmark, New file, preview gambar, Stashes dan sebagian aksi Git, edit/hapus Saved Command, Recent di Palette.
+- Virtualized block rows account for dividers and headers. Long logical lines wrap to pane width within the block retention limit. Running commands use the terminal grid. Find counts live grid matches and navigates to the visual line containing each result. Selection and copying stay within the originating pane. Click or use the context menu to open plain HTTP(S) and OSC 8 links.
+- The Explorer sidebar includes Command Timeline with search, status filters and jumps to blocks. Ctrl+3 opened it in a native window.
+- Tabs support keyboard focus and reordering. A full-size preview follows the pointer during a drag, a line marks the destination and the strip scrolls at the edges. Escape cancels. Previews and drafts follow their pane. Closing a pane, tab, window or the app asks for confirmation when file drafts exist.
+- The Command Palette uses Skim scoring for fuzzy fallback. SSH lists saved endpoints and supports connection and Recent. Notes opens notes and Database opens connection profiles. Writable profiles also offer New SSH host and New note. Terminal lists New Tab, Split Right, Split Down, Maximize Pane and Close Pane with shortcuts. A single empty pane has clickable split hints at the top right. The Terminal group and split hints still need native window checks.
 
-Batasan yang diketahui:
+### Explorer and file preview
 
-- Keypad application mode tidak didukung. Paste membuang karakter ESC di dalam isi bracketed paste.
-- Batas draft 64 KiB diperiksa saat tempel dan submit, bukan saat mengetik.
-- cwd pane tidak dipulihkan saat restart, sesuai format layout. Layout yang gagal dimuat hanya memberi pemberitahuan.
-- Command berawalan spasi tidak pernah disimpan ke history. Find dan filter memakai regex Rust.
-- Delete lokal memeriksa identitas file tepat sebelum memanggil `/usr/bin/trash`, tanpa folder staging.
-- Palette tidak punya Retry. Recent untuk catatan memakai path atau judul.
-- Quake memakai jendela utama. Notifikasi tidak memakai suara khusus. Blur hanya aktif/nonaktif.
-- Command agent tambahan hanya dikenali di sesi lokal.
-- "lines", "Version", dan placeholder pencarian Settings belum ikut bahasa yang dipilih.
+- Enter previews the selected ⌘F result. Dropping Finder files onto a folder copies them there.
+- A terminal supports up to 16 preview panes with multiple tabs each. Click a tab to switch or drag to reorder without changing the active file. A dot marks drafts and × closes a tab. The open files menu helps in narrow panes. Unchanged content preserves cursor position and undo history. Saves run per file. A saving tab cannot close or move to another pane until the save finishes. Local pane and tab layouts return after restart.
+- Drag the left header handle to move a whole pane with its tabs. Target pane edges split that pane, while outer edges split the whole workspace. A highlight shows the destination. Escape cancels. Drag one tab to an edge to split or to another preview's center or tab strip to merge. Drag dividers to resize and double-click a header to maximize or restore.
+- Source mode folds brace blocks with Cmd+Option+[ and Cmd+Option+]. Local and SSH image previews show pixel dimensions, Fit and 100%, including BMP and ICO. Syntax colors follow the theme. Markdown displays Mermaid and LaTeX as text (D33).
 
-## Fase 3: SSH
+### Git
 
-| Fitur | Status |
+- The compact toolbar has one History search box for message, author, hash (at least four characters) and filename. Pull Requests has a status dropdown and a full empty view. Changes defaults to a tree. New files show line numbers.
+- Changes shows side-by-side diffs in the terminal font with syntax colors. Each side contains only its own lines. Curves between the number columns connect changes and taper to insertion or deletion points. Colors distinguish edits, additions and deletions, with changed words highlighted. Click a collapsed context bar to expand unchanged lines, including the tail after the last hunk.
+- Modified files offer **Stage hunk** under Unstaged and **Unstage hunk** under Staged. Both update only the index and reject a diff that changed after display. Stage new, deleted and renamed files as whole files.
+- The header shows line counts, change position and previous/next arrows. Click the right edge markers to jump. Both sides scroll horizontally together with fixed line numbers. The file list fits the window until manually resized. Double-click its divider to restore automatic width. Hover over a file or folder for its full path.
+- Commit rows show a conventional commit type chip, author avatar and short date. Hover for the full title. Arrow keys switch tabs when the tab strip has focus. History, Branches and Stashes request another page near the end of the list. Commit and branch lists support multiple selection and keyboard navigation.
+- Rebase Onto, Squash/Fixup and Compare call the Git backend. The commit menu copies full Git details or saves a patch. Mutations capture HEAD and refs before confirmation or form entry. Commit dialogs show the branch, hash and consequences. Squash and Edit Commit Message keep multiline drafts on failure. Stash and continue accepts an optional message and defaults to reapplying the stash.
+- Git Changes can request an editable commit message from the selected AI provider. It sends names and statuses for up to 32 files, staged files first. The user initiates the commit.
+
+### Settings, windows and agents
+
+- **Settings → General → Language** applies the Indonesian dictionary to Terminal UI with English fallback. A visual review of every screen remains open.
+- **General → Appearance** sets UI font size from 90% to 120% (`general.uiFontScale`). The composer and grid use Terminal font size. Writable profiles save changes. Customize previews names, theme colors and 16 ANSI colors in Light/Dark slots before Apply. Community colors follow D26. Option as Meta reads the modifier side from AppKit. Both customization and modifier handling need native window checks. The PS1 example reads a real prompt from a separate Zsh PTY with a timeout.
+- The minimum window size is 640 × 420 pt. Restart restores normal window size, position and display from the active profile. The empty terminal shows a greeting, recent folders, SSH hosts, saved commands and shortcuts (D40). This screen still needs GUI verification.
+- **Terminal Background** offers Custom Image, 35 ASCII animations (D47) and Off. Photos respect opacity even in empty panes. Adjust zoom from 10% to 300% and horizontal and vertical position. Saving fills exposed space with the terminal background color. The crop uses the pane aspect ratio when Settings opened. Resizing can crop the edges again. Legacy motif settings display ASCII Rosette.
+- **Quake** uses Off, Slide, Fade or Genie for opening and closing. Reduce Motion disables transitions. On macOS the main window hides its controls and becomes a non-activating `GPUIPanel` over other Spaces and full-screen apps. Switching focus to another app dismisses it. Panel focus, IME, full-screen Spaces and multiple displays need macOS checks.
+- Recognized CLI agents keep their own input and expose an agent bar with attachment, Explorer and Git actions. Local image attachments replace the clipboard and simulate Ctrl+V (D18). Code selections and Git review context can be pasted into the agent without submitting. Extra agent commands are recognized only in local sessions.
+- Long commands and Codex events use GPUI system notifications. With the window active, Codex events in other tabs show a badge and toast. **Settings → Terminal → Agents** offers a copyable SSH relay configuration.
+
+### Phase 1 and 2 validation on December 26, 2026
+
+The locked workspace test run passed 460 tests. An isolated native window run exercised the main paths then present except Quake, notifications and agents. Each row still has unchecked behavior.
+
+**Outstanding native window checks**
+
+- IME including CJK, Option as Meta, Quake, notifications and agent workflows.
+- Shell restart after `exit`, scrollback limits and reflow, the 16-pane limit, opening links, Smart Select and `keybindings.json` overrides.
+- Fonts, size, cursor, opacity, blur, background photos, theme import/export, ligatures and thin strokes.
+- Path, variable and alias completion, prefix ↑, bookmarks, New file, image preview, Stashes, some Git actions, editing and deleting saved commands and Palette Recent.
+
+**Known limits**
+
+- Application keypad mode is unsupported. Bracketed paste strips embedded ESC characters.
+- Paste and submit enforce the 64 KiB draft limit. Typing can exceed it.
+- Layouts omit pane working directories. A load failure produces a notice only.
+- Commands beginning with a space never enter history. Find and filters use Rust regex syntax.
+- On macOS, local deletion checks file identity immediately before invoking `/usr/bin/trash`, without a staging directory.
+- The Palette has no Retry. Recent identifies notes by path or title.
+- Quake shares the main window. Notifications have no custom sound. Blur is an on/off setting.
+- “lines”, “Version” and the Settings search placeholder still ignore language selection.
+
+## Phase 3 — SSH
+
+| Feature | Status |
 | --- | --- |
-| Vault host, file kata sandi, askpass, urutan host | 🟨 |
-| Terminal SSH, integrasi Bash/Zsh, SSH manual, reconnect | 🟨 |
-| History, completion, Explorer, Git, dan lampiran gambar lewat SSH | 🟨 |
-| Port forwarding loopback | 🟨 |
-| SFTP dua panel, antrean, remote ke remote | 🟨 |
-| Tawaran simpan host setelah `ssh` manual berhasil | 🟨 |
+| Host vault, password files, askpass and host ordering | 🟨 |
+| SSH terminal, Bash/Zsh integration, manual SSH and reconnect | 🟨 |
+| Remote history, completion, Explorer, Git, file uploads and agent images | 🟨 |
+| Loopback port forwarding | 🟨 |
+| Dual-pane SFTP, queue and remote-to-remote transfers | 🟨 |
+| Offer to save a host or password after a manual login | 🟨 |
 
-- Vault SSH dibuka lewat ⌥3, menu workspace, atau Command Palette. Tab Host memiliki pencarian termasuk port eksplisit, urutan kartu dengan drag atau Alt+↑/↓, serta draft dan konfirmasi Remove yang bertahan saat halaman ditutup. Fokus kembali ke kontrol terakhir yang masih tersedia. "Buka di SSH" dari Network Tools mengisi pencarian bila alamat sudah tersimpan. Tes profil terisolasi meliputi tambah, edit, hapus, urutan SQLite dan rollback kredensial dengan penyimpanan tiruan. Terminal SSH, SFTP, dan Port Forwarding berbagi file kata sandi (D34). Password dari Keychain Native lama perlu diisi ulang lewat Edit host. Layout campuran lokal dan SSH dipulihkan bersama tab dan split-nya.
-- Tawaran simpan host (D48): muncul setelah shell server siap, dan **Simpan** membuka form host yang sudah terisi. Tidak muncul bila host sudah tersimpan, profil hanya-baca, shell server bukan Zsh atau Bash 4.4+, atau command memakai `-i`, `-J`, `-F`, `-o`, `-b`, `-c`, `-m`, opsi yang ditulis menempel (`-p2222`), atau URI `ssh://`. Tes mencakup wrapper Zsh dengan klien tiruan, parsing target, dan daftar abaikan. Bar dan form belum diperiksa di jendela native.
-- `ssh user@host` manual memakai password host tersimpan (D49). Tes mencakup wrapper Zsh dan askpass dengan klien tiruan, serta aturan pencocokan. Belum diverifikasi dengan OpenSSH dan server sungguhan, maupun di macOS.
-- Pertanyaan OpenSSH tampil sebagai dialog di pane (D50). Tes memakai klien tiruan. Teks prompt host key dan password sudah dicocokkan dengan OpenSSH 8.9 lewat `sshd` loopback. Tampilan dialog belum diperiksa di jendela native.
-- Kartu di tab Host tersusun dalam grid yang menyesuaikan lebar jendela. GPUI hanya membuat kartu untuk baris yang diperlukan saat tampilan digulir. Tes navigasi mencakup 500 host. Tombol panah memindahkan fokus antar kartu, dan Home/End menuju host pertama atau terakhir.
-- Port Forwarding menampilkan grid kartu tunnel yang menyesuaikan lebar jendela. Setiap kartu memuat alamat lokal, tujuan, status, serta aksi Start/Stop, Edit, Remove, dan pengurutan. Escape menutup dropdown host dan mempertahankan draft tunnel. Polling berhenti saat tampilan tersembunyi, sementara tunnel tetap aktif. Uji loopback melewatkan HTTP melalui tunnel dan memeriksa bahwa listener dilepas setelah Stop dan penutupan backend.
-- SFTP memuat dua panel, operasi file, drag antar-panel, menu konteks AppKit, peran tabel untuk aksesibilitas, tooltip shortcut, preview, dan antrean serial. Uji loopback mencakup upload, download, konfirmasi overwrite dan relay melalui dua koneksi SSH. Tes SFTP lokal juga mencakup pembatalan, operasi file, dan isolasi token panel. Jika jalur transfer terputus, worker menutup koneksi transfer dan mencoba menghapus file `.part` milik job lewat koneksi baru ke tujuan. Jika tujuan masih tidak tersedia, penghapusan dicoba lagi saat tujuan tersambung selama aplikasi masih berjalan. Uji loopback memastikan pembatalan menghapus file parsial, termasuk saat koneksi cleanup pertama gagal dan tujuan baru tersambung kemudian. Antrean cleanup tersimpan di memori.
-- Quit dari aplikasi membatalkan transfer dan koneksi SFTP yang sedang dibuka, menghentikan tunnel, serta menunggu worker Terminal sebelum memanggil Quit GPUI. Hook GPUI tetap menjadi jalur cadangan saat aplikasi keluar lewat jalur lain.
-- SSH manual dari Terminal mendukung `ssh host` dan opsi interaktif yang dikenali. Autentikasi dan banner masuk lewat PTY. Setelah prompt Zsh atau Bash 4.4+ siap, composer dan command blocks kembali tersedia di pane yang sama. `exit` atau login gagal mengembalikan prompt lokal. Remote command, tunnel, multiplexing kustom, dan `command ssh` tetap mengikuti OpenSSH biasa.
-- Composer SSH menolak baris Bash di atas 1.023 byte dan mempertahankan draft. Input Zsh panjang, multiline, atau bertab dikirim setelah widget Zsh menyatakan siap. Composer membersihkan draft setelah shell mengonfirmasi penerimaan dan ZLE menutup editor. Timeout, pembatalan, dan perubahan koneksi mempertahankan draft. Uji loopback mencakup draft 60 KiB dengan Unicode, tab, dan baris yang diawali `~.`.
-- Predictive echo (D44): di koneksi lambat, ketikan langsung ke grid digambar bergaris bawah sebelum server menjawab. Diuji ke server nyata dengan ping sekitar 200 ms lewat test terminal; belum diperiksa lewat tampilan app.
-- Layar koneksi SSH menampilkan tahap yang diamati dan waktu berjalan. SSH manual dapat melaporkan pemeriksaan konfigurasi, pembukaan koneksi, dan startup shell remote. Tab dari vault melaporkan persiapan PTY dan pembukaan koneksi. Saat output autentikasi atau banner tiba, area terminal langsung terlihat dan tetap menerima input.
-- SSH manual dan host tersimpan memakai integrasi Zsh atau Bash 4.4+ dan channel privat dari koneksi pane. Di composer SSH, riwayat RaKit di SQLite dibedakan menurut shell, pengguna, dan host yang dilaporkan sesi terintegrasi. Ekor file history shell di server ditambahkan ke memori. Completion membaca katalog shell, path dan ref Git remote.
-- Explorer menampilkan pohon, penanda status Git dan preview teks. Seret file atau folder ke terminal sesi asal untuk menyisipkan path ber-quote. Pencarian nama dan isi (perlu ripgrep di server), penyuntingan dan simpan, aksi file, serta preview gambar sampai 8 MB tersedia. Uji loopback membaca Explorer dan Git setelah membuka ulang sesi tersimpan dan melalui SSH manual. Lampiran agent dikompres lalu diunggah lewat subsystem SFTP pada koneksi pane. Batas input 16 MiB per batch masih dihitung sebelum kompresi.
-- Git membuka Changes, History, Branches, Stashes dan Pull Requests untuk repo remote. Changes mendukung diff, preview file baru, stage/unstage, discard dan commit. Aksi branch, commit dan stash yang ada di UI native memakai helper Git melalui koneksi pane. Helper mutasi memerlukan Bash di server. Pull Requests memakai GitHub CLI lokal.
+### Saved hosts and manual connections
 
-Rangkaian verifikasi otomatis meluluskan 276 tes library di `rakit-core`, `rakit-ssh`, dan `rakit-terminal`. Uji integrasi memakai profil sementara dan server OpenSSH loopback dengan kunci fixture. Konfigurasi klien fixture diteruskan melalui `ssh -F` di salinan build pengujian. Tes GPUI headless meliputi ⌥3, navigasi tab SSH dengan tombol panah, Escape, buka ulang, dan Quit. Interaksi AppKit, VoiceOver, dan gesture drag di jendela native masih menunggu validasi. Login dengan password, MFA, ProxyJump dan koneksi di luar loopback juga belum diuji. Status 🟨 mengikuti batas verifikasi tersebut.
+Open SSH with ⌥3, the workspace menu or Command Palette. Host search includes explicit ports. **Open in SSH** from Network Tools fills the search for an existing address. Drag cards or press Alt+↑/↓ to reorder. Arrow keys move between cards and Home/End jump to the first or last host. The responsive grid creates cards only for needed rows. Drafts and Remove confirmations survive leaving the page. Focus returns to the last available control. Mixed local and SSH layouts restore tabs and splits.
 
-## Fase 4: Network Tools, System Monitor, menu bar
+- **Saved host.** Opening a vault card starts a dedicated SSH PTY. The connection screen shows PTY preparation, connection opening and elapsed time. With a saved password, RaKit prefers password and keyboard-interactive authentication and disables public key authentication for that launch. Terminal, SFTP and Port Forwarding share the profile's SSH password files (D34–D35). Re-enter older native Keychain passwords through Edit host.
+- **Manual login.** In local Zsh, `ssh host` and recognized interactive options enter SSH in the same pane. RaKit checks configuration with `ssh -G` (five-second timeout), opens the connection and starts the remote shell. The screen reports observed stages and elapsed time. Authentication output and banners reveal the interactive terminal immediately. After `exit` or failed login the local prompt returns.
+- **Plain OpenSSH.** Existing shell functions, `command ssh`, remote commands, tunnels, custom multiplexing and noninteractive sessions bypass the wrapper's integrated session. They do not gain RaKit remote tools by matching a saved host.
 
-| Fitur | Status |
+### Authentication and save offers
+
+- Both integrated terminal paths use askpass for in-pane host key confirmation, passwords, passphrases and verification codes. Cancel or Escape aborts login. Answers remain in memory. Jump host questions can still appear in the terminal. Plain OpenSSH, SFTP and Port Forwarding do not use the pane dialog.
+- For a typed command, a saved password requires an explicit matching username (`user@host` or `-l user`) and case-insensitive address match. An explicit vault port must match the resolved port. If the vault port is unset, the command must omit the port or specify 22. Other authentication methods can run first. RaKit scopes askpass to the SSH child of the pane shell, supplies the saved password once and forces `StrictHostKeyChecking=ask` when using it. There is no separate opt-out.
+- After a **manual** integrated login reaches a Zsh or Bash 4.4+ prompt, RaKit checks the target once. **Save** opens a prefilled host form. A password entered in the dialog can populate the masked field for a new host or an existing matching username with no stored credential. Saving the form writes it to disk. Launching a vault card does not trigger the manual save offer.
+- A read-only profile, ignored target or matching host with credentials suppresses the offer. **Don't ask for this host** keeps up to 200 entries in `ssh-ignored.json` in the profile root, evicting the oldest first. Remove an entry to restore offers.
+- The manual wrapper skips the save target and saved password lookup for `-i`, `-J`, `-F`, `-o`, `-b`, `-c`, `-m` and `ssh://` destinations. Attached options such as `-p2222` bypass integration. Separate `-p 2222` is supported. A command can still receive pane dialogs even when it supplies no save target.
+
+### Integrated tools and attachments
+
+Both saved and manual connections use Zsh or Bash 4.4+ integration and the pane's private OpenSSH channel. Once ready, the default input mode provides the composer and command blocks. SQLite history separates sessions by reported shell, user and host. The tail of remote shell history is added in memory. Completion reads the remote shell catalog, paths and Git refs.
+
+- The SSH composer rejects Bash lines above 1,023 bytes and retains the draft. Long, multiline or tabbed Zsh drafts wait for the Zsh widget. The draft clears after shell acknowledgment and ZLE editor closure. Timeouts, cancellation and connection changes preserve it. Loopback tests covered a 60 KiB draft with Unicode, tabs and lines beginning with `~.`.
+- Predictive echo (D44) underlines direct grid input before the server replies on slow connections. A terminal test used a real server at about 200 ms ping. App rendering remains unchecked.
+- Explorer shows the tree, Git status and text previews. Drag a file or folder to its originating terminal to insert a quoted path. Name and content search require remote ripgrep. Editing, saving, file actions and image previews up to 8 MB are available.
+- Dropped or pasted local files use the current pane's SFTP subsystem on either integrated connection. RaKit uploads up to 16 regular files totaling 16 MiB to a private remote directory under `/tmp/rakit-images-…` and inserts the resulting paths. It preserves filenames and disambiguates duplicates. Without the tools channel, uploads are unavailable.
+- Agent images require a recognized remote agent with bracketed paste. RaKit limits input to 16 images and 16 MiB per batch before compression, then checks the prepared size again. It uploads the images and pastes remote paths or file URLs according to the agent, without submitting. Delivery checks the session, prompt and agent again.
+- Remote Git includes Changes, History, Branches, Stashes and Pull Requests. Changes supports diffs, new file previews, stage/unstage, discard and commit. Branch, commit and stash actions use the pane connection. Mutating helpers require remote Bash. Pull Requests uses the local GitHub CLI.
+
+### Port forwarding and SFTP
+
+- Responsive tunnel cards show local address, destination, status, Start/Stop, Edit, Remove and reordering. Escape closes the host dropdown and keeps the tunnel draft. Hiding the view stops polling while tunnels continue running. Loopback tests passed HTTP through a tunnel and checked listener release after Stop and backend shutdown.
+- SFTP provides two panels, file operations, cross-panel drag, AppKit context menus, accessible table roles, shortcut tooltips, previews and a serial queue. On interruption the worker closes the transfer connection and tries a fresh destination connection to remove the job's `.part` file. If unavailable, cleanup retries on destination reconnect while the app runs. The retry queue lives in memory.
+- Quit cancels transfers and pending SFTP connections, stops tunnels and waits for Terminal workers before quitting GPUI. A GPUI hook handles other exit paths.
+
+### SSH validation
+
+A recorded run passed 276 library tests across `rakit-core`, `rakit-ssh` and `rakit-terminal`. Integration tests used temporary profiles, loopback OpenSSH, fixture keys and a test build copy with client configuration passed via `ssh -F`.
+
+- Isolated tests covered host creation, editing, deletion, SQLite ordering, mock credential rollback and navigation with 500 hosts. Headless GPUI covered ⌥3, arrow navigation across SSH tabs, Escape, reopening and Quit.
+- Mock clients exercised the Zsh wrapper, askpass, prompts, target parsing, password matching and ignored hosts. Loopback `sshd` confirmed host key and password prompt wording with OpenSSH 8.9. The save bar, form, dialogs and manual password reuse still need live macOS checks.
+- Loopback checks read Explorer and Git after reopening a saved session and after manual SSH. SFTP tests covered uploads, downloads, overwrite confirmation, relay over two SSH connections and cancellation cleanup, including a failed initial cleanup followed by reconnect. Local tests covered cancellation, file operations and panel token isolation.
+- AppKit interactions, VoiceOver, native drag gestures, password login, MFA, ProxyJump and end-to-end connections beyond loopback remain open. The separate predictive echo test covered only that behavior.
+
+## Phase 4 — Network Tools, System Monitor and menu bar
+
+| Feature | Status |
 | --- | --- |
-| Ping dan riwayat insiden | 🟨 |
-| Traceroute, Port Scan, IP Scanner, Local Ports | 🟨 |
-| System Monitor: metrik, pohon proses, aksi proses | 🟨 |
-| Menu bar: popup, latency, network speed | 🟨 |
+| Ping and incident history | 🟨 |
+| Traceroute and Local Ports, plus Port Scan and IP Scanner on macOS or Local Devices on Linux | 🟨 |
+| System Monitor metrics, process tree and process actions | 🟨 |
+| Menu bar popup, latency and network speed | 🟨 |
 
-Network Tools dibuka lewat menu aplikasi, Command Palette, atau `⌥1`. Kelima alat mendukung pengiriman host antar-alat dan ke atau dari halaman SSH, riwayat host bersama di SQLite, serta pengaturan di Settings → Network Tools. Host, riwayat, dan pengaturan dapat disimpan bila profil bisa ditulis. Tes crate `rakit-network` lulus; belum diverifikasi di jendela native maupun jaringan LAN nyata (notifikasi Ping, izin Local Network, dan nama Bonjour memerlukan bundle `.app`). Resume Ping saat startup hanya berlaku bila `ping.resumeOnStartup` tersimpan eksplisit dan profil bisa ditulis. Kelima tab memakai navigasi segmented, field bersama dan tabel tanpa garis antarbaris. Ping menampilkan aksi Tambah host berlabel serta kontrol mulai dan berhenti yang ringkas.
+### Network Tools
 
-System Monitor dibuka lewat menu workspace, Command Palette, atau `⌥5`. Dashboard native memakai kolektor macOS untuk delapan kartu KPI, pohon proses, dan detail PID. Urutan kartu, lebar, dan visibilitas memakai tabel SQLite yang sama. Tes dengan profil terisolasi memeriksa layout tersimpan yang masih memuat kolom GPU, pembacaan metrik, detail PID, dan penghentian child uji. Pemeriksaan visual masih terbuka.
+Open Network Tools from the application menu, Command Palette or ⌥1. On macOS the five tools share SQLite host history, **Settings → Network Tools** and host handoff between tools and SSH. Saving hosts, history and settings requires a writable profile. Startup resumes Ping only with an explicitly saved `ping.resumeOnStartup` preference and a writable profile. Tabs use segmented navigation, shared fields and tables without row separators. Ping has a labeled Add host action and compact start and stop controls.
 
-Settings → General → Menu Bar memakai key `systray`. Klik kiri membuka popup System Monitor di bawah item. Klik kanan menampilkan Open RaKit dan Exit. Latensi mengambil hasil dari Ping yang sudah berjalan. Kecepatan menjumlahkan unduh dan unggah dari adaptor `en*`. Popup membaca CPU, GPU, RAM, jaringan, dan latensi saat terbuka, dengan grafik delapan sampel dan bagian yang bisa dibuka sesuai preferensi. Ping, SSH, dan Notes bisa dibuka langsung dari bagian masing-masing. Database menampilkan ringkasan profil. Popup sudah diperiksa (tema gelap Aura, bahasa Inggris, profil terisolasi): tampilan tertutup, Top Processes terbuka, popover CPU dan RAM, menu klik kanan, serta buka dan tutup lewat klik. Popup dan jendela utama memakai turunan warna yang sama (D26). Tema terang, bahasa Indonesia, bagian Ping, SSH, Notes, dan Database dalam keadaan terbuka, VoiceOver, serta beberapa layar belum diperiksa.
+The `rakit-network` tests passed. Native window and real LAN checks remain open. Ping notifications, Local Network permission and Bonjour names require an app bundle on macOS.
 
-## Fase 5: Notes
+### System Monitor
 
-Editor mengurutkan penanda dan gaya Markdown saat parsing agar tiap baris hanya memeriksa rentang yang mungkin bertumpang tindih. Tes mencakup gaya bersarang yang melintasi batas baris.
+Open the dashboard from the workspace menu, Command Palette or ⌥5. The macOS collector supplies eight metric cards, a process tree and PID details. Card order, width and visibility share a SQLite table. Isolated tests covered saved layouts containing the GPU column, metric collection, PID details and terminating a test child. Visual checks remain open. See [Linux](#linux) for collector differences.
 
-| Fitur | Status |
+### macOS menu bar
+
+**Settings → General → Menu Bar** uses the `systray` key. Left-click opens System Monitor below the item. Right-click offers Open RaKit and Exit. Latency comes from an active Ping. Speed sums downloads and uploads across `en*` adapters.
+
+While open, the popup reads CPU, GPU, RAM, network and latency, with eight-sample charts and configurable expandable sections. Ping, SSH and Notes open directly from their sections. Database shows a profile summary. The popup and main window derive colors the same way (D26).
+
+An isolated check in English with the dark Aura theme covered collapsed sections, expanded Top Processes, CPU and RAM popovers, the context menu and click-to-toggle behavior. Light themes, Indonesian, expanded Ping, SSH, Notes and Database sections, VoiceOver and multiple displays remain unchecked.
+
+## Phase 5 — Notes
+
+| Feature | Status |
 | --- | --- |
-| Explorer folder, CRUD, trash, impor, search | 🟨 |
-| Editor Source, autosave, konflik disk | 🟨 |
-| Live Preview termasuk edit tabel di tempat | 🟨 |
-| Reading view: GFM, HTML terfilter, sorotan kode (KaTeX dan Mermaid dihapus, D33) | 🟨 |
+| Folder Explorer, create, read, update, delete, trash, import and search | 🟨 |
+| Source editor, autosave and disk conflicts | 🟨 |
+| Live Preview with inline table editing | 🟨 |
+| Reading view with GitHub Flavored Markdown, filtered HTML and code highlighting | 🟨 |
 
-Notes dibuka lewat `⌥2`, menu aplikasi, atau Command Palette, dan memakai folder `notes/` di profil. Tes penyimpanan dan tes render tanpa jendela mencakup penyuntingan, autosave, tabel serta fokus Explorer setelah pencarian. Uji jendela macOS dengan profil terisolasi mencakup urutan menu workspace, Live Preview, Source, Reading view, menu klik kanan macOS di editor, checklist, penyuntingan sel dan keluar dari mode edit sel, drag antarfolder, serta Quit dan buka ulang setelah edit.
+Open Notes with ⌥2, the application menu or Command Palette. Notes live in the active profile's `notes/` directory. Each file must be UTF-8 Markdown up to 64 KiB, without NUL characters or hard links. During parsing the editor sorts Markdown markers and styles so each line checks only potentially overlapping spans. Tests cover nested styles across lines.
 
-Batasan yang diketahui:
+Storage and headless rendering tests cover editing, autosave, tables and Explorer focus after search. Isolated macOS window checks covered workspace menu order, Live Preview, Source, Reading view, the native editor context menu, checklists, entering and leaving cell editing, dragging between folders and quitting and reopening after edits.
 
-- HTML terfilter diproses di Reading view dan Live Preview. Tampilan tag format mengikuti perender native, misalnya `kbd` tampil dengan gaya kode.
-- Explorer menggulung selama drag di tepi daftar. Pembatalan drag dan gulir ketika pointer diam di tepi masih perlu diuji di jendela native.
-- Komposisi IME, batas ukuran, dan undo tercakup dalam tes editor. Input melalui metode CJK macOS dan AI dengan provider aktif masih perlu diuji di jendela native.
-- Popup menu bar menampilkan folder dan jumlah catatan langsung tanpa membaca isi Markdown.
+- Reading view and Live Preview filter HTML. Native formatting applies, so `kbd` looks like code. Mermaid and LaTeX remain plain text (D33).
+- Explorer scrolls during edge drags. Cancellation and scrolling with a stationary pointer at the edge still need native checks.
+- Editor tests cover IME composition, size limits and undo. macOS CJK input and AI with a live provider still need window checks.
+- The menu bar popup lists folders and direct note counts without reading Markdown content.
 
-## Fase 6: Database
+## Phase 6 — Database
 
-Wizard Add Database Connection hanya menampilkan SQLite dan PostgreSQL.
-
-Editor Database, pratinjau file, dan blok kode Markdown memakai Syntect untuk menjaga ukuran binary. Di pratinjau file, pelipatan mengikuti blok kurung kurawal. Eksekusi, pemilihan pernyataan, format, dan saran SQL tetap memakai jalurnya masing-masing.
-
-
-| Fitur | Status |
+| Feature | Status |
 | --- | --- |
-| Vault koneksi, impor URL, katalog, struktur, diagram | 🟨 |
-| Editor SQL: highlight, completion, format, snippet, file query | 🟨 |
-| Grid data: virtual, edit, tambah, hapus, ekspor | 🟨 |
-| SQLite, PostgreSQL | 🟨 |
-| Konektor lain (dihapus, D33) | ⬜ |
+| Connection vault, URL import, catalog, structure and diagrams | 🟨 |
+| SQL highlighting, completion, formatting, snippets and query files | 🟨 |
+| Virtual data grid, editing, insertion, deletion and export | 🟨 |
+| SQLite and PostgreSQL | 🟨 |
+| Other connectors, removed under D33 | ⬜ |
 
-Database dibuka lewat `⌥4`, menu workspace, atau Command Palette. Lingkupnya SQLite dan PostgreSQL. Workspace menampung hingga 12 tab dan menggulir deret tab agar tab yang baru diaktifkan terlihat. Pada deret tab, panah kiri dan kanan memindahkan fokus dan tab aktif. Home dan End membuka tab terluar, sementara Option dan panah menggeser urutan tab. Shift+F10 membuka menu tab yang terfokus. Tab dengan kueri aktif harus selesai atau dihentikan sebelum bisa ditutup. Close All dan Close Others menunggu penyimpanan file SQL yang berubah dan meminta konfirmasi untuk membuang perubahan jika draf belum tersimpan. Setelah penutupan, fokus kembali ke tab aktif, tombol New query, atau explorer. Klik nomor baris pada grid SQLite atau PostgreSQL untuk membuka detail dengan nilai yang dapat diseleksi dan disalin. Di grid, ⌘C menyalin seleksi teks jika ada, atau seluruh nilai sel yang terfokus.
+Open Database with ⌥4, the workspace menu or Command Palette. **Add Database Connection** offers SQLite and PostgreSQL. Unsupported profiles remain in the vault but cannot open. The initial SQLite migration includes profile, snippet and SQL file target tables. The application ID is `0x52614b74` and the schema version is `1`.
 
-Migrasi SQLite awal memuat tabel profil, snippet, dan target file SQL. Database memakai application ID `0x52614b74` dan versi skema `1`.
+### Workspace and navigation
 
-- Vault SQLite menyediakan wizard tiga langkah, tes koneksi, pindah path, ganti nama, dan hapus profil. Locate File menunggu kueri selesai sebelum mengganti path. Save & Open memakai ulang profil dengan path kanonik yang sama, termasuk profil lama yang mencatat path hanya di JSON target. Katalog bisa dibuka dari Command Palette. Explorer menyediakan filter, grup objek, menu konteks, dan navigasi keyboard. Shortcut Find mencari SQL saat editor fokus dan membuka filter objek di luar editor. Collapse all menutup filter objek, sementara Close all tersedia setelah kueri selesai. Pembatas Explorer mendukung panah, Home/End, dan reset dengan klik ganda. Tab mendukung seret untuk mengubah urutan. Tombol tambah membuka editor untuk profil SQL yang tersimpan, termasuk PostgreSQL yang belum tersambung. Nomor tab Query dihitung terpisah dari tab tabel dan diagram. Menutup koneksi menutup tampilan tabel dan diagram sambil mempertahankan draf di tab SQL hingga koneksi dipilih kembali. File SQL yang sudah dibuka tetap dapat disimpan ke lokasi asalnya. Menghapus profil menutup file SQL miliknya setelah penghapusan berhasil dan menunggu draf file tersimpan sebelum melanjutkan.
-- Aksi edit grid dan skema disembunyikan pada profil yang membuka database internal RaKit, termasuk lewat alias file yang terdeteksi saat katalog dimuat. Grid mempertahankan halaman terakhir saat memuat ulang dan menahan perubahan baris serta paginasi sampai halaman baru siap. Grid memuat halaman dengan sort dan filter kolom, pilihan baris, detail dan edit sel, tambah, ubah, duplikat dan hapus baris. Form baris memfokuskan kolom wajib pertama dan kembali ke field pertama yang masih kosong saat validasi gagal. Grid mendukung salin atau ekspor CSV/TSV/JSON/Markdown. JSON memakai daftar kolom dan baris jika label kolom duplikat agar setiap nilai tetap tersedia. Tanpa seleksi atau pencarian halaman, ekspor hasil kueri lokal mencakup semua baris yang dimuat setelah sort dan filter. Jika halaman SQLite di luar halaman pertama kosong setelah dimuat ulang, grid kembali ke halaman pertama dengan sort dan filter yang sama. Pilihan jumlah baris memakai dropdown dengan nilai aktif dan dapat dioperasikan lewat keyboard. Navigasi keyboard menggulir hingga sel aktif terlihat. Escape atau klik area kosong melepas fokus sel, panah bawah kembali ke sel pertama, dan menahan Space tidak berulang kali mengubah pilihan baris. Nomor baris tetap di kiri saat menggulir horizontal dan nilai sel tersedia di tooltip. `SELECT` langsung dengan kolom yang bisa dilacak ke satu tabel memakai paginasi SQLite. Kueri yang lebih kompleks menghasilkan grid hanya-baca dengan sort dan filter di memori. Sort numerik mempertahankan presisi desimal jika semua nilai non-NULL pada kolom adalah angka. Reload mempertahankan kontrol grid ketika kolom hasil tetap sama. Header hasil SQL SQLite menampilkan tipe deklarasi dan constraint kolom asal bila tersedia, termasuk pada hasil kosong.
-- Formulir baris SQLite dan PostgreSQL memeriksa batas 16.384 unit UTF-16 pada nilai yang diubah sebelum mengirimnya ke database. Jika melebihi batas, formulir mempertahankan nilai dan memfokuskan kolom terkait.
-- Editor SQL menyediakan Run/Stop, eksekusi seleksi atau statement di kursor (ruang dan komentar antarstatement memilih statement sebelumnya), completion kata kunci dan nama objek SQLite serta template bawaan dengan placeholder tertaut (Tab dan Shift+Tab), Format SQL (⌘⌥F), cari dan ganti teks di editor, komentar baris (⌘/), hapus baris (⌘⇧K), pindah dan duplikat baris (⌥↑/↓ dan ⌥⇧↑/↓), alih fungsi Tab antara indentasi dan navigasi fokus (⌃⇧M), penghapusan ke batas baris SQL dengan ⌘Delete atau Fn+⌘Delete, konfirmasi perubahan data, dan pembatas tinggi yang bisa diatur lewat keyboard atau dikembalikan ke ukuran otomatis dengan klik ganda. Shortcut Run mengabaikan pengulangan dalam 300 ms untuk draf dan seleksi yang sama. Menjalankan SELECT bawaan dari tab Data menghapus sort dan filter kustom SQLite maupun PostgreSQL. Tab kueri menyimpan draf dan hasil per koneksi selama tab terbuka. Tab file SQL tetap memakai isi dokumen yang sama saat target berganti. Aksi Open in SQL editor dari tabel membuka dan menyeleksi contoh SELECT tanpa menjalankannya. Tab Data menyediakan editor di atas grid. Tab Properties menampilkan DDL, kolom, foreign key, indeks, dan trigger. DDL SQLite dan kueri view PostgreSQL dapat diseleksi dan menampilkan penanda jika dipotong pada 32.768 karakter. Tempel lewat pintasan editor dibatasi hingga 64 KiB, dengan memperhitungkan teks yang diganti.
-- SQLite mendukung create table/view serta perubahan skema melalui preview dan konfirmasi. Diagram ER tersedia untuk koneksi dan tabel. File kueri dan snippet disimpan di profil. SQL AI dapat menyusun atau menjelaskan kueri dengan metadata skema yang dipilih pengguna.
-- Uji jendela macOS dengan profil terisolasi mencakup membuka wizard, memilih profil lewat Command Palette, membuka katalog dan grid, pindah ke baris 101–125, mengubah ukuran halaman ke 25 baris, membuka Properties dan diagram ER, serta mengisi template selg dengan Tab dan menjalankan hasilnya. Footer dengan dropdown ringkas diverifikasi pada jendela uji standar. Dialog pemilih file diperiksa lewat simulasi GPUI untuk alur simpan, karena otomasi macOS tidak dapat mengonfirmasi pilihan file pada uji jendela.
-- Format SQL sudah diuji pada contoh SELECT dengan IN dan LIMIT/OFFSET, CTE rekursif dan bertingkat, serta PRAGMA. Editor mempertahankan draf bila formatter mengubah token SQL. Cakupan formatter terbatas pada contoh yang diuji. Dropdown jumlah baris dan popup completion memakai komponen GPUI. Profil konektor yang tidak didukung tidak bisa dibuka.
+- The workspace supports up to 12 tabs and scrolls the active tab into view. Left/Right move focus and activation together. Home/End select the first or last tab. Option+arrow or drag reorders tabs. Shift+F10 opens the focused tab's menu.
+- A running query must finish or stop before its tab closes. Close All and Close Others wait for changed SQL files to save and ask before discarding unsaved drafts. Focus returns to the active tab, New query or Explorer.
+- Explorer has object groups, filters, context menus and keyboard navigation. Find searches SQL when the editor has focus and opens the object filter elsewhere. Collapse all closes object filters. Close all is available after queries finish. Arrow keys and Home/End resize Explorer. Double-click the divider to reset.
+- The plus button opens an editor for a saved SQL profile, including disconnected PostgreSQL profiles. Query numbering excludes tables and diagrams. Closing a connection closes its table and diagram views. SQL tabs keep drafts until reconnection and open files can still save to their original paths. Profile removal waits for file drafts to save and closes associated SQL files after successful removal.
 
-Dukungan PostgreSQL mencakup wizard, explorer, grid, editor SQL, Properties, dan diagram ER. Pustaka SQL snippets memilih dialek sesuai koneksi dan membaca snippet SQLite maupun PostgreSQL dari profil. Editor dapat menyimpan dan membuka file SQL dari cabang Query serta mengganti target file antara profil SQLite dan PostgreSQL. Profil tersimpan dengan target valid dapat tampil di Command Palette dan membuka katalog tabel serta view per skema melalui TLS. Prompt koneksi menerima kata sandi sementara atau nilai kosong. Jika kata sandi sesi dihapus setelah kegagalan autentikasi, membuka profil lagi dari Explorer atau Command Palette meminta kata sandi baru. Kegagalan koneksi ditampilkan di prompt yang sama agar kata sandi dapat diisi ulang. Kata sandi sementara baru dapat dipakai ulang setelah server berhasil membuka katalog untuk target yang sama dengan profil tersimpan. Kata sandi sesi berada di memori selama koneksi terbuka. Remember password menyimpan kata sandi untuk profil dan target koneksi di file lokal (D32 dan D35). Wizard dapat menyiapkan profil PostgreSQL baru dari isian manual atau URL, menjalankan pemeriksaan koneksi, lalu menyimpan profil dengan opsi membuka koneksi. Skema dapat diciutkan dari pohon. Tiap skema mempunyai grup Tables dan Views dengan jumlah objek, filter terpisah, dan aksi muat ulang. Tombol tambah pada grup membuka form pembuatan tabel atau view PostgreSQL di skema tersebut. Form tabel mendukung primary key komposit dan form view menerima satu kueri. Properties menyediakan ganti nama tabel serta tambah, ganti nama, dan hapus kolom, dengan preview SQL dan pemeriksaan ulang versi tabel sebelum Apply. Properties juga mendukung komentar tabel dan kolom serta perubahan tipe, default, dan NOT NULL kolom. Indeks kolom biasa dan trigger per baris dapat ditambahkan, diganti, dan dihapus melalui preview dan transaksi yang sama. Form trigger merujuk fungsi trigger PostgreSQL yang sudah ada. Form foreign key mendukung tambah, ganti, dan hapus constraint, termasuk kolom komposit serta rujukan lintas skema. Cabang tabel dan view menampilkan kolom, indeks, dan trigger, serta menyediakan akses ke Data, Properties, dan editor SQL. Nama koneksi dapat diubah dari menu profil. Alamat, database, pengguna, dan pengaturan TLS pada profil dapat diubah. Profil juga dapat dihapus (D31). Perubahan pengaturan memutus koneksi aktif sebelum memakai target baru. Properties menampilkan komentar tabel dan kolom, foreign key, indeks, trigger, serta definisi view. Diagram ER dapat dibuka per koneksi atau per tabel dan memuat foreign key lintas skema, termasuk key komposit. Grid mendukung filter, sort, salin, dan ekspor. Sel dan baris dengan nilai skalar yang didukung dapat diedit pada tabel reguler dengan primary key yang didukung. Grid juga menyediakan tambah, duplikat, dan hapus baris sesuai izin koneksi. Aksi yang dapat memicu efek samping lewat trigger, rule, atau cascade dibatasi saat grid dimuat dan diperiksa kembali sebelum perubahan dijalankan. Perubahan grid memeriksa ulang versi skema. Edit, duplikat, dan hapus juga memeriksa versi tuple dan nilai primary key untuk menolak baris yang berubah. Hapus beberapa baris berlaku dalam satu transaksi. Paginasi tersedia untuk tabel dengan primary key yang seluruh kolomnya dapat dibaca dalam batas pratinjau. Preview tabel PostgreSQL memakai batas tampilan 512 KiB tanpa mengurangi jumlah baris per halaman. Baris dengan nilai yang dipotong untuk memenuhi batas menjadi hanya-baca. Preview tabel PostgreSQL menampilkan jumlah halaman saat hitung total selesai dalam 300 ms dan kembali ke awal jika halaman saat ini kosong setelah dimuat ulang. AI SQL memakai dialek PostgreSQL dan metadata kolom dari skema yang dipilih pengguna. Format SQL tersedia di PostgreSQL dan mempertahankan draf jika token berubah. Autocomplete editor PostgreSQL menawarkan skema, tabel, dan kolom pada koneksi aktif, termasuk lewat alias tabel pada klausa level atas. Saran mengikuti skema aktif, dan nama tabel tanpa skema diselesaikan mengikuti search path PostgreSQL. Saran tabel di skema lain memakai nama berkualifikasi. Pemilihan pernyataan dan autocomplete PostgreSQL memperlakukan literal dollar-quoted dan komentar bertingkat sebagai satu token. Metadata autocomplete menyimpan sampai 24 tabel dan dibuang saat katalog koneksi dimuat ulang. Editor SQL PostgreSQL menjalankan pernyataan baca dari posisi kursor atau seleksi, menampilkan hasil di grid, dan mendukung batal serta jalankan ulang. Cancel pada kueri baca mengirim permintaan pembatalan PostgreSQL ke sesi yang menjalankan kueri. Editor juga menjalankan satu INSERT, UPDATE, atau DELETE tanpa RETURNING setelah konfirmasi, lalu menampilkan jumlah baris terdampak. Jika server belum mengonfirmasi hasil commit, editor meminta pengguna memuat ulang data sebelum mencoba lagi. Hasil SELECT langsung dari satu tabel, termasuk alias kolom, mendukung edit, hapus, dan duplikat saat seluruh primary key yang didukung ikut dipilih dan akun punya izin terkait. Duplikasi menyalin nilai kolom yang tidak ditampilkan langsung dari baris sumber. Header hasil SQL PostgreSQL menampilkan tipe keluaran dan constraint kolom asal bila tersedia, termasuk pada hasil kosong. Hasil SELECT langsung dari tabel biasa dengan primary key lengkap memakai paginasi, sort, dan filter di server, termasuk untuk akun yang hanya bisa membaca. Penghitungan total dibatasi 300 ms agar tombol pindah halaman tetap tersedia saat total belum diketahui. ORDER BY dapat memakai alias atau kolom sumber yang tidak ditampilkan. Di tab Data, LIMIT menentukan ukuran halaman dan OFFSET menentukan awal halaman. Pager memperbarui pernyataan yang masih ada di editor. Di tab Query, LIMIT dan OFFSET membatasi hasil yang ditelusuri. Validasi server PostgreSQL masih terbuka.
+### Editor and query files
 
-## Fase 7: AI dan distribusi
+Database, file preview and Markdown code blocks share Syntect highlighting to limit binary size. Statement selection, execution, formatting and completion have separate logic.
 
-| Fitur | Status |
+- Run executes the selection or statement at the cursor. Whitespace and comments between statements select the preceding statement. Stop cancels a running query. The Run shortcut ignores repeats within 300 ms for an unchanged draft and selection. Data changes require confirmation.
+- Completion includes keywords, SQLite objects and built-in templates with linked placeholders navigated by Tab and Shift+Tab. The editor supports find/replace, Format SQL (⌘⌥F), line comments (⌘/), delete line (⌘⇧K), move line (⌥↑/↓), duplicate line (⌥⇧↑/↓) and switching Tab between indentation and focus navigation (⌃⇧M). ⌘Delete and Fn+⌘Delete delete to line boundaries. Keyboard paste enforces 64 KiB after accounting for replaced text. Resize the editor divider by keyboard or double-click for automatic height.
+- Each open query tab keeps drafts and results per connection. SQL file tabs retain document contents when switching targets. The Query branch opens and saves SQL files and supports switching between SQLite and PostgreSQL profiles. The snippet library reads both dialects from the profile and follows the active connection.
+- **Open in SQL editor** selects a sample SELECT without executing it. Data shows the editor above the grid. Running its default SELECT resets custom sort and filters for either engine. Properties shows DDL, columns, foreign keys, indexes and triggers. SQLite DDL and PostgreSQL view queries are selectable and indicate truncation at 32,768 characters.
+- SQL AI can draft or explain queries using the connection dialect and schema metadata selected by the user. Formatting preserves the draft if tokens change.
+
+### Data grid
+
+- Click a row number for selectable, copyable details. ⌘C copies selected text or the focused cell's full value. Keyboard navigation scrolls the active cell into view. Escape or clicking empty space clears cell focus. Down returns to the first cell. Holding Space avoids repeated row toggles. Row numbers stay fixed on horizontal scroll. Tooltips show cell values.
+- The keyboard-accessible page size dropdown shows the current choice of 10, 25, 50 or 100 rows. Reload retains the last page while loading and blocks mutations and page changes until ready. Controls persist when result columns stay the same.
+- Depending on the result and permissions, the grid supports column sorting and filtering, row selection, cell details and editing, insertion, updates, duplication and deletion. Row forms focus the first required field and return to the first missing field on validation failure. Both engines check changed values against 16,384 UTF-16 units before sending. Oversized values remain in the form with focus on the affected field.
+- Copy or export CSV, TSV, JSON or Markdown. Duplicate column labels produce separate JSON column and row arrays to preserve every value. Without selection or page search, local result export includes all loaded rows after sorting and filtering.
+
+### SQLite
+
+- The three-step wizard supports connection testing. Profiles support relocation, renaming and removal. Locate File waits for queries before changing the path. Save & Open reuses an existing canonical path, including legacy profiles storing the path only in target JSON. The Command Palette opens catalogs.
+- Profiles pointing at RaKit's internal database hide grid and schema editing, including file aliases detected during catalog loading. SQLite supports creating tables and views, previewing and confirming schema changes and opening ER diagrams for a connection or table. Query files and snippets live in the profile.
+- Direct SELECT results with columns traceable to one table use SQLite pagination. Complex results use a read-only grid with in-memory sorting and filtering. For entirely numeric non-NULL values, sorting preserves decimal precision. Reloading an empty later page returns to page one with the same sort and filters. SQL result headers include declared types and source constraints when available, even for empty results.
+
+### PostgreSQL connections and schema
+
+- Enter connection details manually or import a URL, test, save and optionally open. Valid saved profiles appear in the Command Palette and can load schema catalogs over TLS. Edit the name, address, database, user or TLS settings or remove the profile (D31). Changing the target disconnects the current session.
+- The prompt accepts a temporary password or an empty value. Connection errors appear in the same prompt for retry. After authentication failure clears a session password, reopening through Explorer or the Palette prompts again. A temporary password becomes reusable only after a successful catalog load for the saved target. It stays in memory while connected. **Remember password** stores a profile- and target-specific password in a local file (D32, D35).
+- Collapsible schemas contain Tables and Views groups with counts, independent filters, reload and creation actions. Tables support composite primary keys. Views accept one query. Object branches expose columns, indexes, triggers and links to Data, Properties and the SQL editor.
+- Properties displays table and column comments, foreign keys, indexes, triggers and view definitions. Preview SQL and recheck the table version before applying a table rename or adding, renaming or dropping columns. Changes also include comments, column types, defaults and NOT NULL constraints.
+- Ordinary column indexes, row triggers and foreign keys can be added, replaced or removed through a transactional preview workflow. Triggers reference existing PostgreSQL trigger functions. Foreign keys can span multiple columns and schemas. Connection and table ER diagrams include these relationships.
+
+### PostgreSQL queries and edits
+
+- Completion offers schemas, tables and columns on the active connection, including top-level table aliases. Unqualified names follow the PostgreSQL search path. Other schemas get qualified suggestions. Statement selection and completion treat dollar-quoted literals and nested comments as single tokens. Reloading the catalog clears cached column metadata for up to 24 tables.
+- Run reads from the cursor or selection, displays results and supports rerun. Cancel sends a PostgreSQL cancellation request to the executing session. After confirmation, the editor supports a single INSERT, UPDATE or DELETE without RETURNING and shows the affected row count. If commit confirmation is missing, reload before retrying.
+- Regular tables with supported primary keys allow scalar cell and row edits, insertion, duplication and deletion subject to permissions. Loading and writing both check potential trigger, rule and cascade side effects. Writes recheck schema versions. Edit, duplicate and delete also check tuple versions and primary key values to reject stale rows. Multi-row deletion runs in one transaction.
+- Table pagination requires all primary key columns to fit the preview. A 512 KiB display budget preserves page size by truncating values and making affected rows read-only. Reloading an empty page returns to the start. A count that finishes within 300 ms supplies the total page count. Navigation remains available without a total.
+- Direct single-table SELECT results, including column aliases, support edit, delete and duplicate with the complete supported primary key and appropriate permissions. Duplication copies omitted columns from the source row. Result headers show output types and source constraints when available, including empty results.
+- A direct SELECT on a regular table with its full primary key supports server-side paging, sorting and filtering even for read-only users. ORDER BY accepts aliases and unselected source columns. In Data, LIMIT sets page size and OFFSET sets the start. Paging updates the statement still in the editor. In Query, LIMIT and OFFSET bound the browsable result.
+
+### Database validation
+
+Isolated macOS checks covered opening the wizard, choosing a profile in the Command Palette, browsing the catalog and grid, visiting rows 101–125, setting 25 rows per page, opening Properties and ER diagrams, filling the `selg` template with Tab and running it. The compact footer dropdown was checked at the standard test window size. The save file picker used GPUI simulation because macOS automation could not confirm the selection.
+
+Formatting tests cover SELECT with IN and LIMIT/OFFSET, recursive and nested CTEs and PRAGMA. Coverage is limited to tested examples. The page size dropdown and completion popup use GPUI components. Validation against a live PostgreSQL server remains open.
+
+## Phase 7 — AI and distribution
+
+| Feature | Status |
 | --- | --- |
-| Provider OpenAI-compatible dan Codex CLI | 🟨 |
-| Tanya AI, Jelaskan error, saran command | 🟨 |
-| AI Catatan dan AI SQL | 🟨 |
-| Bundle dan DMG macOS dengan tanda tangan ad-hoc | 🟨 |
-| Penandatanganan distribusi dan notarization | ⬜ |
+| OpenAI-compatible API and Codex CLI providers | 🟨 |
+| Ask AI, Explain error and command suggestions | 🟨 |
+| Notes AI and SQL AI | 🟨 |
+| Ad-hoc signed macOS bundle and DMG | 🟨 |
+| Distribution signing and notarization | ⬜ |
 
-Bundle macOS untuk dev dan rilis memakai `crates/rakit-app/assets/app-icon.icns` untuk ikon Dock dan Finder.
-DMG rilis memakai kompresi LZMA. Pada build release, panic langsung menghentikan proses.
+### Configuration
 
-Terminal AI mendukung OpenAI-compatible API dan Codex CLI di Settings → AI. API key disimpan di root profil aktif (D23 dan D35). Untuk konfigurasi pengembangan lewat lingkungan, isi `RAKIT_TERMINAL_AI_URL` dengan URL dasar API HTTPS (misalnya URL sampai `/v1`) atau HTTP untuk IP loopback. Isi `RAKIT_TERMINAL_AI_MODEL` dengan nama model. Bila diperlukan, `RAKIT_TERMINAL_AI_KEY_FILE` menunjuk file kredensial biasa dengan path absolut dan izin baca khusus pemilik. Aktifkan `RAKIT_TERMINAL_AI_HINTS=1` dan **Autosuggestions** untuk menerima saran command setelah prompt siap.
+Choose an OpenAI-compatible API or Codex CLI in **Settings → AI**. The API key lives in the active profile root (D23, D35). For development, set `RAKIT_TERMINAL_AI_URL` to the HTTPS API base URL, including a path such as `/v1` if needed. HTTP is allowed for loopback IPs. Set `RAKIT_TERMINAL_AI_MODEL` to the model name. Optional `RAKIT_TERMINAL_AI_KEY_FILE` points to a regular credential file by absolute path with owner-only read access. Enable `RAKIT_TERMINAL_AI_HINTS=1` and **Autosuggestions** for environment-configured hints when the prompt becomes ready.
 
-Dengan **Autosuggestions** aktif, RaKit menawarkan hingga lima kandidat saat composer kosong. **Alt+↑/↓** (Option+↑/↓ di macOS) berpindah kandidat. **→** mengisi composer tanpa menjalankan perintah. Mengetik, berpindah fokus, atau menekan Escape membatalkan saran. Urutan pencariannya sebagai berikut.
+### Command suggestions
 
-1. Setelah exit 127, RaKit mencari kesalahan satu huruf atau pertukaran dua huruf bersebelahan dari katalog shell dan executable di `PATH` lokal. SSH hanya memakai katalog sesi remote. Pencarian dibatasi waktu dan ukuran direktori. Untuk kegagalan lain, RaKit memeriksa subcommand dari spesifikasi CLI bawaan, termasuk yang bertingkat. Nama yang disarankan pesan error seperti `Did you mean` harus ada di katalog atau spesifikasi. Urutan kandidat mempertimbangkan saran CLI, riwayat sukses, lalu jenis kesalahan dan jarak tombol QWERTY. Argumen sederhana dipertahankan.
-2. Prediksi lokal memeriksa sampai 512 entri terbaru, terpisah menurut host. Maksimal 25 pasangan dengan command, direktori, dan status keluar awal yang sama dipakai jika command berikutnya berhasil dalam direktori yang sama dan dijalankan dalam sepuluh menit. Diperlukan minimal dua contoh dan frekuensi kandidat minimal 25%. Pane aktif dipisahkan. Riwayat tersimpan tidak memiliki ID sesi sehingga urutan lama hanya perkiraan. Prediksi membatasi argumen dan memeriksa ketersediaan command.
-3. Jika tidak ada kandidat lokal, RaKit dapat meminta saran AI sesuai pengaturan. Nama executable diperiksa di shell aktif dan subcommand yang tidak dikenal oleh spesifikasi disaring. Koreksi dan prediksi lokal tetap berfungsi saat AI mati.
+With **Autosuggestions** enabled, an empty composer can show up to five candidates. Alt+↑/↓ (Option+↑/↓ on macOS) cycles through them. → fills the composer without executing. Typing, moving focus or pressing Escape dismisses suggestions.
 
-Saat composer kosong, AI mempertimbangkan hingga lima command yang dikenali di direktori dan sesi yang sama, termasuk status keluar dan ringkasan saran sebelumnya. Jika konteks lemah, AI diminta membiarkan composer kosong. RaKit menyaring `pwd`, `whoami`, `ls` tanpa target khusus, jawaban `NONE`, serta saran yang sama dengan ringkasan command atau saran dalam jendela tersebut. Variasi tampilan `git status` dianggap sama. `git diff --staged` setara dengan `git diff --cached`. Setelah pengguna mengetik, pelengkapan awalan melewati entri riwayat yang tercatat gagal. Riwayat lengkap tetap tersedia lewat ↑ atau Ctrl+R. Filter diuji dengan jawaban sintetis. Kualitas saran provider nyata belum diverifikasi.
+1. **Correction.** After exit 127, RaKit looks for one-character errors and adjacent transpositions in the shell catalog and local PATH executables. SSH uses only the remote session catalog. Time and directory size limits bound the search. For other failures, RaKit checks built-in CLI specifications, including nested subcommands. Names in messages such as “Did you mean” must exist in the catalog or specification. Ranking considers CLI suggestions, successful history, error type and QWERTY key distance. Simple arguments survive correction.
+2. **Local prediction.** RaKit examines up to 512 recent entries by host. It takes up to 25 pairs matching the starting command, directory and exit status where the next command succeeded in the same directory within ten minutes. At least two qualifying pairs are required. A candidate must account for at least 25% of the sample. Active panes are separate. Stored history lacks session IDs, so older sequences are approximate. Prediction restricts arguments and checks command availability.
+3. **AI fallback.** If local suggestions are empty and settings allow, RaKit can request an AI suggestion. It checks executable names in the active shell and filters subcommands unknown to the relevant specification. Correction and local prediction work with AI off.
 
-Ketik `?? ` di awal composer untuk bertanya. Konteks tambahan nonaktif pada awalnya. Saat konteks aktif, cuplikan command terakhir yang tersedia dapat disunting sebelum dikirim. **Explain error** di header dan menu blok gagal juga membuka peninjauan cuplikan. Saran otomatis hanya membawa nama command dan subcommand yang dikenal, exit code, penanda lingkungan, dan kategori hasil tetap. Jawaban tampil sebagai Markdown yang dapat disalin dalam pane. Tautan, gambar, dan HTML balasan dinonaktifkan. Konteks percakapan dibatasi pada direktori serta sesi yang sama.
+Automatic suggestions use summaries of up to five recognized commands in the same directory and session, exit codes, previous suggestion summaries, environment markers and fixed result categories. Summaries identify known commands and subcommands. The provider is asked to leave the composer empty when context is weak. RaKit filters `pwd`, `whoami`, generic `ls`, `NONE` and repeated commands or suggestions. Display variants of `git status` count as equivalent, as do `git diff --staged` and `git diff --cached`.
 
-Cuplikan proyek lokal bisa diikutsertakan dengan persetujuan terpisah dan dibatasi pada file teks yang relevan. Codex App Server dipakai ulang untuk thread sementara pada sesi aplikasi. Transport HTTP dan Codex memiliki fixture lokal. Alur GPUI dengan provider sungguhan belum diuji.
+After typing begins, prefix completion skips known failures. ↑ and Ctrl+R still expose full history. Synthetic responses exercised the filters. Live provider suggestion quality remains unverified.
 
-## Di luar scope
+### Questions and context
 
-Sengaja tidak ada: HTTP Check, Network Info, Quick Diagnose, Network Monitor, Speedtest, DNS Lookup, footer metrik, sidebar aplikasi. Mode browser, konektor database lain, dan "AI Agent" juga di luar scope.
+Start the composer with `?? ` to ask a question. Extra context is off by default. When enabled, the latest available command excerpt can be edited before sending. **Explain error** in a failed block's header or menu also opens excerpt review. Answers appear as copyable Markdown inside the pane with links, images and HTML disabled. Conversation context stays within one directory and session.
+
+Local project excerpts require separate consent and are limited to relevant text files. Codex App Server is reused for temporary threads during the app session. HTTP and Codex transports have local fixtures. End-to-end GPUI workflows with real providers remain untested.
+
+### Distribution
+
+Development and release macOS bundles use `crates/rakit-app/assets/app-icon.icns` for Dock and Finder. Release DMGs use LZMA compression. Release builds abort on panic. See [Linux](#linux) for Debian packaging.
+
+## Out of scope
+
+RaKit intentionally omits HTTP Check, Network Info, Quick Diagnose, Network Monitor, Speedtest, DNS Lookup, the metrics footer and an application sidebar. Browser mode, additional database connectors and a standalone “AI Agent” are also outside scope.

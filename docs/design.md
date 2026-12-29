@@ -1,141 +1,88 @@
-# Desain
+# Interface design
 
-Dua acuan dengan peran berbeda:
+RaKit opens on the terminal. Tabs, split panes, the composer and command history organize the workspace. Explorer and local previews open alongside the terminal when needed. Keep the active directory and branch easy to reach. System metrics belong in System Monitor and desktop integrations.
 
-- **[Winc](https://winc.si)** untuk rupa: susunan, kerapatan, warna, dan kontrol.
-- **RaKit** untuk perilaku: alur, shortcut, dan urutan informasi mengikuti [inventaris fitur](features.md).
+This repository defines behavior, shortcuts and information order. Use the [feature inventory](features.md) and [decisions](decisions.md) when resolving a conflict. [Winc](https://winc.si) provides a visual reference for density, spacing and interaction patterns visible in its UI and [manual](https://winc.si/manual/). Its code is GPL-3.0. Do not copy its code, assets, theme names or color values.
 
-Bila bertentangan, perilaku RaKit yang dipertahankan.
+## Frame and hierarchy
 
-Winc berlisensi GPL-3.0. Yang diambil hanya kesan dan pola interaksi yang terlihat dari [situs](https://winc.si), [manualnya](https://winc.si/manual/), dan tampilan aplikasinya. Kode, ikon, nama tema, dan nilai warnanya tidak disalin.
+Use a neutral window frame and rounded content cards. Let the gaps separate Explorer, terminal panes and previews. Keep tabs level with the window controls where the platform allows it. On macOS, leave room for the traffic lights in the leftmost card. Place the slim status bar below the cards, with the working path on the left and feature actions on the right.
 
-## Yang diambil dari Winc
+Use spacing, weight and surface contrast to group related controls. Reserve the accent for primary actions, focus, selection and enabled toggles. A selected list row normally has a neutral fill. Secondary icons stay quiet until hovered. Keep row actions discoverable from the keyboard.
 
-| Pola | Penerapan di RaKit |
-| --- | --- |
-| Panel berupa kartu bersudut bulat di atas bingkai netral, dipisah celah tipis, bukan garis | Explorer, setiap pane Terminal, dan preview masing-masing satu kartu |
-| Title bar menyatu dengan isi | Traffic light berada di kartu kiri, tab di baris yang sama |
-| Tab ringan: teks saja, tab aktif berupa pil dengan warna aksen pudar | Tab Terminal, termasuk mode tab vertikal |
-| Satu warna aksen, dipakai hanya untuk pilihan, fokus, dan aksi | Semua kontrol |
-| Baris rapat, tinggi seragam, metadata berwarna redup | Explorer, Git, history, host SSH |
-| Status bar tipis: path yang bisa diklik di kiri, status dan toggle di kanan | cwd dan branch pane aktif; pengalih SSH, Notes, Network |
-| Command palette di atas tengah, shortcut rata kanan | Command Palette dan Recent |
-| Keadaan kosong berisi beberapa aksi dan shortcut-nya | Tab baru, Notes, Database |
-| Settings dengan pencarian, daftar kategori, kartu per kelompok, dan contoh tema bergambar | Settings dan pemilih tema |
-| Diff berdampingan dengan penghubung antar-hunk | Git Changes, Fase 2 |
+## Shared measurements
 
-## Yang tetap milik RaKit
+[ui.rs](../crates/rakit-app/src/ui.rs) owns shared controls and dimensions. Use its constants and helpers when adding a screen. Values below are logical units before scaling.
 
-- Terminal adalah layar utama. Tidak ada editor di tengah, dan Terminal bukan panel bawah.
-- Composer, command block, dan sticky header tetap ada. Winc tidak punya padanannya.
-- Explorer tertutup secara default dan hanya muncul saat diminta. Sidebar aplikasi yang dulu dihapus tidak kembali.
-- Status bar tidak menampilkan metrik CPU/RAM; footer metrik sudah dihapus dari RaKit.
-- Quake, 100 tema, dan Terminal Background tetap didukung. Kartu harus terbaca di atas foto dan blur.
-
-# Sistem desain
-
-Target: tenang, datar, dan rapi. Hierarki dibentuk oleh jarak, isian lembut, dan bobot teks, bukan oleh garis. Angka di bawah dalam pt, nilai buatan sendiri yang disetel di aplikasi nyata. Kontrol diwujudkan sekali di `crates/rakit-app/src/ui.rs`.
-
-## Prinsip
-
-1. **Satu bingkai, beberapa kartu.** Latar jendela netral; isi berada di kartu. Kartu dipisah celah, bukan garis.
-2. **Tanpa border secara default.** Kontrol dikenali dari isian lembut. Border hanya untuk tab segmented yang aktif, popup, dan cincin fokus.
-3. **Satu aksen.** Aksen hanya untuk aksi utama, toggle nyala, seleksi teks, dan fokus. Baris terpilih memakai isian netral.
-4. **Ikon diam.** Aksi sekunder berupa ikon tanpa latar sampai hover. Aksi milik satu baris atau blok muncul saat hover.
-5. **Tiga tingkat teks.** Utama, sekunder, redup. Tidak ada tingkat keempat.
-
-## Token
-
-| Jarak | Nilai |
-| --- | --- |
-| Skala | 4, 8, 12, 16, 24. Tidak ada angka di luar skala |
-| Celah antar-kartu dan tepi jendela | 6 |
-| Padding isi kartu, baris setelan | 12, 16 |
-| Jarak antar-kelompok | 24 |
-
-| Radius | Dipakai oleh |
-| --- | --- |
-| 6 | button, input, baris daftar, tab, item menu |
-| 10 | kartu, kelompok setelan, popup, dialog |
-| penuh | toggle, titik status |
-
-| Tinggi | Dipakai oleh |
-| --- | --- |
-| 24 | kontrol ringkas: ikon di header, tab, baris tree |
-| 28 | button, input, search, baris sidebar |
-| 40 | title bar dan tab bar |
-| 26 | status bar |
-
-Ikon: 14 di kontrol ringkas, 16 di lainnya. Satu set (Codicons) dengan warna teks sekunder.
-
-| Teks | Ukuran, bobot | Dipakai oleh |
+| Token or component | Value | Use |
 | --- | --- | --- |
-| Judul | 18 medium | judul halaman detail, dialog |
-| Isi | 13 reguler | UI umum |
-| Kecil | 12 reguler | deskripsi, metadata, status bar |
-| Label kelompok | 12 reguler, warna redup | judul di atas kelompok; tanpa huruf kapital semua |
+| `GAP` | 6 | Window inset and space between cards |
+| `CONTROL_RADIUS` | 6 | Buttons, inputs and list rows |
+| `CARD_RADIUS` | 10 | Content cards and groups |
+| `COMPACT_HEIGHT` | 24 | Header icons, compact tabs and tree rows |
+| `CONTROL_HEIGHT` | 28 | Standard buttons, fields and value controls |
+| `toggle` | 32 × 18 | Binary setting |
+| `popup` | Radius 12 | Floating history and picker surfaces |
+| `dialog` | Radius 14, padding 20, gap 12 | Modal frame, with width set by its content |
+| Card grids | Padding 16, gap 8 | Responsive cards with a target width of 248 |
 
-## Warna
+For new layouts, prefer spacing steps of 4, 8, 12, 16 and 24. Use 12–16 for content padding and 24 between major groups. The usual hierarchy is a medium 18 title, 13 body text and 12 metadata, descriptions and group labels. Keep group labels in sentence case. Use scaled UI text and Codicons, typically 14 in compact controls and 16 elsewhere.
 
-Komponen hanya memakai peran `Theme`, sehingga semua tema tetap berlaku ([D26](decisions.md)). Tidak ada nilai warna di layar.
+## Theme roles
 
-| Permukaan | Peran |
+Use the [Theme](../crates/rakit-core/src/theme.rs) roles so built-in and community themes share the same hierarchy. Keep palette values out of screen code.
+
+| Purpose | Roles |
 | --- | --- |
-| Bingkai jendela, title bar, status bar | `frame` |
-| Kartu isi | `surface` |
-| Kelompok setelan, sidebar di dalam dialog | `panel` |
-| Isian button, input, track segmented | `control` |
-| Hover dan baris terpilih | `raised` |
-| Garis pemisah di dalam kartu | `line` |
-| Teks utama, sekunder, redup | `text`, `secondary`, `muted` |
-| Aksi utama, teks di atasnya | `accent`, `accent_contrast` |
+| Window, content and grouped surfaces | `frame`, `surface`, `card`, `panel` |
+| Input, hover, selection and separators | `control`, `control_border`, `raised`, `line` |
+| Titles, body text, secondary labels and metadata | `heading`, `text`, `secondary`, `muted` |
+| Primary actions, tinted highlights and foreground on the accent | `accent`, `accent_soft`, `accent_contrast` |
+| Feedback and terminal cursor | `success`, `warning`, `error`, `cursor` |
 
-## Komponen
+Check light and dark themes together. Keep text legible over photos and translucent surfaces. Pair color with a label, icon or other visible cue. Give icon actions tooltips and accessible names. Check focus visibility, keyboard navigation and dismissal as well as pointer interaction.
 
-| Komponen | Bentuk | Keadaan |
-| --- | --- | --- |
-| Button | Tinggi 28, isian `control`, tanpa border | hover `raised`; nonaktif redup |
-| Button utama | Isian `accent`. Maksimal satu per layar atau dialog | hover sedikit pudar |
-| Button ikon | Persegi 24 atau 28, tanpa latar, selalu ber-tooltip | hover `raised`; aktif `raised` |
-| Input dan search | Tinggi 28, isian `control`, ikon di kiri, tombol opsi di dalam kotak, tanpa border | fokus: isian jadi warna kartu dengan satu garis `accent` 1 pt, tanpa halo |
-| Select | Teks nilai + panah dua arah, tanpa kotak | hover `raised` |
-| Toggle | 32 × 18, nyala `accent` | pengganti checkbox di Settings |
-| Segmented | Track `control`; pilihan aktif pil `surface` berborder `line` | untuk tab di dalam panel |
-| Tab dokumen | Teks + ikon; aktif berisi `surface`, tidak aktif berisi tipis agar batasnya terlihat; tombol tutup saat hover | tanpa garis bawah |
-| Baris daftar | Tinggi 24 (tree) atau 28 (sidebar), radius 6, menjorok 8 dari tepi | hover dan terpilih `raised` |
-| Baris setelan | Judul 13, deskripsi 12 redup di bawahnya, kontrol di kanan | pemisah 1 pt menjorok 16 |
-| Kelompok setelan | Label redup di atas, kartu `panel` radius 10 | |
-| Menu dan popup | `surface`, border `line`, radius 10, bayangan lembut, menempel pada pemicunya | item hover `raised` |
-| Dialog | Lebar 420, padding 16; aksi di kanan bawah, Batal lalu aksi utama | Escape dan klik area redup menjalankan aksi Batal |
-| Resize handle | Berada di celah; tidak terlihat saat diam | hover, drag, fokus: garis `accent` 2 pt |
-| Status bar | Teks 12 sekunder: path di kiri, status dan toggle di kanan | item hover `raised` |
-| Keadaan kosong | Ikon, satu kalimat, maksimal tiga aksi dengan shortcut | |
+## Choosing a control
 
-## Susunan layar
+| Need | Shared implementation and behavior |
+| --- | --- |
+| Actions | `button`, `primary_button`, `icon_button` and `icon_toggle`. Prefer one primary action per dialog. Use `tooltip` for hints and `hover_card` for richer tab details. |
+| Text and forms | `text_field`, `form_field`, `form_area` and `text_area_control`. The standard text field changes fill and shows a one-unit accent border on focus. Keep search icons and trailing actions inside the field. |
+| Settings | `group`, `toggle`, `toggle_row`, `checkbox` and `value_button`. Keep the label and optional description together, with the control on the right. Disable controls that cannot affect the current configuration. |
+| Lists and grids | `list_row` for neutral hover and selection. Use `grid_card` inside `card_grid` or `virtual_card_grid`. Virtualize complete rows so a partial final row keeps the same column widths. |
+| Navigation | `page_tabs` and `page_tab` for sections, `segmented` or `icon_segment` for local modes, `sliding_segments` for Git, `document_tab` for preview files. |
+| Menus and pickers | [Dropdown](../crates/rakit-app/src/dropdown.rs) uses `menu` and `menu_item`. Use `popup` for history and folder or branch pickers. Anchor the surface near its trigger. |
+| Dialogs | Combine `scrim`, `dialog`, `dialog_header`, `dialog_close`, `dialog_field`, `dialog_footer` and `dialog_button`. Put Cancel before the primary action. Route Escape through the safe cancellation path. |
+| Layout and feedback | `card`, `resize_handle` and `between_cards` for panes and gaps. Use `badge`, `chip`, `keycap` and `empty_state` for concise feedback and next steps. |
 
-**Jendela utama.** Bingkai `frame` berisi kartu sidebar (bila dibuka) dan kartu isi, celah 6. Traffic light dan ikon mode sidebar berada di kartu sidebar; tab berada di baris atas kartu isi. Status bar di bawah, di atas bingkai.
+Extend the shared component when a variant is missing. A shared change affects every caller. The [migration inventory](../AGENTS.md#ui-components) tracks remaining local controls, including SFTP rows, parts of the Database grid and toolbar, and some library selects.
 
-**Terminal.** Setiap pane satu kartu tanpa garis antar-pane. Header pane hanya ada saat split, berupa teks redup tanpa latar; pegangan pindah dan tombol muncul saat hover. Pane aktif ditandai cincin `accent` tipis. Composer adalah kartu mengambang di dalam kartu pane, dengan border dan glow `accent` saat fokus (D39), dan seberkas cahaya yang mengelilinginya sekali saat fokus datang (D52).
+## Screen patterns
 
-**Settings.** Sidebar `panel` selebar 200 berisi search dan daftar kategori. Kanan: breadcrumb, lalu kelompok setelan.
+### Terminal
 
-**Daftar dan detail** (SSH, Database, Network, Git). Segmented di atas, daftar di kiri, detail di kanan, satu garis pemisah.
+- Give each pane a card. In a split, keep headers subdued and make the active pane identifiable. Keep tab labels compact in both horizontal and vertical layouts.
+- The empty terminal can show a greeting, recent folders, SSH hosts, saved commands and shortcut hints. The command palette aligns shortcuts with their actions.
+- RaKit mode uses a floating `composer_card`. Focus adds a subtle accent border and glow with one sweep around the edge. Shell (PS1) places the editor beside an integrated idle prompt. Shell (Raw) leaves editing to the shell. Running CLI agents own their input. See [terminal input routing](architecture.md#input-and-history).
+- Keep command blocks and sticky headers readable. Failed blocks get a red edge. A failure after at least five seconds can flash red. Successful commands stay unmarked. Jump actions use floating pills and smooth scrolling.
+- Keep grid drawing independent of decorative motion. The [background picker](../crates/rakit-app/src/background.rs) offers Custom Image, 35 ASCII animations and Off. Obsolete choices fall back to the first animation without rewriting the setting. The [animation clock](../crates/rakit-app/src/background/ascii.rs) ticks every 90 ms while active and rests after 30 seconds of inactivity. Hide backgrounds during CLI agent and full-screen sessions.
 
-## Aturan
+### Settings, Notes and Database
 
-- Jangan menulis angka radius, tinggi, atau warna di layar. Pakai token dan komponen dari `ui.rs`.
-- Jangan membungkus kartu di dalam kartu, dan jangan memberi border sekaligus isian.
-- Isi Terminal tidak memakai bayangan, blur, atau animasi agar jalur gambarnya tetap murah.
-- Warna tidak pernah menjadi satu-satunya penanda status.
-- Setiap ikon punya tooltip dan nama aksesibel. Semua aksi bisa dicapai dari keyboard, termasuk yang baru muncul saat hover.
-- Light dan dark dirancang bersama, dan diperiksa bersama.
+Settings pairs search and category navigation with grouped controls. Keep input mode under Terminal → Input and agent commands, notifications, relay and hooks under Terminal → Agents. Menu bar behavior belongs under General → Menu Bar.
 
-## Penerapan komponen bersama
+Notes and Database each arrange navigation and detail in two resizable cards. Notes uses a custom editor for inline Markdown, selection, IME and undo. Database keeps one connection open at a time and groups Data, Properties and ER views in a segmented control. Its connection wizard and editing dialogs share the form controls.
 
-Bingkai jendela, pembatas ukuran, serta sejumlah tombol, field, menu, dan dialog memakai komponen bersama dari `crates/rakit-app/src/ui.rs`. Daftar per layar dan kontrol yang masih lokal ada di [panduan agen](../AGENTS.md#ui-components). Cakupan verifikasi tampilan dicatat di [inventaris fitur](features.md).
+### SSH, Network Tools and Git
 
-Network Tools memakai segmented yang sama dengan pengalih tab di Settings, kolom hasil tanpa garis antarbaris, serta field dan tombol dari komponen bersama. Daftar saran host memakai sorotan netral yang sama dengan Explorer.
+SSH Hosts uses virtualized card rows. Port Forwarding uses a responsive grid. SFTP has two independently navigable panels. Network Tools uses [shared page helpers](../crates/rakit-app/src/network/ui.rs) for toolbars, run actions, statistics, tables and empty states. Keep host suggestions consistent with Explorer selection.
 
-## Ide dari Winc untuk nanti
+Git Changes displays old and new lines side by side with curves connecting hunks. History can show a unified diff. Keep changes, history and commit actions within the Git dialog.
 
-Tidak dikerjakan sebelum validasi selesai: titik status program di tab lewat OSC 7501 dan OSC 9;4, konfirmasi saat menempel beberapa baris tanpa bracketed paste, dan port forward otomatis saat membuka tautan `localhost` di sesi SSH. Periksa dulu mana yang sudah ada.
+## Motion
+
+Use [shared transitions](../crates/rakit-app/src/motion.rs) for panels and drawers. Keep movement short and preserve focus. Git dialogs and the macOS menu bar popup combine fading and movement. Quake transitions depend on desktop capabilities, as described in [desktop integration](architecture.md#desktop-integration). Check interruption, dismissal and focus return when changing motion.
+
+## Ideas to revisit after validation
+
+Check existing support before considering tab status via OSC 7501 or OSC 9;4, confirmation for multiline paste outside bracketed paste mode, or automatic forwarding of localhost links opened from SSH.

@@ -1,67 +1,104 @@
 # RaKit
 
-Terminal dan perkakas developer untuk macOS dan Linux (eksperimental), ditulis dengan Rust dan GPUI tanpa WebView. Isinya Terminal, SSH/SFTP, Git, Network Tools, System Monitor, Notes, dan Database (SQLite, PostgreSQL).
+RaKit is a desktop terminal for macOS with experimental Linux support. Run local shells and SSH sessions side by side, transfer files with SFTP, review Git changes, and query SQLite or PostgreSQL without leaving the window.
 
-RaKit berdiri sendiri. Repo ini mendefinisikan perilaku aplikasi ([D36](docs/decisions.md#d36-rakit-berdiri-sendiri)).
+## Get started
 
-## Menjalankan di Linux
+- **macOS** — If you have a disk image, open it, copy **RaKit.app** to **Applications**, and launch RaKit.
+- **Linux (experimental)** — If you have a Debian package, install it with your package manager and open **RaKit** from the application menu. You need an X11 or Wayland session and Vulkan support.
 
-Gunakan Rust sesuai `rust-toolchain.toml`, sesi grafis X11 atau Wayland, serta driver Vulkan. Pada Ubuntu, pasang dependensi berikut.
+Local terminals use `/bin/zsh`.
+
+To install from source, follow [Build and install](#build-and-install). The macOS build uses an ad hoc signature and has not been notarized.
+
+### Your first session
+
+1. Type `pwd` in the command box and press **Enter**. Use **⌘D** to open another shell to the right or **⌘⇧D** to split below.
+2. Press **⌘P** to find a command or workspace. **⌘⇧P** opens saved commands. On Linux, use **Super** in place of **⌘** and **Alt** in place of **Option (⌥)**.
+3. To connect to a server, open **SSH** with **Option+3** and add a host, or type `ssh user@host` in a local shell. Check the host key fingerprint before accepting a new host. You can save an eligible connection after a successful login.
+
+| To do this | Default shortcut |
+| --- | --- |
+| Open a terminal tab | ⌘T |
+| Close the active view, preview, or pane | ⌘W |
+| Find a file | ⌘⌥P |
+| Open [Network Tools](docs/features.md#network-tools) | Option+1 |
+| Open Notes | Option+2 |
+| Open [SSH and SFTP](docs/features.md#port-forwarding-and-sftp) | Option+3 |
+| Open [Database](docs/features.md#workspace-and-navigation) | Option+4 |
+| Open [System Monitor](docs/features.md#system-monitor) | Option+5 |
+| Open Settings | ⌘, |
+
+### Make the terminal yours
+
+In **Settings → Terminal → Input**, choose an **Input type** for new tabs and SSH connections.
+
+- **RaKit** (default) gives you a separate command editor.
+- **Shell (PS1)** keeps your shell prompt and places the editor next to it when shell integration reports that the prompt is ready.
+- **Shell (Raw)** sends keystrokes directly to the terminal. Choose this if you rely on shell-specific editing shortcuts.
+
+Search Settings for **Terminal Background** to pick a photo, an ASCII animation, or **Off**. For photos, adjust zoom and position, choose **Use as background**, then **Apply**. Lower the opacity to make text easier to read, even in an empty pane.
+
+### Where your data goes
+
+RaKit stores its normal profile in `~/Documents/RaKit`. **Saved SSH and PostgreSQL passwords and AI API keys are plain text in local files.** They can be included in backups or synced with Documents. Check [data and credentials](docs/data.md) before sharing a profile or moving to another computer.
+
+See the [feature guide](docs/features.md) for supported workflows, platform differences, and known limitations.
+
+---
+
+## For developers
+
+RaKit uses Rust and GPUI. The [workspace](Cargo.toml) contains six crates. Start with the [architecture](docs/architecture.md) for the terminal data flow and crate boundaries.
+
+### Build and install
+
+Use Git, Make, and [rustup](https://rustup.rs/) with the [pinned Rust toolchain](rust-toolchain.toml) (1.100.0, rustfmt, Clippy). Start from a Git checkout so the build scripts can locate the shared build lock.
+
+```sh
+git clone https://github.com/2lineofcode/RaKit.git
+cd RaKit
+```
+
+**macOS** requires the Xcode developer tools and macOS SDK. **Linux** needs development headers and desktop tools. On Ubuntu, install the following packages for building, packaging, and common runtime features.
 
 ```sh
 sudo apt install build-essential python3 dpkg-dev procps pkg-config libssl-dev libbsd-dev libfontconfig1-dev \
   libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
   zsh git openssh-client openssh-sftp-server x11-utils xdg-utils libglib2.0-bin \
   iproute2 iputils-ping traceroute lsof libnotify-bin
+```
+
+```sh
+make doctor
+make deps
 make run-isolated
 ```
 
-| Perintah | Fungsi |
+The development watcher checks for changes every two seconds and relaunches after a successful build. A failed build leaves the previous app running. Press **Ctrl+C** to stop both before launching another copy. The isolated profile lives in `target/dev-profile`. On macOS the watcher seeds missing settings and shortcuts from your normal profile. **`make run` uses your normal profile.**
+
+Run `make install` to build and install a release. Override the destination with an absolute path, for example `make install INSTALL_DIR="$HOME/Applications"` on macOS.
+
+| Target | macOS | Linux |
+| --- | --- | --- |
+| `make build` | `target/release/bundle/RaKit.app` | `target/agent/release/rakit-app` |
+| `make install` | `/Applications/RaKit.app` | `~/.local/bin/rakit-app`, icon, and desktop entry |
+| Package | `make bundle-macos` creates `target/release/bundle/RaKit.dmg` | `make bundle-linux` creates a Debian package in `target/agent/release/bundle/` |
+
+### Development checks
+
+- `make help` lists platform targets. `make check` runs formatting checks and Clippy. `make test` runs workspace tests and, on Linux, installation and cleanup tests.
+- For a focused test, use `scripts/cargo-agent test --locked -p rakit-app background::tests`. The wrapper serializes builds across worktrees and uses `target/agent`. Follow [AGENTS.md](AGENTS.md) for shared-machine builds.
+- `make clean` removes build outputs and keeps the development profile.
+- On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, the watcher looks for an accessible X11 session. It prefers the only session with an active window. If the choice is ambiguous, select a desktop interactively or set `DISPLAY` explicitly, for example `DISPLAY=:10 make run-isolated`. Check [Linux support](docs/features.md#linux) for desktop integration limits.
+
+### Project documentation
+
+| Guide | What it covers |
 | --- | --- |
-| `make doctor` | Periksa toolchain, pustaka build dan alat desktop |
-| `make deps` | Unduh crate sesuai Cargo.lock |
-| `make run` | Jalankan dengan profil normal di `~/Documents/RaKit` |
-| `make run-isolated` | Jalankan dengan profil terpisah di `target/dev-profile` |
-| `make build` | Hasilkan `target/agent/release/rakit-app` |
-| `make install` | Pasang biner, ikon dan pintasan di `~/.local`. Gunakan `INSTALL_DIR=/path/absolut` untuk mengganti prefiks |
-| `make bundle-linux` | Buat paket Debian di `target/agent/release/bundle` |
-| `make check` | Periksa format dan Clippy |
-| `make test` | Uji instalasi, pembersihan dan workspace Rust dengan profil sementara |
-| `make clean` | Bersihkan build Linux tanpa menghapus profil dev |
-
-Jika terminal tidak memiliki `DISPLAY` atau `WAYLAND_DISPLAY`, peluncur memilih satu sesi X11 milik pengguna yang dapat diakses. Jika hanya satu sesi memiliki jendela aktif, peluncur memilih sesi tersebut. Jika masih ambigu, pilih nomor desktop di terminal interaktif atau tentukan langsung dengan `DISPLAY=:10 make run`.
-
-Kedua perintah dev memantau perubahan setiap dua detik. Build yang berhasil membuka ulang aplikasi. Jika build gagal, versi sebelumnya tetap berjalan. Tekan Ctrl+C di terminal peluncur untuk menghentikan pemantau dan aplikasi.
-
-Pengaturan **General → System Tray** memerlukan desktop yang mendukung StatusNotifier. **Terminal → Quake** memakai hotkey global X11 dan secara bawaan nonaktif pada profil terisolasi. Di Wayland, aktifkan Quake secara manual jika desktop menyediakan portal GlobalShortcuts. Penempatan jendela mengikuti kompositor Wayland. Blur membutuhkan jendela transparan dan dukungan kompositor. Jika paket Traceroute tidak tersedia secara sistem, RaKit juga mencari `~/.local/bin/traceroute`.
-
-Terminal lokal memerlukan `/bin/zsh`. Tombol Super menggantikan Command. Di terminal, Ctrl+Shift+C dan Ctrl+Shift+V juga bisa digunakan untuk menyalin dan menempel. Lihat [status Linux](docs/features.md#linux) untuk batasan fitur.
-
-## Menjalankan di macOS
-
-| Perintah | Fungsi |
-| --- | --- |
-| `make run` | Versi dev dengan progres build dan rebuild otomatis, memakai profil normal `~/Documents/RaKit` |
-| `make run-isolated` | Versi dev dengan profil terpisah di `target/dev-profile` |
-| `make install` | Build release lalu pasang `RaKit.app` ke `/Applications` |
-| `make bundle-macos` | Buat `target/release/bundle/RaKit.dmg` |
-| `make check`, `make test` | Periksa format dan Clippy, lalu jalankan tes secara terpisah |
-| `make clean` | Tampilkan ukuran dan hapus hasil build debug, release, dan agent. Profil dev tetap tersedia |
-
-`make help` menampilkan perintah lainnya. Butuh macOS, SDK macOS, dan Rust sesuai `rust-toolchain.toml`. Gunakan `make doctor` untuk memeriksa toolchain.
-
-## Dokumentasi
-
-| Dokumen | Menjawab |
-| --- | --- |
-| [Keputusan](docs/decisions.md) | Apa yang sudah dipilih, alasannya, dan kapan dibuka lagi |
-| [Roadmap](docs/roadmap.md) | Pekerjaan yang tersisa |
-| [Arsitektur](docs/architecture.md) | Batas crate, alur data, thread, dan aturan kepemilikan |
-| [Desain](docs/design.md) | Rupa aplikasi |
-| [Fitur](docs/features.md) | Cakupan fitur dan status verifikasinya |
-| [Data](docs/data.md) | Lokasi data, kredensial, dan profil dev |
-| [Benchmark](docs/benchmark.md) | Cara mengukur performa dan syarat lulus |
-| [Asal kode](docs/reuse.md) | Kode yang berasal dari proyek lain |
-| [Riset](docs/research.md) | Catatan pemilihan framework (arsip) |
-
-Satu informasi punya satu tempat. Bila dokumen bertentangan, [keputusan](docs/decisions.md) yang berlaku.
+| [Features](docs/features.md) and [roadmap](docs/roadmap.md) | Implementation status, validation, and remaining work |
+| [Architecture](docs/architecture.md) and [design](docs/design.md) | Runtime ownership, UI conventions, and shared components |
+| [Data](docs/data.md) | Profile layout, compatibility, and credentials |
+| [Benchmarks](docs/benchmark.md) | Release measurements and historical pilots |
+| [Decisions](docs/decisions.md) | Design choices, rationale, and superseded decisions |
+| [Code provenance](docs/reuse.md) and [framework research](docs/research.md) | Source credits, licenses, and historical comparisons |

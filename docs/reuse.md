@@ -1,32 +1,38 @@
-# Asal kode
+# Code provenance
 
-Sebagian kode RaKit diadaptasi dari versi Tauri pada commit `3cab6227`. File terkait menandai asalnya di komentar. Dokumen ini catatan asal-usul saja; repo lama tidak lagi diikuti ([D36](decisions.md#d36-rakit-berdiri-sendiri)).
+This page records where parts of the native implementation came from. The current repository defines RaKit's behavior under [D36](decisions.md#d36-rakit-stands-on-its-own). Historical paths below identify sources in the former Tauri project. Local links point to the current implementation.
 
-Kode yang diadaptasi dari Warp mengikuti aturan lisensi di [D15](decisions.md#d15-kode-warp-boleh-diadaptasi).
+## Earlier RaKit work
 
-## Pemindahan pertama
+The original port used revision `3cab6227`. Source comments identify individual adaptations.
 
-`rakit-terminal` membawa enumerasi sesi POSIX, retry cleanup, dan tes retry dari `src-tauri/src/terminal/session.rs` pada `3cab6227`. Worker mempertahankan kepemilikan PID sampai proses turunan dibersihkan. Sesi lokal memakai `portable-pty` dan `alacritty_terminal` dengan batas ukuran dari RaKit.
+| Area | Origin and current use |
+| --- | --- |
+| [Terminal sessions](../crates/rakit-terminal/src/lib.rs) | POSIX session enumeration, cleanup retries, and retry tests came from `src-tauri/src/terminal/session.rs`. The worker retains ownership of the PID through descendant cleanup. Local sessions use `portable-pty` and `alacritty_terminal`. |
+| [Shell integration](../crates/rakit-terminal/src/shell.rs) | Zsh startup wrappers and OSC 777 ready/busy frames came from `src-tauri/src/terminal/integration/`. The local wrapper preserves a custom `ZDOTDIR`, validates paths, and removes its temporary directory when the worker finishes. The Phase 0 shell kept history in session memory. See [data](data.md) for current history storage. |
+| [SSH and transfers](../crates/rakit-ssh/src/lib.rs) | SFTP v3 over OpenSSH and local TCP forwarding derive from `src-tauri/src/ssh/sftp/` and `src-tauri/src/ssh/tunnels/`. The interactive SSH session lives in [rakit-terminal](../crates/rakit-terminal/src/ssh.rs). |
+| [System Monitor](../crates/rakit-network/src/system_monitor/) | Collectors came from `src-tauri/src/desktop/tray/`, and the layout format came from `src-tauri/src/core/storage/system_monitor.rs`. The dashboard uses background work and SQLite through `DataDir`. Process details reuse Local Ports parsing for the selected PID. Tests cover sensors, deltas, process identity, and older layouts. |
+| [macOS menu bar](../crates/rakit-platform/src/lib.rs) | Number formatting, dot colors, and fixed padding came from `src-tauri/src/desktop/tray/mod.rs`. The [GPUI popup](../crates/rakit-app/src/menu_bar/popup.rs) follows `MonitorPopup.tsx` and `monitor.css`. It shares Ping probes with Network Tools and process and network counters with System Monitor. |
+| [Notes](../crates/rakit-core/src/notes/mod.rs) | The vault, file handling, and import logic carry forward work from `src-tauri/src/notes/`. Tests include counting notes from metadata even when Markdown content is invalid. |
 
+### Database
 
-## Integrasi lokal dan scrollback
+The [database service](../crates/rakit-core/src/database.rs) preserves the profile format from `core/storage/database.rs`. The SQLite catalog, preview, properties, and SQL authorization rules draw on `database/{mod,preview,properties,query_engine,query_write}.rs`. The [PostgreSQL target and catalog](../crates/rakit-core/src/database/postgres.rs) also trace back to `database/mod.rs`.
 
-Pembungkus startup zsh dan frame OSC 777 `ready`/`busy` diadaptasi dari `src-tauri/src/terminal/integration/` pada `3cab6227`. Jalur lokal mempertahankan custom `ZDOTDIR` dan validasi path. Direktori pembungkus dihapus setelah worker selesai. Shell Fase 0 menyimpan history dalam memori sesi.
+The GPUI interface was rewritten using the earlier `DatabaseExplorer.tsx`, `DatabasePane.tsx`, and `database-workspace.css` as references. Query files, snippets, schema changes, ER diagrams, and SQL AI follow the earlier database handlers and `src/features/database/` components. Query files and snippets retain their existing formats. SQL AI shares transport with Terminal and Notes. The original port left some row-editing test cases outstanding.
 
-Patch Alacritty memakai sumber `alacritty_terminal` 0.26.0 dari crates.io, dengan lisensi Apache-2.0 dan tes unit sumbernya. Tes workspace juga memeriksa reflow, pencarian, seleksi, warna, dan karakter gabungan pada baris dingin.
+## Warp adaptations
 
+[D15](decisions.md#d15-allow-adaptations-of-warp-code) records the attribution rules. The following adaptations carry the AGPL-3.0 notice and **Copyright (C) 2020-2026 Denver Technologies, Inc.** in the source files.
 
-## System Monitor
+- [CLI agent status transitions](../crates/rakit-terminal/src/agent.rs) derive from `app/src/terminal/cli_agent_sessions/mod.rs`.
+- [Prompt formats for sending context](../crates/rakit-app/src/agent_send.rs) derive from the `build_*_prompt` functions in `app/src/terminal/cli_agent.rs`.
 
-Kolektor dari `src-tauri/src/desktop/tray/` dan format layout dari `src-tauri/src/core/storage/system_monitor.rs` diadaptasi dari RaKit `3cab6227`. Dashboard memakai worker GPUI dan mengakses SQLite lewat `DataDir`. Port TCP detail PID memakai parser Local Ports dengan kueri yang dibatasi ke PID terpilih. Tes sensor, delta, identitas proses, dan format layout lama ikut dipindahkan.
+Winc served as a visual reference only. See the [design guide](design.md) for the limits on reuse.
 
+## Vendored dependencies and assets
 
-## Menu bar
-
-Status item AppKit di `rakit-platform` membawa format angka, warna titik, dan padding tetap dari `src-tauri/src/desktop/tray/mod.rs` RaKit. Popup GPUI mengikuti susunan `src/app/tray/MonitorPopup.tsx` dan `monitor.css`. Daftar Ping memakai probe yang sama dengan Network Tools. Ringkasan proses dan delta counter jaringan memakai kolektor System Monitor. Tes Notes membawa kasus RaKit yang menghitung catatan dari metadata walaupun isi Markdown tidak valid.
-
-## Database (SQLite)
-
-`rakit-core/src/database` diadaptasi dari RaKit `3cab6227`: format profil dari `core/storage/database.rs`, lalu katalog, preview, Properties, dan aturan authorizer SQL dari `database/{mod,preview,properties,query_engine,query_write}.rs`. UI GPUI ditulis ulang mengikuti `DatabaseExplorer.tsx`, `DatabasePane.tsx`, dan `database-workspace.css`. Ikon Codicons dan logo SQLite disalin dari RaKit. Kasus tes lama untuk edit baris belum semuanya dipindahkan.
-
-File kueri, snippet, perubahan skema, diagram ER, dan SQL AI mengikuti handler Database dan komponen di `src/features/database/`. File kueri dan snippet mempertahankan format profil lama. SQL AI memakai transport AI yang juga dipakai Terminal dan Notes.
+- The [workspace patches](../Cargo.toml) select a local [Alacritty Terminal 0.26.0](../vendor/alacritty_terminal/) under [Apache-2.0](../vendor/alacritty_terminal/LICENSE-APACHE). The compact scrollback changes retain upstream tests. RaKit also tests reflow, search, selection, colors, and combining characters on archived lines.
+- [AccessKit macOS 0.26.3](../vendor/accesskit_macos/) includes the KVO teardown fix from 0.27.3 for GPUI's 0.26 dependency. See the [backport notes](../vendor/accesskit_macos/README.md) and [Apache](../vendor/accesskit_macos/LICENSE-APACHE) and [MIT](../vendor/accesskit_macos/LICENSE-MIT) licenses.
+- [Static CLI completion metadata](../vendor/cli-specs/) derives from `withfig/autocomplete` at `aef52acff84c45edde61ae610cc2c964802b9a38` under the [MIT license](../vendor/cli-specs/LICENSE). RaKit reads bundled records without running upstream generators.
+- The original port carried over Codicons and the [SQLite logo](../crates/rakit-app/assets/icons/driver-sqlite.svg). See the [Codicons license](../crates/rakit-app/assets/icons/LICENSE-CODICONS).

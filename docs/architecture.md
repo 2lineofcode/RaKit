@@ -1,104 +1,73 @@
-# Arsitektur
+# Architecture
 
-Satu proses native. UI memanggil service Rust secara langsung, tanpa IPC, JavaScript, atau WebView.
+RaKit is a native Rust desktop application for macOS and Linux. The GPUI workspace calls Rust services in the same process. Shells, OpenSSH, Git and other tools run as child processes. The UI needs neither a web view nor a separate backend server.
+
+## Workspace boundaries
+
+| Crate | Responsibilities | Workspace dependencies |
+| --- | --- | --- |
+| [rakit-core](../crates/rakit-core/src/lib.rs) | Profile paths and safeguards, settings, localization, themes, shortcuts, layout, command history, saved commands, SSH hosts, Notes and Database | None |
+| [rakit-terminal](../crates/rakit-terminal/src/lib.rs) | PTY sessions, terminal grid, shell integration, completion, SSH terminal, agents, AI, Explorer and Git | core |
+| [rakit-ssh](../crates/rakit-ssh/src/lib.rs) | SFTP and port forwarding | core, terminal |
+| [rakit-network](../crates/rakit-network/src/lib.rs) | Network Tools, process and hardware monitoring, dashboard samples | core |
+| [rakit-platform](../crates/rakit-platform/src/lib.rs) | AppKit menu bar status item and its context menu | None |
+| [rakit-app](../crates/rakit-app/src/main.rs) | Startup, workspace, GPUI views, rendering, commands, credential files and desktop integration | All of the above, with platform on macOS only |
+
+Only `rakit-app` may depend on GPUI or GPUI Kit. It coordinates features and converts service results into view state. For example, the SSH host vault lives in core, the interactive session runs in terminal, and file transfers run in ssh.
+
+## Startup and persistence
+
+[main.rs](../crates/rakit-app/src/main.rs) checks for OpenSSH askpass helper mode before starting GPUI. In a regular launch it resolves `DataDir`, attempts to unlock writes, recovers settings and reads preferences and keybindings before the event loop. Background work loads history, the window frame, saved hosts and view state. Credential migration runs only for a writable normal profile.
+
+The workspace owns tabs, split trees, focus and pane entities. Session handles outlive individual renders. [LayoutStore](../crates/rakit-app/src/store.rs) runs a dedicated `rakit-layout` writer. A newer pending layout or view snapshot replaces the previous one. History additions and removals are separate operations. The writer makes a final pass when its wake channel closes.
+
+See [Data and profiles](data.md) for the first-write backup, storage formats, credential risks and restore rules.
+
+## Terminal data path
 
 ```text
-rakit-app (GPUI)        jendela, tab, split, composer, renderer, shortcut
-   │  panggilan method        ▲  event berbatas + nomor revisi
-   ▼                          │
-rakit-terminal  rakit-ssh  rakit-network
-   │
-   ▼
-rakit-core              DataDir, SQLite, settings, Notes, Database, validasi
-rakit-platform          status item menu bar (AppKit)
+keyboard or composer → bounded input queue → session worker ↔ PTY ↔ shell or ssh
+                                                  ↓
+                                           parser and grid
+                                                  ↓
+                                       coalesced change signal
+                                                  ↓
+                                     visible rows → GPUI canvas
 ```
 
-## Crate
+1. Each active session has a `rakit-pty` worker. It reads nonblocking PTY output in chunks of up to 8 KiB and feeds the parser under the grid lock. Releasing the lock between chunks lets the view take a snapshot.
+2. The change channel holds one notification. Multiple changes can share a wake-up because the grid already contains the parsed output. Never discard PTY bytes to keep up with rendering.
+3. The renderer takes a snapshot of the visible rows and releases the grid before shaping and painting text. Scrolling back should keep the reader's position as more output arrives.
+4. The same worker drains ordered input and resumes partial writes at the first unsent byte. Input, resize and stop requests wake the poller. Callers must handle a full input queue.
 
-| Crate | Isi | Boleh bergantung pada |
-| --- | --- | --- |
-| `rakit-core` | DataDir, settings, SQLite, Notes, Database, validasi | – |
-| `rakit-terminal` | PTY, grid, shell, completion, Git, Explorer, AI | core |
-| `rakit-ssh` | SFTP dan port forwarding | core, terminal |
-| `rakit-network` | Network Tools dan System Monitor | core |
-| `rakit-platform` | Status item menu bar (AppKit) | – |
-| `rakit-app` | UI | semua, dan satu-satunya yang memakai GPUI |
+### Input and history
 
-Crate fitur tidak saling bergantung, kecuali `ssh` pada `terminal`; penggabungan lintas fitur terjadi di `rakit-app`.
+The [pane](../crates/rakit-app/src/pane.rs) routes input according to the selected mode and shell state. RaKit uses the floating composer. Shell (PS1) uses the editor beside a recognized idle prompt and preserves the original grid. Shell (Raw) sends input directly to the PTY. Running interactive programs and alternate-screen applications receive terminal input. [Predictive echo](../crates/rakit-terminal/src/predict.rs) can temporarily underline pending characters after observing delayed echo. A mismatch or expiry resets the prediction.
 
-## Alur Terminal
+The [vendored Alacritty grid](../vendor/alacritty_terminal/src/grid/mod.rs) keeps the newest 64 history rows as live cells and archives older rows in the same ring. Reflow, selection and search still operate on one grid. Scrollback and command blocks live in memory. Command history is stored separately.
 
-Setiap sesi aktif memiliki satu worker `rakit-pty` yang membaca PTY, menjalankan parser, dan menulis input.
-
-```text
-shell ◄──────► PTY ◄──────► worker sesi ──► grid
-                               ▲              │
-                               │              ▼
-tombol ─► rakit-app ─► antrean input    sinyal perubahan
-                                              │
-                  canvas GPUI ◄── snapshot baris terlihat
-```
-
-1. **Worker sesi** membaca dan memproses output per potongan dengan buffer tetap. Kunci grid dilepas di antara potongan.
-2. **Sinyal perubahan** digabung dalam kanal berkapasitas satu. Isi grid tetap dapat dibaca setelah beberapa perubahan digabung.
-3. **Snapshot** berisi baris yang terlihat. UI melepas kunci grid sebelum menggambar.
-4. **Input** masuk ke satu antrean per sesi sehingga urutannya tetap. Worker melanjutkan penulisan parsial dari byte yang belum terkirim.
-
-Perilaku tampilan: penahan 24 ms untuk gambar ulang baris prompt, resize setelah ukuran stabil, dan scroll yang tidak melompat saat output baru masuk.
-
-### Scrollback
-
-Scrollback menyimpan 64 baris riwayat terakhir sebagai sel langsung, dan mengarsipkan baris dingin di ring buffer yang sama ([D12](decisions.md#d12-baris-dingin-alacritty-disimpan-padat-di-dalam-grid)). Renderer membaca snapshot melalui `rakit-terminal`. Grid tetap menangani reflow, seleksi, dan pencarian.
-
-### Batas
-
-| Sumber daya | Batas |
+| Resource | Limit |
 | --- | --- |
-| Pane | 4 per tab, 16 total |
-| Scrollback | 100–20.000 baris per pane |
-| Antrean input | 64 pesan per sesi, masing-masing hingga 64 KiB untuk input teks |
-| Gambar ulang | Satu per refresh layar; nol saat diam selain kedip kursor |
+| Panes | 4 per tab, 16 sessions across the workspace including those still retiring |
+| Scrollback | 100–20,000 lines per pane |
+| Input | 64 queued messages per session, up to 64 KiB per raw send. A composer draft must be shorter than 64 KiB. |
 
-## Thread
+## Concurrency and shutdown
 
-| Thread | Isi | Larangan |
+Keep the GPUI event loop free of blocking file access, database calls, DNS lookups and child waits. Use background tasks or dedicated workers for blocking services. Async clients such as PostgreSQL use Tokio. Pass the executable and arguments separately and validate working directories, paths and sizes at service boundaries.
+
+Each child, thread and session needs one owner and a cleanup path for cancellation, failure, close and quit. The workspace tracks active and retiring sessions. [Child cleanup](../crates/rakit-terminal/src/child.rs) handles session descendants as well as the immediate PTY child. Check request identity and the destination view before applying late results. Keep queues bounded and avoid logging terminal output, credentials, authentication responses or agent prompts.
+
+## Desktop integration
+
+| Platform | Quake and shortcuts | Menu and monitoring |
 | --- | --- | --- |
-| Utama | GPUI, AppKit, state tampilan | I/O file, SQLite, DNS, menunggu child |
-| Per sesi PTY | Satu worker per sesi aktif | Menyentuh tipe GPUI |
-| Runtime Tokio | SSH, jaringan, database | Pekerjaan CPU panjang |
-| Blocking pool | SQLite, file, Git | – |
+| macOS | [Quake](../crates/rakit-app/src/quake.rs) temporarily presents the main window as a non-activating panel. Global shortcuts use `global-hotkey`. Check IME and focus when changing this path. | AppKit owns the status item. The GPUI popup uses snapshots from `rakit-network`. |
+| Linux, X11 | [Linux desktop integration](../crates/rakit-app/src/quake_linux.rs) uses global hotkey grabs and `x11rb` for window geometry and visibility. | A `ksni` StatusNotifierItem supplies a tray menu and sampled metrics where the desktop supports it. |
+| Linux, Wayland | The [Global Shortcuts portal](../crates/rakit-app/src/quake_portal.rs) can decline registration or be unavailable. RaKit requests activation and resizing, restores the previous size and minimizes on dismissal. The compositor controls placement. | Uses the same Linux tray implementation. |
 
-## Kepemilikan dan cleanup
-
-- Setiap child, worker, dan sesi punya satu pemilik. Menutup pemilik akan membatalkan pekerjaan, mengirim sinyal ke process group, lalu menunggu dengan batas waktu.
-- Menutup tab, menutup jendela, dan keluar aplikasi memakai jalur cleanup yang sama.
-- Hasil async membawa ID permintaan. Hasil untuk pane atau permintaan yang sudah tidak ada akan dibuang.
-- State tampilan (`Entity` GPUI) hanya memegang ID dan handle. Sesi tidak ikut mati karena view digambar ulang.
-
-## State dan penyimpanan
-
-| State | Pemilik | Disimpan |
-| --- | --- | --- |
-| Grid, blok, proses | `rakit-terminal` | Tidak |
-| Tab, split, fokus, draft | `rakit-app` | Layout dan state tampilan sesuai [data](data.md) |
-| Settings, shortcut | `rakit-core` | JSON, tulis atomik |
-| History, host, koneksi | Crate fitur | SQLite, migrasi append-only |
-| Kredensial yang disimpan | `rakit-app` | File lokal yang hanya dapat dibaca akun pemilik |
-
-Output terminal, secret, dan prompt agent tidak pernah masuk log atau disk. Path selalu berasal dari `DataDir` ([data](data.md)).
-
-## Integrasi macOS
-
-| Kebutuhan | Cara |
-| --- | --- |
-| Quake | jendela utama ditukar ke `GPUIPanel` non-activating saat tampil (D27); IME-nya perlu diuji, lihat risiko di [riset](research.md) |
-| Hotkey global | Crate `global-hotkey` di `rakit-app` |
-| Menu bar | `NSStatusItem` dan menu klik kanan di `rakit-platform`; popup GPUI dirender dari snapshot `rakit-network` |
-| Blur, menu native, notifikasi | API GPUI |
-| Askpass SSH | Binary yang sama dengan mode helper, diperiksa di `main` sebelum GPUI dimulai |
-
-Swift hanya dipakai bila API Apple tidak bisa dijangkau dari Rust.
+These are implementation paths. See [feature status](features.md) for validation coverage.
 
 ## Toolchain
 
-Rust 1.100.0 dikunci di `rust-toolchain.toml`. GPUI, `gpui_platform`, dan GPUI Kit dikunci di versi persis dan dinaikkan bersama dalam satu commit. Shader dikompilasi saat runtime (`runtime_shaders`), sehingga Metal Toolchain Xcode tidak wajib.
+[rust-toolchain.toml](../rust-toolchain.toml) pins Rust 1.100.0. The [app manifest](../crates/rakit-app/Cargo.toml) pins GPUI and GPUI Platform 0.3.0 and GPUI Kit and GPUI Component 1.1.0. Upgrade them together. Runtime shader compilation avoids a separate Xcode Metal Toolchain requirement. Linux enables both X11 and Wayland. The [workspace manifest](../Cargo.toml) patches Alacritty Terminal and AccessKit for macOS from local sources.

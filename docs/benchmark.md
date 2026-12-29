@@ -1,110 +1,96 @@
-# Protokol benchmark
+# Benchmark protocol
 
-Benchmark dijalankan sebelum rilis. Pembandingnya angka RaKit sendiri, bukan aplikasi lain ([D36](decisions.md#d36-rakit-berdiri-sendiri)).
+Run the release gate before shipping. Compare RaKit revisions against each other under the same conditions, as specified in [D36](decisions.md#d36-rakit-stands-on-its-own). The historical pilots below do not establish a release baseline.
 
-## Yang diukur
+## Test conditions
 
-Build release RaKit dengan commit dicatat. Hitung aplikasi dan helper miliknya; shell dan program di dalam PTY tidak dihitung.
+- Build in release mode. Record the commit, any local changes, toolchain, and method. Include the app and all its helpers. Exclude the shell and programs running inside PTYs.
+- Use the same 8 GB M1 MacBook Pro, internal 60 Hz display, AC power, and nominal thermal state.
+- Keep the 1040 × 738 pt window fully visible in front on the same Space.
+- Match font and size. Set line height to 1×, scrollback to 20,000 lines, window opacity to 100%, and blur to zero. Disable the terminal background, AI, and menu bar item.
+- Set `RAKIT_DATA_DIR` to a dedicated absolute temporary directory for each run. See [profile isolation](data.md). Run one instance at a time and report the median and range across at least three runs.
 
-## Kondisi
+## Scenarios
 
-- Mesin yang sama: MacBook Pro M1, RAM 8 GB, layar internal 60 Hz, daya AC, thermal `nominal`.
-- Jendela 1040 × 738 pt, terlihat penuh dan di depan, di Space yang sama.
-- Font dan ukuran sama, line height 1×, scrollback 20.000 baris, opacity 100%, blur 0, background Terminal Off, AI Off, menu bar Off.
-- Profil data terisolasi lewat `RAKIT_DATA_DIR` sementara.
-- Satu aplikasi berjalan pada satu waktu, minimal tiga run. Laporkan median dan rentang.
-
-## Skenario
-
-| ID | Isi | Yang diukur |
+| ID | Workload | Record |
 | --- | --- | --- |
-| S0 | Baru dibuka, satu tab, diam 30 detik | Waktu sampai prompt siap, footprint, CPU |
-| S1 | 6 tab; tab aktif berisi 4 split, total 9 PTY; semua scrollback terisi; diam | Footprint total, CPU idle, frame saat idle |
-| S2 | S1 + 4 split aktif mencetak output 1.200 baris/detik | CPU, footprint puncak, interval frame |
-| S3 | Output panjang: 120.000 baris ASCII, 100.000 ANSI, 100.000 Unicode, `tree` 76.800 file | Durasi, CPU-detik, footprint puncak, baris terakhir tampil |
-| S4 | Mengetik 100 karakter di composer dan 100 di TUI, saat diam dan saat split lain mencetak output | Latensi tombol ke piksel p50/p95 |
-| S5 | Scroll 20.000 baris, trackpad dan loncat halaman, saat diam dan saat split lain mencetak output | Interval frame p50/p95/p99, frame terlewat |
-| S6 | Pindah tab 60×, geser pembatas split, resize jendela | Waktu sampai frame akhir yang benar p50/p95 |
-| S7 | Buka lalu tutup 30 tab | Footprint kembali ke S1 ±10%, tidak ada proses yatim |
+| S0 | Launch one tab and idle for 30 seconds | Time until prompt ready, footprint, CPU |
+| S1 | Six tabs, four panes in the active tab, nine PTYs total, full scrollback in every pane, idle | Total footprint, idle CPU, idle frames |
+| S2 | S1 with four active panes printing 1,200 lines per second each | CPU, peak footprint, frame intervals |
+| S3 | 120,000 ASCII lines, 100,000 ANSI lines, 100,000 Unicode lines, and a `tree` listing of 76,800 files | Elapsed time, CPU seconds, peak footprint, last line visible |
+| S4 | Type 100 characters in the composer and 100 in a TUI, first idle and then with output in another pane | Key-to-pixel latency p50 and p95 |
+| S5 | Scroll 20,000 lines using trackpad and page jumps, idle and with output in another pane | Frame interval p50, p95, p99 and dropped frames |
+| S6 | Switch tabs 60 times, drag a split divider, resize the window | Time to the correct final frame p50 and p95 |
+| S7 | From S1, open and close 30 tabs | Return to within 10% of S1 footprint and check for orphan processes |
 
-## Cara mengukur
+## Measurement
 
-- **Footprint:** `phys_footprint` lewat `footprint -p` untuk semua proses terkait, bukan RSS. RSS tidak menghitung memori GPU/IOSurface dengan benar dan mengabaikan memori terkompresi.
-- **CPU:** selisih waktu CPU `proc_pid_rusage` semua proses, dilaporkan sebagai persen satu core. `WindowServer` dilaporkan terpisah sebagai informasi.
-- **Latensi:** kirim tombol dengan `CGEventPostToPid`, lalu catat perubahan piksel pertama dengan ScreenCaptureKit. Metode ini dipakai di [laporan latensi GPUI](https://github.com/zed-industries/gpui/issues/209). Perlu izin Accessibility dan Screen Recording.
-- **Scroll:** ScreenCaptureKit. Penghitung frame internal hanya dipakai untuk diagnosis.
-- **Output:** jalankan [fixture PTY](../scripts/terminal-fixture) dengan argumen `ascii`, `ansi`, dan `unicode`. Periksa penanda `RAKIT_FIXTURE_END` di layar.
+- **Memory.** Collect `phys_footprint` with `footprint -p` for every included PID. RSS misses compressed memory and misrepresents GPU and IOSurface allocations. At S1 also record columns per pane and estimate grid memory separately. At 20,000 lines the grid can outweigh the UI (D3).
+- **CPU.** Sum CPU time deltas from `proc_pid_rusage` and express usage as a percentage of one core. Report WindowServer separately.
+- **Latency.** Send events with `CGEventPostToPid` and detect the first pixel change with ScreenCaptureKit. Grant Accessibility and Screen Recording access to the test tools. See [GPUI issue 209](https://github.com/zed-industries/gpui/issues/209). ScreenCaptureKit observes compositor frames, so the measurement excludes the physical display response.
+- **Scrolling.** Use ScreenCaptureKit for visible frames. Use internal counters only to diagnose problems.
+- **Output.** In the terminal under test, run [the PTY fixture](../scripts/terminal-fixture) separately with `ascii`, `ansi`, and `unicode`. Confirm that `RAKIT_FIXTURE_END` and the corresponding mode appear. Prepare the `tree` workload separately.
 
-**Grid dan UI dipisah.** Catat juga perkiraan memori grid pada S1. Pada 20.000 baris, grid bisa lebih besar daripada seluruh UI ([D3](decisions.md)), sehingga footprint total saja tidak menunjukkan penyebabnya. Catat jumlah kolom tiap pane.
+The [Swift capture tool](../scripts/latency.swift) and [marker fixture](../scripts/latency-fixture) support latency experiments. The [Phase 0 launcher](../scripts/run-phase0-latency) is a historical two-bundle comparison. It writes settings under a temporary Documents directory but passes a different native profile path. Do not treat its defaults as the release conditions above.
 
-ScreenCaptureKit hanya melihat frame yang dikirim ke compositor. Hasilnya sah untuk perbandingan antar-commit, bukan sebagai angka latensi absolut sampai cahaya layar.
+## Release gates
 
-## Syarat lulus
+The former relative thresholds in [D9](decisions.md#d9-terminal-status-bar-and-benchmark-thresholds-approved) were retired. S1 idle CPU must stay at or below 1% of one core. S5 p95 frame interval must be at most 17.5 ms. S7 must meet both recovery conditions. Set absolute footprint, latency, and throughput thresholds after the first formal measurement and record the decision.
 
-Ambang relatif terhadap aplikasi lama ([D9](decisions.md#d9-status-bar-terminal-dan-ambang-benchmark-disetujui)) tidak berlaku lagi. Yang tetap:
+## Historical results
 
-| Metrik | Lulus bila |
+Formal macOS measurements remain outstanding. See [framework research](research.md) for the earlier UI prototypes.
+
+### Linux terminal pilot, 29 December 2026
+
+Release builds used `5f4e1ca` and the same revision with local changes to the PTY worker, shell decoder, and grid archive. The test ran on an i7-12700KF under x86_64 Linux, XRDP X11 at 50 Hz, in a 1040 × 709 px window with DejaVu Sans Mono 13. Each run used a fresh temporary profile with cursor blink and background disabled. A temporary driver injected XTest input and sampled window pixels with XGetImage roughly every 4 ms. CPU came from user and kernel time deltas in `/proc` across the app and helpers, excluding shells and PTY programs.
+
+The table shows medians and ranges for three local runs before the last short-line optimization. Latency ends at the first pixel change. Scroll figures measure response to individual inputs. Frame pacing, dropped frames, trackpad behavior, and `phys_footprint` still need macOS measurements.
+
+| Scenario | Result |
 | --- | --- |
-| CPU idle S1 | ≤ 1% satu core |
-| Scroll S5 p95 | ≤ 17,5 ms |
-| S7 | Lulus sesuai tabel skenario |
+| S0 window detected and Zsh startup marker reached | 368 ms (367–381) |
+| S0 idle for 30 seconds | 0.83% (0.67–0.87) of one core |
+| S1 idle for 30 seconds, six tabs and nine PTYs after 20,500 lines per pane | 0.93% (0.90–0.93) of one core |
+| S3 Enter to color marker after listing 76,800 files with `tree` | 193 ms (191–206) |
+| S4 p95 for 100 composer keys, idle / busy sibling | 22.3 ms (22.0–22.3) / 23.7 ms (23.6–24.5) |
+| S4 p95 for 100 TUI keys, idle / busy sibling | 22.2 ms (22.2–22.3) / 22.5 ms (22.4–22.8) |
+| S5 p95 for 60 wheel steps while idle / Shift+PageUp with a busy sibling | 22.3 ms (21.6–22.3) / 24.3 ms (23.2–24.3) |
+| S6 p95 for 60 tab switches | 21.9 ms (21.8–22.7) |
+| S7 open and close 30 tabs | Child PID list returned to the original nine after every cycle |
 
-Ambang angka untuk footprint, latensi, dan throughput belum ditetapkan. Tetapkan dari pengukuran pertama, lalu catat sebagai keputusan.
+Four window resizes and one divider drag per S6 run changed PTY column counts. The pilot did not verify time to the correct final frame or S7 memory recovery.
 
-## Hasil
+#### Final local build comparison
 
-Pengukuran resmi ditunda. Fixture satu pane, harness ScreenCaptureKit, dan alat ukur scrollback sudah disiapkan. Hasil pilot dipakai untuk memeriksa alat ukur. Angka spike framework ada di [riset](research.md).
+Compilation overlapped some early baseline runs. The following measurements exclude compilation. Baseline runs alternated with an intermediate build, followed by three final runs using the same procedure. Each S3 run used the median of three executions per fixture from Enter to the post-output color marker. Values show medians and ranges across three runs per build.
 
-### Pilot Linux, 29 Desember 2026
-
-Build release `5f4e1ca` dan commit yang sama dengan perubahan lokal pada worker PTY, decoder shell, dan arsip grid. Mesin i7-12700KF, Linux x86_64, XRDP X11 50 Hz, jendela 1040 × 709 piksel, DejaVu Sans Mono 13, profil sementara baru per run, kedip kursor dan background mati. Penggerak uji sementara mengirim input XTest dan membaca piksel jendela lewat XGetImage setiap sekitar 4 ms. CPU dihitung dari selisih waktu user dan kernel di `/proc` untuk aplikasi beserta helper, di luar shell dan program PTY.
-
-Hasil build lokal sebelum optimasi terakhir untuk baris pendek, median tiga run dan rentang dalam kurung. Latensi dihitung hingga perubahan piksel pertama. Angka scroll mengukur respons per input. Interval antarframe, frame terlewat, trackpad, dan `phys_footprint` masih perlu diukur di Mac.
-
-| Skenario | Hasil |
-| --- | --- |
-| S0, jendela terdeteksi dan skrip startup zsh mencapai penanda | 368 ms (367–381) |
-| S0, idle 30 detik | 0,83% (0,67–0,87) satu core |
-| S1, idle 30 detik, 6 tab dan 9 PTY setelah 20.500 baris per pane | 0,93% (0,90–0,93) satu core |
-| S3, waktu dari Enter hingga bidang warna setelah output `tree` 76.800 file | 193 ms (191–206) |
-| S4, p95 untuk 100 tombol di composer, diam / split lain aktif | 22,3 ms (22,0–22,3) / 23,7 ms (23,6–24,5) |
-| S4, p95 untuk 100 tombol di TUI, diam / split lain aktif | 22,2 ms (22,2–22,3) / 22,5 ms (22,4–22,8) |
-| S5, p95 untuk 60 langkah roda mouse saat diam / Shift+PageUp saat split lain aktif | 22,3 ms (21,6–22,3) / 24,3 ms (23,2–24,3) |
-| S6, p95 untuk 60 perpindahan tab | 21,9 ms (21,8–22,7) |
-| S7, 30 kali buka dan tutup tab | Daftar PID anak kembali ke sembilan PID awal setiap kali |
-
-Pada S6, empat resize jendela dan satu geseran pembatas per run mengubah jumlah kolom PTY. Waktu sampai frame akhir yang benar belum diverifikasi. Pada S7, pemulihan memori belum diverifikasi. Hasil pilot ini belum menentukan kelulusan rilis.
-
-#### Perbandingan dengan build akhir
-
-Sebagian baseline awal bertepatan dengan kompilasi. Tabel ini memakai pengukuran ulang tanpa kompilasi. Baseline diambil bergantian dengan build sementara, kemudian build akhir diuji tiga kali dengan prosedur yang sama. Tiap run S3 memakai median tiga eksekusi per fixture, dari Enter hingga bidang warna setelah fixture selesai. Tabel menunjukkan median dan rentang tiga run per build.
-
-| Metrik | 5f4e1ca | Dengan perubahan lokal akhir |
+| Metric | `5f4e1ca` | Final local changes |
 | --- | --- | --- |
-| S1, CPU idle selama 12 detik (% satu core) | 1,25 (1,25–1,33) | 1,00 (0,92–1,00) |
-| S2, CPU selama 5 detik, 4 split × 1.200 baris/detik (% satu core) | 36,73 (34,93–38,17) | 35,36 (33,34–35,74) |
-| S3, ASCII 120.000 baris (ms) | 170,1 (167,2–182,0) | 186,8 (184,3–187,9) |
-| S3, ANSI 100.000 baris (ms) | 153,7 (153,0–177,8) | 140,8 (139,5–174,0) |
-| S3, Unicode 100.000 baris (ms) | 207,2 (206,7–209,6) | 165,2 (152,1–174,2) |
+| S1 idle CPU over 12 seconds (% of one core) | 1.25 (1.25–1.33) | 1.00 (0.92–1.00) |
+| S2 CPU over five seconds, four panes × 1,200 lines/s (% of one core) | 36.73 (34.93–38.17) | 35.36 (33.34–35.74) |
+| S3 ASCII, 120,000 lines (ms) | 170.1 (167.2–182.0) | 186.8 (184.3–187.9) |
+| S3 ANSI, 100,000 lines (ms) | 153.7 (153.0–177.8) | 140.8 (139.5–174.0) |
+| S3 Unicode, 100,000 lines (ms) | 207.2 (206.7–209.6) | 165.2 (152.1–174.2) |
 
-ASCII lebih lambat pada pengukuran bebas di atas. Untuk menguji pengaruh penjadwalan, worker PTY juga dijalankan di CPU logis 2 dengan urutan awal, akhir, akhir, awal, awal, akhir dan delapan eksekusi per run. Median waktu tampil berubah dari 182,6 ms (170,6–188,3) menjadi 179,2 ms (170,3–181,1). Median waktu CPU worker dari `/proc/<pid>/task/<tid>/schedstat` turun dari 149,9 menjadi 143,6 ms. Dampak pada waktu tampil ASCII belum konsisten.
+ASCII was slower without CPU affinity. To check scheduling effects, the pilot pinned the PTY worker to logical CPU 2 and ran baseline, final, final, baseline, baseline, final with eight executions per run. Median display time changed from 182.6 ms (170.6–188.3) to 179.2 ms (170.3–181.1). Median worker CPU time from `/proc/<pid>/task/<tid>/schedstat` fell from 149.9 to 143.6 ms. The effect on ASCII display time was inconclusive.
 
-### Pilot nonterminal Linux, 29 Desember 2026
+### Linux workspace pilot, 29 December 2026
 
-Dua build release berbasis `5f4e1ca` dengan optimasi terminal lokal di atas. Build akhir juga memuat grid virtual Host SSH dan pencarian rentang Markdown Notes. Layar virtual Xvfb 1440 × 900, xfwm4 tanpa compositor, jendela 1040 × 738. Setiap run memakai profil baru berisi 500 host sintetis, 200 catatan dan satu tabel SQLite 100.000 baris. Penggerak sementara mengirim input XTest dan memeriksa perubahan piksel di area tujuan lewat XGetImage tiap sekitar 4 ms.
+Both release builds used `5f4e1ca` with the local terminal optimizations above. The final build also virtualized the SSH host grid and changed Markdown range lookup in Notes. The test ran on Xvfb at 1440 × 900 with xfwm4 compositing disabled and a 1040 × 738 window. Each fresh profile held 500 synthetic hosts, 200 notes, and a 100,000-row SQLite table. A temporary XTest driver sampled the target area with XGetImage roughly every 4 ms.
 
-Angka dalam ms, median tiga run dengan rentang antarrun dalam kurung. Untuk scroll, tiap run memakai median 24 langkah roda mouse. Respons dihitung sampai perubahan piksel pertama. Pencarian mengirim empat digit untuk menyisakan satu host. Waktu tersebut mencakup respons awal filter. Sebagian pengukuran awal bertepatan dengan kompilasi. Tiga run akhir dijalankan setelah build dan tes selesai.
+Values are milliseconds to the first pixel change, with medians and ranges across three runs. Each scroll run used the median of 24 wheel steps. The filter test typed four digits to leave one host and included the initial filter response. Some early measurements overlapped compilation. The final three runs followed completion of builds and tests.
 
-| Interaksi | Awal | Akhir |
+| Interaction | Initial | Final |
 | --- | --- | --- |
-| Scroll grid Host SSH | 64,3 (47,9–64,8) | 16,2 (14,5–17,7) |
-| Filter Host SSH | 140,5 (115,4–151,3) | 18,2 (17,9–27,2) |
-| Buka catatan 3.500 butir, sekitar 56 KB | 136,0 (134,1–137,0) | 95,1 (92,1–95,7) |
-| Scroll isi catatan panjang | 81,0 (81,0–81,2) | 32,8 (31,3–34,3) |
-| Scroll daftar Notes saat catatan panjang terbuka | 81,0 (79,8–81,0) | 34,3 (32,7–34,7) |
-| SQLite, klik ganda tabel hingga area hasil berubah, halaman 100 baris | 62,9 (58,4–67,6) | 59,2 (58,0–66,9) |
-| Scroll hasil SQLite | 15,2 (15,1–17,2) | 15,3 (15,2–15,6) |
+| Scroll SSH host grid | 64.3 (47.9–64.8) | 16.2 (14.5–17.7) |
+| Filter SSH hosts | 140.5 (115.4–151.3) | 18.2 (17.9–27.2) |
+| Open a 3,500-item note of about 56 KB | 136.0 (134.1–137.0) | 95.1 (92.1–95.7) |
+| Scroll a long note | 81.0 (81.0–81.2) | 32.8 (31.3–34.3) |
+| Scroll the note list with a long note open | 81.0 (79.8–81.0) | 34.3 (32.7–34.7) |
+| Double-click a SQLite table until results change, 100-row page | 62.9 (58.4–67.6) | 59.2 (58.0–66.9) |
+| Scroll SQLite results | 15.2 (15.1–17.2) | 15.3 (15.2–15.6) |
 
-Pada build akhir, respons awal Network Tools 14,1 ms (10,6–20,8), Local Ports 13,2 ms (8,8–17,3), System Monitor 18,1 ms (13,7–20,5), dan Settings 18,8 ms (14,7–29,1). Saat System Monitor terbuka, CPU aplikasi dan helper yang teramati di `/proc` selama lima detik mencapai 2,6% satu core (2,6–3,0%). Proses singkat di antara sampel dapat terlewat. Waktu penyelesaian pengambilan data jaringan belum diukur.
+Final initial responses were 14.1 ms (10.6–20.8) for Network Tools, 13.2 ms (8.8–17.3) for Local Ports, 18.1 ms (13.7–20.5) for System Monitor, and 18.8 ms (14.7–29.1) for Settings. Over five seconds with System Monitor open, the app and observed helpers used 2.6% of one core (2.6–3.0%). Short-lived processes between samples may have escaped detection. The pilot did not time network data collection to completion.
 
-Editor Notes masih menata seluruh baris. Pada catatan panjang, scroll masih membutuhkan sekitar dua kali waktu scroll tabel SQLite. Pengukuran ini terbatas pada interaksi lokal di Linux. Koneksi SSH, SFTP, PostgreSQL, AI, dan `phys_footprint` macOS belum diuji.
+Notes still laid out every line. Scrolling a long note took roughly twice as long as scrolling SQLite results. The pilot covered local Linux interactions only. It did not exercise live SSH, SFTP, PostgreSQL, AI, or macOS memory accounting.
