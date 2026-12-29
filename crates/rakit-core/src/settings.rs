@@ -81,11 +81,31 @@ pub const POPUP_SECTIONS: [(&str, &str); 5] = [
     ("/systray/popupSections/database", "Database Workspaces"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub fn validate_host(input: &str) -> Result<String, String> {
+    let host = input.trim();
+    if input.len() > 253 || host.is_empty() || !host.is_ascii() || host.contains(':') {
+        return Err("Enter a hostname or IPv4 address (IPv6 is not supported yet).".into());
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.split('.').any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || !label.as_bytes()[0].is_ascii_alphanumeric()
+            || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) {
+        return Err("Enter a hostname or IPv4 address without a URL, port, or options.".into());
+    }
+    Ok(host.into())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuBar {
+    pub enabled: bool,
     pub show_icon: bool,
-    pub latency_host: Option<i64>,
-    pub latency_dot: bool,
+    pub latency_host: Option<String>,
     pub network_speed: bool,
     pub speed_seconds: u64,
     pub font_size: Option<u64>,
@@ -94,12 +114,18 @@ pub struct MenuBar {
     pub hide_from_dock: bool,
 }
 
+impl MenuBar {
+    pub fn has_item(&self) -> bool {
+        self.enabled && (self.latency_host.is_some() || self.network_speed)
+    }
+}
+
 impl Default for MenuBar {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: false,
             latency_host: None,
-            latency_dot: true,
             network_speed: true,
             speed_seconds: 2,
             font_size: None,
@@ -481,14 +507,13 @@ impl Settings {
         }
         let flag = |pointer: &str| value.pointer(pointer).and_then(Value::as_bool);
         let menu = &mut settings.menu_bar;
-        menu.show_icon = flag("/systray/showIcon").unwrap_or(menu.show_icon);
-        menu.latency_host = value
-            .pointer("/systray/latencyHostId")
-            .and_then(Value::as_i64)
-            .filter(|id| *id > 0);
+        // The Linux system tray still supports an application icon.
+        menu.enabled = flag("/systray/enabled").unwrap_or(true);
+        menu.show_icon = cfg!(target_os = "linux") && flag("/systray/showIcon").unwrap_or(false);
+        menu.latency_host =
+            string("/systray/latencyHost").and_then(|host| validate_host(host).ok());
         if value.pointer("/systray").is_some_and(Value::is_object) {
             // Older RaKit files use the serde defaults for omitted optional fields.
-            menu.latency_dot = string("/systray/latencyDisplay") == Some("dot");
             menu.network_speed = flag("/systray/networkSpeed").unwrap_or(false);
             menu.sections = [true; 5];
         }
@@ -788,9 +813,10 @@ mod tests {
             ("/general/windowBlurRadius", json!(22)),
             ("/general/codeEditorFontSize", json!(17)),
             ("/general/uiFontScale", json!(110)),
+            #[cfg(target_os = "linux")]
             ("/systray/showIcon", json!(true)),
-            ("/systray/latencyHostId", json!(3)),
-            ("/systray/latencyDisplay", json!("text")),
+            ("/systray/latencyHost", json!("youtube.com")),
+            ("/systray/enabled", json!(false)),
             ("/systray/networkSpeed", json!(false)),
             ("/systray/networkSpeedUpdateSeconds", json!(4)),
             ("/systray/fontSize", json!(14)),
@@ -883,14 +909,39 @@ mod tests {
     }
 
     #[test]
+    fn menu_bar_visibility_is_independent_of_close_behavior() {
+        let mut menu =
+            Settings::parse(r#"{"general":{"closeToTray":false},"systray":{"networkSpeed":true}}"#)
+                .menu_bar;
+        assert!(!menu.close_to_tray && menu.has_item());
+        menu.network_speed = false;
+        assert!(!menu.has_item());
+        menu.latency_host = Some("localhost".into());
+        assert!(menu.has_item());
+        menu.enabled = false;
+        assert!(!menu.has_item());
+        menu.enabled = true;
+        assert!(menu.has_item());
+    }
+
+    #[test]
     fn menu_bar_reads_and_preserves_legacy_settings() {
         let _test = SETTINGS_WRITE_TEST.lock().unwrap();
         assert_eq!(Settings::parse(DEFAULTS).menu_bar, MenuBar::default());
         let old =
             Settings::parse(r#"{"systray":{"showIcon":true,"latencyHostId":5,"fontSize":null}}"#)
                 .menu_bar;
-        assert_eq!(old.latency_host, Some(5));
-        assert!(!old.latency_dot);
+        assert_eq!(old.latency_host, None);
+        assert_eq!(old.show_icon, cfg!(target_os = "linux"));
+        for invalid in ["-c", "https://example.org", "a b", ""] {
+            let value = json!({"systray":{"latencyHost":invalid}});
+            assert!(
+                Settings::parse(&value.to_string())
+                    .menu_bar
+                    .latency_host
+                    .is_none()
+            );
+        }
         assert!(!old.network_speed);
         assert_eq!(old.sections, [true; 5]);
 
@@ -901,7 +952,7 @@ mod tests {
         update_many(
             &data,
             vec![
-                ("/systray/latencyHostId", Value::from(21)),
+                ("/systray/latencyHost", Value::from("example.org")),
                 ("/systray/networkSpeedUpdateSeconds", Value::from(5)),
                 ("/systray/fontSize", Value::from(16)),
                 ("/systray/popupSections/notes", Value::from(true)),
@@ -909,14 +960,14 @@ mod tests {
         )
         .unwrap();
         let saved = Settings::load(&data).menu_bar;
-        assert_eq!(saved.latency_host, Some(21));
+        assert_eq!(saved.latency_host.as_deref(), Some("example.org"));
         assert_eq!(saved.speed_seconds, 5);
         assert_eq!(saved.font_size, Some(16));
         assert_eq!(saved.sections, [true, false, false, true, false]);
         let json: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let defaults: Value = serde_json::from_str(DEFAULTS).unwrap();
         assert_eq!(json["terminal"], defaults["terminal"]);
-        assert_eq!(json["systray"]["latencyDisplay"], "dot");
+        assert_eq!(json["systray"]["latencyHost"], "example.org");
     }
 
     #[test]

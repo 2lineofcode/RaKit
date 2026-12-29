@@ -99,3 +99,12 @@ fn runs_and_stops_on_loopback_with_saved_run_intent() {
     reopened.stop_requested(Some(id)).unwrap();
     assert!(!resume());
 }
+
+#[test]
+fn standalone_probe_needs_no_profile_or_session() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    assert!(super::probe_once("127.0.0.1", &cancel).is_some());
+    assert_eq!(super::probe_once("-n", &cancel), None);
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(super::probe_once("127.0.0.1", &cancel), None);
+}

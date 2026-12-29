@@ -326,7 +326,7 @@ Open the dashboard from the workspace menu or Command Palette; it has no default
 
 ### macOS menu bar
 
-**Settings → General → Menu Bar** uses the `systray` key. Left-click opens System Monitor below the item. Right-click offers Open RaKit and Exit. Latency comes from an active Ping. Speed sums downloads and uploads across `en*` adapters.
+**Settings → General → Menu Bar** uses the `systray` key. Left-click opens System Monitor below the item. Right-click offers Open RaKit and Exit. **Enable menu bar** defaults to on. Turning it off stops monitoring and hides the item while retaining preferences. With no active metric or with the master switch off, the Dock icon stays visible and closing the window requests quit. **Close to menu bar** only controls window closing. The app icon stays hidden. Latency defaults to Off. Choose google.com, 1.1.1.1, facebook.com, youtube.com or Custom to enter a hostname or IPv4 address. The menu bar probes this address independently of Network Tools, without saving Ping history. Legacy Ping IDs remain inactive until a target is selected. Hover over the dots on the right of **Latency display** to read each threshold. A fixed dot shows green below 100 ms, orange from 100 to under 1000 ms, red from 1000 ms and gray when unavailable. Speed sums downloads and uploads across `en*` adapters.
 
 While open, the popup reads CPU, GPU, RAM, network and latency, with eight-sample charts and configurable expandable sections. Ping, SSH and Notes open directly from their sections. Database shows a profile summary. The popup and main window derive colors the same way (D26).
 

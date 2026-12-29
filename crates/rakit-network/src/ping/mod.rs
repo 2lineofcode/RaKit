@@ -23,6 +23,12 @@ const HISTORY: usize = 60;
 
 use crate::host_history::validate_host;
 
+/// One bounded probe without a saved host, session, history or alerts.
+pub fn probe_once(host: &str, cancel: &AtomicBool) -> Option<f64> {
+    let host = validate_host(host).ok()?;
+    probe::probe(&host, cancel).ok().flatten().flatten()
+}
+
 impl Default for Snapshot {
     fn default() -> Self {
         Self {

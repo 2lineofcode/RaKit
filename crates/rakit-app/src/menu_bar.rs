@@ -1,4 +1,4 @@
-//! Connect the AppKit status item to the existing Ping service and the GPUI popup.
+//! Connect the AppKit status item to an independent latency probe and the GPUI popup.
 mod popup;
 
 use crate::{prefs::Prefs, quake::native_window, workspace::Workspace};
@@ -13,12 +13,15 @@ use objc2_foundation::{NSPoint, NSRect};
 use popup::Popup;
 use rakit_core::{DataDir, i18n::t, settings::MenuBar};
 use rakit_network::{
-    ping::{HostSnapshot, Ping},
+    ping::{Ping, probe_once},
     system_monitor::menu_bar::{Popup as Sample, Rate, Sampler},
 };
 use rakit_platform::menu_bar::{Anchor, Dot, Event, Metric, Status};
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,8 +41,7 @@ const TITLE_REFRESH: Duration = Duration::from_secs(1);
 pub struct MenuBarState {
     main: AnyWindowHandle,
     sender: async_channel::Sender<Event>,
-    pub ping: Arc<Ping>,
-    pub hosts: Vec<(i64, String)>,
+    cancel: Arc<AtomicBool>,
     pub failed: bool,
     available: bool,
 }
@@ -52,39 +54,12 @@ pub fn refresh(cx: &App) {
     }
 }
 
-pub fn refresh_hosts(cx: &mut gpui::Context<crate::settings::SettingsPanel>) {
-    if !cx.has_global::<MenuBarState>() {
-        return;
-    }
-    let ping = cx.global::<MenuBarState>().ping.clone();
-    let work = cx.background_spawn(async move {
-        ping.snapshot().map(|rows| {
-            rows.into_iter()
-                .map(|row| (row.id, name(&row).to_owned()))
-                .collect()
-        })
-    });
-    cx.spawn(async move |this, cx| {
-        if let Ok(hosts) = work.await {
-            let _ = this.update(cx, |_, cx| {
-                cx.global_mut::<MenuBarState>().hosts = hosts;
-                cx.notify();
-            });
-        }
-    })
-    .detach();
-}
-
 pub fn can_hide(cx: &App) -> bool {
-    let menu = Prefs::get(cx).settings.menu_bar;
+    let menu = &Prefs::get(cx).settings.menu_bar;
     menu.close_to_tray
-        && enabled(menu)
+        && menu.has_item()
         && cx.has_global::<MenuBarState>()
         && cx.global::<MenuBarState>().available
-}
-
-fn enabled(menu: MenuBar) -> bool {
-    menu.show_icon || menu.latency_host.is_some() || menu.network_speed
 }
 
 pub fn hide_main(window: &Window, cx: &mut App) {
@@ -125,17 +100,20 @@ pub fn start(
     cx: &mut App,
 ) {
     let (sender, events) = async_channel::bounded(16);
+    let mut cancel = Arc::new(AtomicBool::new(false));
     cx.set_global(MenuBarState {
         main,
         sender: sender.clone(),
-        ping: ping.clone(),
-        hosts: Vec::new(),
+        cancel: cancel.clone(),
         failed: false,
         available: false,
     });
     cx.on_app_quit({
         let sender = sender.clone();
-        move |_| {
+        move |cx| {
+            cx.global::<MenuBarState>()
+                .cancel
+                .store(true, Ordering::Release);
             sender.close();
             gpui::Task::ready(())
         }
@@ -150,7 +128,9 @@ pub fn start(
         let mut dock = None;
         let mut pane: Option<WindowHandle<Popup>> = None;
         let mut sampler = Sampler::default();
-        let mut latency = Latency::default();
+        let mut latency = None;
+        let mut pending: Option<gpui::Task<Option<f64>>> = None;
+        let mut next_probe = Instant::now();
         // What the popup showed last, so it opens full instead of filling in.
         let mut last_sample: Option<(Sample, Option<f64>)> = None;
         let mut previous: Option<MenuBar> = None;
@@ -162,26 +142,32 @@ pub fn start(
         while !events.is_closed() {
             let (menu, id) = cx.update(|cx| {
                 let prefs = &Prefs::get(cx).settings;
-                (prefs.menu_bar, prefs.language == "id")
+                (prefs.menu_bar.clone(), prefs.language == "id")
             });
-            if previous.is_some_and(|old| {
-                old.latency_host != menu.latency_host || old.latency_dot != menu.latency_dot
+            if previous.as_ref().is_some_and(|old| {
+                old.enabled != menu.enabled || old.latency_host != menu.latency_host
             }) {
-                latency = Latency::default();
+                cancel.store(true, Ordering::Release);
+                pending = None;
+                latency = None;
+                last_sample = None;
+                next_probe = Instant::now();
+                cancel = Arc::new(AtomicBool::new(false));
+                cx.update(|cx| cx.global_mut::<MenuBarState>().cancel = cancel.clone());
             }
-            if previous.is_some_and(|old| {
+            if previous.as_ref().is_some_and(|old| {
                 old.network_speed != menu.network_speed || old.speed_seconds != menu.speed_seconds
             }) {
                 sampler.reset_speed();
             }
             let retry = matches!(event, Some(Event::Refresh));
             // Hiding both the Dock icon and every menu bar item would strand the app.
-            let hide = menu.hide_from_dock && enabled(menu);
+            let hide = menu.hide_from_dock && menu.has_item();
             if (retry || previous.is_none()) && dock != Some(hide) {
                 let success = rakit_platform::menu_bar::dock_visible(!hide, mtm);
                 dock = success.then_some(hide);
             }
-            if enabled(menu) {
+            if menu.has_item() {
                 if status.is_none() && retry {
                     status = Status::new(sender.clone(), mtm);
                     last_title = None;
@@ -191,7 +177,7 @@ pub fn start(
                 close_popup(&mut pane, cx);
             }
             let available = status.is_some();
-            let failed = dock.is_none() || (enabled(menu) && !available);
+            let failed = dock.is_none() || (menu.has_item() && !available);
             cx.update(|cx| {
                 let state = cx.global::<MenuBarState>();
                 if state.failed != failed || state.available != available {
@@ -201,7 +187,7 @@ pub fn start(
                     cx.refresh_windows();
                 }
             });
-            previous = Some(menu);
+            previous = Some(menu.clone());
 
             match event {
                 Some(Event::Toggle(anchor)) if status.is_some() => {
@@ -261,15 +247,32 @@ pub fn start(
             let changed = scope != expanded;
             let force = changed || matches!(event, Some(Event::Toggle(_)));
             let visible = active.is_some();
-            let selected = menu.latency_host;
+            let selected = menu.enabled && menu.latency_host.is_some();
+            if let Some(host) = menu.latency_host.as_ref().filter(|_| status.is_some()) {
+                if let Some(task) = &mut pending
+                    && let Some(reply) = futures_lite::future::poll_once(task).await
+                {
+                    latency = reply;
+                    pending = None;
+                }
+                if pending.is_none() && Instant::now() >= next_probe {
+                    let host = host.clone();
+                    let stop = cancel.clone();
+                    next_probe = Instant::now() + TITLE_REFRESH;
+                    pending =
+                        Some(cx.update(|cx| {
+                            cx.background_spawn(async move { probe_once(&host, &stop) })
+                        }));
+                }
+            }
             let speed = (status.is_some() && menu.network_speed)
                 .then(|| Duration::from_secs(menu.speed_seconds));
-            if status.is_some() && (selected.is_some() || visible || speed.is_some()) {
+            if status.is_some() && (selected || visible || speed.is_some()) {
                 let ping = ping.clone();
                 let read = cx.update(|cx| {
                     cx.background_spawn(async move {
-                        let ping = if selected.is_some() || visible {
-                            ping.tray_status(selected, expanded[1]).ok()
+                        let ping = if visible && expanded[1] {
+                            ping.tray_status(None, true).ok()
                         } else {
                             None
                         };
@@ -279,19 +282,11 @@ pub fn start(
                 });
                 let (next_sampler, ping, rate, sample) = read.await;
                 sampler = next_sampler;
-                if selected.is_some() {
-                    latency.record(
-                        ping.as_ref().and_then(|(latency, _)| *latency),
-                        menu.latency_dot,
-                        Instant::now(),
-                    );
-                }
                 if let Some(status) = &status {
-                    set_title(status, menu, dev, id, latency.value, rate, &mut last_title);
+                    set_title(status, menu, dev, id, latency, rate, &mut last_title);
                 }
                 if let Some(sample) = &sample {
-                    let reply = ping.as_ref().and_then(|(latency, _)| *latency);
-                    last_sample = Some((sample.clone(), reply));
+                    last_sample = Some((sample.clone(), latency));
                 }
                 if let Some(handle) = pane
                     && (sample.is_some() || changed)
@@ -300,7 +295,7 @@ pub fn start(
                         handle.update(cx, |pane, _, cx| {
                             if let Some(sample) = sample {
                                 pane.update_sample(sample);
-                                pane.latency = ping.as_ref().and_then(|(latency, _)| *latency);
+                                pane.latency = latency;
                             }
                             if expanded[1] {
                                 pane.ping = Some(
@@ -320,7 +315,7 @@ pub fn start(
             scope = expanded;
             let delay = if pane.is_some() {
                 Some(REFRESH)
-            } else if status.is_some() && selected.is_some() {
+            } else if status.is_some() && selected {
                 Some(TITLE_REFRESH)
             } else {
                 speed
@@ -425,33 +420,6 @@ fn animate(window: &NSWindow, frame: NSRect, alpha: f64, duration: Duration) {
     NSAnimationContext::endGrouping();
 }
 
-fn name(row: &HostSnapshot) -> &str {
-    if row.alias.is_empty() {
-        &row.snapshot.host
-    } else {
-        &row.alias
-    }
-}
-
-#[derive(Default)]
-struct Latency {
-    value: Option<f64>,
-    changed: Option<Instant>,
-}
-
-impl Latency {
-    fn record(&mut self, value: Option<f64>, dot: bool, now: Instant) {
-        let new_status = self.value.is_some() != value.is_some();
-        let interval_elapsed = self
-            .changed
-            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(5));
-        if self.value != value && (dot || new_status || interval_elapsed) {
-            self.value = value;
-            self.changed = Some(now);
-        }
-    }
-}
-
 fn dot(ms: Option<f64>) -> (Dot, &'static str) {
     match ms {
         Some(ms) if ms >= 1000. => (Dot::Red, "Ping at least 1000 ms"),
@@ -508,12 +476,10 @@ fn set_title(
     speed: Option<Rate>,
     last: &mut Option<Title>,
 ) {
-    let latency_text = if menu.latency_host.is_none() {
-        String::new()
-    } else if menu.latency_dot {
-        "●".into()
+    let latency_text = if menu.latency_host.is_some() {
+        "●".to_owned()
     } else {
-        measurement(latency, "ms", id)
+        String::new()
     };
     let speed_text = if menu.network_speed {
         speed_title(speed.map(|speed| speed.download + speed.upload), id)
@@ -521,7 +487,7 @@ fn set_title(
         String::new()
     };
     let (color, dot_description) = dot(latency);
-    let dot = (!latency_text.is_empty() && menu.latency_dot).then_some(color);
+    let dot = (!latency_text.is_empty()).then_some(color);
     let description = if dot.is_some() {
         t(dot_description)
     } else {
@@ -570,7 +536,7 @@ fn set_title(
         .into_iter()
         .filter(|metric| !metric.text.is_empty())
         .collect::<Vec<_>>();
-    status.update(menu.show_icon, dev, menu.font_size, &metrics, &spoken);
+    status.update(false, dev, next.menu.font_size, &metrics, &spoken);
     *last = Some(next);
 }
 
@@ -579,20 +545,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_rounds_units_and_latency_recovers_without_waiting() {
+    fn title_rounds_units_and_uses_fixed_latency_thresholds() {
         assert_eq!(speed_title(Some(0.), false), "0\u{2009}KB/s");
         assert_eq!(speed_title(Some(999_960.), false), "1\u{2009}MB/s");
         assert_eq!(speed_title(Some(1_500.), true), "1,5\u{2009}KB/s");
         assert!(matches!(dot(Some(100.)).0, Dot::Orange));
         assert!(matches!(dot(Some(1000.)).0, Dot::Red));
-        let start = Instant::now();
-        let mut latency = Latency::default();
-        latency.record(Some(5.), false, start);
-        latency.record(Some(6.), false, start + Duration::from_secs(1));
-        assert_eq!(latency.value, Some(5.));
-        latency.record(None, false, start + Duration::from_secs(2));
-        assert_eq!(latency.value, None);
-        latency.record(Some(7.), false, start + Duration::from_secs(3));
-        assert_eq!(latency.value, Some(7.));
+        assert!(matches!(dot(Some(99.9)).0, Dot::Green));
+        assert!(matches!(dot(None).0, Dot::Gray));
     }
 }

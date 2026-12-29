@@ -79,9 +79,9 @@
     "wordCharAllowlist": "-.~/\\"
   },
   "systray": {
+    "enabled": true,
     "showIcon": false,
-    "latencyHostId": null,
-    "latencyDisplay": "dot",
+    "latencyHost": null,
     "networkSpeed": true,
     "networkSpeedUpdateSeconds": 2,
     "fontSize": null,

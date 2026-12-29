@@ -55,14 +55,14 @@ pub const SETTINGS: &[(&str, &str, &[&str])] = &[
         "General",
         "Menu Bar",
         &[
-            "Show menu bar icon",
+            "Close to menu bar",
+            "Hide from Dock",
+            "Enable menu bar",
             "Menu bar latency",
             "Latency display",
             "Network speed",
             "Network speed update interval",
             "Menu bar font size",
-            "Close to menu bar",
-            "Hide from Dock",
             "Top Processes",
             "Ping Workspaces",
             "SSH Workspaces",
@@ -348,6 +348,7 @@ const MODIFIERS: [(&str, &str); 4] = [
     ("Ctrl+Super", "⌃⌘"),
     ("Super+Shift", "⌘⇧"),
 ];
+const LATENCY_HOST: &str = "/systray/latencyHost";
 const HOTKEY: &str = "/terminal/quake/shortcut";
 
 fn quake_keys() -> impl Iterator<Item = String> {
@@ -372,7 +373,7 @@ fn choices(cx: &App) -> Vec<Choice> {
         .quake_shortcut
         .rsplit_once('+')
         .unwrap_or(("Super+Shift", "X"));
-    let menu = s.menu_bar;
+    let menu = &s.menu_bar;
     #[cfg(target_os = "linux")]
     let fonts = Prefs::fonts(cx);
     #[cfg(not(target_os = "linux"))]
@@ -381,13 +382,10 @@ fn choices(cx: &App) -> Vec<Choice> {
         switch(SHOW_TERMINAL_SHORTCUTS, s.show_terminal_shortcuts),
         switch("/general/closeToTray", menu.close_to_tray),
         switch("/general/hideFromDock", menu.hide_from_dock),
+        #[cfg(target_os = "linux")]
         switch("/systray/showIcon", menu.show_icon),
+        switch("/systray/enabled", menu.enabled),
         switch("/systray/networkSpeed", menu.network_speed),
-        choice(
-            "/systray/latencyDisplay",
-            if menu.latency_dot { "dot" } else { "text" },
-            [(json!("text"), t("Text")), (json!("dot"), t("Colored dot"))],
-        ),
         switch("/ping/notifications", s.ping_notifications),
         switch("/ping/resumeOnStartup", s.ping_resume_on_startup),
         switch("/traceroute/saveHistory", s.trace_save_history),
@@ -584,28 +582,20 @@ fn choices(cx: &App) -> Vec<Choice> {
         ),
     ];
     ai::append_choices(&mut choices, &s.ai, &s.ai_features, cx);
-    #[cfg(target_os = "linux")]
-    let hosts: &[(i64, String)] = &[];
-    #[cfg(target_os = "macos")]
-    let hosts = if cx.has_global::<crate::menu_bar::MenuBarState>() {
-        &cx.global::<crate::menu_bar::MenuBarState>().hosts[..]
-    } else {
-        &[]
-    };
     let mut host = choice(
-        "/systray/latencyHostId",
+        LATENCY_HOST,
         json!(menu.latency_host),
         [(Value::Null, t("Off"))],
     );
-    if let Some(id) = menu
-        .latency_host
-        .filter(|id| !hosts.iter().any(|(host, _)| host == id))
-    {
-        host.options
-            .push((json!(id), t("Selected host unavailable").into()));
+    for address in ["google.com", "1.1.1.1", "facebook.com", "youtube.com"] {
+        host.options.push((json!(address), address.into()));
     }
-    host.options
-        .extend(hosts.iter().map(|(id, name)| (json!(id), name.clone())));
+    if let Some(address) = &menu.latency_host
+        && !host.options.iter().any(|(value, _)| value == address)
+    {
+        host.options.push((json!(address), address.clone()));
+    }
+    host.options.push((Value::Bool(true), t("Custom…").into()));
     choices.push(host);
     choices.push(Choice {
         id: "/systray/networkSpeedUpdateSeconds",
@@ -701,6 +691,7 @@ pub struct SettingsPanel {
     menu: Option<Menu>,
     /// Where each select was last painted, to anchor its list.
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    latency_input: Option<(Entity<InputState>, Subscription)>,
     confirm_restore: bool,
     confirm_clear_trace: bool,
     background_aspect: Option<f32>,
@@ -727,8 +718,6 @@ impl SettingsPanel {
         background_aspect: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(target_os = "macos")]
-        crate::menu_bar::refresh_hosts(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let checked = cx.background_spawn(async move { rakit_terminal::codex::is_configured() });
@@ -874,6 +863,7 @@ impl SettingsPanel {
             agents,
             menu: None,
             bounds: Rc::default(),
+            latency_input: None,
             confirm_restore: false,
             confirm_clear_trace: false,
             background_aspect,
@@ -1184,7 +1174,7 @@ impl SettingsPanel {
     /// Close whatever is on top; the dialog itself last.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.menu.take().is_some() {
+        if self.menu.take().is_some() || self.latency_input.take().is_some() {
         } else if self.confirm_restore {
             self.confirm_restore = false;
         } else if self.confirm_clear_trace {
@@ -1274,7 +1264,13 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    fn pick(&mut self, id: &'static str, index: usize, cx: &mut Context<Self>) {
+    fn pick(
+        &mut self,
+        id: &'static str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         cx.notify();
         let choices = choices(cx);
@@ -1282,7 +1278,30 @@ impl SettingsPanel {
             && let Some((value, _)) = choice.options.get(index)
             && *value != choice.value
         {
-            self.set(choice.pointer, value.clone(), cx);
+            if id == LATENCY_HOST && value == &Value::Bool(true) {
+                let current = choice.value.as_str().unwrap_or_default().to_owned();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+                let events =
+                    cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            this.save_latency_host(window, cx);
+                        }
+                        cx.notify();
+                    });
+                input.focus_handle(cx).focus(window, cx);
+                self.latency_input = Some((input, events));
+            } else {
+                self.set(choice.pointer, value.clone(), cx);
+            }
+        }
+    }
+
+    fn save_latency_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((input, _)) = &self.latency_input
+            && let Ok(host) = settings::validate_host(&input.read(cx).value())
+        {
+            self.dismiss(window, cx);
+            self.set(LATENCY_HOST, host.into(), cx);
         }
     }
 
@@ -1290,6 +1309,9 @@ impl SettingsPanel {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             self.dismiss(window, cx);
+            return;
+        }
+        if self.latency_input.is_some() {
             return;
         }
         if let Some(menu) = &mut self.menu {
@@ -1303,7 +1325,7 @@ impl SettingsPanel {
                 "down" => menu.highlighted = (at + 1).min(count.saturating_sub(1)),
                 "home" => menu.highlighted = 0,
                 "end" => menu.highlighted = count.saturating_sub(1),
-                "enter" | "space" => return self.pick(id, at, cx),
+                "enter" | "space" => return self.pick(id, at, window, cx),
                 _ => return,
             }
             menu.scroll.scroll_to_item(menu.highlighted);
@@ -1535,6 +1557,21 @@ impl SettingsPanel {
             .map_or_else(|| choice.value.to_string(), |(_, name)| name.clone());
         let open = self.menu.as_ref().is_some_and(|menu| menu.id == id);
         let bounds = self.bounds.clone();
+        let bar = &Prefs::get(cx).settings.menu_bar;
+        let inactive = match id {
+            LATENCY_HOST => !bar.enabled,
+            "/systray/networkSpeedUpdateSeconds" => !bar.enabled || !bar.network_speed,
+            "/systray/fontSize" => !bar.has_item(),
+            _ => false,
+        };
+        if inactive {
+            return disabled(
+                crate::ui::value_button(id, name, false, theme)
+                    .w(px(width))
+                    .into_any_element(),
+                true,
+            );
+        }
         crate::ui::value_button(id, name, open, theme)
             .w(px(width))
             .child(
@@ -1582,7 +1619,7 @@ impl SettingsPanel {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(id, index, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(id, index, window, cx)))
             });
         let list = crate::ui::menu(theme)
             .min_w(anchor.size.width)
@@ -1691,7 +1728,19 @@ impl SettingsPanel {
         let Some(choice) = choices.iter().find(|choice| choice.id == id) else {
             return div().into_any_element();
         };
+        let bar = &Prefs::get(cx).settings.menu_bar;
+        if cfg!(target_os = "macos")
+            && !bar.has_item()
+            && matches!(id, "/general/closeToTray" | "/general/hideFromDock")
+        {
+            return crate::ui::toggle(id, false, theme).into_any_element();
+        }
         let on = choice.value == Value::Bool(true);
+        if (id == "/systray/networkSpeed" && !bar.enabled)
+            || (id.starts_with("/systray/popupSections/") && !bar.has_item())
+        {
+            return disabled(crate::ui::toggle(id, on, theme).into_any_element(), true);
+        }
         crate::ui::toggle(id, on, theme)
             .on_click(cx.listener(move |this, _, _, cx| this.set(id, (!on).into(), cx)))
             .into_any_element()
@@ -1955,20 +2004,17 @@ impl SettingsPanel {
                 )]
             }
             ("General", "Menu Bar") => {
+                let bar = &settings.menu_bar;
+                let no_item = !bar.has_item();
                 let rows = [
-                    (
-                        "Show menu bar icon",
-                        "/systray/showIcon",
-                        "Latency and network speed stay visible without the icon.",
-                        true,
-                    ),
+                    ("Enable menu bar", "/systray/enabled", "", true),
                     (
                         "Menu bar latency",
-                        "/systray/latencyHostId",
-                        "Show the latest reply for one Ping host beside the menu bar icon.",
+                        LATENCY_HOST,
+                        "Check a host independently of Network Tools.",
                         false,
                     ),
-                    ("Latency display", "/systray/latencyDisplay", "", false),
+                    ("Latency display", "", "", false),
                     (
                         "Network speed",
                         "/systray/networkSpeed",
@@ -1990,19 +2036,35 @@ impl SettingsPanel {
                 ]
                 .into_iter()
                 .map(|(label, path, description, toggle)| {
+                    if path.is_empty() {
+                        let dots = [
+                            (0x34c759, t("Ping below 100 ms")),
+                            (0xff9500, t("Ping at least 100 ms and below 1000 ms")),
+                            (0xff3b30, t("Ping at least 1000 ms")),
+                            (0x8e8e93, t("Ping reply unavailable")),
+                        ];
+                        let legend = div().flex().items_center().gap(px(4.)).children(
+                            dots.into_iter().enumerate().map(|(index, (color, hint))| {
+                                div()
+                                    .id(("latency-dot", index))
+                                    .aria_label(hint)
+                                    .size(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().size(px(11.)).rounded_full().bg(rgb(color)))
+                                    .tooltip(move |window, cx| {
+                                        crate::ui::tooltip(hint).build(window, cx)
+                                    })
+                            }),
+                        );
+                        return self.row(theme, t(label), "", legend.into_any_element(), cx);
+                    }
                     let control = if toggle {
                         self.check(choices, path, theme, cx)
                     } else {
                         self.select(choices, path, 166., theme, cx)
                     };
-                    let menu = &settings.menu_bar;
-                    let unused = match path {
-                        "/systray/latencyDisplay" => menu.latency_host.is_none(),
-                        "/systray/networkSpeedUpdateSeconds" => !menu.network_speed,
-                        "/systray/fontSize" => menu.latency_host.is_none() && !menu.network_speed,
-                        _ => false,
-                    };
-                    let control = disabled(control, unused);
                     self.row(theme, t(label), t(description), control, cx)
                 })
                 .collect::<Vec<_>>();
@@ -2013,13 +2075,11 @@ impl SettingsPanel {
                         self.row(theme, t(label), "", toggle, cx)
                     })
                     .collect();
-                let bar = &settings.menu_bar;
                 // Without an item in the menu bar there is nothing to come back from.
-                let no_item = !bar.show_icon && bar.latency_host.is_none() && !bar.network_speed;
                 let close = self.check(choices, "/general/closeToTray", theme, cx);
                 let close = disabled(close, no_item);
                 let dock = self.check(choices, "/general/hideFromDock", theme, cx);
-                let dock = disabled(dock, no_item && !bar.hide_from_dock);
+                let dock = disabled(dock, no_item);
                 let window_rows = vec![
                     self.row(
                         theme,
@@ -2054,8 +2114,8 @@ impl SettingsPanel {
                     ));
                 }
                 vec![
-                    menu,
                     section(theme, "window", t("Window"), window_rows),
+                    menu,
                     section(theme, "list", t("Popup sections"), sections),
                 ]
             }
@@ -2529,8 +2589,53 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// The confirmation before every preference returns to its default.
-    fn confirm(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Modal dialogs above the settings panel.
+    fn confirm(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some((input, _)) = &self.latency_input {
+            let value = input.read(cx).value();
+            let valid = settings::validate_host(&value).is_ok();
+            let label = t("Hostname or IPv4 address");
+            let dialog = modal(theme)
+                .child(heading("globe", t("Menu bar latency"), theme))
+                .child(crate::ui::dialog_field(
+                    label,
+                    field(input, label, theme, window, cx),
+                    theme,
+                ))
+                .when(!valid && !value.is_empty(), |d| {
+                    d.child(div().text_color(rgb(theme.error)).child(t(
+                        "Enter a hostname or IPv4 address without a URL, port, or options.",
+                    )))
+                })
+                .child(
+                    crate::ui::dialog_footer(theme)
+                        .child(
+                            crate::ui::dialog_button(
+                                "latency-cancel",
+                                t("Cancel"),
+                                crate::ui::Kind::Plain,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                        )
+                        .child(
+                            crate::ui::dialog_button(
+                                "latency-save",
+                                t("Save"),
+                                crate::ui::Kind::Primary,
+                                valid,
+                                theme,
+                            )
+                            .when(valid, |b| {
+                                b.on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_latency_host(window, cx)
+                                }))
+                            }),
+                        ),
+                );
+            return Some(overlay("latency-backdrop", dialog, cx));
+        }
         if self.confirm_clear_trace {
             let dialog = modal(theme)
                 .child(heading("trash", t("Clear trace history?"), theme))
@@ -2966,7 +3071,7 @@ impl Render for SettingsPanel {
                 .child(dialog.dialog_in("settings-window")),
         )
         .children(menu)
-        .children(self.confirm(theme, cx))
+        .children(self.confirm(theme, window, cx))
         .children(self.picker(theme, window, cx))
         .children(self.shortcut_editor(theme, cx))
     }

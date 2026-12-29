@@ -2,25 +2,7 @@
 
 use rakit_core::{DataDir, layout};
 
-pub fn validate_host(input: &str) -> Result<String, String> {
-    let host = input.trim();
-    if input.len() > 253 || host.is_empty() || !host.is_ascii() || host.contains(':') {
-        return Err("Enter a hostname or IPv4 address (IPv6 is not supported yet).".into());
-    }
-    let name = host.strip_suffix('.').unwrap_or(host);
-    if name.split('.').any(|label| {
-        label.is_empty()
-            || label.len() > 63
-            || !label.as_bytes()[0].is_ascii_alphanumeric()
-            || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-            || !label
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    }) {
-        return Err("Enter a hostname or IPv4 address without a URL, port, or options.".into());
-    }
-    Ok(host.into())
-}
+pub use rakit_core::settings::validate_host;
 
 pub fn load(data: &DataDir) -> Result<Vec<String>, String> {
     let Some(database) = layout::open_read(data)? else {
