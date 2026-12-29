@@ -90,6 +90,15 @@ impl History {
             .collect()
     }
 
+    /// Keep live panes separate when learning command sequences.
+    pub fn for_hints(cx: &App, pane: EntityId) -> impl Iterator<Item = &Entry> {
+        cx.try_global::<Self>()
+            .into_iter()
+            .flat_map(|history| history.0.iter().rev())
+            .filter(move |execution| execution.session.is_none_or(|(owner, _)| owner == pane))
+            .map(|execution| &execution.entry)
+    }
+
     pub fn newest(cx: &App, pane: EntityId, opened: Instant) -> impl Iterator<Item = &Entry> {
         cx.try_global::<Self>()
             .into_iter()

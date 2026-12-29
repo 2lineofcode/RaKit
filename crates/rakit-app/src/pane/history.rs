@@ -177,6 +177,34 @@ fn imported_entries(commands: Vec<String>, forgotten: &HashSet<String>) -> Vec<E
         .collect()
 }
 
+fn prefix_hint<'a>(
+    entries: impl Iterator<Item = &'a Entry>,
+    draft: &str,
+    cwd: Option<&str>,
+) -> Option<&'a str> {
+    let mut anywhere = None;
+    let mut failed = HashSet::new();
+    for entry in entries.filter(|entry| entry.command.starts_with(draft)) {
+        let command = entry.command.as_str();
+        // Imported shell history can contain the same typo without its exit status.
+        if entry.exit_code.is_some_and(|code| code != 0) {
+            failed.insert(command);
+            continue;
+        }
+        if entry.exit_code.is_none() && failed.contains(command) {
+            continue;
+        }
+        if command == draft {
+            return None;
+        }
+        if entry.cwd.as_deref() == cwd {
+            return Some(command);
+        }
+        anywhere.get_or_insert(command);
+    }
+    anywhere
+}
+
 fn history_host(shell: &ShellContext) -> Option<HistoryHost> {
     let (shell, user, hostname) = shell.remote_history_host.clone()?;
     Some(HistoryHost {
@@ -579,19 +607,7 @@ impl Pane {
             return None;
         }
         let cwd = shell.remote_cwd.as_deref().or(shell.cwd.as_deref());
-        let mut anywhere = None;
-        for entry in self.history_entries(scope, cx) {
-            if entry.command == draft {
-                return None;
-            }
-            if entry.command.starts_with(&*draft) {
-                if entry.cwd.as_deref() == cwd {
-                    return Some(entry.command.clone());
-                }
-                anywhere.get_or_insert(&entry.command);
-            }
-        }
-        anywhere.cloned()
+        prefix_hint(self.history_entries(scope, cx), &draft, cwd).map(str::to_owned)
     }
 
     /// → at the end of the draft takes the suggestion, or keeps a preview.
@@ -794,6 +810,48 @@ impl Pane {
             .into_iter()
             .flatten()
             .chain(remote.into_iter().flatten())
+    }
+
+    pub(super) fn hint_history(&self, cx: &App) -> Vec<Entry> {
+        let Some(scope) = self.history_scope() else {
+            return Vec::new();
+        };
+        let compact = |entry: &Entry| {
+            // Preserve gaps so skipped entries cannot create false transitions.
+            if entry.exit_code.is_some() && entry.command.len() <= 256 {
+                entry.clone()
+            } else {
+                Entry::default()
+            }
+        };
+        if scope == Scope::Local {
+            return History::for_hints(cx, self.history_owner)
+                .take(512)
+                .map(compact)
+                .collect();
+        }
+        let history = &self.command_history;
+        if history.scope != Some(scope) {
+            return Vec::new();
+        }
+        history
+            .remote_host
+            .as_ref()
+            .zip(cx.try_global::<HostHistory>())
+            .into_iter()
+            .flat_map(|(host, shared)| {
+                shared
+                    .0
+                    .iter()
+                    .rev()
+                    .filter(move |(found, owner, _)| found == host && *owner == self.history_owner)
+                    .map(|(.., entry)| entry)
+            })
+            .chain(history.remote.iter().rev())
+            .chain(history.remote_saved.iter().rev())
+            .take(512)
+            .map(compact)
+            .collect()
     }
 
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
@@ -1484,6 +1542,26 @@ fn ago(elapsed: i64) -> String {
 #[cfg(test)]
 mod scope_tests {
     use super::{ComposerHistory, Entry, Scope, ShellContext, last_argument};
+
+    #[test]
+    fn prefix_skips_failed_subcommands_even_if_imported_again() {
+        let entry = |command: &str, exit_code| Entry {
+            command: command.into(),
+            exit_code,
+            ..Default::default()
+        };
+        let entries = [
+            entry("git statsu", Some(1)),
+            entry("git statsu", None),
+            entry("git status", Some(0)),
+        ];
+        assert_eq!(
+            super::prefix_hint(entries.iter(), "git st", None),
+            Some("git status")
+        );
+        assert_eq!(super::prefix_hint(entries.iter(), "git stats", None), None);
+        assert_eq!(super::prefix_hint(entries.iter(), "git status", None), None);
+    }
 
     #[test]
     fn last_argument_keeps_shell_quoting_and_ignores_comments() {

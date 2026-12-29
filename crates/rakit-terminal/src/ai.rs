@@ -18,8 +18,9 @@ pub fn command_context(command: &str) -> Option<String> {
         "docker" | "kubectl" | "brew" => {
             "build compose describe get images info install list logs ps pull search services status update version"
         }
-        "cat" | "cd" | "cmake" | "df" | "du" | "find" | "grep" | "ls" | "make" | "node" | "ps"
-        | "pwd" | "python" | "python3" | "rg" | "rustc" | "tar" | "which" => "",
+        "make" => "build check clean dev install run test",
+        "cat" | "cd" | "cmake" | "df" | "du" | "find" | "grep" | "ls" | "node" | "ps" | "pwd"
+        | "python" | "python3" | "rg" | "rustc" | "tar" | "which" => "",
         _ => return None,
     };
     let subcommand = words.next().filter(|word| {
@@ -27,6 +28,14 @@ pub fn command_context(command: &str) -> Option<String> {
             .split_ascii_whitespace()
             .any(|known| known == *word)
     });
+    if tool == "git"
+        && subcommand == Some("diff")
+        && words
+            .take_while(|word| *word != "--")
+            .any(|word| matches!(word, "--staged" | "--cached"))
+    {
+        return Some("git diff --cached".into());
+    }
     Some(subcommand.map_or_else(|| tool.to_owned(), |word| format!("{tool} {word}")))
 }
 
@@ -98,6 +107,15 @@ pub fn suggestion<'a>(text: &'a str, previous: &str) -> Option<&'a str> {
             .trim()
     };
     let text = text.strip_prefix("$ ").unwrap_or(text);
+    let mut words = text.split_ascii_whitespace();
+    match words.next()? {
+        "pwd" | "whoami" => return None,
+        "ls" if words.all(|word| word.starts_with('-') || matches!(word, "." | "./")) => {
+            return None;
+        }
+        word if word.eq_ignore_ascii_case("none") => return None,
+        _ => {}
+    }
     (!text.is_empty()
         && text.len() <= 256
         && text != previous.trim()
@@ -534,7 +552,23 @@ mod tests {
             command_context("git diff /private/path"),
             Some("git diff".into())
         );
+        assert_eq!(
+            command_context("git diff --staged -- private").as_deref(),
+            Some("git diff --cached")
+        );
+        assert_eq!(
+            command_context("git diff -- --cached").as_deref(),
+            Some("git diff")
+        );
         assert_eq!(command_context("API_KEY=secret git status"), None);
+        assert_eq!(
+            command_context("make test TOKEN=private").as_deref(),
+            Some("make test")
+        );
+        for answer in ["NONE", "none", "`pwd`", "$ ls -la", "whoami"] {
+            assert_eq!(suggestion(answer, "make test"), None);
+        }
+        assert_eq!(suggestion("ls src", "make test"), Some("ls src"));
         assert_eq!(
             suggestion("```sh\ngit diff\n```", "git status"),
             Some("git diff")

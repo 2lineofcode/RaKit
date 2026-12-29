@@ -54,6 +54,49 @@ fn load(name: &str) -> Result<Option<Arc<Spec>>, String> {
         .insert(name.into(), spec.clone());
     Ok(Some(spec))
 }
+/// Stop at the first unknown subcommand. Never search positional arguments for typos.
+pub(super) fn subcommand_candidates(command: &str) -> Option<(usize, &str, Vec<String>)> {
+    let mut words = command.split_ascii_whitespace();
+    let root = load(words.next()?).ok()??;
+    let mut node = root.as_ref();
+    let mut available: Vec<_> = node.options.iter().collect();
+    while let Some(word) = words.next() {
+        if node.subcommands.is_empty() || word == "--" {
+            return None;
+        }
+        if word.starts_with('-') {
+            let (flag, attached) = word
+                .split_once('=')
+                .map_or((word, false), |(flag, _)| (flag, true));
+            let flag = option(&available, flag)?;
+            for arg in flag.args.iter().skip(usize::from(attached)) {
+                if arg.optional || arg.variadic {
+                    return None;
+                }
+                words.next()?;
+            }
+            continue;
+        }
+        if let Some(child) = node
+            .subcommands
+            .iter()
+            .find(|child| child.names.iter().any(|name| name == word))
+        {
+            node = child;
+            available.extend(node.options.iter());
+            continue;
+        }
+        let start = word.as_ptr() as usize - command.as_ptr() as usize;
+        let names = node
+            .subcommands
+            .iter()
+            .flat_map(|child| child.names.iter().cloned())
+            .collect();
+        return Some((start, word, names));
+    }
+    None
+}
+
 pub(in crate::completion) fn git_position(words: &[String]) -> Option<usize> {
     if words.first().and_then(|word| word.rsplit('/').next()) != Some("git") {
         return None;

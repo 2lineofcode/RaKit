@@ -60,6 +60,34 @@ pub(super) fn complete_cdpath(
     Ok(output)
 }
 
+pub(super) fn executable(file: &fs::DirEntry) -> bool {
+    fs::metadata(file.path()).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+pub(super) fn visit_path(
+    context: &ShellContext,
+    deadline: Instant,
+    max_entries: usize,
+    mut visit: impl FnMut(&str, &fs::DirEntry) -> bool,
+) {
+    for directory in context.paths.iter().take(32) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(directory) = resolve(context, &context.cwd, directory) else {
+            continue;
+        };
+        let Ok(files) = fs::read_dir(directory) else {
+            continue;
+        };
+        for file in files.take(max_entries).flatten() {
+            if Instant::now() >= deadline || !visit(&file.file_name().to_string_lossy(), &file) {
+                return;
+            }
+        }
+    }
+}
+
 pub(in crate::completion) fn complete(
     context: &ShellContext,
     fragment: &str,
@@ -71,44 +99,30 @@ pub(in crate::completion) fn complete(
     let deadline = Instant::now() + Duration::from_millis(150);
     if command && !fragment.contains('/') && !fragment.starts_with('~') {
         output = catalog_commands(context, fragment);
+        let limit = if fragment.is_empty() { 80 } else { usize::MAX };
         let mut seen: HashSet<_> = output.iter().map(|item| item.value.clone()).collect();
-        for directory in context.paths.iter().take(32) {
-            if Instant::now() >= deadline || (fragment.is_empty() && output.len() >= 80) {
-                break;
+        visit_path(context, deadline, 2000, |name, file| {
+            if output.len() >= limit {
+                return false;
             }
-            let Ok(directory) = resolve(context, &context.cwd, directory) else {
-                continue;
-            };
-            let Ok(files) = fs::read_dir(directory) else {
-                continue;
-            };
-            for file in files.take(2000).flatten() {
-                if Instant::now() >= deadline || (fragment.is_empty() && output.len() >= 80) {
-                    break;
-                }
-                let name = file.file_name().to_string_lossy().into_owned();
-                if !completion_matches(&name, fragment)
-                    || seen.contains(&name)
-                    || text(&name, 1024).is_err()
-                {
-                    continue;
-                }
-                if fs::metadata(file.path())
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                {
-                    seen.insert(name.clone());
-                    output.push(Candidate {
-                        matches: vec![],
-                        prefix_match: None,
-                        source_order: 0,
-                        value: name.clone(),
-                        label: name,
-                        is_dir: false,
-                        kind: "command".into(),
-                    });
-                }
+            if completion_matches(name, fragment)
+                && !seen.contains(name)
+                && text(name, 1024).is_ok()
+                && executable(file)
+            {
+                seen.insert(name.to_owned());
+                output.push(Candidate {
+                    matches: vec![],
+                    prefix_match: None,
+                    source_order: 0,
+                    value: name.to_owned(),
+                    label: name.to_owned(),
+                    is_dir: false,
+                    kind: "command".into(),
+                });
             }
-        }
+            true
+        });
     } else {
         let (base, prefix) = split_path(fragment);
         let directory = resolve(

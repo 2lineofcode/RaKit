@@ -301,6 +301,54 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 #[test]
+fn unknown_command_can_be_corrected_from_the_new_prompt() {
+    let mut shell = Shell::start(None);
+    shell.run("alias rakit_test_tool='true'");
+    let block = shell.run("rakit_test_tooll --version");
+    let prompt = shell.0.shell_context();
+    shell.close();
+    assert_eq!(prompt.exit_status, Some(127));
+    assert_eq!(
+        completion::command_hints(
+            &prompt.catalog,
+            false,
+            &block.command,
+            prompt.exit_status.unwrap(),
+            &[],
+            Some(&block)
+        )
+        .first()
+        .map(String::as_str),
+        Some("rakit_test_tool --version")
+    );
+}
+
+#[test]
+fn failed_git_subcommand_uses_the_shell_exit_code() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut shell = Shell::start(Some(folder.path().to_owned()));
+    shell.run("export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null");
+    let block = shell.run("git statsu");
+    let prompt = shell.0.shell_context();
+    shell.close();
+    let exit = prompt.exit_status.unwrap();
+    assert_ne!(exit, 0);
+    assert_eq!(
+        completion::command_hints(
+            &prompt.catalog,
+            false,
+            &block.command,
+            exit,
+            &[],
+            Some(&block)
+        )
+        .first()
+        .map(String::as_str),
+        Some("git status")
+    );
+}
+
+#[test]
 fn reports_cwd_exit_status_and_duration_and_keeps_unicode() {
     let folder = tempfile::tempdir().unwrap();
     let cwd = canonical(folder.path());

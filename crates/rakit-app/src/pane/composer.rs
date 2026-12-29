@@ -215,6 +215,17 @@ impl Pane {
         if self.composer.read(cx).is_composing() {
             return;
         }
+        if modifiers.alt
+            && !modifiers.control
+            && !modifiers.platform
+            && !modifiers.shift
+            && matches!(key.key.as_str(), "up" | "down")
+            && !self.menu_open()
+            && self.cycle_hint(key.key == "up", cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if last_argument_key(key)
             && super::option_as_meta(&Prefs::get(cx).settings.option_as_meta_mode)
         {
@@ -365,6 +376,10 @@ impl Pane {
         } else {
             "→"
         };
+        let key: SharedString = match self.hint_position() {
+            Some((index, count)) => format!("{key}  {index}/{count}  Alt ↑↓").into(),
+            None => key.into(),
+        };
         let cell = self.cell;
         let composer = self.composer.clone();
         let command = self.ghost(cx);
@@ -416,7 +431,7 @@ impl Pane {
                     window.text_system().shape_line(text, size, &[run], None)
                 };
                 let muted = (theme.muted << 8) | 0xb3;
-                let badge = shape_line(window, key.into(), px(11.), (theme.secondary << 8) | 0xff);
+                let badge = shape_line(window, key, px(11.), (theme.secondary << 8) | 0xff);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     // Like RaKit's hint: the first line continues the caret, the rest
                     // wrap from the left edge, and the key sits after the last word.

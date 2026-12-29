@@ -3,12 +3,14 @@
 mod aliases;
 mod cli_specs;
 mod git;
+mod hints;
 mod line;
 mod local;
 mod matching;
 mod ssh;
 mod tokens;
 
+pub use hints::{command_hints, valid_ai_hint};
 pub use ssh::SavedHost;
 pub use tokens::{Token, TokenKind, command_status, remote_command_status, tokens};
 
