@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+async-channel = "2"
 futures-lite = "2"
 sqlparser = "0.64"
 zeroize = "1"

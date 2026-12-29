@@ -584,7 +584,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         // As in RaKit, the input type applies to a shell when it opens.
-        let terminal_input = Prefs::get(cx).settings.terminal_input;
+        // A single program has no prompt to compose for.
+        let terminal_input = if terminal.is_program() {
+            TerminalInput::Raw
+        } else {
+            Prefs::get(cx).settings.terminal_input
+        };
         terminal.set_shell_mode(terminal_input != TerminalInput::Rakit);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)

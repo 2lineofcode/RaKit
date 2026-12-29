@@ -2,6 +2,37 @@
 
 A feature earns ✅ when it has tests, works through its normal entry point in the app, and has documented limits. 🟨 means partial implementation or incomplete validation. ⬜ means unavailable. Test counts below describe past runs. Unless a section says otherwise, validation refers to macOS.
 
+## Docker Manager
+
+Buka lewat **Alt+6** (macOS **⌥6**), menu aplikasi, atau Command Palette → **Docker**. Status 🟨: diuji otomatis, tetapi tampilan dan klik di aplikasi yang berjalan belum diverifikasi.
+
+| Halaman | Isi dan batasan | Status |
+| --- | --- | --- |
+| Dashboard | Status daemon, versi server dan CLI, context, jumlah container berjalan, dijeda dan berhenti, total CPU (persen dari seluruh CPU host) dan memori container, serta CPU dan memori host. | 🟨 |
+| Containers | Nama, image, status, uptime, port, CPU dan memori. Cari, filter status, urutkan. Klik baris untuk Start, Stop, Restart, Pause/Resume, Logs, Shell, Inspect, Copy ID, Open port, dan Remove (hanya container berhenti). Kolom Port disembunyikan pada jendela sempit. | 🟨 |
+| Compose | Project dan service dari label container. Start, Stop, Restart, dan Logs per service setelah direktori, berkas Compose, dan env file terbukti ada. Selalu minta konfirmasi. Tidak ada `up`, `down`, atau `build`. | 🟨 |
+| Logs | Streaming langsung, jeda tampilan, cari, filter stdout/stderr, timestamp, gulir otomatis, klik dan Shift-klik untuk memilih, lalu **Copy selected** atau ⌘/Ctrl+C. Buffer maksimal 5.000 baris atau 4 MiB, satu baris maksimal 8 KiB, maksimal 8 container sekaligus. Tidak disimpan ke disk. | 🟨 |
+| Images | Daftar, ukuran, waktu pembuatan, indikator dipakai, Pull dengan progres dan Cancel, Remove dengan konfirmasi (hanya image yang tidak dipakai, tanpa `--force`). | 🟨 |
+| Volumes dan Networks | Daftar, project, container yang memakai, Remove dengan konfirmasi. Sebelum menghapus, pemakaian dicek ulang. Network bawaan tidak bisa dihapus. | 🟨 |
+
+- Semua perintah memakai Docker CLI dengan argv terpisah dan `--context` yang dipilih di halaman. Context global Docker tidak diubah. Endpoint dibaca ulang sebelum setiap perubahan; bila sudah berbeda, perubahan ditolak.
+- Pada endpoint selain `unix://`/`npipe://`, halaman menampilkan **Remote daemon**, semua perubahan dan pull meminta konfirmasi, dan **Open port** disembunyikan.
+- **Open port** hanya untuk port TCP yang dipublikasikan ke localhost atau semua interface dan bukan port layanan non-web yang umum (misalnya 22, 3306, 5432, 6379).
+- **Shell** membuka tab terminal yang menjalankan `docker exec -it … sh` (bash bila ada) langsung, tanpa zsh dan tanpa integrasi shell. Setelah dipulihkan, tab itu menjadi shell lokal biasa.
+- **Inspect** menyamarkan nilai environment, argumen perintah, label selain Compose/OCI, opsi log dan driver, keluaran healthcheck, key yang berbau rahasia, serta kredensial di URL.
+- Data dibaca ulang 5 detik setelah pembacaan sebelumnya selesai, hanya saat halaman terlihat. Menutup halaman menghentikan pembacaan, log, pull, dan perintah yang sedang berjalan. Meminimalkan jendela hanya menghentikan pembacaan dan log. Perintah yang sudah diterima daemon tetap dapat diselesaikan olehnya.
+- Daftar dibatasi 1.000 container dan 2.000 image, volume, atau network.
+- Halaman Docker tidak dipulihkan saat aplikasi dibuka ulang; format `native-workspace-state.json` tidak berubah.
+
+### Verifikasi Docker
+
+Pada 29 Desember 2026 di Linux dengan Docker 29.10.2 dan Compose 5.8.1:
+
+- `scripts/cargo-agent test -p rakit-core docker::` memakai fixture dan CLI tiruan: parsing, redaksi, daemon mati, permission denied, keluaran rusak, container berhenti, pembatalan, penolakan saat context berubah, dan buffer log.
+- `scripts/cargo-agent test -p rakit-core docker:: -- --ignored` menjalankan siklus penuh pada daemon asli, hanya pada resource `rakit-test-<pid>` buatan tes, lalu membersihkannya. Butuh `alpine:latest` lokal.
+- `scripts/cargo-agent test -p rakit-app docker` adalah test integrasi GPUI dengan CLI tiruan.
+- Belum diuji: macOS, Docker Desktop, Podman, context jarak jauh, permission denied pada daemon asli, dan pull yang berhasil dari registry.
+
 ## Alur proyek dan otomasi
 
 Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes workspace lulus. Dua tes yang biasanya dilewati juga lulus saat dijalankan terpisah, yaitu pencetakan bingkai animasi dan integrasi PostgreSQL 16.4 dalam container sementara. Skrip instalasi dan pembersihan Linux lulus.

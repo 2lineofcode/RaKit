@@ -314,6 +314,7 @@ impl Workspace {
                 || ws.database_visible
                 || ws.dashboard.is_some()
                 || ws.monitor_visible
+                || ws.docker_visible
             {
                 return None;
             }

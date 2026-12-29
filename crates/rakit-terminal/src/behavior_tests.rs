@@ -619,3 +619,30 @@ fn keeps_the_integration_when_startup_disables_rcs_or_moves_zdotdir() {
     let shell = Shell::start(Some(canonical(folder.path())));
     assert_eq!(shell.run("echo $RAKIT_RC").output(), "moved");
 }
+
+#[test]
+fn a_program_session_passes_argv_untouched_and_ends_idle() {
+    let size = crate::Size { cols: 80, rows: 24 };
+    let (terminal, _changes, worker) =
+        crate::Terminal::start_program(size, "/bin/echo".into(), vec!["$(id); `x`".into()])
+            .unwrap();
+    assert!(terminal.is_program() && !terminal.is_ssh());
+    for _ in 0..200 {
+        if terminal.status().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(terminal.status(), Some("Process exited."));
+    assert!(!terminal.shell_context().busy);
+    assert!(!terminal.local_restart_needed());
+    let text: String = terminal
+        .frame()
+        .runs
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect();
+    // Blank cells are not part of any glyph run.
+    assert!(text.replace(' ', "").contains("$(id);`x`"), "{text}");
+    worker.join();
+}

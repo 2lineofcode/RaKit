@@ -152,6 +152,7 @@ fn selected(filter: &Dropdown) -> Option<&str> {
 
 impl Workspace {
     pub(super) fn open_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_docker(window, cx);
         self.close_monitor(window, cx);
         self.close_database(window, cx);
         self.close_notes(window, cx);

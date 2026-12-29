@@ -26,7 +26,7 @@ use std::sync::{
 #[cfg(target_os = "macos")]
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-pub(super) struct ScanJob<S> {
+pub(crate) struct ScanJob<S> {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub state: Arc<Mutex<S>>,
     pub cancel: Arc<AtomicBool>,
@@ -34,7 +34,7 @@ pub(super) struct ScanJob<S> {
 }
 
 impl<S> ScanJob<S> {
-    pub(super) fn new(snapshot: S) -> (Self, async_channel::Sender<()>) {
+    pub(crate) fn new(snapshot: S) -> (Self, async_channel::Sender<()>) {
         let (signal, finished) = async_channel::bounded(1);
         (
             Self {
@@ -46,11 +46,11 @@ impl<S> ScanJob<S> {
         )
     }
 
-    pub(super) fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
     }
 
-    pub(super) fn finish(&self) -> async_channel::Receiver<()> {
+    pub(crate) fn finish(&self) -> async_channel::Receiver<()> {
         self.stop();
         self.finished.clone()
     }

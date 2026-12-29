@@ -181,6 +181,7 @@ pub struct Terminal {
     shared: Arc<Shared>,
     input: Sender<Vec<u8>>,
     ssh: bool,
+    program: bool,
 }
 
 pub struct Worker {
@@ -235,6 +236,8 @@ pub struct Frame {
 }
 
 enum SshLaunch {
+    /// One program in the PTY, without zsh or shell integration.
+    Program(std::path::PathBuf, Vec<String>),
     Saved(ssh::Target),
     Disconnected,
     #[cfg(test)]
@@ -248,6 +251,30 @@ impl Terminal {
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
         Self::start_process(size, cwd, None, blocks::Blocks::default(), false, prepare)
+    }
+
+    /// Runs an executable with its argv, such as `docker exec -it`. No shell parses it.
+    pub fn start_program(
+        size: Size,
+        program: PathBuf,
+        args: Vec<String>,
+    ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        if !program.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Self::start_process(
+            size,
+            None,
+            Some(SshLaunch::Program(program, args)),
+            blocks::Blocks::default(),
+            false,
+            || Ok(()),
+        )
+    }
+
+    /// The session is one program, so input goes straight to it.
+    pub fn is_program(&self) -> bool {
+        self.program
     }
 
     pub fn start_ssh(size: Size, target: ssh::Target) -> io::Result<(Self, Receiver<()>, Worker)> {
@@ -334,13 +361,15 @@ impl Terminal {
         fallback_cwd: bool,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
-        let ssh = remote.is_some();
+        let program = matches!(&remote, Some(SshLaunch::Program(..)));
+        let ssh = remote.is_some() && !program;
         let (input, commands) = async_channel::bounded(64);
         let (changed, changes) = async_channel::bounded(1);
         let replies = Arc::new(Mutex::new(Vec::new()));
         let colors = Arc::new(Mutex::new(Colors::default()));
         let mut context = ShellContext::default();
         let disconnected = matches!(&remote, Some(SshLaunch::Disconnected));
+        context.busy = program;
         if ssh && !disconnected {
             context.busy = true;
             context.ssh_stage(SshStage::PreparingTerminal);
@@ -378,6 +407,7 @@ impl Terminal {
             shared: shared.clone(),
             input,
             ssh,
+            program,
         };
         if disconnected {
             commands.close();
@@ -404,9 +434,18 @@ impl Terminal {
                 let exited = if ssh {
                     "SSH connection closed."
                 } else {
-                    "Shell exited."
+                    if program {
+                        "Process exited."
+                    } else {
+                        "Shell exited."
+                    }
                 };
-                shared.shell_context.lock().unwrap().ssh_startup = None;
+                {
+                    let mut context = shared.shell_context.lock().unwrap();
+                    context.ssh_startup = None;
+                    // An ended program leaves nothing running behind the close prompt.
+                    context.busy &= !program;
+                }
                 *shared.status.lock().unwrap() = Some(result.err().unwrap_or(exited));
                 commands.close();
                 let _ = changed.try_send(());
@@ -1260,8 +1299,14 @@ fn run_shell(
     {
         return Err("The shell working directory is invalid.");
     }
-    let ssh = remote.is_some();
+    let program = matches!(&remote, Some(SshLaunch::Program(..)));
+    let ssh = remote.is_some() && !program;
     let (mut shell, mut integration) = match remote {
+        Some(SshLaunch::Program(program, args)) => {
+            let mut command = CommandBuilder::new(program);
+            command.args(args);
+            (command, None)
+        }
         Some(SshLaunch::Disconnected) => unreachable!("disconnected sessions have no worker"),
         Some(SshLaunch::Saved(target)) => {
             let (shell, integration) = shell::Integration::for_ssh(target, shared.prompts.clone())
@@ -1319,7 +1364,9 @@ fn run_shell(
         return Ok(());
     }
     let mut process = pair.slave.spawn_command(shell).map_err(|_| {
-        if ssh {
+        if program {
+            "Failed to start the process."
+        } else if ssh {
             "Failed to start OpenSSH."
         } else {
             "Failed to start zsh."

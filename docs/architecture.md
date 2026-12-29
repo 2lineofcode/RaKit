@@ -6,7 +6,7 @@ RaKit is a native Rust desktop application for macOS and Linux. The GPUI workspa
 
 | Crate | Responsibilities | Workspace dependencies |
 | --- | --- | --- |
-| [rakit-core](../crates/rakit-core/src/lib.rs) | Profile paths and safeguards, settings, localization, themes, shortcuts, layout, command history, saved commands, SSH hosts, Notes and Database | None |
+| [rakit-core](../crates/rakit-core/src/lib.rs) | Profile paths and safeguards, settings, localization, themes, shortcuts, layout, command history, saved commands, SSH hosts, Notes, Database and the Docker CLI service | None |
 | [rakit-terminal](../crates/rakit-terminal/src/lib.rs) | PTY sessions, terminal grid, shell integration, completion, SSH terminal, agents, AI, Explorer and Git | core |
 | [rakit-ssh](../crates/rakit-ssh/src/lib.rs) | SFTP and port forwarding | core, terminal |
 | [rakit-network](../crates/rakit-network/src/lib.rs) | Network Tools, process and hardware monitoring, dashboard samples | core |

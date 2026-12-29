@@ -5,7 +5,7 @@ mod local_ports;
 #[cfg(target_os = "linux")]
 mod neighbors;
 mod ping;
-mod port_scan;
+pub(crate) mod port_scan;
 mod traceroute;
 pub(super) mod ui;
 

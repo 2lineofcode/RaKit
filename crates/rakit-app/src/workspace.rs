@@ -1,4 +1,5 @@
 mod dashboard;
+mod docker;
 mod palette;
 mod panes;
 pub(crate) mod projects;
@@ -84,6 +85,7 @@ actions!(
         OpenAiSettings,
         OpenNetwork,
         OpenSystemMonitor,
+        OpenDocker,
         StickyAll,
         SaveCommand,
         OpenWorkspaceMenu,
@@ -319,6 +321,7 @@ fn shortcut_bindings(
                 "workspace:settings" => bind!(OpenSettings),
                 "workspace:network" => bind!(OpenNetwork),
                 "workspace:system-monitor" => bind!(OpenSystemMonitor),
+                "workspace:docker" => bind!(OpenDocker),
                 "terminal:sticky-all" => bind!(StickyAll),
                 "terminal:search" => bind!(GlobalSearch),
                 "terminal:hidden-files" => bind!(HiddenFiles),
@@ -573,6 +576,9 @@ pub struct Workspace {
     network_visible: bool,
     monitor: Option<(Entity<crate::system_monitor::Monitor>, Subscription)>,
     monitor_visible: bool,
+    /// Created on first use and kept, so its tab and context survive closing it.
+    docker: Option<(Entity<crate::docker::DockerView>, [Subscription; 2])>,
+    docker_visible: bool,
     _appearance: Subscription,
 }
 
@@ -647,6 +653,7 @@ impl Workspace {
             this.network.0.update(cx, |tools, cx| {
                 tools.set_visible(this.network_visible, window, cx);
             });
+            this.sync_docker(window, cx);
             if window.is_window_active() && this.tabs.is_empty() {
                 this.new_tab(window, cx);
             }
@@ -658,6 +665,7 @@ impl Workspace {
                 this.network.0.update(cx, |tools, cx| {
                     tools.set_visible(this.network_visible, window, cx);
                 });
+                this.sync_docker(window, cx);
             });
         });
         let network = cx.new(|cx| crate::network::NetworkTools::new(data, cx));
@@ -728,6 +736,8 @@ impl Workspace {
             network_visible: false,
             monitor: None,
             monitor_visible: false,
+            docker: None,
+            docker_visible: false,
             _appearance: appearance,
         };
         if let Some(restored) = restored {
@@ -853,7 +863,7 @@ impl Workspace {
         match node {
             layout::Node::Pane { id } => {
                 let pane = if let Some(host) = ssh_hosts.get(id) {
-                    self.spawn_session_inner(None, Some(host.clone()), true, window, cx)
+                    self.spawn_session_inner(None, Some(host.clone()), true, None, window, cx)
                 } else {
                     let cwd = copy
                         .map_or(&self.ui_state.directories, |p| &p.directories)
@@ -1079,7 +1089,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<EntityId> {
-        self.spawn_session_inner(cwd, ssh, false, window, cx)
+        self.spawn_session_inner(cwd, ssh, false, None, window, cx)
     }
 
     fn spawn_session_inner(
@@ -1087,6 +1097,7 @@ impl Workspace {
         cwd: Option<PathBuf>,
         ssh: Option<rakit_core::ssh::Host>,
         disconnected: bool,
+        program: Option<(PathBuf, Vec<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<EntityId> {
@@ -1100,7 +1111,10 @@ impl Workspace {
             Some(host) => crate::ssh_passwords::target(host, &self.data_dir)
                 .and_then(|target| target.at(cwd.as_deref()))
                 .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target)),
-            None => Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ())),
+            None => match program {
+                Some((program, args)) => Terminal::start_program(FIRST_SIZE, program, args),
+                None => Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ())),
+            },
         };
         let Ok((terminal, changes, worker)) = session else {
             self.error = Some(if ssh.is_some() {
@@ -1610,6 +1624,7 @@ impl Workspace {
 
     fn open_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dashboard(window, cx);
+        self.close_docker(window, cx);
         self.close_monitor(window, cx);
         // One page at a time, as in RaKit.
         self.hide_ssh(window, cx);
@@ -1635,6 +1650,7 @@ impl Workspace {
 
     fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dashboard(window, cx);
+        self.close_docker(window, cx);
         self.close_monitor(window, cx);
         self.close_notes(window, cx);
         self.close_network(window, cx);
@@ -1661,6 +1677,8 @@ impl Workspace {
     fn close_in_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.dashboard.is_some() {
             self.close_dashboard(window, cx);
+        } else if self.docker_visible {
+            self.close_docker(window, cx);
         } else if self.monitor_visible {
             self.close_monitor(window, cx);
         } else if self.database_visible {
@@ -1713,6 +1731,7 @@ impl Workspace {
 
     fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dashboard(window, cx);
+        self.close_docker(window, cx);
         self.close_monitor(window, cx);
         self.close_database(window, cx);
         let notes = match &self.notes {
@@ -1941,6 +1960,7 @@ impl Workspace {
 
     fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dashboard(window, cx);
+        self.close_docker(window, cx);
         self.close_network(window, cx);
         self.close_notes(window, cx);
         self.close_database(window, cx);
@@ -2003,6 +2023,7 @@ impl Workspace {
         self.close_notes(window, cx);
         self.close_database(window, cx);
         self.close_monitor(window, cx);
+        self.close_docker(window, cx);
         let tab = self.id();
         self.tabs.push(Tab {
             id: tab,
@@ -2020,6 +2041,7 @@ impl Workspace {
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dashboard(window, cx);
+        self.close_docker(window, cx);
         self.close_monitor(window, cx);
         self.close_network(window, cx);
         self.close_notes(window, cx);
@@ -2451,6 +2473,7 @@ impl Render for Workspace {
             && !self.notes_visible
             && !self.database_visible
             && !self.monitor_visible
+            && !self.docker_visible
             && self.ssh_page.is_none();
         let terminal_shortcuts = terminals
             && self.settings.is_none()
@@ -2569,6 +2592,14 @@ impl Render for Workspace {
                     this.close_network(window, cx);
                 } else {
                     this.open_network(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenDocker, window, cx| {
+                if this.ignores_shortcut(cx) {
+                } else if this.docker_visible {
+                    this.close_docker(window, cx);
+                } else {
+                    this.open_docker(window, cx);
                 }
             }))
             // Host actions from outside Network Tools, such as the SSH host list.
@@ -2828,7 +2859,13 @@ impl Render for Workspace {
                                 .filter(|_| self.monitor_visible)
                                 .map(|(monitor, _)| monitor.clone()),
                         )
-                        .children(self.ssh_page.and(self.ssh.clone()));
+                        .children(self.ssh_page.and(self.ssh.clone()))
+                        .children(
+                            self.docker
+                                .as_ref()
+                                .filter(|_| self.docker_visible)
+                                .map(|(docker, _)| docker.clone()),
+                        );
                     // Notes and Database draw their own cards.
                     match self.notes.as_ref().filter(|_| self.notes_visible) {
                         Some((notes, _)) => content.child(notes.clone()),

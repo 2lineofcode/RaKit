@@ -338,6 +338,7 @@ pub fn recordable(target: &str) -> bool {
             | "page:ssh"
             | "page:database"
             | "page:system-monitor"
+            | "page:docker"
             | "page:settings"
             | "page:ping"
             | "page:trace"

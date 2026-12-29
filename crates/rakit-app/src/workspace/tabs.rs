@@ -1,7 +1,7 @@
 //! Title bar, tab strip (horizontal or vertical), tab menu, app menu and rename.
 
 use super::{
-    CloseTab, OpenSystemMonitor, Tab, Workspace,
+    CloseTab, OpenDocker, OpenSystemMonitor, Tab, Workspace,
     panes::{DragPane, PaneTarget},
 };
 use crate::motion::{Motion, timing};
@@ -1139,6 +1139,7 @@ impl Workspace {
             || self.notes_visible
             || self.database_visible
             || self.monitor_visible
+            || self.docker_visible
             || self.ssh_page.is_some();
         let terminal = !secondary;
         let tabs = (terminal && !vertical).then(|| self.tab_list(false, false, cx));
@@ -1219,6 +1220,8 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.dashboard.is_some() {
                             this.close_dashboard(window, cx)
+                        } else if this.docker_visible {
+                            this.close_docker(window, cx)
                         } else if this.monitor_visible {
                             this.close_monitor(window, cx)
                         } else if this.database_visible {
@@ -1351,6 +1354,15 @@ impl Workspace {
                     ..entry(t("System Monitor"), |this, window, cx| {
                         this.open_monitor(window, cx)
                     })
+                },
+                Entry {
+                    shortcut: window
+                        .highest_precedence_binding_for_action(&OpenDocker)
+                        .map(crate::ui::shortcut)
+                        .unwrap_or_default()
+                        .into(),
+                    icon: Some("server"),
+                    ..entry(t("Docker"), |this, window, cx| this.open_docker(window, cx))
                 },
                 Entry {
                     shortcut: if cfg!(target_os = "linux") {

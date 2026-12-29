@@ -366,3 +366,14 @@ Profiles with the value `shell` use this editor. Shell (Raw) uses `raw` in the s
 - Stage only after confirmation. Never commit, continue or abort an operation.
 - Keep unsaved results in memory only, and ask before closing or quitting discards them.
 - Leave SSH repositories without a resolver until the checks above can run on the host.
+
+## D55. Docker Manager memakai Docker CLI
+
+**29 Desember 2026, atas permintaan pemilik proyek.** Halaman Docker menjalankan `docker` dengan argv terpisah dan keluaran terstruktur, bukan klien API atau SDK.
+
+- CLI sudah menangani context, TLS, SSH, credential helper, dan Compose. Tidak ada dependency baru selain `async-channel` yang sudah dipakai aplikasi.
+- Kontainer dibaca lewat `docker inspect` dengan template yang hanya memilih field yang ditampilkan, sehingga environment tidak masuk ke proses RaKit. Inspect lengkap disamarkan di `rakit-core` sebelum sampai ke UI.
+- Layanan berada di `rakit-core::docker`. Shell container memakai sesi PTY satu program di `rakit-terminal`, tanpa shell di host.
+- RaKit tidak memakai sudo, tidak menjalankan prune, tidak memakai `--force`, dan tidak menyimpan log.
+
+Konsekuensinya, setiap pembacaan menjalankan proses baru dan sampel `docker stats` butuh sekitar dua detik. Pertimbangkan API Engine bila pengukuran menunjukkan biaya ini terlalu besar.

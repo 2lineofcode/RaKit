@@ -1,0 +1,328 @@
+//! The page against a stand-in `docker`, so no real daemon is touched.
+
+// Named: gpui's own `test` macro must not shadow the built-in one.
+use super::{DockerView, OpenShell, Overlay, TABS, Tab};
+use crate::prefs::Prefs;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use rakit_core::docker::{self, Action, Verb};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const CONTAINERS: &str = include_str!("../../../rakit-core/src/docker/fixtures/containers.jsonl");
+const STATS: &str = include_str!("../../../rakit-core/src/docker/fixtures/stats.jsonl");
+const IMAGES: &str = include_str!("../../../rakit-core/src/docker/fixtures/images.jsonl");
+
+/// Records every call and answers from files beside it.
+const SCRIPT: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$@" >> "$dir/calls"
+[ "$1" = "--context" ] && shift 2
+case "$1" in
+context) echo '{"Name":"test","DockerEndpoint":"unix:///var/run/docker.sock","Current":true}' ;;
+version)
+  if [ -f "$dir/down" ]; then echo 'Cannot connect to the Docker daemon at unix:///x' >&2; exit 1; fi
+  echo '{"Client":{"Version":"1.0"},"Server":{"Version":"2.0"}}' ;;
+info) echo '4 8589934592' ;;
+ps) case "$*" in *--filter*) ;; *) echo aaaaaaaaaaaa; echo bbbbbbbbbbbb ;; esac ;;
+inspect) cat "$dir/containers" ;;
+stats) cat "$dir/stats" ;;
+images) cat "$dir/images" ;;
+logs) echo $$ > "$dir/pid"
+  echo '2026-12-29T10:00:00Z first'
+  echo '2026-12-29T10:00:01Z second error' >&2
+  exec sleep 30 ;;
+exec) echo inside-container ;;
+esac
+"#;
+
+pub(crate) fn fake(directory: &Path) -> PathBuf {
+    for (name, body) in [
+        ("docker", SCRIPT),
+        ("containers", CONTAINERS),
+        ("stats", STATS),
+        ("images", IMAGES),
+        ("calls", ""),
+    ] {
+        std::fs::write(directory.join(name), body).unwrap();
+    }
+    let program = directory.join("docker");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+pub(crate) fn setup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Prefs::new(Default::default()));
+    });
+    cx.executor().allow_parking();
+}
+
+pub(crate) fn wait(
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out");
+        cx.executor().advance_clock(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn calls(directory: &Path) -> String {
+    std::fs::read_to_string(directory.join("calls")).unwrap()
+}
+
+fn open<'a>(
+    directory: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DockerView>, &'a mut VisualTestContext) {
+    setup(cx);
+    let program = fake(directory);
+    let (view, cx) = cx.add_window_view(|_, cx| DockerView::new(Some(program), cx));
+    view.update(cx, |view, cx| view.set_state(true, true, cx));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn alive(pid: &str) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid.trim().parse().unwrap(), 0) == 0 }
+}
+
+#[gpui::test]
+fn lists_filters_and_shows_every_tab(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.problem, None);
+        assert_eq!(view.context_name(), "test");
+        assert_eq!(view.data.as_ref().unwrap().host, Some((4, 8589934592)));
+        assert_eq!(view.visible_containers(cx).len(), 2);
+        assert_eq!(view.stats.len(), 1);
+    });
+    for tab in TABS.map(|tab| tab.0) {
+        cx.update(|window, cx| view.update(cx, |view, cx| view.show_tab(tab, window, cx)));
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| view.update(cx, |view, cx| view.show_tab(Tab::Containers, window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.filter.update(cx, |filter, _| filter.selected = 3);
+            let stopped = view.visible_containers(cx);
+            assert_eq!(stopped.len(), 1);
+            assert_eq!(stopped[0].name, "lonely");
+        })
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.filter.update(cx, |filter, _| filter.selected = 0);
+            let (search, _) = view.search.as_ref().unwrap();
+            search.update(cx, |search, cx| search.set_value("SHOP", window, cx));
+            assert_eq!(view.visible_containers(cx).len(), 1);
+        })
+    });
+}
+
+#[gpui::test]
+fn confirms_removal_and_leaves_alone_on_cancel(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    let id = "b".repeat(64);
+    let ask = |verb, cx: &mut VisualTestContext| {
+        let id = id.clone();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let action = Action::Container(verb, id);
+                view.request(action, "Remove lonely?".into(), "Remove", window, cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    ask(Verb::Remove, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!calls(directory.path()).contains(" rm "));
+
+    ask(Verb::Remove, cx);
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    let id = "b".repeat(64);
+    assert!(calls(directory.path()).contains(&format!("--context test rm {id}\n")));
+
+    // Starting a container on this computer needs no question.
+    ask(Verb::Start, cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(calls(directory.path()).contains(&format!("--context test start {id}\n")));
+    view.read_with(cx, |view, _| {
+        assert!(view.action.is_none() && view.notice.is_none())
+    });
+}
+
+#[gpui::test]
+fn shows_why_docker_is_unavailable_and_recovers(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    setup(cx);
+    let program = fake(directory.path());
+    std::fs::write(directory.path().join("down"), "").unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| DockerView::new(Some(program), cx));
+    view.update(cx, |view, cx| view.set_state(true, true, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.problem, Some(docker::Error::DaemonDown(_))));
+        assert!(view.data.is_none());
+    });
+    std::fs::remove_file(directory.path().join("down")).unwrap();
+    std::fs::write(directory.path().join("containers"), "not json\n").unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.problem, Some(docker::Error::Malformed))
+    });
+    std::fs::write(directory.path().join("containers"), CONTAINERS).unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(view.data.is_some()));
+}
+
+#[gpui::test]
+fn reports_a_missing_cli(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| DockerView::new(Some("/nonexistent/docker".into()), cx));
+    view.update(cx, |view, cx| view.set_state(true, true, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.problem, Some(docker::Error::NotInstalled))
+    });
+}
+
+#[gpui::test]
+fn logs_pause_copy_and_stop_with_the_page(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let sources = vec![("a".repeat(64), "web".into())];
+            view.open_logs("web".into(), sources, window, cx);
+        })
+    });
+    let shown = |view: &DockerView| match &view.overlay {
+        Overlay::Logs(logs) => logs.shown.clone(),
+        _ => Default::default(),
+    };
+    wait(cx, |cx| {
+        view.read_with(cx, |view, _| shown(view).len() == 2)
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let lines = shown(view);
+            let Overlay::Logs(logs) = &mut view.overlay else {
+                panic!("logs closed");
+            };
+            logs.timestamps = false;
+            logs.click(lines[0].number.min(lines[1].number), false);
+            logs.click(lines[0].number.max(lines[1].number), true);
+            let text = logs.selection_text().unwrap();
+            assert!(
+                text.contains("first") && text.contains("second error"),
+                "{text}"
+            );
+            logs.toggle_pause();
+            let (search, _) = view.search.as_ref().unwrap();
+            search.update(cx, |search, cx| search.set_value("SECOND", window, cx));
+        })
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(shown(view).len(), 1);
+        assert_eq!(shown(view)[0].text, "second error");
+        assert!(shown(view)[0].stderr);
+    });
+
+    let pid_file = directory.path().join("pid");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(alive(&pid));
+    let finished = view.update(cx, |view, _| view.stop_work());
+    for done in finished {
+        assert!(done.recv_blocking().is_err());
+    }
+    assert!(!alive(&pid), "the follower outlived the page");
+}
+
+#[gpui::test]
+fn leaving_the_page_stops_polling(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    view.update(cx, |view, cx| view.set_state(true, false, cx));
+    cx.run_until_parked();
+    let before = calls(directory.path());
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(calls(directory.path()), before);
+    view.read_with(cx, |view, _| {
+        assert!(view.refresh.is_none() && view.sampling.is_none());
+    });
+}
+
+#[gpui::test]
+fn offers_a_shell_with_separate_arguments(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let sink = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &OpenShell, _| {
+            *sink.borrow_mut() = Some((event.args.clone(), event.title.clone()));
+        })
+        .detach();
+    });
+    let id = "a".repeat(64);
+    view.update(cx, |view, cx| view.open_shell(&id, "web", cx));
+    cx.run_until_parked();
+    let (args, title) = opened.borrow().clone().unwrap();
+    assert_eq!(
+        args[..6],
+        ["--context", "test", "exec", "--interactive", "--tty", &id]
+    );
+    assert_eq!(args[6..8], ["sh", "-c"]);
+    assert_eq!(title, "web · test");
+}
+
+#[gpui::test]
+fn a_hidden_window_keeps_the_change_but_closing_cancels_it(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    let start = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            let action = Action::Container(Verb::Start, "b".repeat(64));
+            view.perform(action, "Start".into(), cx);
+        })
+    };
+    start(cx);
+    view.update(cx, |view, cx| {
+        view.set_state(true, false, cx);
+        assert!(view.action.is_some(), "minimizing must not cancel");
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.action.is_none() && view.notice.is_none())
+    });
+
+    let before = calls(directory.path()).matches(" start ").count();
+    view.update(cx, |view, cx| view.set_state(true, true, cx));
+    start(cx);
+    view.update(cx, |view, cx| view.set_state(false, true, cx));
+    cx.run_until_parked();
+    assert_eq!(calls(directory.path()).matches(" start ").count(), before);
+}

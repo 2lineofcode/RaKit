@@ -602,6 +602,7 @@ impl Palette {
             let settings_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:settings");
             let ssh_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:ssh");
             let notes_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:notes");
+            let docker_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:docker");
             let monitor_chord =
                 keybindings::shortcut_label(&self.shortcuts, "workspace:system-monitor");
             let mut go = vec![
@@ -624,6 +625,10 @@ impl Palette {
                 Item {
                     shortcut: (!notes_chord.is_empty()).then_some(notes_chord),
                     ..page("page:notes", "Notes", "file-text", Choice::Action("notes"))
+                },
+                Item {
+                    shortcut: (!docker_chord.is_empty()).then_some(docker_chord),
+                    ..page("page:docker", "Docker", "server", Choice::Action("docker"))
                 },
                 page(
                     "page:database",

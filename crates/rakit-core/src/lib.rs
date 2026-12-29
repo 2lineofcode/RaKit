@@ -1,4 +1,5 @@
 pub mod database;
+pub mod docker;
 pub mod history;
 pub mod i18n;
 pub mod keybindings;

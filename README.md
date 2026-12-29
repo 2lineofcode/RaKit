@@ -27,6 +27,7 @@ To install from source, follow [Build and install](#build-and-install). The macO
 | Open [SSH and SFTP](docs/features.md#port-forwarding-and-sftp) | Option+3 |
 | Open [Database](docs/features.md#workspace-and-navigation) | Option+4 |
 | Open [System Monitor](docs/features.md#system-monitor) | Option+5 |
+| Open [Docker Manager](docs/features.md#docker-manager) | Option+6 |
 | Open Settings | ⌘, |
 
 ### Make the terminal yours

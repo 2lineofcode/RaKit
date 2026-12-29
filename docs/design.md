@@ -81,6 +81,10 @@ Git Changes displays old and new lines side by side with curves connecting hunks
 
 A conflicted file replaces the diff with the resolver: Current and Incoming (Base on request) above an editable Result, separated by a resize handle. When the pane is narrower than 640 or the window shorter than 700, the versions and Result take turns behind a segmented control. Unresolved conflicts use `warning`, resolved ones `success`, and the current one a stronger fill.
 
+### Docker
+
+Halaman Docker memakai `page_tabs` dan pembantu halaman Network Tools: toolbar, statistik, tabel, badge, dan empty state. Baris di bawah tab selalu menampilkan context dan endpoint tujuan. Tindakan container muncul di atas tabel untuk baris yang dipilih. Log dan Inspect menggantikan isi halaman, dengan tombol kembali dan Escape.
+
 ## Motion
 
 Use [shared transitions](../crates/rakit-app/src/motion.rs) for panels and drawers. Keep movement short and preserve focus. Git dialogs and the macOS menu bar popup combine fading and movement. Quake transitions depend on desktop capabilities, as described in [desktop integration](architecture.md#desktop-integration). Check interruption, dismissal and focus return when changing motion.

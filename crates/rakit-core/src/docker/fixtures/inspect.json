@@ -1,0 +1,9 @@
+[{"Id":"abc","Path":"postgres","Args":["-c","password=hunter2"],
+"Config":{"Env":["POSTGRES_PASSWORD=hunter2","PATH=/usr/bin","EMPTY"],"Cmd":["postgres","--pass","hunter2"],"Entrypoint":["docker-entrypoint.sh"],"Image":"postgres:18",
+"Labels":{"com.docker.compose.project":"shop","traefik.auth.users":"admin:hunter2","note":"hunter2"},
+"Healthcheck":{"Test":["CMD-SHELL","pg_isready -W hunter2"]}},
+"State":{"Status":"running","Health":{"Status":"healthy","Log":[{"Output":"hunter2"}]}},
+"HostConfig":{"LogConfig":{"Type":"splunk","Config":{"splunk-token":"hunter2","splunk-url":"https://u:hunter2@logs.example","max-size":"10m"}},"Binds":["/srv:/data"],"Annotations":{"x":"hunter2"}},
+"Mounts":[{"Type":"volume","Name":"v","DriverOptions":{"o":"password=hunter2"}}],
+"Proxy":"http://me:hunter2@proxy.local:3128/path",
+"RegistryToken":"hunter2"}]

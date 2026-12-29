@@ -143,6 +143,7 @@ impl Workspace {
                     self.close_notes(window, cx);
                     self.close_database(window, cx);
                     self.close_monitor(window, cx);
+                    self.close_docker(window, cx);
                 }
                 "new-tab" | "split-right" | "split-down" | "maximize-pane" | "close-pane" => {
                     self.close_dashboard(window, cx);
@@ -151,6 +152,7 @@ impl Workspace {
                     self.close_notes(window, cx);
                     self.close_database(window, cx);
                     self.close_monitor(window, cx);
+                    self.close_docker(window, cx);
                     let action: Box<dyn Action> = match name {
                         "new-tab" => Box::new(NewTab),
                         "split-right" => Box::new(SplitRight),
@@ -164,6 +166,7 @@ impl Workspace {
                 "database" => self.open_database(window, cx),
                 "new-note" => self.new_note(window, cx),
                 "system-monitor" => self.open_monitor(window, cx),
+                "docker" => self.open_docker(window, cx),
                 "ping" | "trace" | "scan" | "ipscan" | "ports" => {
                     let tab = ["ping", "trace", "scan", "ipscan", "ports"]
                         .iter()

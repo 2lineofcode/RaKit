@@ -17,14 +17,14 @@ use rakit_core::{
 use std::{rc::Rc, time::Duration};
 
 /// Space between a tool's content and the edge of its page.
-pub(super) const PAGE: f32 = 20.;
+pub(crate) const PAGE: f32 = 20.;
 /// Height of the main input and button of a tool.
 const FIELD: f32 = 32.;
 
 /// Clears a result list.
-pub(super) type Clear = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Clear = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) fn alpha(color: u32, value: u32) -> Rgba {
+pub(crate) fn alpha(color: u32, value: u32) -> Rgba {
     rgba(color << 8 | value)
 }
 
@@ -36,7 +36,7 @@ fn mix(a: u32, b: u32, amount: f32) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
-pub(super) fn page(theme: Theme) -> Div {
+pub(crate) fn page(theme: Theme) -> Div {
     div()
         .relative()
         .size_full()
@@ -53,7 +53,7 @@ pub(super) fn page(theme: Theme) -> Div {
 }
 
 /// The card holding what a tool is asked to do.
-pub(super) fn toolbar(theme: Theme) -> Div {
+pub(crate) fn toolbar(theme: Theme) -> Div {
     div()
         .flex_none()
         .flex()
@@ -69,7 +69,7 @@ pub(super) fn toolbar(theme: Theme) -> Div {
 }
 
 /// The input and its primary button, which take the toolbar's free width.
-pub(super) fn form() -> Div {
+pub(crate) fn form() -> Div {
     div()
         .flex()
         .items_center()
@@ -78,11 +78,11 @@ pub(super) fn form() -> Div {
         .gap(px(8.))
 }
 
-pub(super) fn actions() -> Div {
+pub(crate) fn actions() -> Div {
     div().flex().items_center().gap(px(8.)).ml_auto()
 }
 
-pub(super) fn results_toolbar() -> Div {
+pub(crate) fn results_toolbar() -> Div {
     div()
         .flex_none()
         .flex()
@@ -94,7 +94,7 @@ pub(super) fn results_toolbar() -> Div {
         .px(px(PAGE))
 }
 
-pub(super) fn summary() -> Div {
+pub(crate) fn summary() -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -103,11 +103,11 @@ pub(super) fn summary() -> Div {
         .gap_y(px(6.))
 }
 
-pub(super) fn title(text: impl Into<SharedString>) -> Div {
+pub(crate) fn title(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::MEDIUM).child(text.into())
 }
 
-pub(super) fn action(
+pub(crate) fn action(
     button: Stateful<Div>,
     enabled: bool,
     theme: Theme,
@@ -123,7 +123,7 @@ pub(super) fn action(
     })
 }
 
-pub(super) fn icon_button(
+pub(crate) fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
     label: impl Into<SharedString>,
@@ -139,7 +139,7 @@ pub(super) fn icon_button(
     )
 }
 
-pub(super) fn filled_button(
+pub(crate) fn filled_button(
     id: impl Into<ElementId>,
     name: &'static str,
     label: impl Into<SharedString>,
@@ -150,7 +150,7 @@ pub(super) fn filled_button(
     icon_button(id, name, label, enabled, theme, handler).bg(rgb(theme.control))
 }
 
-pub(super) fn text_button(
+pub(crate) fn text_button(
     id: impl Into<ElementId>,
     glyph: Option<&'static str>,
     label: impl Into<SharedString>,
@@ -167,7 +167,7 @@ pub(super) fn text_button(
     action(button, enabled, theme, handler)
 }
 
-pub(super) fn input_box(
+pub(crate) fn input_box(
     input: &Entity<InputState>,
     label: &'static str,
     disabled: bool,
@@ -227,7 +227,7 @@ impl Tone {
     }
 }
 
-pub(super) fn badge(text: impl Into<SharedString>, tone: Tone, theme: Theme) -> Div {
+pub(crate) fn badge(text: impl Into<SharedString>, tone: Tone, theme: Theme) -> Div {
     let color = tone.color(theme);
     div()
         .flex_none()
@@ -245,13 +245,13 @@ pub(super) fn badge(text: impl Into<SharedString>, tone: Tone, theme: Theme) -> 
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Col {
+pub(crate) enum Col {
     Fixed(f32),
     /// A share of the space left after fixed columns.
     Flex(f32),
 }
 
-pub(super) fn cell(col: Col) -> Div {
+pub(crate) fn cell(col: Col) -> Div {
     let cell = div().min_w_0().pr(px(12.)).overflow_hidden();
     match col {
         Col::Fixed(width) => cell.flex_none().w(px(width)),
@@ -265,7 +265,7 @@ pub(super) fn cell(col: Col) -> Div {
 }
 
 /// The column titles; `right` aligns numeric columns.
-pub(super) fn table_head(columns: &[(&'static str, Col, bool)], theme: Theme) -> Div {
+pub(crate) fn table_head(columns: &[(&'static str, Col, bool)], theme: Theme) -> Div {
     div()
         .flex_none()
         .flex()
@@ -286,7 +286,7 @@ pub(super) fn table_head(columns: &[(&'static str, Col, bool)], theme: Theme) ->
         }))
 }
 
-pub(super) fn table_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
+pub(crate) fn table_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .group("row")
@@ -302,7 +302,7 @@ pub(super) fn table_row(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div>
 }
 
 /// Row actions that appear on hover or when reached by keyboard.
-pub(super) fn row_actions() -> Stateful<Div> {
+pub(crate) fn row_actions() -> Stateful<Div> {
     div()
         .id("row-actions")
         .focusable()
@@ -316,7 +316,7 @@ pub(super) fn row_actions() -> Stateful<Div> {
 }
 
 /// The framed results: column titles above the rows.
-pub(super) fn table(head: Div, body: impl IntoElement, theme: Theme) -> Div {
+pub(crate) fn table(head: Div, body: impl IntoElement, theme: Theme) -> Div {
     div()
         .flex_1()
         .min_h_0()
@@ -384,7 +384,7 @@ pub(crate) fn stats(items: Vec<(&'static str, String, Tone)>, theme: Theme) -> D
 }
 
 /// The labeled button that starts a run, or stops the one in progress.
-pub(super) fn run_button(
+pub(crate) fn run_button(
     id: impl Into<ElementId>,
     running: bool,
     label: impl Into<SharedString>,
@@ -405,7 +405,7 @@ pub(super) fn run_button(
     action(button, enabled, theme, handler)
 }
 
-pub(super) fn empty(
+pub(crate) fn empty(
     glyph: &'static str,
     title: impl Into<SharedString>,
     detail: Option<SharedString>,
@@ -482,7 +482,7 @@ pub(crate) fn loading(label: impl Into<SharedString>, theme: Theme) -> Div {
 }
 
 /// The floating message RaKit shows for failures and warnings.
-pub(super) fn notice(messages: Vec<String>, theme: Theme) -> Option<Div> {
+pub(crate) fn notice(messages: Vec<String>, theme: Theme) -> Option<Div> {
     (!messages.is_empty()).then(|| {
         div()
             .absolute()
@@ -516,7 +516,7 @@ pub(super) fn notice(messages: Vec<String>, theme: Theme) -> Option<Div> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn progress(value: Option<f32>, label: String, theme: Theme) -> Div {
+pub(crate) fn progress(value: Option<f32>, label: String, theme: Theme) -> Div {
     div()
         .flex_none()
         .flex()
@@ -544,7 +544,7 @@ pub(super) fn progress(value: Option<f32>, label: String, theme: Theme) -> Div {
 
 /// Draws `layer` over the whole window, title bar included, as RaKit's modal
 /// `<dialog>` does. A higher `priority` paints above a lower one.
-pub(super) fn window_layer(
+pub(crate) fn window_layer(
     layer: impl IntoElement,
     priority: usize,
     theme: Theme,
@@ -564,7 +564,7 @@ pub(super) fn window_layer(
 }
 
 /// A dimmed backdrop centering one small dialog over the tool. Add it last.
-pub(super) fn modal(
+pub(crate) fn modal(
     heading: impl Into<SharedString>,
     theme: Theme,
     body: Vec<AnyElement>,
@@ -594,7 +594,7 @@ pub(super) fn modal(
 }
 
 /// Offered when another tool sends a host while a different one is typed.
-pub(super) fn use_host(
+pub(crate) fn use_host(
     address: String,
     enabled: bool,
     theme: Theme,
@@ -625,12 +625,12 @@ pub(super) fn use_host(
         ))
 }
 
-pub(super) fn dialog_actions(theme: Theme) -> Div {
+pub(crate) fn dialog_actions(theme: Theme) -> Div {
     controls::dialog_footer(theme)
 }
 
 /// The `…` menu: clear the current result, or open the host in another tool.
-pub(super) fn host_actions(
+pub(crate) fn host_actions(
     id: impl Into<ElementId>,
     host: String,
     current: Option<HostTool>,
@@ -698,7 +698,7 @@ pub(crate) fn grouped(value: usize) -> String {
 }
 
 /// The muted footnote under a results table.
-pub(super) fn note(text: String, theme: Theme) -> Div {
+pub(crate) fn note(text: String, theme: Theme) -> Div {
     div()
         .flex_none()
         .px(px(PAGE))
@@ -709,7 +709,7 @@ pub(super) fn note(text: String, theme: Theme) -> Div {
 }
 
 /// Uses the decimal mark of the UI language.
-pub(super) fn localized(number: String) -> String {
+pub(crate) fn localized(number: String) -> String {
     match language() {
         Language::English => number,
         Language::Indonesian => number.replace('.', ","),
@@ -717,7 +717,7 @@ pub(super) fn localized(number: String) -> String {
 }
 
 /// At most two decimals, without trailing zeros, as RaKit formats a latency.
-pub(super) fn milliseconds(value: Option<f64>) -> String {
+pub(crate) fn milliseconds(value: Option<f64>) -> String {
     value.map_or_else(
         || "—".into(),
         |ms| {

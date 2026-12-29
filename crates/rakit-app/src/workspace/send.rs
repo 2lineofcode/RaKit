@@ -116,6 +116,7 @@ impl Workspace {
             || self.database_visible
             || self.dashboard.is_some()
             || self.monitor_visible
+            || self.docker_visible
             || tab.maximized
         {
             return None;

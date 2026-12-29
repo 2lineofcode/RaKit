@@ -3,6 +3,7 @@ mod ai_key;
 mod background;
 mod credential_files;
 mod database;
+mod docker;
 mod dropdown;
 mod explorer;
 mod git;

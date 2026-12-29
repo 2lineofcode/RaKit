@@ -6026,6 +6026,7 @@ dependencies = [
 name = "rakit-core"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "futures-lite",
  "libc",
  "native-tls",
