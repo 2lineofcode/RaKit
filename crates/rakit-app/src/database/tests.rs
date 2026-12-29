@@ -24,7 +24,10 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
             "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
              note TEXT, tag TEXT, a TEXT, b TEXT, c TEXT, d TEXT);
              WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<25)
-             INSERT INTO items(id, name) SELECT i, 'item ' || i FROM n;",
+             INSERT INTO items(id, name) SELECT i, 'item ' || i FROM n;
+             UPDATE items SET note = replace(hex(zeroblob(300)), '0', 'é') WHERE id = 1;
+             CREATE TABLE tags(label TEXT);
+             INSERT INTO tags VALUES ('a'), ('a'), ('z');",
         )
         .unwrap();
     let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
@@ -46,7 +49,14 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
     cx.update(|window, cx| view.update(cx, |view, cx| view.focus_handle().focus(window, cx)));
     cx.simulate_keystrokes("cmd-n");
     settle(cx);
-    assert!(view.read_with(cx, |view, _| matches!(view.dialog, Some(Dialog::Wizard(_)))));
+    view.read_with(cx, |view, cx| {
+        let Some(Dialog::Wizard(wizard)) = &view.dialog else {
+            panic!("expected wizard")
+        };
+        let name = wizard.name.read(cx);
+        assert!(!name.presentation().placeholder().is_empty());
+        assert!(name.value().is_empty());
+    });
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.wizard_next(window, cx);
@@ -196,19 +206,27 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
     let csv = root.path().join("items.csv");
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
+            view.command(Command::CopyCell(tab, 0, 2), window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("é".repeat(600))
+            );
             view.export_results(tab, database::export::Format::Csv, window, cx);
         })
     });
     cx.simulate_new_path_selection(|_| Some(csv.clone()));
     settle(cx);
     let exported = std::fs::read_to_string(csv).unwrap();
-    assert_eq!(exported.lines().nth(1), Some("\"1\",\"edited\",,,,,,"));
+    assert_eq!(
+        exported.lines().nth(1).unwrap(),
+        format!("\"1\",\"edited\",\"{}\",,,,,", "é".repeat(600))
+    );
 
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.open_query(
                 profile,
-                "SELECT name FROM items WHERE id = 25;".into(),
+                "SELECT name, hex(zeroblob(10000)) FROM items WHERE id = 25;".into(),
                 window,
                 cx,
             );
@@ -228,6 +246,70 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
         }),
         Some("item 25".to_owned())
     );
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let id = view.active.unwrap();
+            view.command(Command::CopyCell(id, 0, 0), window, cx);
+            view.command(Command::CopyCell(id, 0, 1), window, cx);
+            view.command(Command::CopyRow(id, 0), window, cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("item 25")
+            );
+            view.export_results(id, database::export::Format::Csv, window, cx);
+            assert!(view.result_export.is_none());
+        })
+    });
+    for sql in [
+        "SELECT DISTINCT label FROM tags ORDER BY label",
+        "SELECT label FROM tags ORDER BY label LIMIT 2",
+    ] {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_query(profile, sql.into(), window, cx)
+            })
+        });
+        settle(cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+            "ctrl-enter"
+        } else {
+            "cmd-enter"
+        });
+        settle(cx);
+        let id = view.read_with(cx, |view, _| view.active.unwrap());
+        if sql.contains("DISTINCT") {
+            view.read_with(cx, |view, cx| {
+                let result = view.grid_view(id, cx).unwrap();
+                assert!(!view.editable(&result));
+                assert_eq!(
+                    result.data.rows,
+                    [vec![Some("a".into())], vec![Some("z".into())]]
+                );
+            });
+        } else {
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.browse(id, cx, |grid| {
+                        grid.sort = Some(database::sqlite::Sort {
+                            column: "label".into(),
+                            descending: true,
+                        });
+                    })
+                })
+            });
+            settle(cx);
+            view.read_with(cx, |view, cx| {
+                let result = view.grid_view(id, cx).unwrap();
+                assert_eq!(
+                    result.data.rows,
+                    [vec![Some("a".into())], vec![Some("a".into())]]
+                );
+            });
+        }
+    }
 
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
@@ -321,4 +403,85 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
             .iter()
             .any(|tab| tab.id == query && tab.error.is_some())
     }));
+}
+
+#[gpui::test]
+#[ignore = "needs a local PostgreSQL server with RAKIT_TEST_PG and RAKIT_TEST_PG_PASSWORD"]
+async fn postgres_workspace_copies_and_exports_long_text(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+    let ca_pem =
+        std::env::var_os("RAKIT_TEST_PG_CA").map(|path| std::fs::read_to_string(path).unwrap());
+    let target = database::postgres::Target {
+        engine: Default::default(),
+        host: "127.0.0.1".into(),
+        port: std::env::var("RAKIT_TEST_PG").unwrap().parse().unwrap(),
+        database: "postgres".into(),
+        username: "postgres".into(),
+        tls: ca_pem.is_some(),
+        ca_pem,
+    };
+    let profile = database::save_postgres(&data, None, "Local test", &target).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+    });
+    let view = cx.new(|cx| DatabaseView::new(&data, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui_kit::base::Root::new(view.clone(), window, cx));
+    cx.executor().allow_parking();
+    settle(cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.open_profile(profile, window, cx)));
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let Some(Dialog::PostgresPassword {
+                input, remember, ..
+            }) = &mut view.dialog
+            else {
+                panic!("expected login")
+            };
+            *remember = false;
+            input.update(cx, |input, cx| {
+                input.set_value(std::env::var("RAKIT_TEST_PG_PASSWORD").unwrap(), window, cx)
+            });
+        })
+    });
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| !view.busy).await;
+    assert_eq!(
+        view.read_with(cx, |view, _| view.connected_profile()),
+        Some(profile)
+    );
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_query(profile, "SELECT repeat('é',600) AS body".into(), window, cx)
+        })
+    });
+    settle(cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
+        "ctrl-enter"
+    } else {
+        "cmd-enter"
+    });
+    cx.condition(&view, |view, _| !view.query_in_progress())
+        .await;
+    let csv = root.path().join("body.csv");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let id = view.active.unwrap();
+            view.command(Command::CopyCell(id, 0, 0), window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("é".repeat(600))
+            );
+            view.export_results(id, database::export::Format::Csv, window, cx);
+        })
+    });
+    cx.simulate_new_path_selection(|_| Some(csv.clone()));
+    settle(cx);
+    assert_eq!(
+        std::fs::read_to_string(csv).unwrap(),
+        format!("\"body\"\r\n\"{}\"", "é".repeat(600))
+    );
 }

@@ -14,6 +14,24 @@ use rakit_core::{
     i18n::t,
 };
 
+pub(super) const INCOMPLETE: &str = "Cannot copy or export truncated values. Select fewer rows or columns, or split long values in SQL.";
+
+pub(super) fn value_hint(declared: &str) -> &'static str {
+    let kind = declared.split([' ', '(']).next().unwrap_or_default();
+    match kind.to_ascii_lowercase().as_str() {
+        "int" | "integer" | "bigint" | "smallint" | "int2" | "int4" | "int8" => "42",
+        "decimal" | "numeric" | "float" | "double" | "real" => "19.95",
+        "bool" | "boolean" => "true",
+        "date" => "2026-01-15",
+        "time" => "14:30:00",
+        "datetime" | "timestamp" | "timestamptz" => "2026-01-15 14:30:00",
+        "interval" => "2 days",
+        "uuid" => "550e8400-e29b-41d4-a716-446655440000",
+        "json" | "jsonb" => r#"{"status":"pending"}"#,
+        _ => t("e.g. pending"),
+    }
+}
+
 pub(super) enum Kind {
     Add,
     Edit(Row),
@@ -254,7 +272,7 @@ impl DatabaseView {
             } else if nullable {
                 "NULL"
             } else {
-                ""
+                value_hint(&field.declared)
             };
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -395,10 +413,22 @@ impl DatabaseView {
             .map_or(0, |view| view.export_indices().len())
     }
 
-    fn result_text(&self, id: u64, format: export::Format, cx: &App) -> Option<String> {
+    fn result_text(
+        &mut self,
+        id: u64,
+        format: export::Format,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         let view = self.grid_view(id, cx)?;
-        let rows: Vec<_> = view
-            .export_indices()
+        let indices = view.export_indices();
+        if indices
+            .iter()
+            .any(|&index| !view.data.complete(index, None))
+        {
+            self.fail(id, INCOMPLETE, cx);
+            return None;
+        }
+        let rows: Vec<_> = indices
             .into_iter()
             .map(|index| view.data.rows[index].as_slice())
             .collect();

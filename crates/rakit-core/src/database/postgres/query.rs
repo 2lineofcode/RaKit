@@ -253,6 +253,9 @@ pub fn statement_at(_: super::Engine, sql: &str, cursor: usize) -> &str {
 }
 
 fn failed(error: tokio_postgres::Error) -> &'static str {
+    if super::disconnected(&error) {
+        return super::DISCONNECTED;
+    }
     reason(error.code().map(|code| code.code()))
 }
 
@@ -594,12 +597,13 @@ pub async fn run(
             || projected.as_ref().map_or(0, |projection| projection.offset),
             |page| page.offset,
         );
+        let fetch = Rows::cell_chars(count.min(MAX_COLUMNS)) + 1;
         let wrapped = |sql: &str, stamped: bool, hidden: usize| {
             let aliases: Vec<_> = (0..count).map(|index| format!("_rakit_{index}")).collect();
             let mut projection = aliases
                 .iter()
                 .take(MAX_COLUMNS)
-                .map(|name| format!("pg_catalog.left(_rakit.{name}::pg_catalog.text, 257)"))
+                .map(|name| format!("pg_catalog.left(_rakit.{name}::pg_catalog.text, {fetch})"))
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut aliases = aliases.join(", ");
@@ -712,17 +716,8 @@ pub async fn run(
             let mut bytes = result.columns.len();
             for index in 0..result.columns.len() {
                 let value: Option<&str> = row.try_get(index).map_err(failed)?;
-                values.push(value.map(|value| {
-                    let text = match value.char_indices().nth(256) {
-                        Some((end, _)) => {
-                            result.truncated = true;
-                            format!("{}…", &value[..end])
-                        }
-                        None => value.to_owned(),
-                    };
-                    bytes += text.len();
-                    text
-                }));
+                bytes += value.map_or(0, str::len);
+                values.push(value.map(str::to_owned));
             }
             if bytes > remaining {
                 result.truncated = true;
@@ -732,6 +727,7 @@ pub async fn run(
             result.rows.push(values);
         }
         let Some(Projection { table, fields, writes, .. }) = projected else {
+            result.limit_values(&mut []);
             return Ok(ReadResult::Raw(result));
         };
         let mut snapshots: Vec<_> = writes.as_ref().map_or_else(Vec::new, |writes| {
@@ -739,7 +735,7 @@ pub async fn run(
                 .map(|row| super::edit::snapshot(row, writes.oid, &fields, writes)).collect()
         });
         let fields = if writes.is_some() && fields.iter().any(|field| !field.generated) { fields } else { Vec::new() };
-        result.truncated |= super::clip_page(&mut result.rows, &mut snapshots);
+        result.limit_values(&mut snapshots);
         let more = data.len() > page_size;
         // Rows are bounded by the outer projection and page size.
         Ok(ReadResult::Projected(Box::new(ResultPage {
@@ -1177,7 +1173,7 @@ pub async fn alter_relation(
         }
         committing.store(true, Ordering::Relaxed);
         let result = client.batch_execute("COMMIT").await;
-        if result.as_ref().is_err_and(|error| error.code().is_none()) {
+        if result.as_ref().is_err_and(super::commit_uncertain) {
             return Err(UNKNOWN);
         }
         committing.store(false, Ordering::Relaxed);
@@ -1231,11 +1227,7 @@ pub async fn write(
         }
         committing.store(true, Ordering::Relaxed);
         let result = client.batch_execute("COMMIT").await;
-        if result.as_ref().is_err_and(|error| {
-            error
-                .code()
-                .is_none_or(|code| matches!(code.code(), "08007" | "40003"))
-        }) {
+        if result.as_ref().is_err_and(super::commit_uncertain) {
             return Err(UNKNOWN);
         }
         committing.store(false, Ordering::Relaxed);
@@ -1253,6 +1245,9 @@ pub async fn write(
 }
 
 fn write_failed(error: tokio_postgres::Error) -> &'static str {
+    if super::disconnected(&error) {
+        return super::DISCONNECTED;
+    }
     match error.code().map(|code| code.code()) {
         Some("25006") => "This PostgreSQL database or column is read-only.",
         code => reason(code),
@@ -1260,6 +1255,9 @@ fn write_failed(error: tokio_postgres::Error) -> &'static str {
 }
 
 fn ddl_failed(error: tokio_postgres::Error, fallback: &'static str) -> &'static str {
+    if super::disconnected(&error) {
+        return super::DISCONNECTED;
+    }
     ddl_reason(error.code().map(|code| code.code()), fallback)
 }
 

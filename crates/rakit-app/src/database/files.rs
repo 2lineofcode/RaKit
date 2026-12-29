@@ -888,7 +888,14 @@ impl DatabaseView {
         self.documents.error = None;
         let focus = self.dialog_focus.clone();
         let name = name.map(|value| {
-            let state = cx.new(|cx| InputState::new(window, cx));
+            let hint = match &change {
+                Change::Folder(_)
+                | Change::Rename(Entry {
+                    kind: Kind::Folder, ..
+                }) => t("Monthly reports"),
+                _ => "recent_orders.sql",
+            };
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             state.update(cx, |state, cx| state.set_value(value, window, cx));
             state
         });

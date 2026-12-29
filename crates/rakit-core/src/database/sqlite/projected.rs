@@ -166,6 +166,14 @@ pub fn read(
     let Some(input) = SELECT.captures(sql) else {
         return Ok(None);
     };
+    // DISTINCT can look like a column with an implicit alias in the direct SELECT grammar.
+    if sql
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|word| word.eq_ignore_ascii_case("DISTINCT"))
+    {
+        return Ok(None);
+    }
     if input
         .name("schema")
         .is_some_and(|schema| !identifier(schema.as_str()).eq_ignore_ascii_case("main"))
@@ -369,6 +377,50 @@ mod tests {
     }
 
     #[test]
+    fn grid_controls_stay_inside_the_query_window() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        Connection::open(file.path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE tags(label TEXT);
+             INSERT INTO tags VALUES ('a'), ('b'), ('c'), ('d'), ('z');",
+            )
+            .unwrap();
+        let sql = "SELECT label FROM tags ORDER BY label LIMIT 2 OFFSET 1";
+        let sorted = Sort {
+            column: "label".into(),
+            descending: true,
+        };
+        let run = |filters: &[Filter]| {
+            read(
+                file.path(),
+                sql,
+                None,
+                Some((1, 0)),
+                Some(&sorted),
+                filters,
+                Arc::default(),
+            )
+            .unwrap()
+            .unwrap()
+            .page
+        };
+        let page = run(&[]);
+        assert_eq!(page.rows.rows[0][0].as_deref(), Some("c"));
+        assert_eq!(page.total, Some(2));
+        assert!(page.snapshots[0].is_some());
+        let filter = |value: &str| {
+            run(&[Filter {
+                column: "label".into(),
+                operator: Operator::Equals,
+                value: value.into(),
+            }])
+        };
+        assert_eq!(filter("b").total, Some(1));
+        assert_eq!(filter("z").total, Some(0));
+    }
+
+    #[test]
     fn syncs_only_a_direct_select_pager() {
         let sql = "SELECT * FROM items WHERE label = 'semi;colon' LIMIT 100;";
         assert_eq!(page_sql(sql, 100, 0), None);
@@ -387,10 +439,13 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "CREATE TABLE items(k TEXT PRIMARY KEY NOT NULL, label TEXT);
-             CREATE VIEW listing AS SELECT * FROM items;",
+             CREATE VIEW listing AS SELECT * FROM items;
+             CREATE TABLE tags(label TEXT);
+             INSERT INTO tags VALUES ('a'), ('a'), ('z');",
             )
             .unwrap();
         for sql in [
+            "SELECT DISTINCT label FROM tags",
             "SELECT k || 'x' FROM items",
             "SELECT k, label FROM listing",
             "SELECT label FROM items",

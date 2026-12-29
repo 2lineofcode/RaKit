@@ -150,7 +150,11 @@ impl DatabaseView {
         }
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("Search connection types")));
-        let name = cx.new(|cx| InputState::new(window, cx).validate(|value, _| value.len() <= 255));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("Local shop"))
+                .validate(|value, _| value.len() <= 255)
+        });
         let file_display =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("No file selected")));
         let driver_focus = std::array::from_fn(|_| cx.focus_handle());

@@ -184,7 +184,7 @@ fn read(value: &Entity<InputState>, cx: &App) -> String {
 
 impl NewColumn {
     fn new(id: usize, server: bool, window: &mut Window, cx: &mut Context<DatabaseView>) -> Self {
-        let name = input(if id == 0 { "id" } else { "" }, "Column name", window, cx);
+        let name = input(if id == 0 { "id" } else { "" }, "customer_id", window, cx);
         let changes = cx.observe(&name, |_, _, cx| cx.notify());
         let types = if server {
             postgres::query::COLUMN_TYPES
@@ -267,25 +267,51 @@ impl Fields {
                 } else {
                     ""
                 },
-                "",
+                match action {
+                    Action::RenameTable => "orders",
+                    Action::Reference => "customer_id",
+                    Action::SaveIndex => "idx_orders_customer_id",
+                    Action::SaveForeignKey => "fk_orders_customer",
+                    Action::SaveTrigger => "orders_audit",
+                    _ => "status",
+                },
                 window,
                 cx,
             ),
-            default: input("", "", window, cx),
-            target_table: input("", "", window, cx),
-            target_schema: input("", "", window, cx),
-            target_columns: text_area(3, "One column name per line", window, cx),
-            target_column: input("", "", window, cx),
+            default: input("", "'pending'", window, cx),
+            target_table: input(
+                "",
+                if matches!(action, Action::SaveTrigger) {
+                    "public"
+                } else {
+                    "customers"
+                },
+                window,
+                cx,
+            ),
+            target_schema: input("", "public", window, cx),
+            target_columns: text_area(3, "id\nregion_id", window, cx),
+            target_column: input(
+                "",
+                if matches!(action, Action::SaveTrigger) {
+                    "audit_order"
+                } else {
+                    "id"
+                },
+                window,
+                cx,
+            ),
             body: text_area(
                 if matches!(action, Action::SaveIndex) {
                     3
                 } else {
                     5
                 },
-                if matches!(action, Action::SaveIndex | Action::SaveForeignKey) {
-                    "One column name per line"
-                } else {
-                    ""
+                match action {
+                    Action::SaveIndex | Action::SaveForeignKey => "customer_id\nregion_id",
+                    Action::SaveTrigger => "INSERT INTO audit_log (order_id) VALUES (NEW.id);",
+                    Action::TableComment => "Orders placed by customers",
+                    _ => "Order status",
                 },
                 window,
                 cx,
@@ -512,10 +538,20 @@ impl DatabaseView {
         } else {
             return;
         };
-        let name = input("", "", window, cx);
+        let name = input(
+            "",
+            if is_view { "pending_orders" } else { "orders" },
+            window,
+            cx,
+        );
         let mut changes = vec![cx.observe(&name, |_, _, cx| cx.notify())];
         let form = if is_view {
-            let query = text_area(7, "SELECT …", window, cx);
+            let query = text_area(
+                7,
+                "SELECT * FROM orders WHERE status = 'pending';",
+                window,
+                cx,
+            );
             changes.push(cx.observe(&query, |_, _, cx| cx.notify()));
             Form::View {
                 name: name.clone(),

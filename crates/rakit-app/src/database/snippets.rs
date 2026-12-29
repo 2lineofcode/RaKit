@@ -191,8 +191,12 @@ impl DatabaseView {
                     }
                 })
             });
-        let name = cx.new(|cx| InputState::new(window, cx));
-        let sql = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 12));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("Recent orders")));
+        let sql = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(5, 12)
+                .placeholder("SELECT * FROM orders ORDER BY id DESC LIMIT 10;")
+        });
         name.update(cx, |input, cx| {
             input.set_value(item.map_or_else(String::new, |item| item.name), window, cx)
         });

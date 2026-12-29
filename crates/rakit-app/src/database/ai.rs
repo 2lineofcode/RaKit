@@ -271,12 +271,12 @@ impl DatabaseView {
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 6)
-                .placeholder(t("What should the query return?"))
+                .placeholder(t("Show the ten most recent orders"))
         });
         let explain = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx)
                 .auto_grow(3, 6)
-                .placeholder(t("Paste or review SQL before sending…"));
+                .placeholder("SELECT * FROM orders ORDER BY id DESC LIMIT 10;");
             input.set_value(plan.as_deref().unwrap_or(statement).to_owned(), window, cx);
             input
         });

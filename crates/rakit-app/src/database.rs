@@ -791,22 +791,31 @@ impl DatabaseView {
                 self.open_form(id, edit::RowAction::Duplicate, Some(row), window, cx)
             }
             Command::DeleteRows(id, rows) => self.open_delete(id, &rows, window, cx),
-            Command::CopyCell(id, row, column) => {
-                let value = self.grid_view(id, cx).and_then(|view| {
-                    let value = view.data.rows.get(row)?.get(column)?;
-                    Some(value.clone().unwrap_or_else(|| "NULL".into()))
-                });
-                if let Some(value) = value {
-                    cx.write_to_clipboard(ClipboardItem::new_string(value));
+            Command::CopyCell(id, row, _) | Command::CopyRow(id, row) => {
+                let Some(view) = self.grid_view(id, cx) else {
+                    return;
+                };
+                let column = match command {
+                    Command::CopyCell(_, _, column) => Some(column),
+                    _ => None,
+                };
+                if !view.data.complete(row, column) {
+                    self.fail(id, edit::INCOMPLETE, cx);
+                    return;
                 }
-            }
-            Command::CopyRow(id, row) => {
-                let text = self
-                    .grid_view(id, cx)
-                    .and_then(|view| view.data.rows.get(row).map(|row| export::tsv_row(row)));
-                if let Some(text) = text {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                let Some(values) = view.data.rows.get(row) else {
+                    return;
+                };
+                let text = match column {
+                    Some(index) => {
+                        let Some(value) = values.get(index) else {
+                            return;
+                        };
+                        value.clone().unwrap_or_else(|| "NULL".into())
+                    }
+                    None => export::tsv_row(values),
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             Command::EditCell(id, row, column) => self.open_cell(id, row, column, window, cx),
             Command::Operator(chosen) => {

@@ -219,7 +219,11 @@ impl DatabaseView {
             return;
         };
         let label = entry.label.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("Enter the database password"))
+                .masked(true)
+        });
         let events = Self::submit_on_enter(&input, window, cx);
         input.focus_handle(cx).focus(window, cx);
         self.show(
@@ -245,7 +249,7 @@ impl DatabaseView {
         let Some(label) = self.label(profile) else {
             return;
         };
-        let input = cx.new(|cx| InputState::new(window, cx));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Local shop")));
         input.update(cx, |input, cx| input.insert(label, window, cx));
         let events = Self::submit_on_enter(&input, window, cx);
         input.focus_handle(cx).focus(window, cx);
@@ -323,7 +327,21 @@ impl DatabaseView {
         if applied.is_none() && grid.filters.len() >= sqlite::MAX_FILTERS {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx));
+        let hint = self
+            .grid_view(tab, cx)
+            .and_then(|view| {
+                let index = if view.column_by_index {
+                    column.parse().ok()?
+                } else {
+                    view.data
+                        .columns
+                        .iter()
+                        .position(|label| label == &column)?
+                };
+                Some(super::edit::value_hint(&view.column_info(index)?.data_type))
+            })
+            .unwrap_or_else(|| t("e.g. pending"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         if let Some(filter) = &applied {
             let value = filter.value.clone();
             input.update(cx, |input, cx| input.insert(value, window, cx));
@@ -425,7 +443,11 @@ impl DatabaseView {
             .iter()
             .find(|entry| entry.0 == row)
             .map_or(row + 1, |entry| entry.1);
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 16));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(5, 16)
+                .placeholder(super::edit::value_hint(&field.declared))
+        });
         let text = original.clone().unwrap_or_default();
         input.update(cx, |input, cx| input.set_value(text, window, cx));
         let events = cx.subscribe(&input, |view, _, event: &InputEvent, cx| {

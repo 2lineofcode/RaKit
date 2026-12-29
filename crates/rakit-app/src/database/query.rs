@@ -156,7 +156,7 @@ impl Query {
                 .line_number(true)
                 .soft_wrap(true)
                 .searchable(true)
-                .placeholder(t("Write SQL…"))
+                .placeholder("SELECT * FROM orders LIMIT 10;")
         });
         let last_shortcut = Rc::new(Cell::new(None));
         let template_edits = editor.update(cx, |editor, cx| {

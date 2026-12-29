@@ -32,12 +32,25 @@ pub(super) struct Server {
 impl Server {
     pub(super) fn new(window: &mut Window, cx: &mut Context<DatabaseView>) -> Self {
         let host = cx.new(|cx| InputState::new(window, cx).placeholder("localhost"));
-        let port = cx.new(|cx| InputState::new(window, cx));
-        let database = cx.new(|cx| InputState::new(window, cx));
-        let username = cx.new(|cx| InputState::new(window, cx));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let url = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let ca = cx.new(|cx| TextareaState::new(window, cx));
+        let port = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(postgres::Engine::Postgres.port().to_string())
+        });
+        let database = cx.new(|cx| InputState::new(window, cx).placeholder("shop"));
+        let username = cx.new(|cx| InputState::new(window, cx).placeholder("postgres"));
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("Enter the database password"))
+                .masked(true)
+        });
+        let url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("postgresql://postgres@localhost:5432/shop")
+                .masked(true)
+        });
+        let ca = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----")
+        });
         let on_change =
             |view: &mut DatabaseView, event: &InputEvent, cx: &mut Context<DatabaseView>| {
                 if matches!(event, InputEvent::Change) {
@@ -473,5 +486,68 @@ impl DatabaseView {
             }
         }
         form
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DatabaseView;
+    use gpui::AppContext;
+
+    #[gpui::test]
+    fn postgres_setup_shows_examples_without_filling_the_credentials(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::prefs::Prefs;
+        use rakit_core::{DataDir, settings::Settings};
+
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Prefs::new(Settings::default()));
+        });
+        let view = cx.new(|cx| DatabaseView::new(&data, cx));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui_kit::base::Root::new(view.clone(), window, cx));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_wizard(window, cx);
+                view.wizard().unwrap().select_driver(0);
+                view.wizard_next(window, cx);
+                let wizard = view.wizard().unwrap();
+                let fields = &wizard.server;
+                for input in [
+                    &wizard.name,
+                    &fields.host,
+                    &fields.port,
+                    &fields.database,
+                    &fields.username,
+                    &fields.password,
+                    &fields.url,
+                ] {
+                    assert!(input.read(cx).value().is_empty());
+                    assert!(!input.read(cx).presentation().placeholder().is_empty());
+                }
+                assert!(
+                    fields
+                        .ca
+                        .read(cx)
+                        .presentation()
+                        .placeholder()
+                        .contains("BEGIN CERTIFICATE")
+                );
+                assert!(wizard.server_target(cx).is_err());
+                let example = fields.url.read(cx).presentation().placeholder().clone();
+                fields
+                    .url
+                    .update(cx, |input, cx| input.set_value(example, window, cx));
+                view.import_postgres_url(window, cx);
+                let target = view.wizard().unwrap().server_target(cx).unwrap();
+                assert_eq!(target.database, "shop");
+                assert_eq!(target.port, 5432);
+                assert!(target.tls);
+            })
+        });
     }
 }

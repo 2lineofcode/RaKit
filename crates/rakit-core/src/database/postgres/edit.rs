@@ -31,6 +31,9 @@ fn reason(code: Option<&str>, fallback: &'static str) -> &'static str {
 }
 
 fn failed(error: tokio_postgres::Error) -> &'static str {
+    if super::disconnected(&error) {
+        return super::DISCONNECTED;
+    }
     reason(error.code().map(|code| code.code()), ERROR)
 }
 
@@ -406,11 +409,7 @@ pub async fn change(
             }
             committing.store(true, Ordering::Relaxed);
             let committed = client.batch_execute("COMMIT").await;
-            if committed.as_ref().is_err_and(|error| {
-                error
-                    .code()
-                    .is_none_or(|code| matches!(code.code(), "08007" | "40003"))
-            }) {
+            if committed.as_ref().is_err_and(super::commit_uncertain) {
                 return Err(UNKNOWN);
             }
             committing.store(false, Ordering::Relaxed);
@@ -454,11 +453,10 @@ fn matching<'a>(
         .as_ref()
         .filter(|stamp| stamp.oid == oid)
         .ok_or(CONFLICT)?;
-    if !columns
-        .iter()
-        .filter(|column| column.field.primary_key)
-        .map(|column| &column.field.name)
-        .eq(row.key.iter().map(|(name, _)| name))
+    // SELECT order can differ from the table's column order.
+    let mut keys = columns.iter().filter(|column| column.field.primary_key);
+    if keys.clone().count() != row.key.len()
+        || !keys.all(|column| row.key.iter().any(|(name, _)| *name == column.field.name))
     {
         return Err(CONFLICT);
     }
@@ -598,7 +596,8 @@ mod tests {
     }
 
     /// Needs a throwaway server:
-    /// `RAKIT_TEST_PG=55432 cargo test -p rakit-core -- --ignored`.
+    /// Set RAKIT_TEST_PG to its port. For TLS, RAKIT_TEST_PG_CA points to the
+    /// private test CA for a certificate valid for 127.0.0.1 but not localhost.
     #[test]
     #[ignore = "needs a local PostgreSQL"]
     fn works_against_a_local_server() {
@@ -606,14 +605,16 @@ mod tests {
         use std::sync::atomic::AtomicBool;
 
         let port = std::env::var("RAKIT_TEST_PG").unwrap().parse().unwrap();
+        let ca_pem =
+            std::env::var_os("RAKIT_TEST_PG_CA").map(|path| std::fs::read_to_string(path).unwrap());
         let target = Target {
             engine: Default::default(),
             host: "127.0.0.1".into(),
             port,
             database: "postgres".into(),
             username: "postgres".into(),
-            tls: false,
-            ca_pem: None,
+            tls: ca_pem.is_some(),
+            ca_pem,
         };
         let password =
             std::env::var("RAKIT_TEST_PG_PASSWORD").unwrap_or_else(|_| "rakit-test".into());
@@ -624,6 +625,30 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let off = AtomicBool::new(false);
+            if target.tls {
+                let mut invalid = target.clone();
+                invalid.ca_pem = Some("invalid PEM".into());
+                assert!(postgres::catalog(&invalid, Some(pw)).await.is_err());
+                let mut untrusted = target.clone();
+                untrusted.ca_pem = None;
+                assert!(postgres::catalog(&untrusted, Some(pw)).await.is_err());
+                let mut mismatch = target.clone();
+                mismatch.host = "localhost".into();
+                assert!(postgres::catalog(&mismatch, Some(pw)).await.is_err());
+                let query::ReadResult::Raw(rows) = query::run(
+                    &target,
+                    pw,
+                    "SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+                    None,
+                    None,
+                    &off,
+                )
+                .await
+                .unwrap() else {
+                    panic!("expected TLS status");
+                };
+                assert_eq!(rows.rows[0][0].as_deref(), Some("true"));
+            }
             let ddl = |sql: &'static str| {
                 let target = target.clone();
                 async move {
@@ -633,7 +658,12 @@ mod tests {
                         .user(&target.username)
                         .password(pw)
                         .dbname(&target.database)
-                        .connect(tokio_postgres::NoTls)
+                        .ssl_mode(if target.tls {
+                            tokio_postgres::config::SslMode::Require
+                        } else {
+                            tokio_postgres::config::SslMode::Disable
+                        })
+                        .connect(postgres::tls_connector(&target).unwrap())
                         .await
                         .unwrap();
                     tokio::spawn(connection);
@@ -664,6 +694,7 @@ mod tests {
             let text = |name: &str, value: &str| (name.to_owned(), Input::Text(value.into()));
 
             let page = read().await.unwrap();
+            assert_eq!(page.rows.rows[0][2], Some("x".repeat(300)));
             let row = page.snapshots[0].clone().unwrap();
             send(
                 &page,
@@ -740,7 +771,63 @@ mod tests {
                     .is_err()
             );
             assert_eq!(read().await.unwrap().rows.rows.len(), 1);
-            ddl("DROP TABLE items").await;
+            ddl("DROP TABLE items;
+                 CREATE TABLE items(a int, b int, code text, PRIMARY KEY(a,b));
+                 INSERT INTO items VALUES (1,2,'before'),(2,1,'other')")
+            .await;
+            let query::ReadResult::Projected(result) = query::run(
+                &target,
+                pw,
+                "SELECT b AS second, a, code FROM items ORDER BY a",
+                None,
+                None,
+                &off,
+            )
+            .await
+            .unwrap() else {
+                panic!("expected editable composite key");
+            };
+            let row = result.page.snapshots[0].clone().unwrap();
+            send(
+                &result.page,
+                Change::Update(row.clone(), vec![text("code", "after")]),
+            )
+            .await
+            .unwrap();
+            assert!(send(&result.page, Change::Delete(vec![row])).await.is_err());
+            let refreshed = read().await.unwrap();
+            assert_eq!(refreshed.rows.rows[0][2].as_deref(), Some("after"));
+            assert_eq!(refreshed.rows.rows[1][2].as_deref(), Some("other"));
+            // Disconnect after the row was written, either before COMMIT or in a deferred trigger.
+            ddl(
+                "CREATE FUNCTION cut_connection() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$;
+                 CREATE TRIGGER cut_before_commit AFTER INSERT ON items FOR EACH ROW
+                    WHEN (NEW.a = 3) EXECUTE FUNCTION cut_connection();
+                 CREATE CONSTRAINT TRIGGER cut_during_commit AFTER INSERT ON items
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                    WHEN (NEW.a = 4) EXECUTE FUNCTION cut_connection()",
+            )
+            .await;
+            let insert = |sql| query::write(&target, pw, sql, &off);
+            let before = insert("INSERT INTO items VALUES (3,1,'rollback')")
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(before, "The PostgreSQL connection was lost.");
+            assert_eq!(read().await.unwrap().rows.rows.len(), 2);
+            assert_eq!(
+                insert("INSERT INTO items VALUES (4,1,'uncertain')")
+                    .await
+                    .err(),
+                Some(UNKNOWN)
+            );
+            assert_eq!(read().await.unwrap().rows.rows.len(), 2);
+            insert("INSERT INTO items VALUES (5,1,'reconnected')")
+                .await
+                .unwrap();
+            assert_eq!(read().await.unwrap().rows.rows.len(), 3);
+            ddl("DROP TABLE items; DROP FUNCTION cut_connection()").await;
         });
     }
 }

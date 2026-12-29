@@ -194,6 +194,25 @@ fn tls_connector(target: &Target) -> Result<postgres_native_tls::MakeTlsConnecto
         .map_err(|_| "Unable to initialize PostgreSQL TLS.")
 }
 
+const DISCONNECTED: &str = "The PostgreSQL connection was lost.";
+
+// A fatal response can reach the request before the connection task exits.
+fn disconnected(error: &tokio_postgres::Error) -> bool {
+    use tokio_postgres::error::Severity;
+    error.is_closed()
+        || error
+            .code()
+            .is_some_and(|code| code.code().starts_with("08"))
+        || matches!(
+            error.as_db_error().and_then(|db| db.parsed_severity()),
+            Some(Severity::Fatal | Severity::Panic)
+        )
+}
+
+fn commit_uncertain(error: &tokio_postgres::Error) -> bool {
+    disconnected(error) || error.code().is_none_or(|code| code.code() == "40003")
+}
+
 /// The whole time allowed for connecting and one operation.
 const READ_LIMIT: Duration = Duration::from_secs(8);
 
@@ -244,7 +263,7 @@ async fn with_client_for<T>(
             result = async {
                 read(&client).await
             } => result,
-            _ = &mut connection => Err("PostgreSQL disconnected while reading data."),
+            _ = &mut connection => Err(DISCONNECTED),
         }
     })
     .await
@@ -381,44 +400,6 @@ pub async fn structure(
 
 /// Keep the page size while bounding the displayed values and rejecting
 /// edits based on shortened rows.
-fn clip_page(
-    rows: &mut [Vec<Option<String>>],
-    snapshots: &mut [Option<super::sqlite::edit::Row>],
-) -> bool {
-    let slots = rows.iter().map(Vec::len).sum::<usize>();
-    let budget = (512 * 1024usize).saturating_sub(slots * 6);
-    let bytes = rows
-        .iter()
-        .flatten()
-        .flatten()
-        .map(String::len)
-        .sum::<usize>();
-    if bytes <= budget {
-        return false;
-    }
-    let populated = rows.iter().flatten().flatten().count();
-    let per_cell = budget / populated;
-    for (index, row) in rows.iter_mut().enumerate() {
-        for value in row
-            .iter_mut()
-            .flatten()
-            .filter(|value| value.len() > per_cell)
-        {
-            let marker = if per_cell >= '…'.len_utf8() {
-                "…"
-            } else {
-                ""
-            };
-            value.truncate(value.floor_char_boundary(per_cell - marker.len()));
-            value.push_str(marker);
-            if let Some(snapshot) = snapshots.get_mut(index) {
-                *snapshot = None;
-            }
-        }
-    }
-    true
-}
-
 pub async fn preview(
     target: &Target,
     password: &[u8],
@@ -488,9 +469,10 @@ pub async fn preview(
         } else {
             (Vec::new(), None, false)
         };
+        let fetch = Rows::cell_chars(info.len()) + 1;
         let mut projection = info.iter().map(|column| {
             let name = identifier(&column.name);
-            format!("pg_catalog.left({name}::pg_catalog.text, 257)")
+            format!("pg_catalog.left({name}::pg_catalog.text, {fetch})")
         }).collect::<Vec<_>>().join(", ");
         if !snapshot_fields.is_empty() {
             projection.push_str(", _rakit_source.tableoid, _rakit_source.ctid::pg_catalog.text, _rakit_source.xmin::pg_catalog.text");
@@ -514,37 +496,27 @@ pub async fn preview(
         } else {
             None
         };
-        let mut truncated = columns_truncated || (!can_page && has_extra);
-        let mut rows = result.iter().take(size).map(|row| {
-            (0..info.len()).map(|index| {
-                let value: Option<&str> = row.try_get(index)?;
-                Ok(value.map(|text| match text.char_indices().nth(256) {
-                    Some((end, _)) => {
-                        truncated = true;
-                        format!("{}…", &text[..end])
-                    }
-                    None => text.to_owned(),
-                }))
-            }).collect::<Result<Vec<_>, tokio_postgres::Error>>()
-        }).collect::<Result<Vec<_>, _>>().map_err(|_| READ_ERROR)?;
+        let mut rows = Rows {
+            columns: info.iter().map(|column| column.name.clone()).collect(),
+            rows: result.iter().take(size).map(|row| {
+                (0..info.len()).map(|index| row.try_get(index)).collect()
+            }).collect::<Result<Vec<_>, _>>().map_err(|_| READ_ERROR)?,
+            truncated: columns_truncated || (!can_page && has_extra),
+            more_columns: columns_truncated,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            ..Rows::default()
+        };
         let mut snapshots: Vec<_> = match &postgres_writes {
             Some(writes) if !snapshot_fields.is_empty() => {
                 result.iter().take(size).map(|row| edit::snapshot(row, oid, &snapshot_fields, writes)).collect()
             }
             _ => Vec::new(),
         };
-        truncated |= clip_page(&mut rows, &mut snapshots);
+        rows.limit_values(&mut snapshots);
         Ok(Page {
             total,
             more: can_page && has_extra,
-            rows: Rows {
-                columns: info.iter().map(|column| column.name.clone()).collect(),
-                info: Vec::new(),
-                rows,
-                truncated,
-                more_columns: columns_truncated,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            },
+            rows,
             info,
             fields: if update { snapshot_fields } else { Vec::new() },
             postgres_writes,

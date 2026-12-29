@@ -24,7 +24,6 @@ use std::{
 };
 
 const COLUMNS: usize = 128;
-const CELL_CHARS: usize = 256;
 const MAX_ROWS: usize = 200;
 const MAX_RESULT_BYTES: usize = 512 * 1024;
 const MAX_VALUE_BYTES: i32 = 8 * 1024 * 1024;
@@ -59,6 +58,8 @@ pub struct Rows {
     pub rows: Vec<Vec<Option<String>>>,
     pub truncated: bool,
     pub more_columns: bool,
+    /// Cells for which only a preview is available, indexed before grid sorting.
+    pub(super) incomplete: std::collections::BTreeSet<(usize, usize)>,
     pub elapsed_ms: u64,
 }
 
@@ -188,13 +189,56 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn bounded(text: &str, truncated: &mut bool) -> String {
-    match text.char_indices().nth(CELL_CHARS) {
-        Some((end, _)) => {
-            *truncated = true;
-            format!("{}…", &text[..end])
+impl Rows {
+    // Bound the wire buffer even for 200 rows of 128 four-byte character columns.
+    pub(super) fn cell_chars(columns: usize) -> usize {
+        (65536 / columns.max(1)).min(16384)
+    }
+
+    pub fn complete(&self, row: usize, column: Option<usize>) -> bool {
+        match column {
+            Some(column) => !self.incomplete.contains(&(row, column)),
+            None => {
+                !self.more_columns
+                    && self
+                        .incomplete
+                        .range((row, 0)..=(row, usize::MAX))
+                        .next()
+                        .is_none()
+            }
         }
-        None => text.to_owned(),
+    }
+
+    pub(super) fn limit_values(&mut self, snapshots: &mut [Option<edit::Row>]) {
+        let chars = Self::cell_chars(self.columns.len());
+        let slots = self.rows.len() * self.columns.len();
+        let budget = MAX_RESULT_BYTES.saturating_sub(slots * 6);
+        let values = self.rows.iter().flatten().flatten();
+        let bytes = values.clone().map(String::len).sum::<usize>();
+        let per_cell = if bytes > budget {
+            budget / values.count()
+        } else {
+            usize::MAX
+        };
+        for (row, cells) in self.rows.iter_mut().enumerate() {
+            for (column, value) in cells.iter_mut().enumerate() {
+                let Some(text) = value else { continue };
+                let end = text
+                    .char_indices()
+                    .nth(chars)
+                    .map_or(text.len(), |(end, _)| end);
+                if end < text.len() || text.len() > per_cell {
+                    if let Some(snapshot) = snapshots.get_mut(row) {
+                        *snapshot = None;
+                    }
+                    let end =
+                        end.min(text.floor_char_boundary(per_cell.saturating_sub('…'.len_utf8())));
+                    *text = format!("{}…", &text[..end]);
+                    self.incomplete.insert((row, column));
+                    self.truncated = true;
+                }
+            }
+        }
     }
 }
 
@@ -271,15 +315,20 @@ fn require_relation(connection: &Connection, name: &str) -> Result<(), &'static 
         .ok_or("Table or view is no longer available.")
 }
 
-fn cell(value: ValueRef<'_>, truncated: &mut bool) -> Option<String> {
+fn cell(value: ValueRef<'_>, chars: usize) -> Option<String> {
     match value {
         ValueRef::Null => None,
         ValueRef::Integer(value) => Some(value.to_string()),
         ValueRef::Real(value) => Some(value.to_string()),
         ValueRef::Text(bytes) => {
             // Bound the bytes converted from UTF-8 before building the string.
-            let bytes = &bytes[..bytes.len().min(CELL_CHARS * 4 + 4)];
-            Some(bounded(&String::from_utf8_lossy(bytes), truncated))
+            let bytes = &bytes[..bytes.len().min((chars + 1) * 4)];
+            Some(
+                String::from_utf8_lossy(bytes)
+                    .chars()
+                    .take(chars + 1)
+                    .collect(),
+            )
         }
         ValueRef::Blob(bytes) => Some(format!("<BLOB · {} B>", bytes.len())),
     }
@@ -383,7 +432,6 @@ fn read_page(
         .map(str::to_owned)
         .collect();
     let more_columns = columns.len() > COLUMNS;
-    let mut truncated = more_columns;
     columns.truncate(COLUMNS);
     let selected = if let Some(plan) = plan {
         let mut selected = Vec::new();
@@ -427,10 +475,7 @@ fn read_page(
     if filters.len() > MAX_FILTERS {
         return Err("Use at most eight column filters.");
     }
-    let mut conditions = plan
-        .and_then(|plan| plan.predicate)
-        .map(|predicate| vec![format!("({predicate})")])
-        .unwrap_or_default();
+    let mut conditions = Vec::new();
     let mut parameters = Vec::new();
     for filter in filters {
         let field = known(&filter.column)?;
@@ -451,16 +496,7 @@ fn read_page(
             }
         });
     }
-    let predicate = if conditions.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", conditions.join(" AND "))
-    };
     let mut order = Vec::new();
-    if let Some(sort) = sort {
-        let direction = if sort.descending { "DESC" } else { "ASC" };
-        order.push(format!("{} {direction} NULLS LAST", known(&sort.column)?));
-    }
     if let Some(plan) = plan {
         for (label, descending) in &plan.order {
             let column = plan
@@ -485,7 +521,7 @@ fn read_page(
         return Err(UNREADABLE_DATA);
     }
     // Rows are editable when they can be found again and read in full.
-    let fields = if keys.is_empty() || truncated {
+    let fields = if keys.is_empty() || more_columns {
         Vec::new()
     } else {
         edit::fields(connection, name).map_err(error)?
@@ -504,28 +540,51 @@ fn read_page(
         keys.iter()
             .map(|key| format!("{} COLLATE BINARY", quote(key))),
     );
+    let mut source = format!("SELECT *{selected_keys} FROM {source}");
+    if let Some(predicate) = plan.and_then(|plan| plan.predicate) {
+        source.push_str(&format!(" WHERE ({predicate})"));
+    }
+    // Freeze the SQL window before applying grid controls, including the hidden rowid.
+    if let Some(plan) = plan
+        && let Some(limit) = plan.window_limit
+    {
+        source.push_str(&format!(
+            " ORDER BY {} LIMIT {limit} OFFSET {}",
+            order.join(", "),
+            plan.window_offset
+        ));
+    }
+    if let Some(sort) = sort {
+        let direction = if sort.descending { "DESC" } else { "ASC" };
+        order.insert(
+            0,
+            format!("{} {direction} NULLS LAST", known(&sort.column)?),
+        );
+    }
+    let predicate = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
+    };
     let order = if order.is_empty() {
         String::new()
     } else {
         format!(" ORDER BY {}", order.join(", "))
     };
-    let limit = plan.and_then(|plan| plan.window_limit);
-    let window_offset = plan.map_or(0, |plan| plan.window_offset);
-    let row_offset = window_offset + u64::from(offset);
-    let read_size =
-        (size as u64 + 1).min(limit.unwrap_or(u64::MAX).saturating_sub(u64::from(offset)));
     let query = format!(
-        "SELECT *{selected_keys} FROM {source}{predicate}{order} LIMIT {read_size} OFFSET {row_offset}"
+        "SELECT * FROM ({source}){predicate}{order} LIMIT {} OFFSET {offset}",
+        size + 1
     );
     let mut statement = connection.prepare(&query).map_err(error)?;
     let mut remaining = statement
         .query(rusqlite::params_from_iter(&parameters))
         .map_err(error)?;
+    let chars = Rows::cell_chars(selected.as_ref().map_or(columns.len(), Vec::len));
     let mut rows = Vec::new();
     let mut snapshots = Vec::new();
     while let Some(row) = remaining.next().map_err(error)? {
         snapshots.push(snapshot(row, &columns, &keys, !fields.is_empty()));
-        let value = |index| row.get_ref(index).map(|value| cell(value, &mut truncated));
+        let value = |index| row.get_ref(index).map(|value| cell(value, chars));
         rows.push(
             match &selected {
                 Some(indices) => indices
@@ -552,17 +611,12 @@ fn read_page(
             .map_err(error)?;
         connection
             .query_row(
-                &format!("SELECT count(*) FROM {source}{predicate}"),
+                &format!("SELECT count(*) FROM ({source}){predicate}"),
                 rusqlite::params_from_iter(&parameters),
                 |row| row.get::<_, i64>(0),
             )
             .ok()
             .and_then(|count| u64::try_from(count).ok())
-            .map(|count| {
-                count
-                    .saturating_sub(window_offset)
-                    .min(limit.unwrap_or(u64::MAX))
-            })
     } else {
         (offset == 0 || !rows.is_empty()).then_some(u64::from(offset) + rows.len() as u64)
     };
@@ -590,17 +644,19 @@ fn read_page(
     } else {
         (fields, Vec::new())
     };
+    let mut rows = Rows {
+        columns,
+        rows,
+        truncated: more_columns,
+        more_columns,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+        ..Rows::default()
+    };
+    rows.limit_values(&mut snapshots);
     Ok((
         Page {
             info,
-            rows: Rows {
-                columns,
-                info: Vec::new(),
-                rows,
-                truncated,
-                more_columns,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            },
+            rows,
             more,
             total,
             fields: full_fields.0,
@@ -922,6 +978,7 @@ pub fn run(
             column
         })
         .collect();
+    let chars = Rows::cell_chars(result.columns.len());
     let mut budget = MAX_RESULT_BYTES;
     let mut rows = statement.query([]).map_err(failed)?;
     while let Some(row) = rows.next().map_err(failed)? {
@@ -929,7 +986,7 @@ pub fn run(
             return Err(CANCELED);
         }
         let values = (0..result.columns.len())
-            .map(|index| Ok(cell(row.get_ref(index)?, &mut result.truncated)))
+            .map(|index| Ok(cell(row.get_ref(index)?, chars)))
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(failed)?;
         let bytes: usize = values
@@ -943,6 +1000,7 @@ pub fn run(
         budget -= bytes;
         result.rows.push(values);
     }
+    result.limit_values(&mut []);
     result.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(Outcome::Rows(result))
 }
@@ -970,6 +1028,25 @@ mod tests {
                 .unwrap();
         }
         (directory, path)
+    }
+
+    #[test]
+    fn oversized_pages_never_export_shortened_text_as_complete() {
+        let (_directory, path) = fixture();
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE items SET label = ?1", ["界".repeat(10000)])
+            .unwrap();
+        let page = preview(&path, "items", 0, 30, None, &[]).unwrap();
+        assert_eq!(page.rows.rows.len(), 30);
+        assert!(page.rows.truncated);
+        assert!(page.rows.complete(0, Some(0)));
+        assert!(!page.rows.complete(0, Some(1)));
+        assert!(!page.rows.complete(0, None));
+        assert!(page.snapshots[0].is_none());
+        let small = preview(&path, "items", 0, 10, None, &[]).unwrap();
+        assert!(small.rows.complete(0, None));
+        assert_eq!(small.rows.rows[0][1], Some("界".repeat(10000)));
     }
 
     #[test]

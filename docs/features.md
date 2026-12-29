@@ -330,7 +330,18 @@ Database, file preview and Markdown code blocks share Syntect highlighting to li
 
 Isolated macOS checks covered opening the wizard, choosing a profile in the Command Palette, browsing the catalog and grid, visiting rows 101–125, setting 25 rows per page, opening Properties and ER diagrams, filling the `selg` template with Tab and running it. The compact footer dropdown was checked at the standard test window size. The save file picker used GPUI simulation because macOS automation could not confirm the selection.
 
-Formatting tests cover SELECT with IN and LIMIT/OFFSET, recursive and nested CTEs and PRAGMA. Coverage is limited to tested examples. The page size dropdown and completion popup use GPUI components. Validation against a live PostgreSQL server remains open.
+Formatting tests cover SELECT with IN and LIMIT/OFFSET, recursive and nested CTEs and PRAGMA. Coverage is limited to tested examples. The page size dropdown and completion popup use GPUI components.
+
+Pengujian Linux dengan profil terisolasi pada 29 Desember 2026 mencakup 49 tes Database dan dua tes tambahan yang masing-masing lulus pada PostgreSQL 16.4, 17.12, dan 18.7 di container sementara.
+
+- Di SQLite, editor GPUI menampilkan hasil `SELECT DISTINCT` tanpa duplikat dalam mode baca saja. Pengurutan dan filter grid pada tab Query bekerja di dalam hasil `LIMIT` dan `OFFSET`. Di tab Data, keduanya tetap mengatur ukuran halaman dan posisi awal.
+- Pada PostgreSQL, tes integrasi mengubah baris melalui hasil SELECT dengan urutan kolom kunci gabungan terbalik dan alias, lalu memastikan penghapusan menggunakan versi baris lama ditolak. Simulasi GPUI membuka profil, mengisi dialog kata sandi, menjalankan query, menyalin sel dan mengekspor CSV.
+- Di kedua mesin, clipboard dan CSV mempertahankan 600 karakter Unicode. Grid menyimpan hingga 16.384 karakter per sel, dengan batas yang berkurang sesuai jumlah kolom dan anggaran 512 KiB per halaman. Jika nilai yang dipilih terpotong, salin dan ekspor ditolak. Pilih lebih sedikit kolom, kecilkan ukuran halaman atau pecah teks dalam SQL. Ekspor tetap mengikuti baris yang dimuat atau dipilih.
+- Formulir koneksi SQLite dan PostgreSQL menampilkan contoh isian tanpa mengisi atau menyimpan contoh tersebut. Contoh URL PostgreSQL diuji melalui impor. Dialog skema, filter, editor baris dan sel, berkas kueri, cuplikan SQL serta SQL AI juga menampilkan petunjuk. Kolom kata sandi tetap tersamarkan.
+- Tes TLS menggunakan CA sementara dan sertifikat server untuk `127.0.0.1`. Koneksi berhasil dengan CA yang sesuai. Sertifikat CA rusak, CA yang tidak dipercaya dan nama host yang tidak sesuai ditolak. Simulasi GPUI menguji login, kueri dan ekspor lewat TLS.
+- Pemutusan sesi sebelum `COMMIT` membatalkan perubahan. Saat koneksi putus dalam `COMMIT`, aplikasi meminta pengguna memuat ulang data sebelum mencoba lagi. Tes terpisah memutus balasan terenkripsi setelah server menyimpan transaksi. Setelah terhubung kembali, satu baris tersimpan tanpa duplikasi.
+- Uji tambahan pada server sementara memverifikasi pembatasan akun baca-saja, pembuatan tabel dan view, serta pratinjau dan penerapan perubahan kolom, indeks, foreign key dan trigger. Pada tabel berisi satu juta baris di SQLite dan PostgreSQL 16.4, halaman terakhir dalam urutan menurun berisi ID 10 sampai 1. Pengujian ini hanya memeriksa hasil.
+- Tes GPUI berjalan tanpa jendela desktop nyata. Verifikasi tampilan secara manual di macOS masih terbuka.
 
 ## Phase 7 — AI and distribution
 
