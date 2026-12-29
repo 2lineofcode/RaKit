@@ -700,8 +700,13 @@ impl Palette {
             let docker_chord = keybindings::shortcut_label(&self.shortcuts, "workspace:docker");
             let monitor_chord =
                 keybindings::shortcut_label(&self.shortcuts, "workspace:system-monitor");
+            let dashboard_chord =
+                keybindings::shortcut_label(&self.shortcuts, "workspace:agent-dashboard");
             let mut go = vec![
-                action("agent-dashboard", "Agent Dashboard", "terminal"),
+                Item {
+                    shortcut: (!dashboard_chord.is_empty()).then_some(dashboard_chord),
+                    ..action("agent-dashboard", "Agent Dashboard", "terminal")
+                },
                 action("agent-inbox", "Agent Inbox", "terminal"),
                 action(
                     "broadcast",

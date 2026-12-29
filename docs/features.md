@@ -76,7 +76,7 @@ On December 29, 2026, 545 workspace tests passed on Linux with an isolated profi
 | Git worktree | Press W in local Git, name a new branch from HEAD and choose an agent CLI. RaKit creates a sibling `<repo>-<branch>`, opens a tab and verifies its directory before launching the agent. Closing the tab keeps the worktree. | 🟨 |
 | Git conflict resolver | Select a file under **Conflicts** to compare Current, Incoming, optional Base and editable Result. Accept either side or both (Ctrl+Alt+1/2/3, macOS ⌥⌘1/2/3), reset with 0, navigate with Alt+Up/Down, undo, **Save Result** (Ctrl/Cmd+S) and **Mark as Resolved** (Ctrl/Cmd+Enter) to confirm staging. Commit and merge/rebase continuation remain manual. See [resolver limits](#git-conflict-resolver). | 🟨 |
 | Worktree Manager | The local Git toolbar branch icon lists up to 500 branches, directories and states. Refresh from the dialog header. Open starts a terminal without an agent. Remove requires confirmation and keeps the branch. Main, active, locked, missing, bare and detached worktrees are protected, as are directories in use by panes or containing changes, untracked or ignored files. | 🟨 |
-| Agent Dashboard | Open from the workspace menu or palette. Search by name or directory and filter by status, agent and project. Selectors appear for multiple choices. Waiting agents come first. Click a card to focus its pane, open Agent Inbox for a compact list or manage local worktrees. | 🟨 |
+| Agent Dashboard | Toggle with ⌥A or open from the workspace menu or palette. Search by name or directory and filter by status, agent and project. Selectors appear for multiple choices. Waiting agents come first. Click a card to focus its pane, open Agent Inbox for a compact list or manage local worktrees. | 🟨 |
 | Agent Inbox | Use the palette or `agents:` to check status and switch panes. | 🟨 |
 | Broadcast | Choose **Broadcast draft to all panes in this tab** and review command and targets. One send reaches visible splits in the active tab (1,023 bytes maximum). All shells must be ready without authentication prompts or competing drafts. Pane changes can interrupt delivery. | 🟨 |
 | Local Ports | **Terminate** confirms before SIGTERM. System Monitor checks process identity and ownership. Processes can ignore the signal. | 🟨 |
@@ -322,7 +322,7 @@ The `rakit-network` tests passed. Native window and real LAN checks remain open.
 
 ### System Monitor
 
-Open the dashboard from the workspace menu or Command Palette; it has no default shortcut. The macOS collector supplies eight metric cards, a process tree and PID details. Card order, width and visibility share a SQLite table. Isolated tests covered saved layouts containing the GPU column, metric collection, PID details and terminating a test child. Visual checks remain open. See [Linux](#linux) for collector differences.
+Toggle System Monitor with ⌥S or open it from the workspace menu or Command Palette. The macOS collector supplies eight metric cards, a process tree and PID details. Card order, width and visibility share a SQLite table. Isolated tests covered saved layouts containing the GPU column, metric collection, PID details and terminating a test child. Visual checks remain open. See [Linux](#linux) for collector differences.
 
 ### macOS menu bar
 

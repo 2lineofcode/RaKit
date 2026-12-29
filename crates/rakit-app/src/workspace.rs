@@ -93,6 +93,7 @@ actions!(
         OpenAiSettings,
         OpenNetwork,
         OpenSystemMonitor,
+        OpenAgentDashboard,
         OpenDocker,
         StickyAll,
         SaveCommand,
@@ -250,11 +251,17 @@ fn shortcut_bindings(
             Scope::Database => Some(crate::database::CONTEXT),
             Scope::Monitor => Some(crate::system_monitor::CONTEXT),
             Scope::Docker => Some(crate::docker::CONTEXT),
-        }
-        .map(|context| {
-            Rc::new(KeyBindingContextPredicate::parse(context).expect("shortcut context"))
-        });
+        };
         for chord in chords {
+            // History search reserves Option+S for its outcome filter.
+            let context = if action == "workspace:system-monitor" && chord == "alt-s" {
+                Some("!HistorySearch")
+            } else {
+                context
+            }
+            .map(|context| {
+                Rc::new(KeyBindingContextPredicate::parse(context).expect("shortcut context"))
+            });
             let mut bind = |action: Box<dyn Action>| {
                 let action = if remove {
                     Box::new(Unbind(action.name().into()))
@@ -335,6 +342,7 @@ fn shortcut_bindings(
                 "workspace:settings" => bind!(OpenSettings),
                 "workspace:network" => bind!(OpenNetwork),
                 "workspace:system-monitor" => bind!(OpenSystemMonitor),
+                "workspace:agent-dashboard" => bind!(OpenAgentDashboard),
                 "workspace:docker" => bind!(OpenDocker),
                 "terminal:sticky-all" => bind!(StickyAll),
                 "terminal:search" => bind!(GlobalSearch),
@@ -2676,6 +2684,15 @@ impl Render for Workspace {
                         this.close_monitor(window, cx);
                     } else {
                         this.open_monitor(window, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenAgentDashboard, window, cx| {
+                if !this.ignores_shortcut(cx) {
+                    if this.dashboard.is_some() {
+                        this.close_dashboard(window, cx);
+                    } else {
+                        this.open_dashboard(window, cx);
                     }
                 }
             }))

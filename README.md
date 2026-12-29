@@ -27,12 +27,14 @@ To install from source, follow [Build and install](#build-and-install). The macO
 | Open [SSH and SFTP](docs/features.md#port-forwarding-and-sftp) | Option+3 |
 | Open [Database](docs/features.md#workspace-and-navigation) | Option+4 |
 | Open [Docker Manager](docs/features.md#docker-manager) | Option+5 |
+| Toggle System Monitor | Option+S |
+| Toggle Agent Dashboard | Option+A |
 | Open Settings | ⌘, |
 | Toggle Zen Mode | ⌘⌥Z |
 | Open the floating terminal | ⌘⌥T |
 | Scroll split panes together | ⌘⌥L |
 
-Open **System Monitor** or **Agent Dashboard** from the Command Palette. System Monitor has no default shortcut. You can assign one in **Settings → Keyboard Shortcuts**.
+Open **System Monitor** or **Agent Dashboard** from the Command Palette. You can change either shortcut in **Settings → Keyboard Shortcuts**.
 
 To use [Docker Manager](docs/features.md#docker-manager), install the Docker CLI and start a compatible daemon. On macOS, RaKit also checks `~/.kiri/bin/docker` when Finder launches the app with a limited `PATH`.
 

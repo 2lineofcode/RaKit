@@ -1,8 +1,8 @@
 //! Title bar, tab strip (horizontal or vertical), tab menu, app menu and rename.
 
 use super::{
-    CloseTab, OpenDatabase, OpenDocker, OpenNetwork, OpenNotes, OpenSsh, OpenSystemMonitor, Tab,
-    Workspace,
+    CloseTab, OpenAgentDashboard, OpenDatabase, OpenDocker, OpenNetwork, OpenNotes, OpenSsh,
+    OpenSystemMonitor, Tab, Workspace,
     panes::{DragPane, PaneTarget},
 };
 use crate::motion::{Motion, timing};
@@ -1337,6 +1337,7 @@ impl Workspace {
                     })
                 },
                 Entry {
+                    shortcut: bound(&OpenAgentDashboard),
                     icon: Some("terminal"),
                     ..entry(t("Agent Dashboard"), |this, window, cx| {
                         this.open_dashboard(window, cx)

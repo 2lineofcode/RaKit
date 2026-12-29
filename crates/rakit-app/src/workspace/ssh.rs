@@ -1978,6 +1978,23 @@ mod phase3_headless {
             )
         });
         settle(cx);
+        cx.simulate_keystrokes("ctrl-r");
+        settle(cx);
+        cx.simulate_keystrokes("alt-s");
+        settle(cx);
+        assert!(!view.read_with(cx, |ws, _| ws.monitor_visible));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        for key in ["alt-a", "alt-s"] {
+            for visible in [true, false] {
+                cx.simulate_keystrokes(key);
+                settle(cx);
+                view.read_with(cx, |ws, _| {
+                    assert_eq!(ws.dashboard.is_some(), visible && key == "alt-a");
+                    assert_eq!(ws.monitor_visible, visible && key == "alt-s");
+                });
+            }
+        }
         // ⌘W closes Notes and Network Tools. ⇧⌘W is bound to the terminal only.
         // Neither may close the tab underneath.
         for open in ["alt-2", "alt-1"] {

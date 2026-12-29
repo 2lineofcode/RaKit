@@ -186,6 +186,7 @@ pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<S
             | "workspace:ssh"
             | "workspace:database"
             | "workspace:system-monitor"
+            | "workspace:agent-dashboard"
             | "workspace:docker"
     );
     initial
@@ -539,7 +540,12 @@ mod shortcut_tests {
     fn page_shortcuts_yield_to_existing_remaps() {
         let defaults = parse(None);
         assert_eq!(defaults["workspace:menu"], ["alt-`"]);
-        assert!(defaults["workspace:system-monitor"].is_empty());
+        for (page, key) in [("system-monitor", "s"), ("agent-dashboard", "a")] {
+            let action = format!("workspace:{page}");
+            assert_eq!(defaults[&action], [format!("alt-{key}")]);
+            let file = format!(r#"{{"terminal:new-tab":"alt+{key}"}}"#);
+            assert!(parse(Some(&file))[&action].is_empty());
+        }
         let pages = ["network", "notes", "ssh", "database", "docker"];
         for (index, page) in pages.iter().enumerate() {
             let chord = format!("alt-{}", index + 1);

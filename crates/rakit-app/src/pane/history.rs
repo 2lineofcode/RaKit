@@ -1791,7 +1791,7 @@ impl Pane {
                 .max_w_full()
                 .max_h(px(340.).min(height * 0.6))
                 // Older results sit higher up.
-                .key_context(super::COMPOSER_KEYS)
+                .key_context("TerminalComposer HistorySearch")
                 .capture_action(cx.listener(Self::search_shortcut))
                 .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
                     step(this, (selected + 1).min(count.saturating_sub(1)), cx)
