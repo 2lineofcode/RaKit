@@ -2978,19 +2978,16 @@ impl Render for Workspace {
                                 .filter(|_| self.monitor_visible)
                                 .map(|(monitor, _)| monitor.clone()),
                         )
-                        .children(self.ssh_page.and(self.ssh.clone()))
-                        .children(
-                            self.docker
-                                .as_ref()
-                                .filter(|_| self.docker_visible)
-                                .map(|(docker, _)| docker.clone()),
-                        );
-                    // Notes and Database draw their own cards.
+                        .children(self.ssh_page.and(self.ssh.clone()));
+                    // Notes, Database and Docker draw their own cards.
                     match self.notes.as_ref().filter(|_| self.notes_visible) {
                         Some((notes, _)) => content.child(notes.clone()),
                         None => match self.database.as_ref().filter(|_| self.database_visible) {
                             Some(database) => content.child(database.clone()),
-                            None => content.child(ui::card(page, frame).flex_1()),
+                            None => match self.docker.as_ref().filter(|_| self.docker_visible) {
+                                Some((docker, _)) => content.child(docker.clone()),
+                                None => content.child(ui::card(page, frame).flex_1()),
+                            },
                         },
                     }
                 }

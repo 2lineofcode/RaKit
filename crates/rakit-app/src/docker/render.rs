@@ -83,8 +83,6 @@ impl DockerView {
             .gap(px(4.))
             .p(px(8.))
             .bg(rgb(theme.panel))
-            .border_r_1()
-            .border_color(rgb(theme.line))
             .when(!compact, |bar| {
                 bar.child(
                     div()
@@ -289,69 +287,79 @@ impl DockerView {
             }
         };
         let notice = self.notice.clone().into_iter().collect();
-        ui::page(theme)
-            .gap(px(0.))
-            .flex_row()
+        let frame = Prefs::get(cx).frame_fill(theme.frame);
+        let navigation = ui::page(theme).gap(px(0.)).bg(rgb(theme.panel)).child(
+            div()
+                .id("docker-navigation")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .overflow_y_scroll()
+                .child(sidebar.w_full()),
+        );
+        // Two cards on the window frame, like Notes and Database.
+        div()
+            .size_full()
+            .flex()
+            .min_h_0()
+            .min_w_0()
+            .gap(px(controls::GAP))
+            .child(self.sidebar_width.wrap(
+                controls::card(navigation, frame),
+                px(if compact { 54. } else { 178. }),
+            ))
             .child(
-                self.sidebar_width.wrap(
-                    div().flex().child(
-                        div()
-                            .id("docker-navigation")
-                            .flex_1()
-                            .flex()
-                            .overflow_y_scroll()
-                            .bg(rgb(theme.panel))
-                            .child(sidebar.w_full()),
-                    ),
-                    px(if compact { 54. } else { 178. }),
-                ),
-            )
-            .child(
-                ui::page(theme)
-                    .flex_1()
-                    .gap(px(0.))
-                    .child(destination)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            // Pages open flush under the title; lists keep their gap.
-                            .when(!paged, |area| area.pt(px(12.)))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(body)
-                                    .fade_up(SharedString::from(place)),
-                            ),
-                    )
-                    .children(ui::notice(notice, theme).map(|note| note.fade_up("docker-notice")))
-                    .children(endpoint.map(|endpoint| {
-                        ui::results_toolbar()
-                            .border_t_1()
-                            .border_color(rgb(theme.line))
-                            .bg(rgb(theme.panel))
-                            .child(crate::icons::icon("docker-network", 14., theme.secondary))
-                            .child(detail(endpoint, theme).flex_1())
-                            .children(
-                                self.data
-                                    .as_ref()
-                                    .and_then(|data| data.version.as_ref())
-                                    .map(|v| {
-                                        detail(
-                                            format!(
-                                                "Docker Engine {}   ·   CLI {}",
-                                                v.server, v.client
-                                            ),
-                                            theme,
-                                        )
-                                    }),
-                            )
-                    })),
+                controls::card(
+                    ui::page(theme)
+                        .flex_1()
+                        .gap(px(0.))
+                        .child(destination)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                // Pages open flush under the title; lists keep their gap.
+                                .when(!paged, |area| area.pt(px(12.)))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(body)
+                                        .fade_up(SharedString::from(place)),
+                                ),
+                        )
+                        .children(
+                            ui::notice(notice, theme).map(|note| note.fade_up("docker-notice")),
+                        )
+                        .children(endpoint.map(|endpoint| {
+                            ui::results_toolbar()
+                                .border_t_1()
+                                .border_color(rgb(theme.line))
+                                .bg(rgb(theme.panel))
+                                .child(crate::icons::icon("docker-network", 14., theme.secondary))
+                                .child(detail(endpoint, theme).flex_1())
+                                .children(
+                                    self.data
+                                        .as_ref()
+                                        .and_then(|data| data.version.as_ref())
+                                        .map(|v| {
+                                            detail(
+                                                format!(
+                                                    "Docker Engine {}   ·   CLI {}",
+                                                    v.server, v.client
+                                                ),
+                                                theme,
+                                            )
+                                        }),
+                                )
+                        })),
+                    frame,
+                )
+                .flex_1(),
             )
     }
 

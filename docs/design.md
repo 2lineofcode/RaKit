@@ -83,7 +83,7 @@ A conflicted file replaces the diff with the resolver: Current and Incoming (Bas
 
 ### Docker
 
-Navigasi Docker memakai `list_row` di samping kiri dengan jumlah tiap resource, dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Tombol `panel-left` di kiri judul (atau ⌘B) memperkecil menu samping menjadi ikon saja dan membesarkannya lagi; di jendela sempit menu selalu kecil dan tombolnya disembunyikan. Gerak halaman ini mengikuti D60. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI.
+Docker menggambar dua `ui::card` (menu samping dan isi) dengan celah, seperti Notes dan Database. Navigasinya memakai `list_row` di samping kiri dengan jumlah tiap resource, dan beralih ke `icon_segment` dengan tooltip saat lebar jendela di bawah 820. Tombol `panel-left` di kiri judul (atau ⌘B) memperkecil menu samping menjadi ikon saja dan membesarkannya lagi; di jendela sempit menu selalu kecil dan tombolnya disembunyikan. Gerak halaman ini mengikuti D60. Header menampilkan halaman aktif dan context. Footer menampilkan endpoint serta versi Engine dan CLI.
 
 Dashboard memakai kartu kapasitas CPU dan memori, filter status bertitik warna, lalu pohon container yang sama dengan halaman Compose; filter status bekerja di tempat. Halaman Containers hanya berisi container di luar Compose, dan bila semuanya milik Compose menampilkan tautan ke halaman Compose. Project Compose bisa dilipat; container di luar Compose tampil setelahnya tanpa garis pohon. Tiap baris menampilkan port yang dipublikasikan sebagai link, image tanpa digest, memori dan CPU, aksi Restart dan Start/Stop/Resume, serta menu ⋯.
 
