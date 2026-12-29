@@ -1,5 +1,6 @@
 //! Git Tools for the active pane's working tree.
 
+mod conflict_view;
 mod date;
 mod diff_rows;
 mod diff_view;
@@ -262,6 +263,14 @@ pub struct GitPanel {
     /// Where the CLI agent that would take context runs, when there is one.
     pub agent: Option<Host>,
     pub review: SharedReview,
+    /// Conflicted files that were opened, with their drafts.
+    resolvers: Vec<conflict_view::Resolver>,
+    /// What the last resolution did.
+    notice: Option<String>,
+    /// Pointer offset while the resolver's divider is dragged.
+    conflict_resizing: Option<Pixels>,
+    /// The question about leaving unsaved drafts is open.
+    leaving: bool,
 }
 
 impl Drop for GitPanel {
@@ -461,6 +470,10 @@ impl GitPanel {
             file: None,
             agent: None,
             review: Default::default(),
+            resolvers: Vec::new(),
+            notice: None,
+            conflict_resizing: None,
+            leaving: false,
         }
     }
 
@@ -513,6 +526,7 @@ impl GitPanel {
             self.menu = None;
             self.ask = None;
             self.stash_retry = None;
+            self.notice = None;
             self.list_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.target = target;
@@ -557,9 +571,46 @@ impl GitPanel {
 
     /// Fade the dialog out, then ask the workspace to drop it.
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
-        if self.is_closing() {
+        if self.is_closing() || self.leaving {
             return;
         }
+        if self.has_unsaved_resolution() {
+            self.ask_to_leave(cx);
+            return;
+        }
+        self.leave(cx);
+    }
+
+    /// Closing would drop resolutions that were never written.
+    fn ask_to_leave(&mut self, cx: &mut Context<Self>) {
+        self.leaving = true;
+        let window = self.window;
+        // The window is busy while this update runs.
+        cx.spawn(async move |this, cx| {
+            let answer = window.update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    t("Discard unsaved conflict resolutions?"),
+                    Some(t("Results that were not saved will be lost.")),
+                    &[t("Cancel"), t("Discard")],
+                    cx,
+                )
+            });
+            let discard = match answer {
+                Ok(answer) => answer.await == Ok(1),
+                Err(_) => false,
+            };
+            let _ = this.update(cx, |panel, cx| {
+                panel.leaving = false;
+                if discard {
+                    panel.leave(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
         if cx.reduce_motion() {
             cx.emit(Event::Close);
             return;
@@ -580,6 +631,8 @@ impl GitPanel {
             } else {
                 self.widths[self.tab.index()] = before;
             }
+        } else if self.leave_editor(window, cx) {
+            return;
         } else if self.menu.take().is_some() {
             // The list still has focus.
         } else if self.ask.is_some() {
@@ -820,14 +873,14 @@ impl GitPanel {
         cx: &mut Context<Self>,
         work: impl FnOnce(git::Repository<'_>, &AtomicBool) -> Result<(), String> + Send + 'static,
     ) {
-        self.write_then(cx, work, |_, _| {});
+        self.write_then(cx, work, |_, _, _| {});
     }
 
     fn write_then<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
         work: impl FnOnce(git::Repository<'_>, &AtomicBool) -> Result<T, String> + Send + 'static,
-        done: impl FnOnce(T, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         let target = self.target.clone();
         if self.busy || target.repository().is_none() {
@@ -836,6 +889,7 @@ impl GitPanel {
         self.cancel_commit_ai();
         self.busy = true;
         self.error = None;
+        self.notice = None;
         let stop = self.write_stop.clone();
         let flag = stop.clone();
         let job = cx.background_spawn(async move {
@@ -880,7 +934,7 @@ impl GitPanel {
                 panel.refresh(cx);
                 // After the refresh, which clears the previous error.
                 match result {
-                    Ok(value) => done(value, cx),
+                    Ok(value) => done(panel, value, cx),
                     Err(error) => panel.error = Some(error),
                 }
                 if panel.offers_stash() {
@@ -1094,7 +1148,7 @@ impl GitPanel {
                         git::branches::agent_worktree(cwd, &name, stop)
                             .map_err(|error| rakit_core::i18n::translate(&error))
                     },
-                    move |path, cx| cx.emit(Event::Worktree(path, Some(text))),
+                    move |_, path, cx| cx.emit(Event::Worktree(path, Some(text))),
                 );
             }
             Ask::Branch(action, branch) => self.branch_action(action, branch, text, cx),
@@ -1239,6 +1293,9 @@ impl GitPanel {
                         if changes.iter().any(|c| c.path == path && c.group == group));
                     if kept {
                         panel.open_change(path, group, cx);
+                    } else if let Some(resolver) = panel.stranded_draft() {
+                        // Keep the draft readable: the conflict ended elsewhere.
+                        resolver.stale = true;
                     } else {
                         panel.close_detail();
                     }
@@ -1250,10 +1307,7 @@ impl GitPanel {
     fn open_change(&mut self, path: String, group: String, cx: &mut Context<Self>) {
         self.close_detail();
         if group == "conflicts" {
-            self.stop.store(true, Ordering::Release);
-            self.loading = false;
-            self.error = None;
-            cx.notify();
+            self.open_conflict(path, cx);
             return;
         }
         self.opened = Some(Opened {

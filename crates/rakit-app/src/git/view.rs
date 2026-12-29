@@ -22,9 +22,9 @@ pub(super) const LINE: Pixels = px(18.);
 const ENTER: std::time::Duration = std::time::Duration::from_millis(260);
 pub(super) const LEAVE: std::time::Duration = std::time::Duration::from_millis(150);
 const GROUPS: [(&str, &str); 3] = [
+    ("conflicts", "Conflicts"),
     ("staged", "Staged"),
     ("modified", "Unstaged"),
-    ("conflicts", "Conflicts"),
 ];
 
 fn pane_width(preferred: Option<Pixels>, available: Pixels, reserve: Pixels) -> Pixels {
@@ -527,7 +527,7 @@ impl GitPanel {
                         12.,
                         theme.secondary,
                     ))
-                    .child(label)
+                    .child(t(label))
                     .child(
                         div()
                             .min_w(px(18.))
@@ -1277,6 +1277,8 @@ impl Render for GitPanel {
                         Some("Waiting for the shell directory.".into())
                     } else if self.busy {
                         Some(t("Updating Git changes…").into())
+                    } else if let Some(notice) = self.notice.clone() {
+                        Some(notice)
                     } else if self.loading && rows.is_empty() {
                         Some(t("Loading…").into())
                     } else if self.data.is_some() && rows.is_empty() {
@@ -1320,7 +1322,11 @@ impl Render for GitPanel {
         } else {
             px(200.)
         };
+        let conflicted = self.tab == Tab::Changes
+            && matches!(&self.opened, Some(super::Opened { source: Source::Change { group, .. }, .. }) if group == "conflicts");
         let preferred = self.widths[self.tab.index()]
+            // A conflict needs the room more than the file list does.
+            .or_else(|| (conflicted && inner < px(720.)).then_some(px(180.)))
             .or_else(|| (self.tab == Tab::Changes).then(|| changes_width(inner)))
             .or_else(|| (self.tab == Tab::History).then(|| (inner * 0.34).min(px(440.))));
         let sidebar_width = pane_width(preferred, inner, reserve);
@@ -1628,7 +1634,10 @@ impl Render for GitPanel {
                 }))
                 .children(rows.into_iter().flatten())
         });
-        let right = if self.tab == Tab::Changes {
+        let right = if conflicted {
+            self.conflict_view(history_available, theme, family, window, cx)
+                .into_any_element()
+        } else if self.tab == Tab::Changes {
             self.editor(history_available, theme, family, window, cx)
                 .into_any_element()
         } else {
@@ -1723,7 +1732,12 @@ impl Render for GitPanel {
             .opacity(shown)
             .mt(px(rise))
             .w(width)
-            .h(viewport.height * 0.8)
+            // Short windows give the resolver nearly all of their height.
+            .h(if conflicted && viewport.height < px(700.) {
+                viewport.height - px(24.)
+            } else {
+                viewport.height * 0.8
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1766,6 +1780,11 @@ impl Render for GitPanel {
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(move |panel, event: &MouseMoveEvent, _, cx| {
                 // A release outside the panel never arrives as a mouse up here.
+                if event.dragging() {
+                    panel.resize_conflict(event.position.y, cx);
+                } else if panel.conflict_resizing.take().is_some() {
+                    cx.notify();
+                }
                 if !event.dragging() {
                     if panel.resizing.take().is_some() {
                         cx.notify();
@@ -1788,11 +1807,16 @@ impl Render for GitPanel {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|panel, _, _, cx| {
-                    if panel.resizing.take().is_some() {
+                    if panel.resizing.take().is_some() | panel.conflict_resizing.take().is_some() {
                         cx.notify();
                     }
                 }),
             )
+            .capture_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
+                if panel.resolver_key_down(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|panel, _: &Escape, window, cx| {
                 cx.stop_propagation();
                 panel.escape(window, cx);

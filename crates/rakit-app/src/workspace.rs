@@ -1360,7 +1360,10 @@ impl Workspace {
                                     if *review {
                                         panel.update(cx, |panel, _| panel.review_sent());
                                     }
-                                    this.git = None;
+                                    // An unsaved conflict result keeps the dialog.
+                                    if !panel.read(cx).has_unsaved_resolution() {
+                                        this.git = None;
+                                    }
                                     cx.notify();
                                 }
                                 Err(error) => {
@@ -1381,7 +1384,9 @@ impl Workspace {
                                     pane.worktree_agent = agent.clone().map(|agent| (path.clone(), agent));
                                     cx.notify();
                                 });
-                                this.git = None;
+                                if !panel.read(cx).has_unsaved_resolution() {
+                                    this.git = None;
+                                }
                                 this.show_new_tab(id, None, window, cx);
                             } else {
                                 panel.update(cx, |panel, cx| panel.send_failed(
@@ -2164,7 +2169,12 @@ impl Workspace {
             .database
             .as_ref()
             .is_some_and(|database| database.read(cx).has_query_drafts(cx));
+        let has_resolutions = self
+            .git
+            .as_ref()
+            .is_some_and(|git| git.read(cx).has_unsaved_resolution());
         if !has_query_drafts
+            && !has_resolutions
             && !self
                 .views
                 .values()

@@ -92,6 +92,8 @@ pub mod branches;
 pub(crate) mod changes;
 pub mod commit;
 pub mod commit_actions;
+pub mod conflict;
+pub mod conflict_text;
 pub mod diff;
 pub mod discard;
 pub mod file;

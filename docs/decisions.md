@@ -356,3 +356,13 @@ Reduce the maximum Rosette font size from 14 pt to 9 pt. Run at about 11 fps (90
 **29 December 2026, at the project owner’s request.** RaKit keeps the original prompt and output in the grid. When the integrated shell is ready, the composer editor appears at the cursor without the D39 card. It shares shortcuts and the command submission path with the regular composer. Interactive programs, alternate screens and sessions without prompt markers continue to receive PTY input. D21’s special handling for agents still applies.
 
 Profiles with the value `shell` use this editor. Shell (Raw) uses `raw` in the same setting for users who need the shell to process every keystroke. The approach follows Warp’s separation of prompt and editor, implemented with RaKit’s own components.
+
+## D54. Resolve Git conflicts inside the Git dialog
+
+**29 December 2026, at the project owner’s request.** Add a conflict resolver to Git Changes for local repositories.
+
+- Take Base, Current and Incoming from the index stages and merge them with Git’s built-in `merge-file`. Never run a configured merge driver.
+- Recheck HEAD, the operation state, the stages and the file before every write. Write atomically without following links.
+- Stage only after confirmation. Never commit, continue or abort an operation.
+- Keep unsaved results in memory only, and ask before closing or quitting discards them.
+- Leave SSH repositories without a resolver until the checks above can run on the host.

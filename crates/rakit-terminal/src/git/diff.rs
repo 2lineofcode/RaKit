@@ -2,7 +2,7 @@ use super::{run, snapshot, valid_path};
 use std::sync::atomic::AtomicBool;
 
 pub fn inspect(cwd: &str, path: &str, group: &str, stopped: &AtomicBool) -> Result<String, String> {
-    // shortcut: conflicts have no combined diff viewer; add one when conflict inspection is implemented.
+    // Conflicted files go through `conflict::load` and `conflict::compare` instead.
     if !valid_path(path) || !["staged", "modified"].contains(&group) {
         return Err("Diff preview is unavailable for this file.".into());
     }

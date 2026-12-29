@@ -22,6 +22,7 @@ Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes
 | Project Startup | Siapkan satu pane per layanan di folder lokalnya. Isi tiap composer dengan Saved Command biasa tanpa menekan Enter, lalu pilih **Save Active Tab as Workspace…**. Di Command Palette pilih **Start project · nama workspace**. RaKit membuka tab baru dan menunggu shell siap hingga sekitar 10 detik. Tinjau nomor pane, folder, dan perintah, lalu konfirmasi sekali. Batal membiarkan tab dan draf terbuka. Pane tanpa draf dilewati. Perintah harus satu baris, maksimal 1.023 byte. Jika pengiriman terhenti, periksa tiap pane sebelum mencoba lagi. Opsi ini hanya menjalankan perintah lokal. Buka workspace biasa untuk memulihkan tunnel dan database tanpa menjalankan perintah. | 🟨 |
 | Tugas proyek | Layar terminal kosong dan grup **Project tasks** menawarkan skrip npm dan target Makefile literal dalam cwd lokal. Batas tiap berkas 64 KiB dan 128 tugas per sumber. Pilihan mengisi composer. | 🟨 |
 | Git worktree | Tekan `W` di dialog Git lokal. Pilih nama cabang baru dari HEAD dan CLI agent. RaKit membuat direktori saudara `<repo>-<cabang>`, lalu membuka tab dan memeriksa cwd sebelum menjalankan agent. Menutup tab tidak menghapus worktree. | 🟨 |
+| Resolver konflik Git | Di dialog Git lokal, pilih berkas pada grup **Conflicts**. Lihat Current, Incoming, Base (opsional) dan Result yang bisa disunting. Terima salah satu atau kedua sisi (Ctrl+Alt+1, 2, 3; ⌥⌘1, 2, 3 di macOS), reset (Ctrl+Alt+0 atau ⌥⌘0), pindah konflik (Alt+Atas/Bawah), urungkan, **Save Result** (Ctrl/Cmd+S), lalu **Mark as Resolved** (Ctrl/Cmd+Enter) untuk stage setelah konfirmasi. Tidak ada commit atau kelanjutan merge/rebase otomatis. Lihat [batas resolver](#resolver-konflik-git). Diperiksa di Linux X11 (layar virtual, profil terisolasi); macOS dan Wayland belum. | 🟨 |
 | Worktree Manager | Klik ikon cabang di toolbar dialog Git lokal untuk melihat cabang, folder, dan status setiap worktree (maksimal 500). **Buka** membuat tab terminal tanpa menjalankan agent. **Hapus** meminta konfirmasi dan mempertahankan cabang. Worktree utama, aktif, terkunci, hilang, bare, atau tanpa cabang tidak dapat dihapus. RaKit juga menolak penghapusan jika pane masih memakai folder atau Git menemukan perubahan, berkas yang belum dilacak, atau berkas yang diabaikan. Klik ikon muat ulang di judul dialog untuk memperbarui daftar. | 🟨 |
 | Agent Dashboard | Pilih **Dasbor Agen** di menu ruang kerja atau palet perintah. Cari nama atau direktori, lalu saring status, agen, dan proyek. Klik baris untuk membuka pane, **Kotak masuk agen** untuk daftar ringkas atau **Kelola Worktree** untuk repositori lokal. | 🟨 |
 | Agent Inbox | Buka **Agent Inbox** di palet atau ketik `agents:` untuk melihat status dan berpindah ke pane agent. | 🟨 |
@@ -37,6 +38,26 @@ Validasi Linux pada 29 Desember 2026 memakai profil terisolasi. Sebanyak 545 tes
 Pada Linux dengan profil terisolasi, tes GPUI membuka dasbor dari palet, menjalankan dua CLI simulasi bernama `codex` di PTY, mengeklik pane kedua, lalu memeriksa sesi yang berhenti dan pane yang ditutup. Lima siklus buka-tutup memeriksa pelepasan referensi kolom pencarian dan filter serta sinyal pembatalan Git. Tes unit mencakup filter status, agen, dan proyek, pencarian, serta dua direktori dalam satu worktree. Tes Worktree Manager juga lulus pada Git 2.34.1 dengan format tanpa `-z`.
 
 Validasi visual di macOS dan Linux, hook penyedia sungguhan, SSH, dan pengukuran `phys_footprint` versi rilis masih terbuka.
+
+### Resolver konflik Git
+
+Versi Base, Current dan Incoming dibaca dari stage index (dengan filter checkout), lalu digabung dengan `git merge-file` bawaan. Merge driver eksternal tidak dijalankan. Jika berkas di disk sudah berbeda dari hasil merge Git, Result dimulai dari berkas tersebut dan **Start from versions** menawarkan hasil gabungan ulang. Selama rebase, Current adalah base baru dan Incoming adalah commit Anda yang diterapkan ulang.
+
+Sebelum menulis atau stage, RaKit memeriksa ulang HEAD, status operasi, stage index serta isi dan izin berkas. Penulisan bersifat atomik, mempertahankan izin dan akhir baris (LF atau CRLF), dan menolak path yang melewati symbolic link. Draf yang belum disimpan bertahan saat berpindah berkas atau tab. Menutup dialog atau keluar aplikasi meminta konfirmasi.
+
+Batasan:
+
+- Hanya repositori lokal. Pane SSH menampilkan grup Conflicts tanpa resolver.
+- Penyuntingan per baris hanya untuk teks UTF-8 hingga 512 KiB dan 20.000 baris. Berkas biner, berkas besar, modify/delete, serta add/delete diselesaikan dengan memilih satu versi atau menghapus berkas (maksimal 64 MiB).
+- Konflik submodule, symbolic link, dan folder/berkas tidak didukung.
+- Draf hanya ada di memori dan hilang jika aplikasi berhenti paksa.
+- Penulisan atomik mengganti inode: hard link dan extended attribute tidak dipertahankan. Masih ada jeda sangat singkat antara pemeriksaan terakhir dan `rename`.
+- Setelah merge yang hasilnya identik dengan Current, tombol Commit tetap nonaktif karena tidak ada perubahan staged. Selesaikan lewat terminal.
+- Belum diperiksa di Wayland atau macOS (termasuk pintasan ⌥⌘).
+
+Tes pada 29 Desember 2026 (Linux, Git 2.34): fixture repositori sementara untuk merge, rebase, cherry-pick, revert, stash, banyak konflik, biner, modify/delete, add/add, Unicode, CRLF, perubahan eksternal, symbolic link dan merge driver, serta tes GPUI tanpa jendela termasuk ukuran 640 × 420.
+
+Pemeriksaan aplikasi (build debug, X11 virtual, profil terisolasi): dua konflik teks diselesaikan lalu di-stage tanpa commit, tampilan biner dan modify/delete, mode Bandingkan, jendela 800 × 560, serta tema gelap dan terang.
 
 ## Linux
 
