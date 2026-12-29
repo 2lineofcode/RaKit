@@ -697,7 +697,7 @@ impl DockerView {
         if self.busy() || self.context.is_none() {
             return;
         }
-        let destructive = matches!(
+        let requires_confirmation = matches!(
             action,
             Action::Container(Verb::Remove, _)
                 | Action::RemoveImages(_)
@@ -706,7 +706,7 @@ impl DockerView {
                 | Action::RemoveNetworks(_)
                 | Action::Compose(..)
         );
-        if !destructive && !self.remote() {
+        if !requires_confirmation && !self.remote() {
             self.perform(action, title, cx);
             return;
         }
@@ -737,16 +737,44 @@ impl DockerView {
             }
             _ => {}
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&detail),
-            &[t("Cancel"), t(verb)],
-            cx,
-        );
+        let destructive_label = match &action {
+            Action::Container(Verb::Stop, _) => Some("Stop Container"),
+            Action::Container(Verb::Restart, _) => Some("Restart Container"),
+            Action::Container(Verb::Remove, _) => Some("Remove Container"),
+            Action::Compose(ComposeVerb::Stop, ..) => Some("Stop Compose Project"),
+            Action::Compose(ComposeVerb::Restart, ..) => Some("Restart Compose Project"),
+            Action::RemoveImages(ids) => Some(if ids.len() == 1 {
+                "Remove Image"
+            } else {
+                "Remove Images"
+            }),
+            Action::RemoveVolumes(ids) => Some(if ids.len() == 1 {
+                "Remove Volume"
+            } else {
+                "Remove Volumes"
+            }),
+            Action::RemoveNetworks(ids) => Some(if ids.len() == 1 {
+                "Remove Network"
+            } else {
+                "Remove Networks"
+            }),
+            _ => None,
+        };
+        let answer = if let Some(label) = destructive_label {
+            crate::ui::confirm_destructive(window, &title, &detail, t(label), cx)
+        } else {
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &title,
+                Some(&detail),
+                &[t("Cancel"), t(verb)],
+                cx,
+            );
+            cx.spawn(async move |_, _| answer.await == Ok(1))
+        };
         let generation = self.generation;
         cx.spawn(async move |view, cx| {
-            if answer.await != Ok(1) {
+            if !answer.await {
                 return;
             }
             let _ = view.update(cx, |view, cx| {

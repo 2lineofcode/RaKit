@@ -103,8 +103,8 @@ impl LocalPortsPane {
         let Some(token) = entry.signal_identity.clone() else {
             return;
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::ui::confirm_destructive(
+            window,
             &format!(
                 "{} {} (PID {}) · {}",
                 t("Terminate"),
@@ -112,15 +112,13 @@ impl LocalPortsPane {
                 entry.pid,
                 endpoint(entry)
             ),
-            Some(t(
-                "This asks the process to exit. Unsaved work may be lost.",
-            )),
-            &[t("Cancel"), t("Terminate")],
+            t("This asks the process to exit. Unsaved work may be lost."),
+            t("Terminate Process"),
             cx,
         );
         let name = entry.process.clone();
         cx.spawn(async move |this, cx| {
-            if answer.await != Ok(1) {
+            if !answer.await {
                 return;
             }
             let Ok(task) = this.update(cx, |pane, cx| {

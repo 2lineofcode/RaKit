@@ -330,15 +330,15 @@ impl Terminal {
             return window.remove_window();
         }
         self.closing = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::ui::confirm_destructive(
+            window,
             t("Close running terminal session?"),
-            Some(t("Stops the running command or SSH connection.")),
-            &[t("Cancel"), t("Stop processes and close session")],
+            t("Stops the running command or SSH connection."),
+            t("Stop processes and close session"),
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let confirmed = answer.await == Ok(1);
+            let confirmed = answer.await;
             let _ = this.update_in(cx, |this, window, _| {
                 this.closing = false;
                 if confirmed {

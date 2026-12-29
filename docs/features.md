@@ -2,6 +2,10 @@
 
 A feature earns ✅ when it has tests, works through its normal entry point in the app, and has documented limits. 🟨 means partial implementation or incomplete validation. ⬜ means unavailable. Test counts below describe past runs. Unless a section says otherwise, validation refers to macOS.
 
+## Confirmation dialogs
+
+On macOS, Docker removal and confirmed stop or restart actions, Explorer deletion, Local Ports termination, discarding file edits or conflict resolutions, and closing busy terminal sessions use a native destructive action button. Only explicit confirmation proceeds. Docker keeps the context and Compose paths visible. Start, Run and Pull keep their ordinary confirmation style when prompted. Visual validation in the running app remains open.
+
 ## Docker Manager
 
 Open **Docker** from the application menu, Command Palette or Alt+5 (⌥5 on macOS). Automated tests cover these workflows. Visual checks and clicks in the running app remain open.

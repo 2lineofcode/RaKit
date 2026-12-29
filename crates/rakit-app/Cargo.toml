@@ -45,9 +45,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 rakit-platform = { path = "../rakit-platform" }
 global-hotkey = "0.8"
 raw-window-handle = "0.6"
+block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
-objc2-app-kit = { version = "0.3", features = ["NSAnimation", "NSAnimationContext", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSAnimation", "NSAnimationContext", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }

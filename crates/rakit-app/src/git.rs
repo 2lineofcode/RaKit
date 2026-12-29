@@ -588,16 +588,16 @@ impl GitPanel {
         // The window is busy while this update runs.
         cx.spawn(async move |this, cx| {
             let answer = window.update(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Warning,
+                crate::ui::confirm_destructive(
+                    window,
                     t("Discard unsaved conflict resolutions?"),
-                    Some(t("Results that were not saved will be lost.")),
-                    &[t("Cancel"), t("Discard")],
+                    t("Results that were not saved will be lost."),
+                    t("Discard changes"),
                     cx,
                 )
             });
             let discard = match answer {
-                Ok(answer) => answer.await == Ok(1),
+                Ok(answer) => answer.await,
                 Err(_) => false,
             };
             let _ = this.update(cx, |panel, cx| {

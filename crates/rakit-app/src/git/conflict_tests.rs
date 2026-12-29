@@ -318,7 +318,7 @@ fn small_windows_take_turns_and_closing_asks_about_drafts(cx: &mut TestAppContex
     assert!(!panel.read_with(cx, |panel, _| panel.is_closing()));
     panel.update(cx, |panel, cx| panel.close(cx));
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Discard changes");
     cx.run_until_parked();
     cx.executor().advance_clock(crate::git::view::LEAVE);
     cx.run_until_parked();

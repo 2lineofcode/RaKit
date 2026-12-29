@@ -889,16 +889,16 @@ impl FilePreview {
         if !(active && self.dirty(cx)) && !self.drafts.contains_key(&key) {
             return self.close_tab(&key, window, cx);
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::ui::confirm_destructive(
+            window,
             t("Discard changes?"),
-            Some(&path),
-            &[t("Cancel"), t("Discard changes")],
+            &path,
+            t("Discard changes"),
             cx,
         );
         let request = self.request;
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(1) {
+            if answer.await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     if this.request == request {
                         this.drafts.remove(&key);

@@ -45,6 +45,49 @@ pub fn shortcut(binding: KeyBinding) -> String {
         .join(" ")
 }
 
+/// AppKit styles the destructive action and chooses the layout from the button titles.
+pub fn confirm_destructive(
+    window: &mut Window,
+    title: &str,
+    detail: &str,
+    action: &str,
+    cx: &mut App,
+) -> Task<bool> {
+    let cancel = rakit_core::i18n::t("Cancel");
+    #[cfg(target_os = "macos")]
+    if let Some(parent) = crate::quake::native_window(window) {
+        use block2::RcBlock;
+        use objc2::MainThreadOnly;
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
+        use objc2_foundation::NSString;
+
+        let alert = NSAlert::new(parent.mtm());
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(detail));
+        let button = alert.addButtonWithTitle(&NSString::from_str(action));
+        button.setHasDestructiveAction(true);
+        button.setKeyEquivalent(&NSString::from_str(""));
+        let cancel = alert.addButtonWithTitle(&NSString::from_str(cancel));
+        cancel.setKeyEquivalent(&NSString::from_str("\x1b"));
+
+        let (tx, rx) = async_channel::bounded(1);
+        let reply = RcBlock::new(move |response: isize| {
+            let _ = tx.try_send(response == NSAlertFirstButtonReturn);
+        });
+        alert.beginSheetModalForWindow_completionHandler(&parent, Some(&reply));
+        return cx.spawn(async move |_| rx.recv().await.unwrap_or(false));
+    }
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        title,
+        Some(detail),
+        &[cancel, action],
+        cx,
+    );
+    cx.spawn(async move |_| answer.await == Ok(1))
+}
+
 #[cfg(target_os = "linux")]
 mod prompt;
 

@@ -57,6 +57,10 @@ Check light and dark themes together. Keep text legible over photos and transluc
 
 Extend the shared component when a variant is missing. A shared change affects every caller. The [migration inventory](../AGENTS.md#ui-components) tracks remaining local controls, including SFTP rows, parts of the Database grid and toolbar, and some library selects.
 
+## Destructive confirmations
+
+Use `ui::confirm_destructive` for a choice between Cancel and an action that stops work, deletes data or discards edits. Name the action and its target, for example **Stop Compose Project**. Keep paths, endpoints and consequences in the detail text. On macOS the helper presents an asynchronous AppKit sheet with the destructive button role. AppKit chooses the button layout from the labels. Escape cancels and Return does not trigger the destructive action. Linux uses the shared themed prompt.
+
 ## Screen patterns
 
 ### Terminal

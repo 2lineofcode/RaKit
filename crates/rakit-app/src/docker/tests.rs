@@ -161,7 +161,7 @@ fn confirms_removal_and_leaves_alone_on_cancel(cx: &mut TestAppContext) {
     assert!(!calls(directory.path()).contains(" rm "));
 
     ask(Verb::Remove, cx);
-    cx.simulate_prompt_answer("Remove");
+    cx.simulate_prompt_answer("Remove Container");
     cx.run_until_parked();
     let id = "b".repeat(64);
     assert!(calls(directory.path()).contains(&format!("--context test rm {id}\n")));
@@ -225,7 +225,7 @@ fn unused_volumes_are_selected_and_removed(cx: &mut TestAppContext) {
             view.request(action, "Remove data?".into(), "Remove", window, cx);
         })
     });
-    cx.simulate_prompt_answer("Remove");
+    cx.simulate_prompt_answer("Remove Volume");
     cx.run_until_parked();
     assert!(calls(directory.path()).contains("--context test volume rm data\n"));
 }

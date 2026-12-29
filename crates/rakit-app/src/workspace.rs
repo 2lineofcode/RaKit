@@ -2284,15 +2284,15 @@ impl Workspace {
             return;
         }
         self.closing = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::ui::confirm_destructive(
+            window,
             "Quit with unsaved file changes?",
-            Some("Unsaved file edits will be discarded."),
-            &[t("Cancel"), "Discard edits and quit"],
+            "Unsaved file edits will be discarded.",
+            "Discard edits and quit",
             cx,
         );
         cx.spawn(async move |workspace, cx| {
-            let confirm = answer.await == Ok(1);
+            let confirm = answer.await;
             let _ = workspace.update(cx, |workspace, cx| {
                 if confirm {
                     workspace.finish_quit(cx);
@@ -2390,15 +2390,9 @@ impl Workspace {
                 t("Stop processes and close session"),
             )
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            title,
-            Some(&detail),
-            &[t("Cancel"), action],
-            cx,
-        );
+        let answer = crate::ui::confirm_destructive(window, title, &detail, action, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let confirmed = answer.await == Ok(1);
+            let confirmed = answer.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
                 workspace.closing = false;
                 if !confirmed {

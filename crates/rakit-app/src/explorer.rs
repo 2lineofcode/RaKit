@@ -1080,23 +1080,20 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let (title, button) = if self.remote.is_some() {
-            ("Permanently delete this remote entry?", "Delete")
+            (
+                "Permanently delete this remote entry?",
+                t("Delete Permanently"),
+            )
         } else {
             (
                 t("Move to Trash. Restore manually from Trash if needed."),
                 t("Move to Trash"),
             )
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            title,
-            Some(&entry.path),
-            &[t("Cancel"), button],
-            cx,
-        );
+        let answer = crate::ui::confirm_destructive(window, title, &entry.path, button, cx);
         let scope = self.scope.clone();
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(1) {
+            if !answer.await {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
