@@ -228,6 +228,8 @@ fn the_remote_shell_refreshes_completion_and_lets_copied_hooks_report() {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args([OsStr::new("-c"), &bootstrap]);
         command.env_clear();
+        // Ubuntu compinit can ask for confirmation before the first prompt.
+        command.env("skip_global_compinit", "1");
         command.env("HOME", home.path());
         command.env("SHELL", shell);
         command.env("PATH", "/usr/bin:/bin");
