@@ -1,4 +1,4 @@
-//! The recent projects shared by the start screen, the Command Palette and the
+//! The recent projects shared by the Command Palette and the
 //! workspace. The file is read and written off the main thread.
 
 use gpui::{App, AppContext as _, Global};

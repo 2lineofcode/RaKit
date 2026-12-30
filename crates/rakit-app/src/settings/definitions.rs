@@ -61,7 +61,7 @@ pub(crate) const SETTINGS: &[(&str, &str, &[&str])] = &[
             "Terminal tab layout",
             "Terminal Background",
             "Show sticky command headers",
-            "Show the start screen in empty terminals",
+            "Show shortcut hints in empty terminals",
             "Scrollback",
         ],
     ),

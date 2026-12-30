@@ -440,3 +440,11 @@ Dashboard and Inbox share the live list. External entries can request focus for 
 ## D69. Keep Agent Inbox in the Command Palette
 
 **30 December 2026, at the project owner's request.** Remove the workspace menu entry introduced in D68. Option+A and the Command Palette still open Agent Inbox.
+
+## D70. Replace the terminal start screen with shortcut hints
+
+**30 December 2026, at the project owner’s request.** Replace the greeting and cards from D40 with six read-only hints in the upper-right corner of an empty, unsplit terminal. Keep the existing `/general/showTerminalShortcuts` preference and enable it by default. Recent projects and project tasks remain available in the Command Palette.
+
+## D71. Add a greeting beside the shortcut hints
+
+**30 December 2026, at the project owner’s request.** Extend D70 with a single line at the upper left showing a localized greeting for the time of day and the local username. The existing shortcut hint switch controls both sides of the header. The start screen cards stay retired.

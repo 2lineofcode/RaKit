@@ -188,26 +188,6 @@ impl Workspace {
         cx.subscribe_in(
             &pane,
             window,
-            |workspace, _, event: &crate::pane::OpenHost, window, cx| {
-                workspace.connect_ssh(event.0.clone(), window, cx);
-            },
-        )
-        .detach();
-        cx.subscribe_in(
-            &pane,
-            window,
-            |workspace, _, event: &crate::pane::ChooseProject, window, cx| {
-                if event.menu || crate::recent::is_missing(&event.path, cx) {
-                    workspace.open_project_actions(event.path.clone(), window, cx);
-                } else {
-                    workspace.open_project_folder(event.path.clone(), window, cx);
-                }
-            },
-        )
-        .detach();
-        cx.subscribe_in(
-            &pane,
-            window,
             |workspace, _, event: &crate::pane::SaveHost, window, cx| {
                 workspace.save_ssh_host(event.0.clone(), event.1.clone(), window, cx);
             },

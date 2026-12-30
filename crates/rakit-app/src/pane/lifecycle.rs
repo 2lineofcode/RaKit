@@ -227,7 +227,7 @@ impl Pane {
             inbox_waiting: None,
             chips: Rc::default(),
             composer_slot: motion::Slot::default(),
-            start: Default::default(),
+            joke: super::chrome::random_joke(),
             area: Default::default(),
             finished_block: 0,
             flash: None,

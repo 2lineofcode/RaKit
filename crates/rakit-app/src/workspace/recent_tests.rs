@@ -1,10 +1,10 @@
-//! Recent projects through the start screen and the Command Palette.
+//! Recent projects through the workspace and the Command Palette.
 
 use super::test_support;
 use rakit_core::projects;
 
 #[gpui::test]
-fn projects_are_recorded_shown_opened_pinned_and_removed_without_running_anything(
+fn projects_are_recorded_opened_pinned_and_removed_without_running_anything(
     cx: &mut gpui::TestAppContext,
 ) {
     let (harness, view, cx) = test_support::open(cx);
@@ -31,14 +31,13 @@ fn projects_are_recorded_shown_opened_pinned_and_removed_without_running_anythin
     assert_eq!(project.path, repo);
     assert_eq!(project.branch.as_deref(), Some("main"));
 
-    // The start screen of an empty terminal lists it and opens it in a tab.
-    cx.simulate_keystrokes("cmd-t");
-    cx.run_until_parked();
-    test_support::wait(cx, |cx| cx.debug_bounds("start-project-0").is_some());
     let tabs = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |ws, _| ws.tabs.len());
     let before = tabs(cx);
-    let row = cx.debug_bounds("start-project-0").unwrap();
-    cx.simulate_click(row.center(), Default::default());
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| {
+            ws.open_project_folder(repo.clone(), window, cx)
+        })
+    });
     test_support::wait(cx, |cx| tabs(cx) == before + 1);
     test_support::idle(&view, cx);
     view.read_with(cx, |ws, cx| {

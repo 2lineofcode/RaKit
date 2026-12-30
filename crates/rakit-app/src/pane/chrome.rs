@@ -1,7 +1,6 @@
 //! Composer context, empty terminal shortcuts and split hints.
 
 use super::*;
-use crate::motion::Motion as _;
 
 /// `3409` as `3,409`, as RaKit's locale writes it.
 fn grouped(number: impl ToString) -> String {
@@ -215,134 +214,6 @@ impl Pane {
             .child(context.flex_1())
             .child(inbox)
     }
-
-    pub(super) fn empty_shortcuts(
-        &self,
-        theme: Theme,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        use crate::workspace::{OpenPalette, OpenSettings, ToggleExplorer};
-
-        let actions: [(_, _, Box<dyn Action>); 3] = [
-            ("Command Palette", "list-selection", Box::new(OpenPalette)),
-            ("Toggle Explorer", "folder-open", Box::new(ToggleExplorer)),
-            ("Settings", "settings", Box::new(OpenSettings)),
-        ];
-        let row = |name: &'static str, glyph: &'static str, shortcut: Option<String>| {
-            crate::ui::list_row(name, false, theme)
-                .role(Role::Button)
-                .aria_label(t(name))
-                .tab_index(0)
-                .focus_visible(move |row| row.bg(rgb(theme.raised)))
-                .flex_none()
-                .h(px(crate::ui::CONTROL_HEIGHT))
-                .gap(px(6.))
-                .px(px(8.))
-                .child(icon(glyph, 14., theme.secondary))
-                .child(t(name))
-                .children(shortcut.map(|shortcut| crate::ui::keycap(shortcut, theme)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        };
-        let rows = actions.into_iter().map(|(name, glyph, action)| {
-            let shortcut = shortcut_of(action.as_ref(), window);
-            row(name, glyph, shortcut).on_click(cx.listener(move |pane, _, window, cx| {
-                pane.input_focus(cx).focus(window, cx);
-                window.dispatch_action(action.boxed_clone(), cx);
-            }))
-        });
-        let ask = self.composer_ready().then(|| {
-            row("Ask AI", "sparkles", Some("??".to_owned())).on_click(cx.listener(
-                |pane, _, window, cx| {
-                    if !pane.composer_ready() {
-                        return;
-                    }
-                    if pane.composer.read(cx).value().starts_with("?? ") {
-                        pane.composer_focus(cx).focus(window, cx);
-                    } else {
-                        pane.composer
-                            .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
-                        pane.compose("?? ", window, cx);
-                    }
-                },
-            ))
-        });
-        let dismiss = crate::ui::checkbox(
-            "hide-terminal-shortcuts",
-            t("Don't show again"),
-            false,
-            theme,
-        )
-        .on_click(cx.listener(|pane, checked: &bool, window, cx| {
-            if *checked {
-                cx.global_mut::<Prefs>().settings.show_terminal_shortcuts = false;
-                crate::prefs::remember(SHOW_TERMINAL_SHORTCUTS, false.into(), cx);
-                pane.input_focus(cx).focus(window, cx);
-                cx.refresh_windows();
-            }
-        }));
-        let start = self.start_cards(theme, self.area, cx);
-        let shortcuts = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .text_size(ui_text(12.))
-            .children(rows)
-            .children(ask);
-        let content = div()
-            .id("terminal-shortcuts")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .min_h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .p(px(12.))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(640.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(14.))
-                            .text_size(ui_text(13.))
-                            .text_color(rgb(theme.secondary))
-                            .child(start)
-                            .child(shortcuts)
-                            .drop_in("terminal-start"),
-                    ),
-            );
-        // The opt-out sits in its own corner, clear of the things to click.
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .child(content)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .px(px(12.))
-                    .pb(px(6.))
-                    .text_size(ui_text(12.))
-                    .text_color(rgb(theme.secondary))
-                    .child(
-                        div()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(dismiss),
-                    ),
-            )
-    }
 }
 
 /// The keys bound to `action` in a terminal. While rendering there is no key
@@ -353,79 +224,197 @@ fn shortcut_of(action: &dyn Action, window: &Window) -> Option<String> {
     Some(crate::ui::shortcut(binding))
 }
 
-/// Terminal shortcuts, in the corner of a tab's only pane.
-pub(super) fn split_hint(theme: Theme, window: &Window, cx: &Context<Pane>) -> Div {
-    use crate::workspace::{OpenPalette, OpenSettings, SplitDown, SplitRight};
+fn greeting() -> &'static str {
+    // SAFETY: `time` accepts null, and `localtime_r` only writes into `local`.
+    let hour = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut local);
+        local.tm_hour
+    };
+    match hour {
+        4..11 => "Good morning",
+        11..15 => "Good day",
+        15..19 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
 
-    let actions: [(_, Option<Box<dyn Action>>); 4] = [
-        ("Split Right", Some(Box::new(SplitRight))),
-        ("Split Down", Some(Box::new(SplitDown))),
-        ("Quake mode", None),
-        ("Command Palette", Some(Box::new(OpenPalette))),
+#[derive(serde::Deserialize)]
+pub(super) struct Joke {
+    en: String,
+    id: String,
+}
+
+static JOKES: std::sync::LazyLock<Vec<Joke>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../rakit-core/assets/it-jokes.json"))
+        .expect("invalid IT jokes")
+});
+
+pub(super) fn random_joke() -> &'static Joke {
+    &JOKES[uuid::Uuid::new_v4().as_u128() as usize % JOKES.len()]
+}
+
+/// Greeting, joke and shortcut hints for an empty, unsplit terminal.
+pub(super) fn empty_header(
+    joke: &'static Joke,
+    theme: Theme,
+    window: &Window,
+    cx: &Context<Pane>,
+) -> Div {
+    use crate::workspace::{OpenPalette, SplitDown, SplitRight, ToggleExplorer};
+
+    let quake = crate::quake::shortcut(cx).map(|key| {
+        rakit_core::keybindings::format_chord(
+            &key.to_lowercase()
+                .replace("super", "cmd")
+                .replace("backquote", "`"),
+        )
+    });
+    let hints = [
+        ("Split Right", shortcut_of(&SplitRight, window)),
+        ("Split Down", shortcut_of(&SplitDown, window)),
+        ("Toggle Explorer", shortcut_of(&ToggleExplorer, window)),
+        ("Ask AI", Some("??".to_owned())),
+        ("Quake mode", quake),
+        ("Command Palette", shortcut_of(&OpenPalette, window)),
     ];
-    div()
-        .absolute()
-        .top(px(8.))
-        .right(px(8.))
+    let shortcuts = div()
+        .flex_none()
         .flex()
         .flex_col()
         .text_size(ui_text(11.))
         .text_color(rgb(theme.secondary))
-        .children(actions.into_iter().map(|(name, action)| {
-            let shortcut = match &action {
-                Some(action) => shortcut_of(action.as_ref(), window),
-                None => Some(crate::quake::shortcut(cx).map_or_else(
-                    || t("Settings").to_owned(),
-                    |key| {
-                        rakit_core::keybindings::format_chord(
-                            &key.to_lowercase()
-                                .replace("super", "cmd")
-                                .replace("backquote", "`"),
-                        )
-                    },
-                )),
-            };
-            // Faint until the pointer is on it, so it stays out of the way.
-            let faint = |content: AnyElement| {
-                div()
-                    .opacity(0.55)
-                    .group_hover(name, |content| content.opacity(1.))
-                    .child(content)
-            };
-            let action_is_quake = action.is_none();
-            let row =
-                crate::ui::list_row(name, false, theme)
-                    .group(name)
-                    .debug_selector(move || format!("terminal-hint-{name}"))
-                    .role(Role::Button)
-                    .aria_label(t(name))
-                    .tab_index(0)
-                    .focus_visible(move |row| row.bg(rgb(theme.raised)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .child(faint(t(name).into_any_element()))
-                    .children(shortcut.map(|shortcut| {
-                        faint(crate::ui::keycap(shortcut, theme).into_any_element())
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |pane, _, window, cx| {
-                        pane.input_focus(cx).focus(window, cx);
-                        if let Some(action) = &action {
-                            window.dispatch_action(action.boxed_clone(), cx);
-                        } else if crate::quake::shortcut(cx).is_some() {
-                            crate::quake::toggle(cx);
-                        } else {
-                            window.dispatch_action(Box::new(OpenSettings), cx);
-                        }
-                    }));
+        .children(hints.into_iter().map(|(name, shortcut)| {
+            let row = div()
+                .id(SharedString::from(format!("terminal-hint-{name}")))
+                .debug_selector(move || format!("terminal-hint-{name}"))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(8.))
+                .py(px(3.))
+                .child(t(name))
+                .children(shortcut.map(|key| crate::ui::keycap(key, theme)));
             div()
-                .when(action_is_quake, |group| {
+                .when(matches!(name, "Toggle Explorer" | "Quake mode"), |group| {
                     group.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(rgb(theme.line)))
                 })
                 .child(row)
-        }))
+        }));
+    let username = std::env::var("USER")
+        .ok()
+        .filter(|user| !user.trim().is_empty());
+    let greeting = div()
+        .id("terminal-greeting")
+        .debug_selector(|| "terminal-greeting".into())
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .py(px(3.))
+        .overflow_hidden()
+        .text_size(ui_text(11.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(theme.secondary))
+        .child(div().flex_none().child(t(greeting()).to_uppercase()))
+        .children(username.map(|user| {
+            crate::ui::keycap(user.trim().to_uppercase(), theme)
+                .flex_shrink(1.)
+                .min_w_0()
+                .truncate()
+                .text_size(ui_text(11.))
+        }));
+    let dismiss = crate::ui::checkbox(
+        "hide-terminal-shortcuts",
+        t("Don't show again"),
+        false,
+        theme,
+    )
+    .on_click(cx.listener(|pane, checked: &bool, window, cx| {
+        if *checked {
+            cx.global_mut::<Prefs>().settings.show_terminal_shortcuts = false;
+            crate::prefs::remember(
+                rakit_core::settings::SHOW_TERMINAL_SHORTCUTS,
+                false.into(),
+                cx,
+            );
+            pane.input_focus(cx).focus(window, cx);
+            cx.refresh_windows();
+        }
+    }));
+    div()
+        .absolute()
+        .top(px(8.))
+        .left(px(16.))
+        .right(px(8.))
+        .bottom(px(12.))
+        .opacity(0.55)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_hidden()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(greeting)
+                        .child(
+                            div()
+                                .id("terminal-joke")
+                                .debug_selector(|| "terminal-joke".into())
+                                .text_size(ui_text(12.))
+                                .line_height(ui_text(20.))
+                                .italic()
+                                .text_color(rgb(theme.secondary))
+                                .opacity(0.55)
+                                .child(match rakit_core::i18n::language() {
+                                    rakit_core::i18n::Language::English => joke.en.as_str(),
+                                    rakit_core::i18n::Language::Indonesian => joke.id.as_str(),
+                                }),
+                        ),
+                )
+                .child(shortcuts),
+        )
+        .child(
+            div().flex().justify_end().pr(px(8.)).child(
+                div()
+                    .id("terminal-dismiss")
+                    .debug_selector(|| "terminal-dismiss".into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(dismiss),
+            ),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JOKES;
+    #[test]
+    fn jokes_are_complete_and_distinct() {
+        use std::collections::HashSet;
+        let mut english = HashSet::new();
+        let mut indonesian = HashSet::new();
+        assert!(JOKES.len() >= 100);
+        for joke in JOKES.iter() {
+            for (text, seen) in [(&joke.en, &mut english), (&joke.id, &mut indonesian)] {
+                assert!(
+                    !text.trim().is_empty() && seen.insert(text.trim()),
+                    "{text}"
+                );
+            }
+        }
+    }
 }

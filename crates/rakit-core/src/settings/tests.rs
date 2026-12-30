@@ -19,7 +19,7 @@ fn shell_profiles_keep_ps1_and_raw_is_opt_in() {
 fn every_written_preference_is_loaded_again() {
     let _test = SETTINGS_WRITE_TEST.lock().unwrap();
     let changes = [
-        ("/general/theme", json!("dark")),
+        ("/general/theme", json!("system")),
         ("/general/accentColor", json!("teal")),
         ("/general/language", json!("id")),
         (SHOW_TERMINAL_SHORTCUTS, json!(false)),
@@ -166,6 +166,12 @@ fn menu_bar_reads_and_preserves_legacy_settings() {
     let profile = tempfile::tempdir().unwrap();
     let data = DataDir::new(profile.path(), Some(profile.path())).unwrap();
     let path = profile.path().join("settings.json");
+    assert_eq!(
+        Settings::load(&data).menu_bar.latency_host.as_deref(),
+        Some("1.1.1.1")
+    );
+    update(&data, "/systray/latencyHost", Value::Null).unwrap();
+    assert_eq!(Settings::load(&data).menu_bar.latency_host, None);
     std::fs::write(&path, DEFAULTS).unwrap();
     update_many(
         &data,
@@ -222,6 +228,9 @@ fn ui_font_scale_round_trips_with_legacy_settings() {
 fn fresh_and_reset_appearance_match() {
     let fresh = Settings::default();
     let reset = Settings::parse(DEFAULTS);
+    assert_eq!(fresh.theme, reset.theme);
+    assert_eq!(fresh.theme, "dark");
+    assert!(fresh.show_terminal_shortcuts && reset.show_terminal_shortcuts);
     assert_eq!(fresh.accent, reset.accent);
     assert_eq!(fresh.appearance_dark, reset.appearance_dark);
     assert_eq!(fresh.appearance_light, reset.appearance_light);

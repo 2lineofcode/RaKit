@@ -1,6 +1,6 @@
 //! Pane composition, live grid painting and caret animation.
 
-use super::chrome::split_hint;
+use super::chrome::empty_header;
 use super::*;
 
 impl Pane {
@@ -151,7 +151,6 @@ impl Render for Pane {
         if shell.prompt_revision != self.prompt_revision {
             self.prompt_revision = shell.prompt_revision;
             self.refresh_git(shell.cwd.clone(), cx);
-            self.start.load = None;
             self.raw = false;
             if std::mem::take(&mut self.return_to_composer)
                 && !self.shell_mode()
@@ -225,7 +224,6 @@ impl Render for Pane {
             && self.history.blocks.is_empty()
             && self.history.asks.is_empty()
             && (covered || self.terminal.screen_is_blank());
-        let show_shortcuts = blank && Prefs::get(cx).settings.show_terminal_shortcuts;
         let mut field = (inline || self.composer_slot.present()).then(|| {
             // Hint lines after the caret take room below the field, as RaKit's do.
             let hint_rows = self
@@ -322,10 +320,6 @@ impl Render for Pane {
                 })
                 .children(field.take())
         });
-        let split_hint = (blank && self.alone).then(|| split_hint(theme, window, cx));
-        if show_shortcuts {
-            self.load_start(cx);
-        }
         div()
             .size_full()
             .flex()
@@ -364,27 +358,12 @@ impl Render for Pane {
                         (show_background && !ssh_empty)
                             .then(|| {
                                 crate::background::layer(
-                                    show_shortcuts
-                                        || self.terminal.is_program()
-                                        || !self.history.blocks.is_empty(),
+                                    self.terminal.is_program() || !self.history.blocks.is_empty(),
                                     cx,
                                 )
                             })
                             .flatten()
-                            .map(|layer| {
-                                let layer = div().absolute().inset_0().child(layer);
-                                if show_shortcuts {
-                                    layer
-                                        .with_animation(
-                                            "motif-in",
-                                            motion::timing(900),
-                                            |layer, delta| layer.opacity(delta),
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    layer.into_any_element()
-                                }
-                            }),
+                            .map(|layer| div().absolute().inset_0().child(layer)),
                     )
                     .on_scroll(cx.listener(|this, event, _, cx| this.scroll_wheel(event, cx)))
                     .on_mouse_down(
@@ -662,8 +641,10 @@ impl Render for Pane {
                     )
                     .children(inline_field)
                     .children(blocks)
-                    .children(show_shortcuts.then(|| self.empty_shortcuts(theme, window, cx)))
-                    .children(split_hint)
+                    .children(
+                        (blank && self.alone && Prefs::get(cx).settings.show_terminal_shortcuts)
+                            .then(|| empty_header(self.joke, theme, window, cx)),
+                    )
                     .children(ssh_overlay)
                     .children(self.render_flash(theme))
                     .children(

@@ -304,7 +304,7 @@ impl SettingsPanel {
             self.row(theme, t("Show sticky command headers"), "", sticky, cx),
             self.row(
                 theme,
-                t("Show the start screen in empty terminals"),
+                t("Show shortcut hints in empty terminals"),
                 "",
                 shortcuts,
                 cx,

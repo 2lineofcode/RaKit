@@ -684,15 +684,50 @@ mod corner_tests {
     use super::test_support;
 
     #[gpui::test]
-    fn terminal_corner_opens_palette(cx: &mut gpui::TestAppContext) {
+    fn terminal_corner_hints_are_read_only(cx: &mut gpui::TestAppContext) {
         let (harness, view, cx) = test_support::open(cx);
         test_support::idle(&view, cx);
-        let quake = cx.debug_bounds("terminal-hint-Quake mode").unwrap();
-        let palette = cx.debug_bounds("terminal-hint-Command Palette").unwrap();
-        assert!(quake.bottom() <= palette.top());
-        cx.simulate_click(palette.center(), Default::default());
+        let hints = [
+            cx.debug_bounds("terminal-hint-Split Right").unwrap(),
+            cx.debug_bounds("terminal-hint-Split Down").unwrap(),
+            cx.debug_bounds("terminal-hint-Toggle Explorer").unwrap(),
+            cx.debug_bounds("terminal-hint-Ask AI").unwrap(),
+            cx.debug_bounds("terminal-hint-Quake mode").unwrap(),
+            cx.debug_bounds("terminal-hint-Command Palette").unwrap(),
+        ];
+        let greeting = cx.debug_bounds("terminal-greeting").unwrap();
+        let joke = cx.debug_bounds("terminal-joke").unwrap();
+        assert_eq!(joke.left(), greeting.left());
+        assert!(joke.top() > greeting.bottom());
+        assert!(joke.right() <= hints[0].left());
+        let dismiss = cx.debug_bounds("terminal-dismiss").unwrap();
+        assert!(greeting.right() <= hints[0].left());
+        assert!(dismiss.top() >= hints[5].bottom());
+        assert!(dismiss.right() > greeting.right());
+        for (index, pair) in hints.windows(2).enumerate() {
+            assert!(pair[0].bottom() <= pair[1].top());
+            assert_eq!(pair[0].bottom() < pair[1].top(), index == 1 || index == 3);
+        }
+        for hint in hints {
+            cx.simulate_click(hint.center(), Default::default());
+            cx.run_until_parked();
+            view.read_with(cx, |ws, _| {
+                assert_eq!(ws.active_panes().len(), 1);
+                assert!(ws.settings.is_none());
+            });
+            assert!(cx.debug_bounds("palette-dialog").is_none());
+        }
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::prefs::Prefs>()
+                .settings
+                .show_terminal_shortcuts = false;
+            window.refresh();
+        });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("palette-dialog").is_some());
+        assert!(cx.debug_bounds("terminal-hint-Split Right").is_none());
+        assert!(cx.debug_bounds("terminal-greeting").is_none());
+        assert!(cx.debug_bounds("terminal-joke").is_none());
+        assert!(cx.debug_bounds("terminal-dismiss").is_none());
         harness.close(cx);
     }
 }

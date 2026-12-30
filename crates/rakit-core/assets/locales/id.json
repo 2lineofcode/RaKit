@@ -3759,7 +3759,7 @@
   "Save the selected SQL, or the whole query, to reuse it here.": "Simpan SQL terpilih, atau seluruh query, untuk dipakai lagi di sini.",
   "Try another name.": "Coba nama lain.",
   "Toggle database explorer": "Tampilkan atau sembunyikan explorer database",
-  "Show the start screen in empty terminals": "Tampilkan layar awal di terminal kosong",
+  "Show shortcut hints in empty terminals": "Tampilkan petunjuk pintasan di terminal kosong",
   "Good morning": "Selamat pagi",
   "Good day": "Selamat siang",
   "Good afternoon": "Selamat sore",

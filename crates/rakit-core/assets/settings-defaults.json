@@ -9,7 +9,7 @@
   },
   "general": {
     "language": "en",
-    "theme": "system",
+    "theme": "dark",
     "accentColor": "blue",
     "windowOpacity": 100,
     "windowBlurRadius": 0,
@@ -18,7 +18,7 @@
     "closeToTray": true,
     "hideFromDock": false,
     "appearance": {
-      "dark": "rose-pine",
+      "dark": "catppuccin-macchiato",
       "light": "alabaster",
       "customDark": null,
       "customLight": null
@@ -81,7 +81,7 @@
   "systray": {
     "enabled": true,
     "showIcon": false,
-    "latencyHost": null,
+    "latencyHost": "1.1.1.1",
     "networkSpeed": true,
     "networkSpeedUpdateSeconds": 2,
     "fontSize": null,

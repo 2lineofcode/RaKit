@@ -187,7 +187,7 @@ fn main() {
                     frame
                         .and_then(|frame| window_frame::fit(frame, cx))
                         .unwrap_or_else(|| {
-                            (None, Bounds::centered(None, size(px(1040.), px(738.)), cx))
+                            (None, Bounds::centered(None, size(px(725.), px(494.)), cx))
                         })
                 });
                 if cx

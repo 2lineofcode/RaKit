@@ -25,13 +25,11 @@ mod select;
 mod ssh_prompt;
 mod ssh_save;
 mod ssh_startup;
-mod start;
 mod sync_scroll;
 mod words;
 
 pub(crate) use attach::{agent_icon, is_agent_executable};
 pub use ssh_save::SaveHost;
-pub use start::{ChooseProject, OpenHost};
 pub use sync_scroll::Scrolled;
 
 use crate::dropdown::{Dropdown, Picked};
@@ -51,7 +49,7 @@ use gpui_kit::component::{
     input::{Copy, InputEvent, InputState, Textarea, TextareaState},
 };
 use rakit_core::i18n::t;
-use rakit_core::settings::{SHOW_TERMINAL_SHORTCUTS, TerminalInput};
+use rakit_core::settings::TerminalInput;
 use rakit_core::{history::Record, theme::Theme};
 use rakit_terminal::{Caret, Mouse, Size, Terminal};
 use std::cell::Cell;
@@ -150,8 +148,8 @@ pub struct Pane {
     /// Folder, branch and inbox anchors in window coordinates.
     chips: Rc<[Cell<Bounds<Pixels>>; 3]>,
     composer_slot: motion::Slot,
-    start: start::Start,
-    /// The output area as last painted, which sizes the start screen.
+    joke: &'static chrome::Joke,
+    /// The output area as last painted.
     area: gpui::Size<Pixels>,
     /// The newest finished block seen, and the one still flashing.
     finished_block: u64,

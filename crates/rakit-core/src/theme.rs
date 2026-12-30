@@ -522,7 +522,10 @@ mod tests {
 
     #[test]
     fn exported_presets_are_valid_custom_themes_with_the_same_ui_colors() {
-        let mut settings = Settings::default();
+        let mut settings = Settings {
+            theme: "system".into(),
+            ..Settings::default()
+        };
         for dark in [false, true] {
             let original = resolve(&settings, dark);
             let (value, mode) = parse_file(&export(&settings, dark).to_string()).unwrap();
@@ -575,7 +578,10 @@ mod tests {
     fn community_palettes_survive_resolution_preview_and_export() {
         let entries: Vec<Value> =
             serde_json::from_str(include_str!("../assets/community.json")).unwrap();
-        let mut settings = Settings::default();
+        let mut settings = Settings {
+            theme: "system".into(),
+            ..Settings::default()
+        };
         for dark in [false, true] {
             let list = previews(&settings, dark);
             for entry in entries
@@ -626,6 +632,7 @@ mod tests {
     #[test]
     fn rakit_light_keeps_colored_terminal_text_visible() {
         let settings = Settings {
+            theme: "light".into(),
             appearance_light: "rakit-light".into(),
             ..Settings::default()
         };

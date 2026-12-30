@@ -272,14 +272,6 @@ pub fn shortcut(cx: &App) -> Option<&str> {
     (cx.try_global::<Quake>()?.registered? == hotkey(key)?).then_some(key)
 }
 
-pub fn toggle(cx: &App) {
-    if let Some(state) = cx.try_global::<Quake>()
-        && let Some(key) = state.registered
-    {
-        let _ = state.sender.try_send(Message::Toggle(key.id()));
-    }
-}
-
 /// The hotkeys RaKit accepts: a fixed set of modifiers and one key.
 fn hotkey(value: &str) -> Option<HotKey> {
     if value.len() > 32 {
