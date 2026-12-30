@@ -40,6 +40,7 @@ check:
 
 test:
 	@scripts/test-linux
+	# Ubuntu compinit can prompt for directory permissions before the first test prompt.
 	@set -eu; profile=$$(mktemp -d); trap 'rm -rf -- "$$profile"' EXIT; \
 	RAKIT_DATA_DIR="$$profile" ZDOTDIR="$$profile" scripts/cargo-agent test --workspace --locked
 
