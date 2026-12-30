@@ -92,6 +92,7 @@ Version: {version}
 Architecture: {arch}
 Maintainer: RaKit Team <2lineofcode@users.noreply.github.com>
 Depends: {deps}, libvulkan1, zsh, git, openssh-client, xdg-utils, libglib2.0-bin, iproute2, iputils-ping, traceroute, lsof, libnotify-bin
+Recommends: netcat-openbsd
 Description: RaKit terminal and developer tools
 ''')
         deb = Path(tmp) / f'rakit_{version}_{arch}.deb'

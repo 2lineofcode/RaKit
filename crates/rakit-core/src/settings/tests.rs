@@ -64,6 +64,8 @@ fn every_written_preference_is_loaded_again() {
         ("/terminal/wordCharAllowlist", json!("_")),
         ("/terminal/agentBar", json!(false)),
         ("/terminal/agentCommands", json!("aider")),
+        ("/terminal/externalAgents", json!(true)),
+        ("/terminal/notifyExternalAgents", json!(true)),
         ("/terminal/quake/enabled", json!(false)),
         ("/terminal/quake/shortcut", json!("Ctrl+Alt+F1")),
         ("/terminal/quake/animation", json!("fade")),

@@ -533,6 +533,7 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
+        let development = self.data.as_ref().is_none_or(DataDir::is_isolated);
         let notify_codex = Prefs::get(cx).settings.notify_codex;
         let setup = match self.codex {
             None => t("Checking…"),
@@ -544,20 +545,21 @@ impl SettingsPanel {
             .flex_none()
             .items_center()
             .gap(px(8.))
+            .when(notify_codex && !development, |controls| {
+                controls.child(
+                    button("codex-setup", setup, theme)
+                        .enabled(self.codex == Some(false))
+                        .on_click(cx.listener(|this, _, _, cx| this.setup_codex(cx))),
+                )
+            })
             .when(notify_codex, |controls| {
-                controls
-                    .child(
-                        button("codex-setup", setup, theme)
-                            .enabled(self.codex == Some(false))
-                            .on_click(cx.listener(|this, _, _, cx| this.setup_codex(cx))),
-                    )
-                    .child(button("codex-copy-ssh", t("Copy for SSH"), theme).on_click(
-                        |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                rakit_terminal::codex::SETUP.to_owned(),
-                            ));
-                        },
-                    ))
+                controls.child(button("codex-copy-ssh", t("Copy for SSH"), theme).on_click(
+                    |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            rakit_terminal::codex::SETUP.to_owned(),
+                        ));
+                    },
+                ))
             })
             .child(self.check(choices, "/terminal/notifications/codex", theme, cx))
             .into_any_element();
@@ -566,6 +568,8 @@ impl SettingsPanel {
         } else {
             ""
         };
+        let tracking = self.check(choices, "/terminal/externalAgents", theme, cx);
+        let notifications = self.check(choices, "/terminal/notifyExternalAgents", theme, cx);
         let bar = self.check(choices, "/terminal/agentBar", theme, cx);
         let commands = field(&self.agents, t("Extra agent commands"), theme, window, cx)
             .flex_none()
@@ -581,13 +585,31 @@ impl SettingsPanel {
                 commands,
                 cx,
             ),
+            self.row(
+                theme,
+                t("Track agents outside RaKit"),
+                if development {
+                    t("Run scripts/dev-agent claude or scripts/dev-agent codex from another terminal. Hooks use a temporary configuration.")
+                } else {
+                    t("Install the latest hooks below and restart your local agents to see them in Agent Inbox.")
+                },
+                tracking,
+                cx,
+            ),
+            self.row(
+                theme,
+                t("External agent notifications"),
+                t("Notify when an outside agent needs input, finishes or fails."),
+                notifications,
+                cx,
+            ),
         ];
         let mut rows = vec![
                     self.row(
                         theme,
                         t("Agent notifications"),
                         if note.is_empty() {
-                            t("Applies to every CLI agent.")
+                            t("Applies to agents in RaKit panes.")
                         } else {
                             note
                         },

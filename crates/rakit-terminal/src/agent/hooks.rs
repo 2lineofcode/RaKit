@@ -105,3 +105,23 @@ pub fn install(agent: Agent) -> Result<(), &'static str> {
 pub fn remove(agent: Agent) -> Result<(), &'static str> {
     edit(agent, &agent.path().ok_or(WRITE)?, false)
 }
+
+/// Publish hook templates for scripts/dev-agent without touching the user's CLI homes.
+pub(super) fn dev_templates(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Error, Write};
+    for agent in [Agent::Claude, Agent::Codex] {
+        let path = dir.join(format!("{}.json", agent.name()));
+        let text = config::merge(agent, &path, "", Some(config::Scope::Development))
+            .map_err(Error::other)?
+            .ok_or_else(|| Error::other(INVALID))?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(text.as_bytes())?;
+        file.persist(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn local_command(agent: Agent, event: &str) -> String {
+    config::command(agent, event, config::Scope::Local)
+}

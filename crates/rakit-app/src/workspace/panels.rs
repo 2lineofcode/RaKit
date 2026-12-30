@@ -261,7 +261,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         crate::menu_bar::refresh(cx);
         prefs::apply_appearance(window, cx);
-        self.sync_dashboard(cx);
+        self.refresh_palette_agents(cx);
         if let Some(error) = crate::quake::apply(cx) {
             self.error = Some(error);
         }

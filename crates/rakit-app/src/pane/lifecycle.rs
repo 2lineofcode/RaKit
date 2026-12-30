@@ -216,6 +216,7 @@ impl Pane {
             found: None,
             search_state: Default::default(),
             picker: None,
+            inbox_waiting: None,
             chips: Rc::default(),
             composer_slot: motion::Slot::default(),
             start: Default::default(),

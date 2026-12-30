@@ -28,8 +28,10 @@ pub const AI_COMMIT: &str = "/nativeAi/commit";
 pub const AI_INSTRUCTIONS: &str = "/nativeAi/instructions";
 /// Longest custom instruction, in bytes.
 pub const AI_INSTRUCTIONS_LIMIT: usize = 500;
-const NATIVE_KEYS: [&str; 9] = [
+const NATIVE_KEYS: [&str; 11] = [
     "/terminal/agentBar",
+    "/terminal/externalAgents",
+    "/terminal/notifyExternalAgents",
     "/terminal/agentCommands",
     SHOW_TERMINAL_SHORTCUTS,
     AI_SUGGESTIONS,
@@ -171,6 +173,8 @@ pub struct Settings {
     pub agent_commands: String,
     /// The bar under a running CLI agent.
     pub agent_bar: bool,
+    pub external_agents: bool,
+    pub notify_external_agents: bool,
     pub sticky_headers: bool,
     pub vertical_tabs: bool,
     pub vertical_tabs_collapsed: bool,
@@ -285,6 +289,8 @@ impl Default for Settings {
             word_chars: "-.~/\\".into(),
             agent_commands: String::new(),
             agent_bar: true,
+            external_agents: false,
+            notify_external_agents: false,
             sticky_headers: true,
             vertical_tabs: false,
             vertical_tabs_collapsed: false,

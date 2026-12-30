@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Launch Claude Code or Codex with the isolated RaKit inbox hooks."""
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+
+agents = {"claude": ("CLAUDE_CONFIG_DIR", "settings.json"), "codex": ("CODEX_HOME", "hooks.json")}
+if len(sys.argv) < 2 or sys.argv[1] not in agents:
+    sys.exit("Usage: scripts/dev-agent {claude|codex} [arguments...]")
+agent = sys.argv[1]
+variable, filename = agents[agent]
+profile = Path(os.environ.get("RAKIT_DATA_DIR", Path(__file__).resolve().parents[1] / "target/dev-profile"))
+if not profile.is_absolute():
+    sys.exit("RAKIT_DATA_DIR must be an absolute path.")
+directory = profile / "agents"
+endpoint = directory / "agent.sock"
+template = directory / f"{agent}.json"
+if not os.access("/usr/bin/nc", os.X_OK):
+    sys.exit("External hooks require /usr/bin/nc with Unix socket support (netcat-openbsd on Ubuntu).")
+
+try:
+    for path, kind in [(directory, stat.S_ISDIR), (endpoint, stat.S_ISSOCK), (template, stat.S_ISREG)]:
+        info = path.lstat()
+        if not kind(info.st_mode) or info.st_uid != os.geteuid():
+            sys.exit(f"Refusing unsafe development path: {path}")
+        if path != endpoint and info.st_mode & 0o077:
+            sys.exit(f"Development path must be private: {path}")
+    if template.stat().st_size > 1024 * 1024:
+        sys.exit("Development hook template is too large.")
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(1)
+        probe.connect(str(endpoint))
+    hooks = template.read_bytes()
+except OSError as error:
+    sys.exit(f"Development listener unavailable at {endpoint} ({error.strerror}).\n"
+             "Run make run-isolated and enable Track agents outside RaKit in Settings → Terminal → Agents.")
+
+# Codex refuses to create its helper binaries under the system temp directory.
+with tempfile.TemporaryDirectory(dir=directory, prefix=f"{agent}-") as home:
+    (Path(home) / filename).write_bytes(hooks)
+    env = dict(os.environ, RAKIT_DEV_AGENT_DIR=str(directory))
+    env[variable] = home
+    env.pop("RAKIT_AGENT_TOKEN", None)
+    env.pop("RAKIT_AGENT_TTY", None)
+    if agent == "codex" and sys.stderr.isatty():
+        print("Temporary Codex profile. Review and trust the RaKit hooks in /hooks for this session.", file=sys.stderr)
+    try:
+        child = subprocess.Popen(sys.argv[1:], env=env)
+    except OSError as error:
+        sys.exit(f"Unable to launch {agent}: {error.strerror}")
+    # Terminal interrupts already reach the CLI in the foreground process group.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, lambda signum, frame: child.send_signal(signum))
+    status = child.wait()
+    sys.exit(status if status >= 0 else 128 - status)

@@ -6,7 +6,7 @@
 
 - Use `make run-isolated` for development. It selects `target/dev-profile` in the checkout. For tests and benchmarks, set `RAKIT_DATA_DIR` to an absolute path in a dedicated temporary directory.
 - [DataDir](../crates/rakit-core/src/lib.rs) requires an absolute home directory and resolves override paths one component at a time. It rejects paths into the normal profile, including aliases through symbolic links and a redirected Documents directory.
-- An isolated profile is writable immediately. It skips credential migration, disables the Quake shortcut by default and blocks Codex setup and agent hook changes in Settings. The macOS menu bar item marks the development profile.
+- An isolated profile is writable immediately. It skips credential migration, disables the Quake shortcut by default and blocks changes to personal Codex and agent hook configurations. [Development tracking](agent-external.md#development-profile) uses the isolated profile’s own socket and temporary CLI configurations. The macOS menu bar item marks the development profile.
 - Isolation changes RaKit's storage root. Shell commands, linked folders and external tools can still access files outside it.
 
 The folder button next to the version in Settings opens the active profile directory, including an isolated one.
@@ -35,7 +35,7 @@ All relative paths below start at `DataDir::root()`.
 | --- | --- |
 | `rakit.sqlite3` | [Profile schema](../crates/rakit-core/assets/001-initial-schema.sql), including terminal layout, history, saved commands, SSH hosts and database profiles. RaKit uses system SQLite on macOS and bundled SQLite on Linux. |
 | `settings.json`, `keybindings.json` | Shared preference groups and shortcut overrides |
-| `native-settings.json` | Additional preferences including `terminal.agentBar`, `terminal.agentCommands` and native AI feature switches |
+| `native-settings.json` | Additional preferences including `terminal.agentBar`, `terminal.agentCommands`, `terminal.externalAgents`, `terminal.notifyExternalAgents` and native AI feature switches |
 | `terminal-background-<id>.jpg` | Prepared custom background image |
 | `native-window-frame.json` | Window geometry |
 | `floating-window-frame.json` | Floating terminal geometry and its keep-on-top setting |

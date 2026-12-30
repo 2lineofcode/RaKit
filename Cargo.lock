@@ -6100,6 +6100,8 @@ dependencies = [
  "fuzzy-matcher",
  "image",
  "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "polling",
  "portable-pty",
  "rakit-core",
@@ -6111,6 +6113,7 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.22+spec-1.1.0",
  "uuid",
+ "x11rb",
  "zeroize",
 ]
 

@@ -288,16 +288,10 @@ impl Palette {
     fn add_navigation(&self, groups: &mut Vec<Group>) {
         let mut go = vec![
             self.chorded(
-                "action:agent-dashboard",
-                "Agent Dashboard",
-                "terminal",
-                "workspace:agent-dashboard",
-                Choice::AgentDashboard,
-            ),
-            named(
                 "action:agent-inbox",
                 "Agent Inbox",
-                "terminal",
+                "bell",
+                "workspace:agent-inbox",
                 Choice::AgentInbox,
             ),
             named(

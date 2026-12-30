@@ -60,35 +60,6 @@ impl Workspace {
         self.focus(id, window, cx);
         Ok(())
     }
-
-    pub(super) fn refresh_agents(&self, cx: &mut Context<Self>) {
-        let Some((palette, _)) = &self.palette else {
-            return;
-        };
-        let mut agents = Vec::new();
-        for (index, tab) in self.tabs.iter().enumerate() {
-            for (position, id) in tab.layout.panes().into_iter().enumerate() {
-                let Some(view) = self.views.get(&id) else {
-                    continue;
-                };
-                let pane = view.pane.read(cx);
-                if let (Some(name), Some((glyph, status))) =
-                    (pane.detected_agent(), pane.tab_agent())
-                {
-                    let state =
-                        super::tab_card::agent_state(status, crate::prefs::Prefs::get(cx).theme).0;
-                    let label = format!(
-                        "{name} · {state} · {}.{} · {}",
-                        index + 1,
-                        position + 1,
-                        self.title(tab, cx)
-                    );
-                    agents.push((id, label, glyph));
-                }
-            }
-        }
-        palette.update(cx, |palette, cx| palette.set_agents(agents, cx));
-    }
 }
 
 #[derive(PartialEq)]

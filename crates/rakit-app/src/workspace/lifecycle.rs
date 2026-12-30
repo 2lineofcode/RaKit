@@ -63,6 +63,7 @@ impl Workspace {
         Prefs::get(cx).configure(&terminal);
         let pane = cx.new(|cx| {
             let mut pane = Pane::new(terminal, FIRST_SIZE, window, cx);
+            pane.inbox_waiting = self.inbox_waiting();
             pane.ssh_identity = ssh
                 .as_ref()
                 .map(|host| (host.label.clone(), ssh::endpoint(host)));
@@ -122,12 +123,20 @@ impl Workspace {
                 notify_finished(duration, exit, cx);
             }
             let agent = pane.read(cx).detected_agent();
-            notify_agent(&mut seen, &shell, agent, hidden_tab, window, cx);
-            let changed = workspace.views.get_mut(&id).is_some_and(|view| {
-                dashboard::Session::observe(&mut view.agent_session, agent, &shell)
-            });
-            if changed {
-                workspace.sync_dashboard(cx);
+            notify_agent(
+                &mut seen,
+                &shell.agent,
+                agent,
+                hidden_tab,
+                Prefs::get(cx).settings.notify_codex,
+                window,
+                cx,
+            );
+            let session = agent.map(|name| (name, shell.agent.status));
+            if let Some(view) = workspace.views.get_mut(&id)
+                && view.agent_session != session
+            {
+                view.agent_session = session;
                 workspace.refresh_agents(cx);
                 cx.notify();
             }
@@ -154,6 +163,17 @@ impl Workspace {
                 workspace.sync_explorer(window, cx);
             }
         });
+        cx.subscribe_in(
+            &pane,
+            window,
+            |workspace, _, event: &crate::pane::ShowInbox, window, cx| {
+                workspace.open_palette("agents:", window, cx);
+                if let Some((palette, _)) = &workspace.palette {
+                    palette.update(cx, |palette, _| palette.inbox_anchor = Some(event.0));
+                }
+            },
+        )
+        .detach();
         let reconnect = cx.subscribe_in(
             &pane,
             window,
@@ -393,6 +413,7 @@ impl Workspace {
         self.persist();
         self.persist_ui(cx);
         self.closing = true;
+        let external = self.external.stop();
         let sessions = self.sessions.borrow_mut().shutdown(cx);
         let ssh = self
             .ssh
@@ -402,6 +423,7 @@ impl Workspace {
         let settings = crate::settings_writer::flush();
         cx.spawn(async move |_, cx| {
             settings.await;
+            external.await;
             sessions.await;
             if let Some(ssh) = ssh {
                 ssh.await;
@@ -507,7 +529,6 @@ impl Workspace {
         for id in ids {
             self.views.remove(id);
         }
-        self.sync_dashboard(cx);
         let mut sessions = self.sessions.borrow_mut();
         for id in ids {
             // A closed pane's grid and blocks are large.

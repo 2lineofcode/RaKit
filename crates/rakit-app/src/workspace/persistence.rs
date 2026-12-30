@@ -219,7 +219,7 @@ impl Workspace {
             Page::Network => state::Page::Network,
             Page::Monitor => state::Page::Monitor,
             Page::Ssh(_) => state::Page::Ssh,
-            Page::Terminal | Page::Dashboard | Page::Docker => state::Page::Terminal,
+            Page::Terminal | Page::Docker => state::Page::Terminal,
         };
         next.explorer = self.explorer_visible;
         next.explorer_width = Some(f32::from(self.explorer.read(cx).width()));

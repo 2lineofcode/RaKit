@@ -39,23 +39,19 @@ fn notify(tag: &'static str, title: &'static str, cx: &App) {
 /// Announce what an agent asked for since the last look, at most once a second each.
 pub(super) fn notify_agent(
     seen: &mut AgentSeen,
-    shell: &rakit_terminal::ShellContext,
+    state: &rakit_terminal::agent::AgentState,
     agent: Option<&str>,
     hidden_tab: bool,
+    enabled: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let counts = [shell.agent.blocked, shell.agent.done, shell.agent.failed];
+    let counts = [state.blocked, state.done, state.failed];
     let tags = ["agent-blocked", "agent-done", "agent-failed"];
     for (index, tag) in tags.into_iter().enumerate() {
-        let previous = std::mem::replace(&mut seen.counts[index], counts[index]);
-        if counts[index] <= previous || !Prefs::get(cx).settings.notify_codex {
+        if !seen.should_notify(index, counts[index], enabled) {
             continue;
         }
-        if seen.at[index].is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
-            continue;
-        }
-        seen.at[index] = Some(Instant::now());
         let title = agent_title(agent, index);
         if hidden_tab && window.is_window_active() {
             ui::Toast::info(title).show(window, cx);
@@ -87,10 +83,35 @@ pub(super) struct AgentSeen {
     at: [Option<Instant>; 3],
 }
 
+impl AgentSeen {
+    fn should_notify(&mut self, index: usize, count: u64, enabled: bool) -> bool {
+        let previous = std::mem::replace(&mut self.counts[index], count);
+        if count <= previous
+            || !enabled
+            || self.at[index].is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.at[index] = Some(Instant::now());
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::finished_title;
+    use super::{AgentSeen, finished_title};
     use std::time::Duration;
+
+    #[test]
+    fn agent_notices_skip_disabled_events_and_repeated_snapshots() {
+        let mut seen = AgentSeen::default();
+        assert!(!seen.should_notify(0, 1, false));
+        assert!(!seen.should_notify(0, 1, true));
+        assert!(seen.should_notify(0, 2, true));
+        assert!(!seen.should_notify(0, 2, true));
+        assert!(!seen.should_notify(0, 3, true));
+        assert!(seen.should_notify(1, 1, true));
+    }
 
     #[test]
     fn long_command_notices_require_the_setting_and_duration() {

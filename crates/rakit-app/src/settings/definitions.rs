@@ -89,6 +89,8 @@ pub(crate) const SETTINGS: &[(&str, &str, &[&str])] = &[
         &[
             "Show the agent bar",
             "Extra agent commands",
+            "Track agents outside RaKit",
+            "External agent notifications",
             "Agent notifications",
             "Status over SSH",
             "Claude Code status hooks",
@@ -519,6 +521,8 @@ pub(super) fn choices(cx: &App) -> Vec<Choice> {
         switch("/terminal/stickyHeaders", s.sticky_headers),
         switch("/terminal/pairBrackets", s.pair_brackets),
         switch("/terminal/agentBar", s.agent_bar),
+        switch("/terminal/externalAgents", s.external_agents),
+        switch("/terminal/notifyExternalAgents", s.notify_external_agents),
         switch("/terminal/autosuggestions", s.autosuggestions),
         choice(
             "/terminal/tabBehavior",

@@ -126,13 +126,6 @@ impl Workspace {
                     })
                 },
                 Entry {
-                    shortcut: bound(&OpenAgentDashboard),
-                    icon: Some("terminal"),
-                    ..entry(t("Agent Dashboard"), |this, window, cx| {
-                        this.open_dashboard(window, cx)
-                    })
-                },
-                Entry {
                     shortcut: bound(&crate::workspace::OpenPalette),
                     icon: Some("list-selection"),
                     separated: true,
@@ -461,6 +454,11 @@ mod tests {
             ]);
             ws.toggle_app_menu(window, cx);
             let entries = ws.entries(window, cx);
+            assert!(
+                entries
+                    .iter()
+                    .all(|entry| entry.label != super::t("Agent Inbox"))
+            );
             for (label, binding) in [
                 (
                     "Command Palette",

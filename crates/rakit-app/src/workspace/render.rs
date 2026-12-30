@@ -163,8 +163,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSystemMonitor, window, cx| {
                 this.toggle_page(Page::Monitor, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenAgentDashboard, window, cx| {
-                this.toggle_page(Page::Dashboard, window, cx);
+            .on_action(cx.listener(|this, _: &OpenAgentInbox, window, cx| {
+                if !this.ignores_shortcut(cx) {
+                    this.open_palette("agents:", window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenNetwork, window, cx| {
                 this.toggle_page(Page::Network, window, cx);
@@ -385,9 +387,6 @@ impl Render for Workspace {
                     .pb(px(ui::GAP));
                 let page = div().flex().flex_col().flex_1().min_w_0().min_h_0();
                 match self.page {
-                    Page::Dashboard => {
-                        content.child(ui::card(self.dashboard_page(window, cx), frame).flex_1())
-                    }
                     Page::Network => {
                         content.child(ui::card(page.child(self.network.0.clone()), frame).flex_1())
                     }

@@ -129,7 +129,7 @@ fn shortcut_bindings(
                 "workspace:settings" => bind!(OpenSettings),
                 "workspace:network" => bind!(OpenNetwork),
                 "workspace:system-monitor" => bind!(OpenSystemMonitor),
-                "workspace:agent-dashboard" => bind!(OpenAgentDashboard),
+                "workspace:agent-inbox" => bind!(OpenAgentInbox),
                 "workspace:docker" => bind!(OpenDocker),
                 "terminal:sticky-all" => bind!(StickyAll),
                 "terminal:search" => bind!(GlobalSearch),

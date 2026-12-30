@@ -145,8 +145,10 @@ pub struct Pane {
     found: Option<(usize, Option<usize>)>,
     search_state: find::Search,
     picker: Option<picker::Picker>,
-    /// Where the folder and branch chips were last drawn; their pickers open above.
-    chips: Rc<[Cell<Bounds<Pixels>>; 2]>,
+    /// None when there are no sessions, otherwise the number waiting for input.
+    pub(crate) inbox_waiting: Option<usize>,
+    /// Folder, branch and inbox anchors in window coordinates.
+    chips: Rc<[Cell<Bounds<Pixels>>; 3]>,
     composer_slot: motion::Slot,
     start: start::Start,
     /// The output area as last painted, which sizes the start screen.
@@ -209,6 +211,9 @@ const LONG_COMMAND: f64 = 5.;
 const FLASH: std::time::Duration = std::time::Duration::from_millis(1200);
 
 pub struct ReconnectSsh;
+
+pub struct ShowInbox(pub Point<Pixels>);
+impl EventEmitter<ShowInbox> for Pane {}
 
 impl EventEmitter<ReconnectSsh> for Pane {}
 

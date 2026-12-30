@@ -253,6 +253,11 @@ impl Settings {
             ("/traceroute/saveHistory", &mut settings.trace_save_history),
             ("/terminal/pairBrackets", &mut settings.pair_brackets),
             ("/terminal/agentBar", &mut settings.agent_bar),
+            ("/terminal/externalAgents", &mut settings.external_agents),
+            (
+                "/terminal/notifyExternalAgents",
+                &mut settings.notify_external_agents,
+            ),
             ("/terminal/smartSelect", &mut settings.smart_select),
             ("/terminal/autosuggestions", &mut settings.autosuggestions),
             (

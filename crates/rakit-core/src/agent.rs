@@ -32,6 +32,20 @@ pub fn named(executable: &str, argument: Option<&str>) -> Option<&'static str> {
     })
 }
 
+/// Match the script of an interpreter, including package entry points such as claude-code/cli.js.
+pub fn script_named(script: &str, argument: Option<&str>) -> Option<&'static str> {
+    let mut parts = script.rsplit('/');
+    let mut name = parts.next()?;
+    if matches!(name, "cli.js" | "index.js" | "main.js") {
+        name = parts.next()?;
+    }
+    let name = match name.strip_suffix(".js").unwrap_or(name) {
+        "claude-code" => "claude",
+        other => other,
+    };
+    named(name, argument)
+}
+
 /// Check launch positions in shell lists and common wrappers. Looking at every
 /// argument would also suppress ordinary commands such as `man codex`.
 pub fn invokes(command: &str, custom: &str) -> bool {

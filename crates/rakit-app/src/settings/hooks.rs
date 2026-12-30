@@ -123,20 +123,25 @@ impl SettingsPanel {
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .child(
-                button(("hooks-install", index), label, theme)
-                    .enabled(installed == Some(false))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if installed == Some(false) {
-                            this.change_hooks(agent, true, cx);
-                        }
-                    })),
-            )
-            // Removal is offered even for a partial install.
-            .child(
-                button(("hooks-remove", index), t("Remove hooks"), theme).on_click(
-                    cx.listener(move |this, _, _, cx| this.change_hooks(agent, false, cx)),
-                ),
+            .when(
+                self.data.as_ref().is_some_and(|d| !d.is_isolated()),
+                |row| {
+                    row.child(
+                        button(("hooks-install", index), label, theme)
+                            .enabled(installed == Some(false))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if installed == Some(false) {
+                                    this.change_hooks(agent, true, cx);
+                                }
+                            })),
+                    )
+                    // Removal is offered even for a partial install.
+                    .child(
+                        button(("hooks-remove", index), t("Remove hooks"), theme).on_click(
+                            cx.listener(move |this, _, _, cx| this.change_hooks(agent, false, cx)),
+                        ),
+                    )
+                },
             )
             .child(
                 button(("hooks-copy-ssh", index), t("Copy for SSH"), theme).on_click(

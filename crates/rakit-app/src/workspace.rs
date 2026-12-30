@@ -1,8 +1,9 @@
 //! Terminal workspace, window commands and coordination between views.
 
-mod dashboard;
 mod docker;
+mod external;
 mod floating;
+mod inbox;
 mod lifecycle;
 mod navigation;
 mod notifications;
@@ -107,7 +108,7 @@ actions!(
         OpenAiSettings,
         OpenNetwork,
         OpenSystemMonitor,
-        OpenAgentDashboard,
+        OpenAgentInbox,
         OpenDocker,
         StickyAll,
         SaveCommand,
@@ -227,7 +228,7 @@ struct Tab {
 }
 
 struct View {
-    agent_session: Option<dashboard::Session>,
+    agent_session: Option<(&'static str, Option<rakit_terminal::AgentStatus>)>,
     id: u32,
     pane: Entity<Pane>,
     preview: Entity<crate::preview::PreviewGroup>,
@@ -358,7 +359,8 @@ pub struct Workspace {
     _activation: Subscription,
     _visibility: Subscription,
     rename: Option<tabs::Rename>,
-    dashboard: Option<dashboard::Dashboard>,
+    external_sessions: Vec<rakit_terminal::agent::external::Session>,
+    external: external::Tracking,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     network: (
@@ -522,7 +524,8 @@ impl Workspace {
             _activation: activation,
             _visibility: visibility,
             rename: None,
-            dashboard: None,
+            external_sessions: Vec::new(),
+            external: Default::default(),
             palette: None,
             settings: None,
             network: (network, network_events, network_ssh),
@@ -576,6 +579,10 @@ impl Workspace {
             workspace.persist_ui(cx)
         })
         .detach();
+        cx.observe_global_in::<Prefs>(window, Self::sync_external)
+            .detach();
+        cx.on_app_quit(|ws, _| ws.external.stop()).detach();
+        workspace.sync_external(window, cx);
         workspace.error = workspace.error.or(notice);
         workspace
     }
@@ -632,9 +639,7 @@ impl Workspace {
     fn focus(&self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_explorer(window, cx);
         // Closing an overlay above the SSH page gives the keyboard back to it.
-        if let Some(dashboard) = &self.dashboard {
-            dashboard.focus(window, cx);
-        } else if self.page == Page::Ssh(self.ssh_anchor()) {
+        if self.page == Page::Ssh(self.ssh_anchor()) {
             self.ssh_focus.focus(window, cx);
         } else if let Some(view) = self.views.get(&id) {
             let preview = view.preview.read(cx);

@@ -5,7 +5,6 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     Terminal,
-    Dashboard,
     Docker,
     Monitor,
     Database,
@@ -25,7 +24,6 @@ impl Workspace {
         }
         match page {
             Page::Terminal => self.switch_page(Page::Terminal, window, cx),
-            Page::Dashboard => self.open_dashboard(window, cx),
             Page::Docker => self.open_docker(window, cx),
             Page::Monitor => self.open_monitor(window, cx),
             Page::Database => self.open_database(window, cx),
@@ -42,7 +40,6 @@ impl Workspace {
         let previous = std::mem::replace(&mut self.page, next);
         match previous {
             Page::Terminal => {}
-            Page::Dashboard => self.dashboard = None,
             Page::Docker => self.sync_docker(window, cx),
             Page::Monitor => {
                 if let Some((monitor, _)) = &self.monitor {

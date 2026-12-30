@@ -420,3 +420,21 @@ Light community themes darken ANSI slots 1–6 and 8–14 just enough to reach 3
 **30 December 2026, selected by the project owner.** For the distribution choice in [D15](#d15-allow-adaptations-of-warp-code), retain the Warp adaptations with their original attribution. License RaKit under the [GNU Affero General Public License version 3](../LICENSE) only. Keep the same SPDX identifier across all six workspace crates. Third-party components retain their own notices and licenses.
 
 Include the [source credits](reuse.md), license text and bundled third-party notices in both desktop packages. Publish the corresponding source at the same revision as each distributed binary and identify that revision in the release. The source tree and build instructions must be available alongside the release.
+
+## D66. Track local agents outside RaKit by explicit opt-in
+
+**30 December 2026, at the project owner's request.** Extend D22 with a normal-profile switch for local external sessions and a separate switch for their notifications. Both default to off. With no pane token, updated local hooks can send the agent, event kind and PID over a per-user Unix socket. RaKit validates the peer and process tree, keeps live sessions in memory and never collects hook input. SSH configuration remains pane-only.
+
+Dashboard and Inbox share the live list. External entries can request focus for a recognized source application. They cannot send input or manage a worktree. See [external sessions](agent-external.md).
+
+## D67. Test external agents in the isolated profile
+
+**30 December 2026, at the project owner's request.** Extend D66 to isolated profiles with the same off-by-default controls. An isolated listener binds under its own profile and never falls back to the normal socket. Settings skips personal hook checks and installation. The development launcher gives Claude Code and Codex a temporary configuration for each run, using the same provider event mappings as normal hooks.
+
+## D68. Use Agent Inbox as the single list of live agents
+
+**30 December 2026, at the project owner's request.** Retire the standalone Agent Dashboard from D66. The workspace menu and Option+A now open the Command Palette’s Agent Inbox. Older custom or disabled `workspace:agent-dashboard` shortcuts carry over to `workspace:agent-inbox` unless the new binding is already present. Waiting agents appear first. Pane navigation, external tracking, notifications and source application focus remain available. Git summaries and worktree management stay in the existing Git tools.
+
+## D69. Keep Agent Inbox in the Command Palette
+
+**30 December 2026, at the project owner's request.** Remove the workspace menu entry introduced in D68. Option+A and the Command Palette still open Agent Inbox.

@@ -1,6 +1,6 @@
 use super::{
     Agent, INVALID, MARK, MAX_CONFIG, WRITE,
-    config::{merge, owned},
+    config::{Scope::Local, merge, owned},
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -80,7 +80,7 @@ pub(super) fn edit(agent: Agent, path: &Path, install: bool) -> Result<(), &'sta
         return Err(WRITE);
     }
     let original = read(&path)?;
-    let merged = match owned(agent) {
+    let merged = match owned(agent, Local) {
         Some(wanted) => {
             let ours = original.as_ref().is_none_or(|text| text.contains(MARK));
             if !ours {
@@ -98,14 +98,14 @@ pub(super) fn edit(agent: Agent, path: &Path, install: bool) -> Result<(), &'sta
             agent,
             &path,
             original.as_deref().unwrap_or_default(),
-            install,
+            install.then_some(Local),
         )? {
             Some(merged) => merged,
             None => return Ok(()),
         },
     };
     let mode = fs::metadata(&path).map_or(0o600, |data| data.permissions().mode() & 0o777);
-    if let Some(original) = original.as_ref().filter(|_| owned(agent).is_none()) {
+    if let Some(original) = original.as_ref().filter(|_| owned(agent, Local).is_none()) {
         let mut backup = path.clone().into_os_string();
         backup.push(".rakit-backup");
         let backup = PathBuf::from(backup);
@@ -123,8 +123,8 @@ pub(super) fn configured(agent: Agent, path: &Path) -> Result<bool, &'static str
     let Some(text) = read(path)? else {
         return Ok(false);
     };
-    match owned(agent) {
+    match owned(agent, Local) {
         Some(wanted) => Ok(text == wanted),
-        None => Ok(merge(agent, path, &text, true)?.is_none()),
+        None => Ok(merge(agent, path, &text, Some(Local))?.is_none()),
     }
 }

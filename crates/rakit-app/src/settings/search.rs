@@ -158,23 +158,45 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn search_opens_the_matching_network_tab_and_row(cx: &mut TestAppContext) {
+    fn search_opens_the_matching_tab_and_row(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(Prefs::new(Default::default()));
         });
         let (panel, cx) = cx.add_window_view(|window, cx| SettingsPanel::new(window, None, cx));
-        for (query, tab, label) in [
-            ("ping interval", "Ping", "Ping interval"),
-            ("traceroute timeout", "Traceroute", "Probe timeout"),
-            ("trace history", "Traceroute", "Trace history"),
+        for (query, destination, tab, label) in [
+            ("ping interval", "Network Tools", "Ping", "Ping interval"),
+            (
+                "traceroute timeout",
+                "Network Tools",
+                "Traceroute",
+                "Probe timeout",
+            ),
+            (
+                "trace history",
+                "Network Tools",
+                "Traceroute",
+                "Trace history",
+            ),
+            (
+                "outside rakit",
+                "Terminal",
+                "Agents",
+                "Track agents outside RaKit",
+            ),
+            (
+                "external agent",
+                "Terminal",
+                "Agents",
+                "External agent notifications",
+            ),
         ] {
             panel.update_in(cx, |panel, window, cx| {
                 panel
                     .search
                     .update(cx, |search, cx| search.set_value(query, window, cx));
                 panel.open_result(0, cx);
-                assert_eq!((panel.destination, panel.tab), ("Network Tools", tab));
+                assert_eq!((panel.destination, panel.tab), (destination, tab));
                 assert_eq!(panel.reveal, Some((label, true)));
             });
             cx.run_until_parked();

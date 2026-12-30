@@ -81,8 +81,8 @@ On December 29, 2026, 545 workspace tests passed on Linux with an isolated profi
 | Git worktree | Press W in local Git, name a new branch from HEAD and choose an agent CLI. RaKit creates a sibling `<repo>-<branch>`, opens a tab and verifies its directory before launching the agent. Closing the tab keeps the worktree. | 🟨 |
 | Git conflict resolver | Select a file under **Conflicts** to compare Current, Incoming, optional Base and editable Result. Accept either side or both (Ctrl+Alt+1/2/3, macOS ⌥⌘1/2/3), reset with 0, navigate with Alt+Up/Down, undo, **Save Result** (Ctrl/Cmd+S) and **Mark as Resolved** (Ctrl/Cmd+Enter) to confirm staging. Commit and merge/rebase continuation remain manual. See [resolver limits](#git-conflict-resolver). | 🟨 |
 | Worktree Manager | The local Git toolbar branch icon lists up to 500 branches, directories and states. Refresh from the dialog header. Open starts a terminal without an agent. Remove requires confirmation and keeps the branch. Main, active, locked, missing, bare and detached worktrees are protected, as are directories in use by panes or containing changes, untracked or ignored files. | 🟨 |
-| Agent Dashboard | Toggle with ⌥A or open from the workspace menu or palette. Search by name or directory and filter by status, agent and project. Selectors appear for multiple choices. Waiting agents come first. Click a card to focus its pane, open Agent Inbox for a compact list or manage local worktrees. | 🟨 |
-| Agent Inbox | Use the palette or `agents:` to check status and switch panes. | 🟨 |
+| [External agents](agent-external.md) | Enable tracking in Terminal → Agents, install updated local hooks and restart the agent. Search by source app and optionally receive notifications. Tracking and notifications default to off. | 🟨 |
+| Agent Inbox | Toggle with ⌥A or open from the Command Palette. The RaKit composer opens the list above its Inbox button while sessions exist. The badge counts waiting sessions. Type after `agents:` to search by name, status or location. Waiting agents appear first. Select an entry to switch panes or focus a supported external application. | 🟨 |
 | Broadcast | Choose **Broadcast draft to all panes in this tab** and review command and targets. One send reaches visible splits in the active tab (1,023 bytes maximum). All shells must be ready without authentication prompts or competing drafts. Pane changes can interrupt delivery. | 🟨 |
 | Local Ports | **Terminate** confirms before SIGTERM. System Monitor checks process identity and ownership. Processes can ignore the signal. | 🟨 |
 | SSH import | Under Host choose **Import ~/.ssh/config**. Review aliases and option names. Import adds unsaved explicit names together, skipping patterns and Include. OpenSSH resolves addresses, users, ports and options at connection time. | 🟨 |
@@ -90,11 +90,15 @@ On December 29, 2026, 545 workspace tests passed on Linux with an isolated profi
 | Wiki links | Type `[[` in Notes for suggestions. Links and **Backlinks** open related notes. Qualify duplicate titles with paths such as `[[/Team/Release]]`. | 🟨 |
 | Runbook | In Live Preview or reading mode, **Send to terminal** fills an empty composer from a shell block. Select terminal blocks and review **Save commands as note…** before saving. Output is excluded. Check commands for secrets missed by pattern matching. | 🟨 |
 
-### Agent Dashboard validation
+### Agent Inbox validation
 
-Isolated Linux GPUI tests opened the dashboard from the palette, ran simulated `codex` and `claude` CLIs in PTYs and checked stopped sessions and closed panes. When the filtered agent exited, the filter returned to **All agents**. A stale Agent Inbox selection left focus unchanged and clicking the remaining card focused its pane. Five open/close cycles checked search and filter reference cleanup and Git cancellation. Unit tests covered search, status, agent and project filters and two directories in one worktree. Worktree Manager passed on Git 2.34.1 without `-z`.
+Isolated Linux GPUI tests cover the Inbox shortcut, Command Palette entry, absence from the workspace menu, simulated `codex` and `claude` CLIs in PTYs, waiting external sessions, source search and pane navigation. The composer test checks button visibility, the waiting count, click placement above the button and Escape dismissal. Selecting a stopped agent leaves focus unchanged.
 
-macOS and Linux visual checks, real provider hooks, SSH and release `phys_footprint` measurements remain open.
+Settings tests cover search and persistence. An isolated GPUI test launches simulated Claude Code and Codex through [scripts/dev-agent](../scripts/dev-agent), checks event delivery, arguments and working directories, then verifies temporary configuration and socket cleanup. Listener tests cover malformed messages, unrelated senders, stale sockets, shell hooks, session reset and cleanup.
+
+A network-disabled Linux sandbox exercised the real listener with Claude Code 2.1.358 (`--init-only`) and Codex 0.180.0 (app-server). Both reported startup with the expected PID and working directory. A second offline run through `scripts/dev-agent` delivered both startup events to an isolated listener after the test account trusted the generated Codex hooks. Claude reported session end. Both disappeared after exit, including forced Codex termination. Amp callbacks were simulated. A disposable Xvfb display verified that the X11 activation request targeted a matching window and rejected a stale session.
+
+Native macOS and Linux visual checks, desktop notification delivery, window manager behavior, live provider turns and approval prompts, the remaining providers, SSH and release `phys_footprint` measurements remain open.
 
 ### Git conflict resolver
 

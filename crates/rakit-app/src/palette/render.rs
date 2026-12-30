@@ -286,7 +286,12 @@ impl Render for Palette {
         let form = self.form(window, cx);
         let editing = form.is_some();
         let body = form.unwrap_or_else(|| self.list(cx));
-        let (width, height) = if editing {
+        let anchor = self
+            .inbox_anchor
+            .filter(|_| !editing && self.queried.starts_with("agents:"));
+        let (width, height) = if anchor.is_some() {
+            (px(420.), px(320.).min(viewport.height - px(32.)))
+        } else if editing {
             (px(440.), viewport.height - px(48.))
         } else {
             (px(600.), px(420.).min(viewport.height - px(56.)))
@@ -298,7 +303,9 @@ impl Render for Palette {
             .flex()
             .justify_center()
             .items_center()
-            .bg(rgba(if editing { 0x0000_0080 } else { 0x0000_0066 }))
+            .when(anchor.is_none(), |overlay| {
+                overlay.bg(rgba(if editing { 0x0000_0080 } else { 0x0000_0066 }))
+            })
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
                 if this.menu.take().is_some() {
@@ -314,6 +321,11 @@ impl Render for Palette {
                     this.toggle_prefix("", window, cx)
                 }),
             )
+            .capture_action(cx.listener(
+                |this, _: &crate::workspace::OpenAgentInbox, window, cx| {
+                    this.toggle_prefix("agents:", window, cx)
+                },
+            ))
             .capture_action(
                 cx.listener(|this, _: &crate::workspace::OpenFiles, window, cx| {
                     this.toggle_prefix("@", window, cx)
@@ -324,8 +336,9 @@ impl Render for Palette {
                     this.toggle_prefix(">", window, cx)
                 },
             ))
-            .child(
-                ui::dialog(theme)
+            .child({
+                let dialog = ui::dialog(theme)
+                    .debug_selector(|| "palette-dialog".into())
                     .w(width.min(viewport.width - px(32.)))
                     .max_h(height)
                     .flex()
@@ -346,9 +359,17 @@ impl Render for Palette {
                             .py(px(6.))
                             .text_color(rgb(theme.warning))
                             .child(t(error))
-                    }))
-                    .dialog_in("palette-window"),
-            )
+                    }));
+                match anchor {
+                    Some(position) => anchored()
+                        .anchor(Anchor::BottomRight)
+                        .position(position)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(dialog.menu_in("composer-inbox-popup"))
+                        .into_any_element(),
+                    None => dialog.dialog_in("palette-window").into_any_element(),
+                }
+            })
             .children(self.command_menu(cx))
     }
 }

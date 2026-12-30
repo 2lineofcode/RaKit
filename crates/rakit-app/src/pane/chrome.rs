@@ -52,7 +52,7 @@ impl Pane {
                 .absolute()
                 .inset_0()
         };
-        div()
+        let context = div()
             .flex()
             .items_center()
             .flex_wrap()
@@ -192,7 +192,39 @@ impl Pane {
                 div()
                     .text_color(rgb(theme.warning))
                     .child(message.to_owned())
-            }))
+            }));
+        let Some(waiting) = self.inbox_waiting else {
+            return context;
+        };
+        let inbox = crate::ui::action_button(
+            "composer-inbox",
+            "bell",
+            t("Agent Inbox"),
+            theme.secondary,
+            theme,
+        )
+        .debug_selector(|| "composer-inbox".into())
+        .h(px(18.))
+        .relative()
+        .child(measure(2))
+        .when(waiting > 0, |button| {
+            button.child(
+                crate::ui::badge(waiting.to_string(), Some(theme.warning), theme)
+                    .py_0()
+                    .text_size(ui_text(10.)),
+            )
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            let bounds = this.chips[2].get();
+            cx.emit(ShowInbox(point(bounds.right(), bounds.top() - px(6.))));
+        }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .child(context.flex_1())
+            .child(inbox)
     }
 
     pub(super) fn empty_shortcuts(

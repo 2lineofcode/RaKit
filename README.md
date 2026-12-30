@@ -32,13 +32,15 @@ To install from source, follow [Build and install](#build-and-install). The macO
 | Open [Database](docs/features.md#workspace-and-navigation) | Option+4 |
 | Open [Docker Manager](docs/features.md#docker-manager) | Option+5 |
 | Toggle System Monitor | Option+S |
-| Toggle Agent Dashboard | Option+A |
+| Toggle Agent Inbox | Option+A |
 | Open Settings | ⌘, |
 | Toggle Zen Mode | ⌘⌥Z |
 | Open the floating terminal | ⌘⌥T |
 | Scroll split panes together | ⌘⌥L |
 
-Open **System Monitor** or **Agent Dashboard** from the Command Palette. You can change either shortcut in **Settings → Keyboard Shortcuts**.
+Open **System Monitor** or **Agent Inbox** from the Command Palette. Type `agents:` to search live sessions. Agents waiting for input appear first. When sessions are live, click **Agent Inbox** in the top-right corner of the RaKit composer. Its badge counts sessions waiting for input. You can change either shortcut in **Settings → Keyboard Shortcuts**.
+
+To monitor [agents running in other local apps](docs/agent-external.md), enable **Track agents outside RaKit** under **Settings → Terminal → Agents** and install the updated hooks. External notifications are optional.
 
 To use [Docker Manager](docs/features.md#docker-manager), install the Docker CLI and start a compatible daemon. On macOS, RaKit also checks `~/.kiri/bin/docker` when Finder launches the app with a limited `PATH`.
 
@@ -83,7 +85,7 @@ cd RaKit
 sudo apt install build-essential python3 dpkg-dev procps pkg-config libssl-dev libbsd-dev libfontconfig1-dev \
   libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
   zsh git openssh-client openssh-sftp-server x11-utils xdg-utils libglib2.0-bin \
-  iproute2 iputils-ping traceroute lsof libnotify-bin
+  iproute2 iputils-ping traceroute lsof libnotify-bin netcat-openbsd
 ```
 
 ```sh
@@ -93,6 +95,8 @@ make run-isolated
 ```
 
 The development watcher checks for changes every two seconds and relaunches after a successful build. A failed build leaves the previous app running. Press **Ctrl+C** to stop both before launching another copy. The isolated profile lives in `target/dev-profile`. On macOS the watcher seeds missing settings and shortcuts from your normal profile. **`make run` uses your normal profile.**
+
+To [test Agent Inbox in the isolated profile](docs/agent-external.md#development-profile), enable **Track agents outside RaKit**, then run `scripts/dev-agent claude` or `scripts/dev-agent codex` from another terminal in the checkout. Each launch gets a temporary CLI configuration.
 
 Run `make install` to build and install a release. Override the destination with an absolute path, for example `make install INSTALL_DIR="$HOME/Applications"` on macOS.
 
@@ -117,7 +121,7 @@ Run `make install` to build and install a release. Override the destination with
 | [Features](docs/features.md) and [roadmap](docs/roadmap.md) | Implementation status, validation, and remaining work |
 | [Architecture](docs/architecture.md) and [design](docs/design.md) | Runtime ownership, UI conventions, and shared components |
 | [Data](docs/data.md) | Profile layout, compatibility, and credentials |
-| [External agent sessions](docs/agent-external.md) | Proposal for tracking agents launched outside RaKit |
+| [External agent sessions](docs/agent-external.md) | Setup, privacy and focus for agents launched outside RaKit |
 | [Benchmarks](docs/benchmark.md) | Release measurements and historical pilots |
 | [Decisions](docs/decisions.md) | Design choices, rationale, and superseded decisions |
 | [Code provenance](docs/reuse.md) and [framework research](docs/research.md) | Source credits, licenses, and historical comparisons |

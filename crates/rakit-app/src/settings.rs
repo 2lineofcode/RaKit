@@ -108,16 +108,20 @@ impl SettingsPanel {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let checked = cx.background_spawn(async move { rakit_terminal::codex::is_configured() });
-        cx.spawn(async move |this, cx| {
-            let configured = checked.await;
-            let _ = this.update(cx, |this, cx| {
-                this.codex = Some(configured);
-                cx.notify();
-            });
-        })
-        .detach();
-        Self::check_hooks(cx);
+        let data = DataDir::from_env().ok();
+        if data.as_ref().is_some_and(|d| !d.is_isolated()) {
+            let checked =
+                cx.background_spawn(async move { rakit_terminal::codex::is_configured() });
+            cx.spawn(async move |this, cx| {
+                let configured = checked.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.codex = Some(configured);
+                    cx.notify();
+                });
+            })
+            .detach();
+            Self::check_hooks(cx);
+        }
         let settings = Prefs::get(cx).settings.clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search settings")));
         let slider = |min: f32, max: f32, value: f32, cx: &mut Context<Self>| {
@@ -231,7 +235,7 @@ impl SettingsPanel {
             ));
         }
         Self {
-            data: DataDir::from_env().ok(),
+            data,
             error: None,
             codex: None,
             hooks: None,

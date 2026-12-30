@@ -210,7 +210,7 @@ fn close_shortcuts_leave_the_terminal_under_a_page_alone(cx: &mut TestAppContext
             cx.simulate_keystrokes(key);
             settle(cx);
             view.read_with(cx, |ws, _| {
-                assert_eq!(ws.dashboard.is_some(), visible && key == "alt-a");
+                assert_eq!(ws.palette.is_some(), visible && key == "alt-a");
                 assert_eq!(ws.page == Page::Monitor, visible && key == "alt-s");
             });
         }

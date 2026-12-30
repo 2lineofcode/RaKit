@@ -10,8 +10,8 @@ mod strip;
 mod tests;
 
 use super::{
-    CloseTab, OpenAgentDashboard, OpenDatabase, OpenDocker, OpenNetwork, OpenNotes, OpenSsh,
-    OpenSystemMonitor, Page, Tab, Workspace,
+    CloseTab, OpenDatabase, OpenDocker, OpenNetwork, OpenNotes, OpenSsh, OpenSystemMonitor, Page,
+    Tab, Workspace,
     panes::{DragPane, PaneTarget},
 };
 use crate::motion::{Motion, timing};

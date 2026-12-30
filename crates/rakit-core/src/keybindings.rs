@@ -101,6 +101,12 @@ pub fn parse_overrides(text: Option<&str>) -> Result<Overrides, String> {
         };
         overrides.insert(action, chords);
     }
+    // Carry custom and disabled shortcuts forward when loading older profiles.
+    if let Some(chords) = overrides.remove("workspace:agent-dashboard") {
+        overrides
+            .entry("workspace:agent-inbox".into())
+            .or_insert(chords);
+    }
     validate(&overrides)?;
     Ok(overrides)
 }
@@ -186,7 +192,7 @@ pub fn chords(overrides: &Overrides, action: &str, defaults: &[String]) -> Vec<S
             | "workspace:ssh"
             | "workspace:database"
             | "workspace:system-monitor"
-            | "workspace:agent-dashboard"
+            | "workspace:agent-inbox"
             | "workspace:docker"
     );
     initial
@@ -537,10 +543,20 @@ mod shortcut_tests {
     }
 
     #[test]
+    fn inbox_inherits_the_retired_dashboard_shortcut() {
+        let old = r#"{"workspace:agent-dashboard":"ctrl+7"}"#;
+        assert_eq!(parse(Some(old))["workspace:agent-inbox"], ["ctrl-7"]);
+        let disabled = r#"{"workspace:agent-dashboard":null}"#;
+        assert!(parse(Some(disabled))["workspace:agent-inbox"].is_empty());
+        let both = r#"{"workspace:agent-dashboard":"ctrl+7","workspace:agent-inbox":"ctrl+8"}"#;
+        assert_eq!(parse(Some(both))["workspace:agent-inbox"], ["ctrl-8"]);
+    }
+
+    #[test]
     fn page_shortcuts_yield_to_existing_remaps() {
         let defaults = parse(None);
         assert_eq!(defaults["workspace:menu"], ["alt-`"]);
-        for (page, key) in [("system-monitor", "s"), ("agent-dashboard", "a")] {
+        for (page, key) in [("system-monitor", "s"), ("agent-inbox", "a")] {
             let action = format!("workspace:{page}");
             assert_eq!(defaults[&action], [format!("alt-{key}")]);
             let file = format!(r#"{{"terminal:new-tab":"alt+{key}"}}"#);

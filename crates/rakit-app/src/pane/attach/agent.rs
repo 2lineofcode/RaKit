@@ -40,16 +40,7 @@ pub(super) fn agent_from_process(args: &str) -> Option<&'static str> {
         return agent_named(executable, words.next());
     }
     let script = words.find(|word| !word.starts_with('-'))?;
-    let mut parts = script.rsplit('/');
-    let mut name = parts.next()?;
-    if matches!(name, "cli.js" | "index.js" | "main.js") {
-        name = parts.next()?;
-    }
-    let name = match name.strip_suffix(".js").unwrap_or(name) {
-        "claude-code" => "claude",
-        other => other,
-    };
-    agent_named(name, words.next())
+    rakit_core::agent::script_named(script, words.next())
 }
 
 /// A command the user listed, run directly or as the script of a shell or interpreter.

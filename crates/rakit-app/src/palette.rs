@@ -37,9 +37,15 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub enum AgentTarget {
+    Pane(EntityId),
+    External(rakit_terminal::agent::external::Id),
+}
+
 #[derive(Clone)]
 pub enum Choice {
-    AgentPane(EntityId),
+    Agent(AgentTarget),
     SaveProject(String),
     OpenProject(String),
     StartProject(String),
@@ -49,7 +55,6 @@ pub enum Choice {
     LocateProject(PathBuf),
     NameProject,
     ReopenTab,
-    AgentDashboard,
     AgentInbox,
     Broadcast,
     Terminal,
@@ -215,6 +220,7 @@ pub struct Palette {
     projects: Vec<String>,
     tasks: Vec<String>,
     saved: Vec<SavedCommand>,
+    pub(crate) inbox_anchor: Option<Point<Pixels>>,
     agents: Vec<Item>,
     hosts: Vec<Item>,
     notes: Vec<Item>,
@@ -284,6 +290,7 @@ impl Palette {
             projects: Vec::new(),
             tasks: Vec::new(),
             saved: Vec::new(),
+            inbox_anchor: None,
             agents: Vec::new(),
             hosts: Vec::new(),
             notes: Vec::new(),
@@ -354,17 +361,16 @@ impl Palette {
 
     pub fn set_agents(
         &mut self,
-        agents: Vec<(EntityId, String, &'static str)>,
+        agents: impl Iterator<Item = (AgentTarget, String, &'static str)>,
         cx: &mut Context<Self>,
     ) {
         self.agents = agents
-            .into_iter()
             .map(|(id, label, glyph)| {
                 item(
                     format!("agent:{id:?}"),
                     label,
                     glyph,
-                    Target::Choice(Choice::AgentPane(id)),
+                    Target::Choice(Choice::Agent(id)),
                 )
             })
             .collect();
@@ -414,7 +420,7 @@ impl Palette {
         let remember = !matches!(
             item.target,
             Target::NewSaved
-                | Target::Choice(Choice::Settings(..) | Choice::File(..) | Choice::AgentPane(_))
+                | Target::Choice(Choice::Settings(..) | Choice::File(..) | Choice::Agent(_))
         );
         if remember && self.data.is_writable() {
             let data = self.data.clone();

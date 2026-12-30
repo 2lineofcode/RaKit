@@ -8,24 +8,59 @@ const ENTRY: &str = "rakit-status";
 /// Amp runs plugins, not hook commands.
 const AMP: &str = include_str!("../amp.ts");
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Local,
+    Development,
+    Remote,
+}
+
 /// The text to add to a remote host and where it goes, for copying. Merging into a file
 /// that already has content is left to the user.
 pub fn remote_config(agent: Agent) -> Option<(String, String)> {
     let (_, directory, file) = agent.location();
     let path = format!("~/{directory}/{file}");
-    let text = match owned(agent) {
+    let text = match owned(agent, Scope::Remote) {
         Some(text) => text,
-        None => merge(agent, Path::new(file), "", true).ok()??,
+        None => merge(agent, Path::new(file), "", Some(Scope::Remote)).ok()??,
     };
     Some((path, text))
 }
 
-/// The shell command for one event. It reads and drops the hook's input, stays silent, and
-/// does nothing outside a RaKit pane. Hooks have no controlling terminal, hence the TTY path.
-pub(super) fn command(agent: Agent, event: &str) -> String {
+/// Never fall back to the socket for a malformed pane token or TTY.
+pub(super) fn command(agent: Agent, event: &str, scope: Scope) -> String {
+    let reply = if matches!(agent, Agent::Gemini | Agent::Antigravity) {
+        "\nprintf '{}'"
+    } else {
+        ""
+    };
+    let agent = agent.name();
+    let external = if scope != Scope::Remote {
+        let (base, path) = if scope == Scope::Development {
+            ("${RAKIT_DEV_AGENT_DIR-}", "agent.sock")
+        } else if cfg!(target_os = "macos") {
+            (
+                "${HOME-}",
+                "Library/Application Support/RaKit Native/agent.sock",
+            )
+        } else {
+            ("${XDG_RUNTIME_DIR-}", "rakit/agent.sock")
+        };
+        format!(
+            r#"if [ -z "${{RAKIT_AGENT_TOKEN+x}}" ]; then
+  case "{base}" in /*) sock="{base}/{path}" ;; *) exit 0 ;; esac
+  [ -S "$sock" ] && [ -O "$sock" ] && [ ! -L "$sock" ] || exit 0
+  printf 'v1;{agent};{event};%s\n' "$PPID" | /usr/bin/nc -U -w1 "$sock" >/dev/null 2>&1
+  exit 0
+fi
+"#
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"command cat >/dev/null{reply}
-marker=${{RAKIT_AGENT_TOKEN-}}
+{external}marker=${{RAKIT_AGENT_TOKEN-}}
 tty_path=${{RAKIT_AGENT_TTY-}}
 [ "${{#marker}}" -eq 32 ] || exit 0
 case "$marker" in *[!0-9a-f]*) exit 0 ;; esac
@@ -38,18 +73,11 @@ case "$tty_number" in ''|*[!0-9]*) exit 0 ;; esac
 [ -c "$tty_path" ] && [ -O "$tty_path" ] && [ ! -L "$tty_path" ] || exit 0
 {{ printf '\033]777;{MARK}%s;{agent};{event}\007' "$marker" > "$tty_path"; }} 2>/dev/null
 exit 0"#,
-        // These two read their hook's standard output as JSON.
-        reply = if matches!(agent, Agent::Gemini | Agent::Antigravity) {
-            "\nprintf '{}'"
-        } else {
-            ""
-        },
-        agent = agent.name(),
     )
 }
 
-fn handler(agent: Agent, event: &str) -> Value {
-    let command = command(agent, event);
+fn handler(agent: Agent, event: &str, scope: Scope) -> Value {
+    let command = command(agent, event, scope);
     match agent {
         // Gemini CLI counts in milliseconds.
         Agent::Gemini => json!({ "type": "command", "command": command, "timeout": 2000 }),
@@ -58,24 +86,27 @@ fn handler(agent: Agent, event: &str) -> Value {
     }
 }
 
-fn group(agent: Agent, matcher: Option<&str>, event: &str) -> Value {
+fn group(agent: Agent, matcher: Option<&str>, event: &str, scope: Scope) -> Value {
     let mut group = Map::new();
     if let Some(matcher) = matcher {
         group.insert("matcher".into(), matcher.into());
     }
-    group.insert("hooks".into(), json!([handler(agent, event)]));
+    group.insert("hooks".into(), json!([handler(agent, event, scope)]));
     group.into()
 }
 
 /// A file RaKit alone owns: Copilot reads every file in its hooks directory, and Amp every
 /// plugin.
-pub(super) fn owned(agent: Agent) -> Option<String> {
+pub(super) fn owned(agent: Agent, scope: Scope) -> Option<String> {
     match agent {
+        Agent::Amp if scope == Scope::Remote => {
+            Some(AMP.replace("const local = true", "const local = false"))
+        }
         Agent::Amp => Some(AMP.to_owned()),
         Agent::Copilot => {
             let mut hooks = Map::new();
             for &(name, matcher, event) in agent.hooks() {
-                let mut entry = handler(agent, event);
+                let mut entry = handler(agent, event, scope);
                 if let Some(matcher) = matcher {
                     entry["matcher"] = matcher.into();
                 }
@@ -90,13 +121,13 @@ pub(super) fn owned(agent: Agent) -> Option<String> {
     }
 }
 
-fn antigravity_entry() -> Value {
+fn antigravity_entry(scope: Scope) -> Value {
     let mut entry = Map::new();
     for &(name, matcher, event) in Agent::Antigravity.hooks() {
         // Only tool events take matcher groups.
         let value = match matcher {
-            Some(matcher) => group(Agent::Antigravity, Some(matcher), event),
-            None => handler(Agent::Antigravity, event),
+            Some(matcher) => group(Agent::Antigravity, Some(matcher), event, scope),
+            None => handler(Agent::Antigravity, event, scope),
         };
         entry.insert(name.into(), json!([value]));
     }
@@ -143,19 +174,19 @@ pub(super) fn merge(
     agent: Agent,
     path: &Path,
     original: &str,
-    install: bool,
+    install: Option<Scope>,
 ) -> Result<Option<String>, &'static str> {
     let flat = agent == Agent::Droid && path.file_name().is_some_and(|name| name == "hooks.json");
     let before = parse(original, !flat && agent != Agent::Antigravity)?;
     let mut config = before.clone();
     let root = config.as_object_mut().ok_or(INVALID)?;
     if agent == Agent::Antigravity {
-        if install {
-            root.insert(ENTRY.into(), antigravity_entry());
+        if let Some(scope) = install {
+            root.insert(ENTRY.into(), antigravity_entry(scope));
         } else {
             root.shift_remove(ENTRY);
         }
-    } else if install {
+    } else if let Some(scope) = install {
         let hooks = if flat {
             root
         } else {
@@ -165,7 +196,7 @@ pub(super) fn merge(
                 .ok_or(INVALID)?
         };
         for &(name, matcher, event) in agent.hooks() {
-            let wanted = group(agent, matcher, event);
+            let wanted = group(agent, matcher, event, scope);
             let groups = hooks
                 .entry(name)
                 .or_insert_with(|| json!([]))

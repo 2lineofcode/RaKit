@@ -1,7 +1,7 @@
 //! Opening the Command Palette and carrying out its choice.
 
 use super::{Axis, Workspace};
-use crate::palette::{Choice, Event, Palette};
+use crate::palette::{AgentTarget, Choice, Event, Palette};
 use gpui::{prelude::*, *};
 
 impl Workspace {
@@ -29,17 +29,13 @@ impl Workspace {
                 Event::Close => None,
             };
             this.palette = None;
-            if let Some(dashboard) = &this.dashboard {
-                dashboard.focus(window, cx);
-            } else if let Some(tab) = this.tabs.get(this.active_tab) {
-                this.focus(tab.active, window, cx);
-            }
+            this.focus_active(window, cx);
             if let Some(choice) = choice {
                 this.run_choice(choice, window, cx);
             }
         });
         self.palette = Some((palette, events));
-        self.refresh_agents(cx);
+        self.refresh_palette_agents(cx);
         cx.notify();
     }
 
@@ -70,9 +66,10 @@ impl Workspace {
             Choice::StartProject(name) => self.open_project(name, true, window, cx),
             Choice::ProjectFolder(path) => self.open_project_folder(path, window, cx),
             Choice::LocateProject(path) => self.locate_project(path, window, cx),
-            Choice::AgentPane(id) => {
+            Choice::Agent(AgentTarget::Pane(id)) => {
                 self.focus_agent(id, window, cx);
             }
+            Choice::Agent(AgentTarget::External(id)) => self.focus_external(id, window, cx),
             Choice::Ssh(id) => self.choose_ssh_host(Some(id), window, cx),
             Choice::Database(id) => {
                 self.open_database(window, cx);
@@ -135,7 +132,6 @@ impl Workspace {
             }
             Choice::NameProject => self.open_palette("workspace: ", window, cx),
             Choice::ReopenTab => self.reopen_tab(window, cx),
-            Choice::AgentDashboard => self.open_dashboard(window, cx),
             Choice::AgentInbox => self.open_palette("agents:", window, cx),
             Choice::Broadcast => self.broadcast(window, cx),
             Choice::Terminal => self.switch_page(super::Page::Terminal, window, cx),

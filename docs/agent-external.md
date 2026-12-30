@@ -1,94 +1,59 @@
-# External sessions in Agent Dashboard
+# External sessions in Agent Inbox
 
-**Proposal only.** The current [shell hooks](../crates/rakit-terminal/src/agent/hooks.rs) and [Amp extension](../crates/rakit-terminal/src/agent/amp.ts) use a RaKit pane token. The socket, setting and external cards described below are proposed work.
+RaKit can show local CLI agents running in other applications alongside agents in RaKit panes. Tracking and external notifications are independent opt-ins. Both default to off.
 
-## Goal
+## Setup
 
-Show hook status for Claude Code, Codex and other agents running in iTerm, Terminal.app, VS Code or another local app. Keep existing RaKit pane sessions working as they do today.
+1. Open a normal profile and go to **Settings → Terminal → Agents**. Turn on **Track agents outside RaKit**.
+2. Choose **Install hooks** for each agent you use, including agents with hooks installed before external tracking was added. The installer replaces RaKit's old commands. It leaves unrelated hooks in place. Restart the agent. For Codex, review and trust the hooks in `/hooks`.
+3. Optionally enable **External agent notifications** for requests for input, completed turns and failures. The **Agent notifications** switch controls RaKit panes separately. When RaKit is active it shows a toast, otherwise it requests a system notification.
+4. Press **Option+A** or enter `agents:` in the Command Palette. An existing external agent appears on its next hook event.
 
-This proposal excludes agents on remote hosts connected outside RaKit, sending text to external agents and session history.
+Shell hooks require `/usr/bin/nc` with Unix socket support. On Ubuntu install `netcat-openbsd` and check that `/usr/bin/nc` selects it. Linux sessions must share the same absolute `XDG_RUNTIME_DIR`. Amp uses Node's socket API.
 
-## Event flow
+## Development profile
 
-```text
-agent -> hook (sh)
-          |- RAKIT_AGENT_TOKEN present -> OSC to the pane TTY (existing behavior)
-          '- token absent -> one line over a Unix socket -> RaKit -> Agent Dashboard
-```
-
-## Message format
-
-Each connection would carry one line of at most 64 bytes.
-
-```text
-v1;<agent>;<event>;<ppid>
-```
-
-Example external branch for a Claude hook
+1. Stop any existing watcher and app before running `make run-isolated`. Keep that watcher running.
+2. Enable **Settings → Terminal → Agents → Track agents outside RaKit**. Optionally enable **External agent notifications**. Open Agent Inbox.
+3. In another terminal in this checkout, run one of the following commands. Use separate terminals to see both agents at once.
 
 ```sh
-[ -S "$sock" ] && [ -O "$sock" ] || exit 0
-printf 'v1;claude;prompt;%s\n' "$PPID" | /usr/bin/nc -U -w1 "$sock" >/dev/null 2>&1
-exit 0
+scripts/dev-agent claude
+scripts/dev-agent codex
 ```
 
-- Reuse the existing events (`start`, `end`, `prompt`, `resume`, `blocked`, `done`, `failed`, `cancelled`).
-- Discard hook input with `cat >/dev/null`. Never extract prompts, responses or session IDs.
-- Get the working directory from the agent process using `proc_pidinfo` on macOS or `/proc/<pid>/cwd` on Linux. This avoids a helper binary and shell-side JSON parsing.
-- For Amp, use `node:net` in `amp.ts` and send `process.pid`.
+The launcher needs Python 3, the selected CLI on `PATH` and the same `nc` support as normal shell hooks. It preserves the current directory and forwards additional arguments. For a different isolated profile, set the same absolute `RAKIT_DATA_DIR` for RaKit and the launcher.
 
-In a macOS experiment with a mock listener, `/bin/sh` sent a message via `nc -U -w1` in about 11 ms. `$PPID` identified the caller. Without a listener the command failed in about 7 ms. The experiment did not cover real agent hooks or Linux.
+RaKit writes two hook templates in the isolated profile's private `agents/` directory. The launcher checks the listener, creates a temporary `CLAUDE_CONFIG_DIR` or `CODEX_HOME` there and removes it when the CLI exits. It clears inherited pane markers and leaves your normal CLI files untouched. Review and approve the RaKit hooks in `/hooks` on each Codex launch. A fresh CLI configuration may also require sign-in or workspace trust. As with any CLI invocation, the agent still has access to the working directory and inherited environment. Use a disposable project and test account. After a forced launcher termination, a temporary directory may remain.
 
-## Socket
+## Using Agent Inbox
 
-- Use `~/Library/Application Support/RaKit Native/agent.sock` on macOS and `$XDG_RUNTIME_DIR/rakit/agent.sock` on Linux.
-- Keep the socket outside `~/Documents/RaKit`. Hooks in other terminals could trigger Documents permission prompts, and Documents may sync.
-- Set directory permissions to `0700` and verify the peer UID with `getpeereid` or the platform equivalent.
-- Remove a stale socket only if no listener responds. Remove the app's socket on quit.
-- Keep the listener off for isolated profiles. Tests supply a separate path.
+When RaKit detects a local or tracked external agent, **Agent Inbox** appears on the right of the composer’s folder and branch row. The badge counts only agents waiting for input and disappears at zero. Click the button to open the searchable list above it. When the composer is hidden, use **Option+A** (**Alt+A** on Linux) or the Command Palette.
 
-## Session identity and lifetime
+Agents waiting for input appear first. Type after `agents:` to search the displayed name, status or location. RaKit sessions show their tab and pane numbers and the tab title. External entries show the source application or **Outside RaKit**, plus the working directory when available.
 
-Walk up the process tree from the supplied PID using the same name matching as [agent_named](../crates/rakit-app/src/pane/attach/agent.rs). Ignore mismatches and processes owned by another UID.
+Select an entry with the arrow keys and Enter or click it. For RaKit panes, selection switches to the agent's tab and focuses its pane. On macOS and Linux X11, selecting a recognized external application requests focus for that app. The desktop decides which window receives focus. RaKit cannot select a specific tab in another application. Press Escape or **Option+A** to dismiss the list.
 
-Identify a session by agent, PID and process start time. Keep the same card across `/clear`. While external sessions exist, check every five seconds for exited agents and remove their cards even if no `end` event arrived. Keep up to 64 external sessions and a bounded event queue in memory.
+External agents cannot receive context from RaKit. Disabling tracking clears external entries and stops the listener. It leaves installed hooks and running agents alone.
 
-## Limitations
+## Event delivery and privacy
 
-| Situation | Expected behavior |
+[Shell hooks](../crates/rakit-terminal/src/agent/hooks/config.rs) discard standard input. Inside RaKit, hooks and the [Amp plugin](../crates/rakit-terminal/src/agent/amp.ts) use the pane token and TTY. Only local hooks with no pane token attempt external delivery. **Copy for SSH** keeps the pane-only behavior.
+
+Each connection carries a line of up to 64 bytes, for example `v1;claude;prompt;12345` followed by a newline. The fields are version, agent name, event kind and PID. Shell hooks report the parent PID. Amp reports its own PID. No prompts, responses or conversation IDs are sent. RaKit keeps up to 64 live external sessions in memory.
+
+| Platform | Unix socket |
 | --- | --- |
-| RaKit is closed | Events are lost. Nothing queues on disk. |
-| The agent started before RaKit | Its card appears on the next event. |
-| A Claude Code turn is cancelled with Esc or Ctrl+C | The card may stay **Running** until the next prompt. RaKit cannot see these keystrokes and Claude Code has no corresponding hook. Codex has an `Interrupt` hook. |
-| An agent lacks a permission hook, as with Antigravity | It never enters **Waiting for you**. |
-| Another app or a headless process launches an agent | The session appears if the launcher loads user hooks. |
-| An app starts from a RaKit pane, for example via `code .` | The app inherits the pane token. As today, its agent reports to the originating pane. |
+| macOS | `~/Library/Application Support/RaKit Native/agent.sock` |
+| Linux | `$XDG_RUNTIME_DIR/rakit/agent.sock` |
+| Isolated profile on either platform | `$RAKIT_DATA_DIR/agents/agent.sock` (default `target/dev-profile/agents/agent.sock`) |
 
-## Dashboard and settings
+The [listener](../crates/rakit-terminal/src/agent/external.rs) requires a private directory owned by the current user. It checks peer credentials and process ancestry, derives the working directory from the process and uses agent, PID and process start time as the identity. A reset such as `/clear` keeps the same card. Every five seconds while sessions exist, the listener checks for exited processes. It keeps no session history or on-disk event queue.
 
-Reuse `agent_card` with an **Outside RaKit** badge from `ui::badge` in place of “Tab n · Pane n”. Apply the same status, agent and project filters, search and Git summary. Initially, external cards would be read-only, with no click action, Manage Worktree button, agent inbox entry or notification.
+## Limitations and troubleshooting
 
-Add **Track agents outside RaKit** to Settings, off by default. Store the switch in a new optional key in `native-settings.json`. Leave the socket closed when disabled.
-
-Updated hook commands would require a one-time reinstall through Settings. Preserve `MARK` so installation replaces older commands without duplicating them.
-
-## Proposed implementation
-
-| Location under `crates/` | Responsibility |
-| --- | --- |
-| `rakit-terminal/src/agent/hooks.rs` and `amp.ts` | External branch in each hook |
-| New `rakit-terminal/src/agent/external.rs` | Listener, parser, process lookup and session registry using `AgentState` |
-| `rakit-app/src/workspace/dashboard.rs` | Combine pane sessions and external sessions |
-| `rakit-app/src/settings.rs` | Opt-in switch |
-
-The app would own the listener thread and stop it when the user disables tracking or quits.
-
-## Rollout
-
-1. Implement the listener, hooks, setting and read-only cards. Test parsing, size limits, non-agent senders, process exit, stale sockets and hook commands run via `sh` against a test listener.
-2. Verify each agent, starting with Claude Code and Codex. Check whether `$PPID` identifies the agent, which process name appears and whether the sandbox permits `nc`.
-3. Consider **Waiting for you** notifications, displaying the source app name and focusing that app when a card is clicked.
-
-## Proposed decision
-
-If implemented, add a new entry to [the decision log](decisions.md) extending D22. Today hooks stay silent outside RaKit panes. With explicit opt-in, they would send only the agent name, event type and PID to a local socket. RaKit would neither inspect nor store conversation content.
+- Events while RaKit is closed are lost. A sandbox, missing hook trust or a launcher that skips user hooks can prevent delivery. Check the hook installation and restart the agent.
+- If the listener cannot start, check the socket directory owner and permissions (0700) and whether another instance owns the socket. Toggle tracking off and back on after resolving the problem.
+- An app launched from a RaKit pane can inherit the pane token and keep reporting to that pane. Remote agents started outside RaKit are outside the scope of tracking.
+- Status depends on [provider events](../crates/rakit-terminal/src/agent/hooks/events.rs). Claude Code cancellation may leave **Running** until the next event. Codex reports interrupts. Amp and Antigravity do not report requests for approval.
+- A terminal multiplexer or an intermediate launcher can obscure the source application. Wayland sessions display source labels without activation. Window managers can decline focus requests.

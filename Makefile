@@ -12,6 +12,7 @@ help:
 	  '  make deps          Fetch the crates pinned in Cargo.lock' \
 	  '  make run           Run with automatic rebuilds using the normal profile' \
 	  '  make run-isolated  Run with the profile in target/dev-profile' \
+	  '  scripts/dev-agent {claude|codex}  Test external tracking in the isolated profile' \
 	  '  make build         Build the release binary at target/agent/release/rakit-app' \
 	  '  make install       Install the app and desktop entry under ~/.local' \
 	  '  make bundle-linux  Create a .deb package in target/agent/release/bundle' \
@@ -64,6 +65,7 @@ help:
 	  '  make deps          Fetch the crates pinned in Cargo.lock' \
 	  '  make run           Run with automatic rebuilds using the normal profile' \
 	  '  make run-isolated  Run with the profile in target/dev-profile' \
+	  '  scripts/dev-agent {claude|codex}  Test external tracking in the isolated profile' \
 	  '  make build         Build RaKit.app in release mode' \
 	  '  make install       Build and install RaKit.app in /Applications' \
 	  '  make bundle-macos  Create a disk image (.dmg)' \

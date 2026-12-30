@@ -4,6 +4,7 @@
 //! licensed under AGPL-3.0. Copyright (C) 2020-2026 Denver Technologies, Inc.
 //! Only event kinds cross the PTY: never prompts or responses.
 
+pub mod external;
 pub mod hooks;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

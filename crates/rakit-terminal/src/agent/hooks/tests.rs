@@ -1,4 +1,3 @@
-use super::config::command;
 use std::{
     fs,
     io::{Read, Write},
@@ -94,12 +93,11 @@ fn rejects_malformed_and_oversized_files_untouched() {
 }
 
 #[test]
-fn a_hook_is_silent_and_only_writes_inside_a_pane() {
+fn a_hook_is_silent_without_a_pane_or_listener() {
     for agent in Agent::ALL.into_iter().filter(|&agent| agent != Agent::Amp) {
         let output = std::process::Command::new("/bin/sh")
-            .args(["-c", &command(agent, "done")])
-            .env_remove("RAKIT_AGENT_TOKEN")
-            .env_remove("RAKIT_AGENT_TTY")
+            .args(["-c", &local_command(agent, "done")])
+            .env_clear()
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -120,7 +118,7 @@ fn a_hook_in_a_pane_writes_only_its_event_to_the_terminal() {
         .unwrap();
     let token = "0123456789abcdef0123456789abcdef";
     let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", &command(Agent::Claude, "blocked")])
+        .args(["-c", &local_command(Agent::Claude, "blocked")])
         .env("RAKIT_AGENT_TOKEN", token)
         .env("RAKIT_AGENT_TTY", pair.master.tty_name().unwrap())
         .stdin(std::process::Stdio::piped())
@@ -191,5 +189,76 @@ fn every_agent_has_text_to_copy_to_a_server() {
         let (path, text) = remote_config(agent).unwrap();
         assert!(path.starts_with("~/."));
         assert!(text.contains(MARK));
+        assert!(!text.contains("/usr/bin/nc"));
+        if agent == Agent::Amp {
+            assert!(text.contains("const local = false"));
+        }
     }
+}
+
+#[test]
+fn reinstall_upgrades_pane_only_commands_without_duplicates() {
+    for agent in Agent::ALL {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        let (_, old) = remote_config(agent).unwrap();
+        fs::write(&path, &old).unwrap();
+        assert!(!configured(agent, &path).unwrap());
+        edit(agent, &path, true).unwrap();
+        assert!(configured(agent, &path).unwrap());
+        let new = fs::read_to_string(path).unwrap();
+        assert_eq!(new.matches(MARK).count(), old.matches(MARK).count());
+    }
+}
+
+#[test]
+fn external_hook_reports_only_the_event_and_parent_without_a_token() {
+    use std::{
+        os::unix::net::UnixListener,
+        process::{Command, Stdio},
+    };
+
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = home.path().join(if cfg!(target_os = "macos") {
+        "Library/Application Support/RaKit Native"
+    } else {
+        "rakit"
+    });
+    fs::create_dir_all(&directory).unwrap();
+    let listener = UnixListener::bind(directory.join("agent.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut hook = Command::new("/bin/sh");
+    hook.args(["-c", &local_command(Agent::Claude, "blocked")])
+        .env_clear()
+        .env("HOME", home.path())
+        .env("XDG_RUNTIME_DIR", home.path())
+        .env("RAKIT_AGENT_TOKEN", "invalid");
+    assert!(hook.output().unwrap().status.success());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    if !std::path::Path::new("/usr/bin/nc").exists() {
+        return;
+    }
+    let mut child = hook
+        .env_remove("RAKIT_AGENT_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"prompt":"private"}"#)
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut line = String::new();
+    stream.read_to_string(&mut line).unwrap();
+    assert_eq!(line, format!("v1;claude;blocked;{}\n", std::process::id()));
 }

@@ -297,7 +297,15 @@ impl SettingsPanel {
             return crate::ui::toggle(id, false, theme).into_any_element();
         }
         let on = choice.value == Value::Bool(true);
-        if (id == "/systray/networkSpeed" && !bar.enabled)
+        if matches!(
+            id,
+            "/terminal/externalAgents" | "/terminal/notifyExternalAgents"
+        ) && self.data.is_none()
+        {
+            return disabled(crate::ui::toggle(id, false, theme).into_any_element(), true);
+        }
+        if (id == "/terminal/notifyExternalAgents" && !Prefs::get(cx).settings.external_agents)
+            || (id == "/systray/networkSpeed" && !bar.enabled)
             || (id.starts_with("/systray/popupSections/") && !bar.has_item())
         {
             return disabled(crate::ui::toggle(id, on, theme).into_any_element(), true);
