@@ -11,6 +11,21 @@ pub(crate) struct Integration {
 }
 
 impl Integration {
+    pub(crate) fn finish_history_read(&self) {
+        use std::time::{Duration, Instant};
+
+        let Some(dir) = &self.directory else { return };
+        // Publish cancellation before checking the marker so a late reader skips history.
+        let _ = fs::File::create_new(dir.path().join("closing"));
+        let reading = dir.path().join("reading-history");
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while fs::symlink_metadata(&reading).is_ok_and(|file| file.len() == 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     pub(crate) fn request_kube(&self) -> io::Result<()> {
         use std::{
             io::Write,

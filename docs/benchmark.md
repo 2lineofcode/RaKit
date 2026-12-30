@@ -124,6 +124,162 @@ On the same Linux host, release builds at `719e7f0` with the separate Powerlevel
 
 A third arm in each round requested the context for a `kubectl get pods` draft without submitting it. From the first composer request to a result (including no configured context) took a median 66 ms (64–72) with an initially empty theme cache and 8 ms (7–8) with a compiled dump. Separate checks used a temporary kubeconfig to verify the returned context and the rendered raw Zsh prompt. No cluster calls were required. macOS remains unmeasured.
 
+### macOS local terminal readiness, 30 December 2026
+
+Release builds at `a22e526` (includes `ce9c98e`) and the same revision with local Zsh catalog, theme detection and TTY lookup changes. Apple M1 MacBook Pro, 8 GB, macOS 26.7.1, battery, Rust 1.100.0 and system Zsh 5.9. The harness ran natively on arm64. System Zsh is universal, and the installed mise, Node and gitstatus executables have arm64 code. No Rosetta transition was needed for these tools. This is a latency pilot, outside the AC-powered release gate.
+
+All cells give **median / p95 / min / max in milliseconds** over 20 sessions per build and condition. The p95 is the 19th sorted observation. Each PTY pair ran consecutively, reversing build order across rounds. The temporary release harness used the home directory, a minimal launch environment with system PATH, isolated RaKit data, a 100 × 36 PTY and the workspace's data directory check. It polled every 200 µs from `Terminal::start_local` until the decoder published an idle prompt, submitted `:` immediately and required a new idle revision with status zero. This includes the cost of delivering and decoding the catalog. No shell output was recorded. These PTY measurements exclude app startup, window rendering and human input.
+
+The final daily comparison below reached **173.81 ms warm** and **180.01 ms cold** with the existing completion dump. Without a dump it took **392.02 ms**. Warm readiness missed the 150 ms target. The daily shell control alone took 153.69 ms. Cold p95 increased for completed commands and for readiness with an empty completion dump.
+
+#### Local PTY comparison
+
+Cold means a fresh profile and XDG cache with access to the existing gitstatus executable. Warm reuses a separate primed profile and cache per arm. Neither flushes the OS page cache nor removes user caches. The daily configuration uses Antigen's own existing completion dump outside XDG. The separate completion experiment below isolates that cost. Empty uses an empty user dot directory with macOS global startup files. The theme fixture loads the installed Powerlevel10k theme and user theme settings directly, without the daily plugin manager. Warm theme runs required a compiled dump after an idle priming session.
+
+| Zsh configuration | Build | First idle prompt | Start to successful command | Prompt to successful command |
+|---|---|---:|---:|---:|
+| Daily warm | Before | 185.08 / 206.35 / 182.29 / 229.66 | 225.03 / 247.28 / 221.40 / 270.88 | 39.07 / 45.00 / 38.43 / 51.41 |
+| Daily warm | After | 174.80 / 190.92 / 171.69 / 191.26 | 208.58 / 225.23 / 202.77 / 290.49 | 31.70 / 43.77 / 30.57 / 117.74 |
+| Daily cold | Before | 191.81 / 226.18 / 186.49 / 314.90 | 232.72 / 270.32 / 225.43 / 359.35 | 40.47 / 46.06 / 38.19 / 46.14 |
+| Daily cold | After | 180.12 / 192.17 / 171.49 / 204.88 | 211.67 / 225.38 / 202.49 / 238.37 | 31.94 / 34.25 / 30.95 / 35.94 |
+| Empty warm | Before | 24.90 / 26.15 / 23.02 / 37.26 | 25.70 / 26.94 / 23.82 / 38.30 | 0.79 / 1.04 / 0.77 / 1.07 |
+| Empty warm | After | 20.10 / 21.66 / 19.21 / 21.71 | 20.76 / 22.19 / 19.73 / 22.51 | 0.52 / 0.80 / 0.51 / 0.82 |
+| Empty cold | Before | 24.85 / 26.77 / 22.71 / 28.12 | 25.72 / 27.79 / 23.54 / 28.90 | 0.79 / 1.04 / 0.77 / 1.09 |
+| Empty cold | After | 19.87 / 21.14 / 18.49 / 30.78 | 20.49 / 21.66 / 19.02 / 31.31 | 0.53 / 0.78 / 0.51 / 0.80 |
+| Theme warm | Before | 65.66 / 77.37 / 62.77 / 78.52 | 71.49 / 84.48 / 68.60 / 84.66 | 5.88 / 6.25 / 5.74 / 7.29 |
+| Theme warm | After | 59.88 / 76.11 / 55.11 / 101.49 | 64.41 / 80.65 / 59.63 / 106.45 | 4.54 / 5.25 / 4.38 / 5.78 |
+| Theme cold | Before | 95.41 / 108.23 / 91.18 / 114.26 | 101.37 / 114.13 / 96.98 / 120.30 | 5.83 / 6.57 / 5.68 / 6.61 |
+| Theme cold | After | 89.31 / 94.92 / 85.54 / 122.87 | 93.78 / 99.53 / 89.98 / 127.44 | 4.51 / 4.74 / 4.40 / 4.89 |
+
+The daily warm median improved by 10.3 ms to ready and 16.5 ms to the completed command. One changed warm command took 117.7 ms after readiness. The median cold prompt met 200 ms with Antigen's cache present. The warm daily result still exceeds 150 ms.
+
+#### Shell controls
+
+A separate 20-round alternating control used `forkpty` with the system login shell, the same dimensions, environment and directory, temporary startup wrappers and a final `precmd` marker. History was disabled before the first input. The daily wrappers restored the home dot directory while sourcing the user files. The control has a different launcher and marker reader, so differences from RaKit include harness overhead.
+
+| Control | First marker | Start to second marker after successful command | Between markers |
+|---|---:|---:|---:|
+| Empty user files | 14.29 / 17.36 / 13.54 / 17.64 | 14.40 / 17.46 / 13.63 / 17.76 | 0.10 / 0.12 / 0.07 / 0.12 |
+| Daily files | 153.69 / 164.86 / 145.62 / 259.56 | 175.04 / 188.38 / 167.10 / 284.21 | 21.25 / 24.65 / 20.62 / 27.67 |
+
+#### Repeat runs and completion cache
+
+After adding a tracing guard and correcting a substring expansion for catalogs above 64 KiB, a second release build repeated the daily comparison. A separate control redirected only the Antigen precmd function's completion dump to the test cache and checked that the dump was created. The cold completion rows include a full rebuild. The warm completion rows reuse that generated dump. They do not clear the plugin manager's own compiled loader. RaKit leaves both compinit and its security checks intact.
+
+| Configuration | Build | First idle prompt | Start to successful command | Prompt to successful command |
+|---|---|---:|---:|---:|
+| Daily warm | Before | 188.90 / 209.67 / 183.22 / 225.52 | 229.97 / 249.94 / 223.21 / 265.63 | 39.45 / 43.18 / 38.26 / 44.31 |
+| Daily warm | After | 173.81 / 190.57 / 170.40 / 218.90 | 206.96 / 222.03 / 202.84 / 253.25 | 32.18 / 39.00 / 30.85 / 42.86 |
+| Daily cold | Before | 190.24 / 206.41 / 184.66 / 213.45 | 230.67 / 246.32 / 224.18 / 252.79 | 39.56 / 41.36 / 38.56 / 42.33 |
+| Daily cold | After | 180.01 / 203.42 / 172.34 / 296.09 | 211.90 / 262.15 / 203.29 / 329.84 | 31.87 / 40.01 / 30.95 / 86.18 |
+| Empty completion dump | Before | 406.69 / 494.63 / 394.45 / 546.83 | 445.88 / 534.40 / 432.84 / 593.99 | 39.20 / 47.71 / 38.39 / 50.59 |
+| Empty completion dump | After | 392.02 / 521.36 / 383.60 / 526.38 | 424.65 / 559.15 / 415.82 / 561.56 | 31.96 / 35.19 / 30.77 / 37.79 |
+| Reused completion dump | Before | 186.70 / 224.06 / 180.35 / 225.91 | 226.41 / 266.70 / 218.60 / 281.57 | 40.10 / 46.84 / 38.20 / 57.51 |
+| Reused completion dump | After | 175.93 / 196.41 / 169.83 / 213.27 | 207.69 / 228.58 / 200.88 / 246.58 | 31.49 / 37.51 / 30.64 / 44.27 |
+
+One additional run overlapped other Rust builds. These figures illustrate scheduling variability on the shared machine. The changed warm tail was worse in this run.
+
+| Concurrent builds | Build | First idle prompt | Start to successful command | Prompt to successful command |
+|---|---|---:|---:|---:|
+| Daily warm | Before | 233.75 / 287.91 / 189.03 / 296.02 | 283.31 / 350.18 / 229.02 / 380.34 | 46.48 / 84.32 / 38.84 / 96.65 |
+| Daily warm | After | 219.27 / 619.50 / 171.70 / 944.66 | 280.35 / 725.59 / 202.71 / 1042.07 | 45.06 / 97.41 / 31.02 / 106.09 |
+| Daily cold | Before | 235.10 / 348.44 / 194.22 / 627.06 | 287.05 / 427.44 / 234.59 / 823.66 | 50.77 / 109.90 / 40.37 / 196.60 |
+| Daily cold | After | 223.15 / 354.73 / 177.92 / 644.80 | 262.54 / 404.16 / 208.94 / 706.26 | 39.98 / 54.21 / 31.02 / 61.46 |
+
+#### Startup phases
+
+Separate alternating release probes timestamped the PTY worker and Zsh startup files with wall time and `EPOCHREALTIME`. Each row is a duration. The global intervals include the transitions between wrapper files. The catalog interval ends immediately before writing the ready OSC. The totals above use the decoded prompt instead. Probe overhead and separately sampled medians prevent summing the rows to reconstruct a session.
+
+| Phase | Before | After |
+|---|---:|---:|
+| Synchronous session creation (daily warm repeat, overlaps worker) | 0.06 / 0.07 / 0.05 / 0.08 | 0.06 / 0.09 / 0.05 / 0.11 |
+| Open PTY and configure descriptors | 1.47 / 1.72 / 1.37 / 3.31 | 1.50 / 1.89 / 1.27 / 2.56 |
+| Prepare files, cwd and command | 1.35 / 1.67 / 1.28 / 2.66 | 1.36 / 1.86 / 1.20 / 1.98 |
+| Spawn process | 0.60 / 0.70 / 0.54 / 2.78 | 0.63 / 0.71 / 0.50 / 1.22 |
+| Spawn return to user .zshenv wrapper | 5.16 / 6.39 / 4.54 / 9.05 | 5.01 / 6.42 / 4.22 / 6.70 |
+| .zshenv | 0.30 / 0.33 / 0.28 / 0.86 | 0.31 / 0.34 / 0.28 / 0.38 |
+| Global profile including path_helper | 2.43 / 2.86 / 2.23 / 5.58 | 2.36 / 2.62 / 2.19 / 2.64 |
+| .zprofile | 0.20 / 0.24 / 0.18 / 0.50 | 0.19 / 0.24 / 0.17 / 0.46 |
+| Global zshrc including locale check | 6.68 / 7.36 / 6.16 / 16.24 | 6.47 / 7.06 / 6.19 / 7.20 |
+| .zshrc including theme detection | 93.10 / 108.71 / 89.60 / 174.43 | 91.26 / 98.31 / 85.16 / 131.71 |
+| Transition to .zlogin | 0.17 / 0.18 / 0.13 / 0.19 | 0.16 / 0.20 / 0.14 / 0.25 |
+| .zlogin before integration | 0.06 / 0.26 / 0.06 / 0.31 | 0.07 / 0.24 / 0.06 / 0.25 |
+| Source integration | 6.74 / 7.15 / 6.38 / 7.25 | 3.63 / 3.89 / 3.47 / 3.93 |
+| Transition to first hook | 0.12 / 0.16 / 0.08 / 0.16 | 0.08 / 0.11 / 0.06 / 0.11 |
+| First precmd hooks before catalog | 52.47 / 58.63 / 50.38 / 59.69 | 53.92 / 62.26 / 50.44 / 64.69 |
+| Catalog through write | 17.19 / 17.90 / 16.95 / 21.24 | 9.54 / 9.80 / 9.31 / 10.38 |
+
+An additional 20 sessions with Zsh profiling enabled measured inclusive plugin times through the first precmd. For each family the largest inclusive function time was used. Nested times overlap, including compaudit inside compinit.
+
+| Function or family | Changed build |
+|---|---:|
+| Antigen | 59.41 / 75.44 / 54.32 / 75.86 |
+| mise | 24.41 / 42.81 / 22.81 / 47.31 |
+| compaudit | 17.04 / 19.29 / 16.40 / 20.54 |
+| compinit | 26.30 / 29.30 / 25.53 / 33.26 |
+| Autosuggestions | 10.86 / 13.64 / 10.50 / 14.49 |
+| Syntax highlighting | 3.79 / 4.62 / 3.64 / 6.02 |
+
+In the separate Powerlevel10k fixture, Zsh profiling at the first preexec measured `_p9k_precmd` at 49.39 / 56.64 / 45.38 / 58.48 ms cold and 18.88 / 23.29 / 17.85 / 24.26 ms warm in the changed build. These 20 alternating pairs used the same cache rules as the theme comparison.
+
+#### Scope and compatibility
+
+The session allocates its grid and bounded channels before returning. The PTY worker validates the data directory and cwd, creates the PTY, writes integration files and launches the login shell. New Tab and Split use the same local path. The output observer waits on the channel without a fixed timer. The default RaKit composer can focus and accept draft text before an idle prompt. Submission requires an actual shell cwd and a non-busy shell. No ready marker moved, and no shell or plugin was prestarted.
+
+The catalog now filters arrays in bulk, joins alias pairs once and still cuts oversized catalogs between complete names. Notification setup reuses Zsh's controlling TTY only when stdin identifies the same device, falling back to `tty`. The Powerlevel10k check uses a Zsh pattern for small regular files and retains streaming grep for large files or tracing. These changes add no resident service or cache.
+
+The Linux-specific global completion link does not apply to macOS. Here `/etc/zprofile` invokes `path_helper` and `/etc/zshrc` checks the locale. The login files had no direct Homebrew shellenv, NVM, SDKMAN, pyenv, rbenv or conda loader. The daily session used mise. No NVM selection, Node hashing shortcut or deferred Kubernetes hook was active. The daily prompt had no Powerlevel10k precmd or gitstatus function in either control or integrated runs, despite a theme reference. A separate theme fixture confirmed cache reuse. The local Instant Prompt guards remain enabled. No timings for inactive optimizations are inferred from the Linux measurements.
+
+#### New Tab and Split Pane
+
+A temporary release window at the same revision alternated the original and optimized startup scripts in one process before the history shutdown fix below. The development app was stopped. The isolated window started in the RaKit repository using the daily Zsh configuration and a temporary login wrapper. The driver called the workspace's New Tab and horizontal Split actions, kept the original pane open, closed each new pane after 750 ms and left 250 ms between actions. Each action ran 20 times per variant. History persistence was disabled by profile isolation.
+
+Times start inside the workspace action, excluding keyboard delivery and app launch. ScreenCaptureKit observed a colored marker attached to the focused pane with an editable composer. Only timestamps were retained. The first frame can accept a draft while the shell is still starting. The workspace observer sent `:` through the pane on the first decoded prompt and checked status zero on the next prompt. The event-loop row measures the interval from OSC decoding to the observer. All other rows are cumulative. Values are median / p95 / min / max in ms.
+
+| Milestone | Tab before | Tab after | Split before | Split after |
+|---|---:|---:|---:|---:|
+| Session returned | 0.28 / 0.32 / 0.21 / 0.37 | 0.28 / 0.35 / 0.12 / 0.37 | 0.21 / 0.32 / 0.07 / 0.34 | 0.21 / 0.33 / 0.10 / 0.38 |
+| Pane constructed | 0.41 / 0.49 / 0.30 / 0.57 | 0.41 / 0.53 / 0.17 / 0.56 | 0.33 / 0.46 / 0.12 / 0.52 | 0.34 / 0.54 / 0.17 / 0.65 |
+| Composer focus | 0.47 / 0.57 / 0.33 / 0.62 | 0.46 / 0.60 / 0.20 / 0.65 | 0.38 / 0.53 / 0.15 / 0.62 | 0.40 / 0.65 / 0.20 / 0.76 |
+| Action returned | 0.47 / 0.59 / 0.33 / 0.63 | 0.47 / 0.62 / 0.20 / 0.66 | 0.39 / 0.54 / 0.15 / 0.62 | 0.40 / 0.66 / 0.21 / 0.79 |
+| First render callback | 14.03 / 15.51 / 1.29 / 15.55 | 13.93 / 14.45 / 5.46 / 14.50 | 14.40 / 14.80 / 4.83 / 15.29 | 14.60 / 15.58 / 1.85 / 16.12 |
+| First visible composer frame | 37.01 / 55.64 / 24.70 / 56.05 | 36.42 / 54.42 / 27.64 / 54.51 | 36.92 / 38.86 / 29.13 / 43.23 | 36.93 / 54.90 / 26.49 / 56.08 |
+| Ready OSC decoded | 232.09 / 248.50 / 197.63 / 349.09 | 218.15 / 239.69 / 194.58 / 240.57 | 228.87 / 234.52 / 195.70 / 235.67 | 216.11 / 224.38 / 187.58 / 233.38 |
+| Command submitted | 232.18 / 248.55 / 197.71 / 349.20 | 218.76 / 239.77 / 194.70 / 240.69 | 229.05 / 234.65 / 195.74 / 235.78 | 217.38 / 226.01 / 187.66 / 233.47 |
+| Event-loop interval | 0.07 / 0.10 / 0.05 / 0.11 | 0.12 / 1.22 / 0.05 / 1.27 | 0.06 / 1.52 / 0.03 / 1.82 | 0.10 / 1.51 / 0.04 / 8.64 |
+| Command completed | 284.20 / 303.70 / 251.74 / 415.22 | 263.63 / 285.05 / 238.10 / 287.62 | 282.33 / 287.52 / 251.06 / 299.74 | 262.04 / 272.32 / 233.60 / 278.66 |
+
+#### Repeated split closure and Zsh history
+
+This follow-up uses the optimized startup scripts in both arms. Only the local shutdown path and history coordination changed. Zsh reads a nonempty history file after `.zlogin` and can save it again on hangup. The default lock is a sibling `.LOCK` symlink. Closing the master during the read or killing Zsh mid-save can leave that lock behind. The next Zsh waits for stale lock recovery before its first prompt. See Zsh 5.9 [startup](https://github.com/zsh-users/zsh/blob/zsh-5.9/Src/init.c) and [history locking](https://github.com/zsh-users/zsh/blob/zsh-5.9/Src/hist.c).
+
+To reproduce it without touching personal history, the temporary login wrapper pointed `HISTFILE` at 18,000 generated lines in a fresh test directory and enabled Zsh history only in that child. The release harness closed an 83 × 34 PTY via `Worker::stop` and `join` when the lock appeared, then started the next session in the same directory. Two independent lanes ran 20 pairs total with alternating order and separate files. This deliberately targets a race and uses minimal user startup files. The times do not predict typical daily startup.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Lock left behind | 20 of 20 | 0 of 20 |
+| Close to worker joined, ms | 55.91 / 56.04 / 51.78 / 56.05 | 8.14 / 10.29 / 6.96 / 10.92 |
+| Next session ready, ms | 10131.37 / 11157.93 / 9438.06 / 11308.25 | 24.06 / 30.77 / 22.43 / 35.81 |
+| Next command completed, ms | 10132.72 / 11158.72 / 9439.07 / 11309.28 | 24.83 / 32.12 / 23.22 / 36.97 |
+
+Waiting only for the initial read still stranded locks in 12 of 20 attempts. The worker now signals cancellation through the private integration directory before checking whether a read is underway. It allows up to 250 ms for the read before closing the PTY, then up to 250 ms for Zsh to exit after hangup. Both waits run on the retiring worker. The normal process and descendant cleanup still runs. RaKit never removes a history lock or switches locking protocols. A stalled filesystem or shell can exceed these bounds.
+
+A separate stress test kept a base session and repeated 120 opens and closes in the repository in one process per build. The first and last 20 waited for readiness. The middle 80 repeated three early cancellations at 30, 90 and 140 ms and one full session. With synthetic history, 41 of 60 completed-session attempts timed out at three seconds before the fix and none after. The changed build took 22.98 / 39.18 / 22.42 / 51.63 ms to ready and 23.77 / 40.23 / 23.22 / 52.97 ms through the command. The censored baseline cannot give an exact median. The daily control with isolated history disabled had zero timeouts and took 175.53 / 200.62 / 169.77 / 256.68 ms to ready and 218.09 / 248.18 / 210.23 / 312.27 ms through the command. These stress runs were sequential. The paired comparison above controls build order.
+
+#### Release window after the history fix
+
+The changed build repeated 40 pairs of horizontal splits in one isolated window, using the daily login files, repository working directory and 50,000 synthetic history entries in a private file. A background observer checked for the Zsh lock every 250 µs. On each of the 40 detections it scheduled closure of the first split on the UI thread. After 70 ms the driver opened the second split, submitted `:` through the pane at the first idle prompt and allowed 800 ms before closing. All 40 second splits returned status zero and the final lock was absent. Detection precedes the UI close callback, so the lock can be released in between. This is a separate workload from the history-disabled window above.
+
+| Milestone from Split action | Median / p95 / min / max, ms |
+|---|---:|
+| Composer focus | 0.15 / 0.20 / 0.13 / 0.23 |
+| First visible composer frame | 35.18 / 48.81 / 25.57 / 55.47 |
+| Ready OSC decoded | 194.27 / 198.40 / 187.46 / 230.42 |
+| Command submitted | 194.46 / 199.90 / 187.55 / 230.52 |
+| Command completed | 239.85 / 245.88 / 233.08 / 291.55 |
+
+Linux was not rerun.
+
 ### macOS composer Git watcher pilot, 30 December 2026
 
 A temporary release harness used `7d8ce03` plus the local composer Git watcher changes on an 8 GB Apple M1, macOS 26.7.1, battery power, Rust 1.100.0 and Apple Git 2.54.0. Each of three runs paired a watcher and a control against the same fresh local copy of the commit (612 tracked files) with separate temporary profiles. Both read the initial Git summary before measurement. The control then waited without a watcher or prompt events. The harness used the app's file event filter and refresh loop, the release terminal crate and native FSEvents, with a Tokio timer in place of GPUI. It excluded the UI, startup, the file writer and the separate running development app.

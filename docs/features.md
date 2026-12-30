@@ -195,6 +195,10 @@ Local Zsh sessions on Linux and macOS disable Powerlevel10k Instant Prompt so th
 
 When the local `.zshrc` mentions `powerlevel10k`, `.p10k.zsh` or `p10k-instant-prompt`, RaKit temporarily sets `XDG_CACHE_HOME` to `$XDG_CACHE_HOME/rakit/p10k` (by default `~/.cache/rakit/p10k`) while loading that file. This keeps the Powerlevel10k state dump separate from other terminal applications. Other plugins loaded in the same file can also see the temporary cache path. RaKit links an existing default gitstatus cache into the new directory when possible and respects a custom `GITSTATUS_CACHE_DIR`. It restores `XDG_CACHE_HOME` afterward unless the startup file changed it. The first prompt may take longer while the theme builds its cache. SSH and prompt previews do not use this override.
 
+When closing a local Zsh pane, the PTY worker gives an in-progress history read up to 250 ms to finish before hangup and the shell up to 250 ms to exit afterward. This reduces stale history locks when reopening panes quickly. The UI does not wait for the worker to join. RaKit never deletes a history lock.
+
+The local shell sends completion names and aliases before reporting an idle prompt. The composer can accept a draft earlier, but submission waits for the shell's prompt marker. See the [macOS readiness measurements](benchmark.md#macos-local-terminal-readiness-30-december-2026) for the distinction between shell startup and the first completed command.
+
 Linux tests cover local PTY startup and cleanup, prompt recovery after a simulated SSH session, literal shell arguments, remote path limits and agent hook edits in temporary directories. Remote tool tests use a local shell in place of an SSH server.
 
 **Settings → Terminal → Input → Lazy load NVM** is on by default for new and restarted local Zsh sessions. It does not affect SSH, container shells, prompt previews or other terminals. RaKit recognizes a standalone `source`, `.` or `\.` command with a double-quoted `$NVM_DIR/nvm.sh` or `${NVM_DIR}/nvm.sh` path. The installer’s file check and an immediately following `nvm use --silent default` are supported. For example:

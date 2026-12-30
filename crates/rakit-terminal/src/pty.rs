@@ -468,10 +468,24 @@ pub(super) fn run_shell(
     })();
     shared.pty_fd.store(-1, Ordering::Release);
     let _ = shared.poller.delete(fd);
+    let closing_local = commands.is_closed() && !ssh && !program;
+    if closing_local
+        && let Some(integration) = &integration
+        && shared.shell_context.lock().unwrap().prompt_revision == 0
+    {
+        integration.finish_history_read();
+    }
     // A child exiting with unread output can wait for the PTY to close.
     drop(read);
     drop(write);
     drop(pair.master);
+    if closing_local {
+        // SIGHUP starts Zsh's final history save. Keep the PID owned until it finishes.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline && matches!(child.exited(), Ok(false)) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
     let cleanup = child
         .finish()
         .map_err(|_| "Unable to clean up the terminal session.");

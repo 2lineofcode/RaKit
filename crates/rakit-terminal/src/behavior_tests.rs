@@ -602,10 +602,45 @@ fn local_prompt_exposes_completion_cache_after_dotdir_change() {
 }
 
 #[test]
+fn closing_during_zsh_history_load_releases_the_lock() {
+    let folder = dotdir(&[(
+        ".zlogin",
+        r#"HISTFILE=$ZDOTDIR/history
+HISTSIZE=50000
+SAVEHIST=50000
+unsetopt hist_fcntl_lock
+unset RAKIT_DATA_DIR RAKIT_NATIVE_ISOLATED_HISTORY
+precmd_functions+=(fixture_hook)
+fixture_hook() { alias hook_ran=true }"#,
+    )]);
+    let cwd = canonical(folder.path());
+    std::fs::write(cwd.join("history"), "echo history fixture\n".repeat(50000)).unwrap();
+    let lock = cwd.join("history.LOCK");
+    let (terminal, _, worker) = Terminal::start(SIZE, Some(cwd.clone()), || Ok(())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Zsh uses a dangling symlink on macOS. exists() follows it.
+    while std::fs::symlink_metadata(&lock).is_err() {
+        assert!(Instant::now() < deadline && terminal.shell_context().prompt_revision == 0);
+        thread::sleep(Duration::from_micros(100));
+    }
+    worker.join();
+    assert!(!lock.is_symlink() && !lock.exists());
+    let mut shell = Shell::start(Some(cwd));
+    let catalog = shell.0.shell_context().catalog;
+    assert!(catalog.aliases.contains_key("hook_ran"));
+    shell.run(":");
+    shell.close();
+    assert!(!lock.is_symlink() && !lock.exists());
+}
+
+#[test]
 fn local_prompt_tracks_large_completion_catalogs() {
     let folder = dotdir(&[(
         ".zshrc",
-        "for i in {1..1600}; do functions[fixture_$i]=:; done",
+        r#"for i in {1..1600}; do functions[fixture_$i]=:; done
+alias good='echo two words'
+alias bad=$'echo\nnext'
+functions[$'broken\x1fname']=:"#,
     )]);
     let shell = Shell::start(Some(canonical(folder.path())));
     let catalog = shell.0.shell_context().catalog;
@@ -614,11 +649,29 @@ fn local_prompt_tracks_large_completion_catalogs() {
         .iter()
         .filter(|s| s.starts_with("fixture_"));
     assert_eq!(fixtures.count(), 1600);
+    assert_eq!(catalog.aliases["good"], "echo two words");
+    assert!(!catalog.aliases.contains_key("bad"));
+    assert!(!catalog.commands.iter().any(|s| s == "broken"));
     let private = &catalog.private_functions;
     assert!(!private.iter().any(|s| s.starts_with("_rakit")));
     shell.run("unfunction fixture_42");
     let updated = shell.0.shell_context().catalog;
     assert!(!updated.commands.iter().any(|s| s == "fixture_42"));
+}
+
+#[test]
+fn local_catalog_cuts_only_between_names() {
+    let folder = dotdir(&[(
+        ".zshrc",
+        "for i in {1000..3999}; do functions[long_fixture_command_name_$i]=:; done",
+    )]);
+    let shell = Shell::start(Some(canonical(folder.path())));
+    let catalog = shell.0.shell_context().catalog;
+    let names = catalog.commands.iter().filter(|s| s.starts_with("long_"));
+    assert!((1000..3000).contains(&names.clone().count()));
+    for name in names {
+        assert_eq!(name.len(), "long_fixture_command_name_1000".len());
+    }
 }
 
 #[test]
@@ -683,7 +736,7 @@ fn powerlevel10k_cache_is_scoped_to_local_startup() {
         ),
         (
             ".zshrc",
-            "# powerlevel10k\ntheme=$XDG_CACHE_HOME; git_cache=$GITSTATUS_CACHE_DIR",
+            "# PowerLevel10k\ntheme=$XDG_CACHE_HOME; git_cache=$GITSTATUS_CACHE_DIR",
         ),
         (".zlogin", "login_cache=$XDG_CACHE_HOME"),
     ]);
@@ -841,6 +894,12 @@ fn loads_the_users_startup_files_and_hooks() {
             .run("echo $RAKIT_ENV $RAKIT_PROFILE $RAKIT_LOGIN $MINE; hi; fn")
             .output(),
         "env profile login hook\nalias\nfunction"
+    );
+    assert_eq!(
+        shell
+            .run(r#"[[ $RAKIT_AGENT_TTY == $(command -p tty) && $RAKIT_CODEX_NOTIFY_TTY == $RAKIT_AGENT_TTY ]] && echo ok"#)
+            .output(),
+        "ok"
     );
     assert_eq!(shell.run("echo $ZDOTDIR").output(), cwd.to_str().unwrap());
     assert_eq!(
