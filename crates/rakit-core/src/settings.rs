@@ -28,7 +28,8 @@ pub const AI_COMMIT: &str = "/nativeAi/commit";
 pub const AI_INSTRUCTIONS: &str = "/nativeAi/instructions";
 /// Longest custom instruction, in bytes.
 pub const AI_INSTRUCTIONS_LIMIT: usize = 500;
-const NATIVE_KEYS: [&str; 11] = [
+const NATIVE_KEYS: [&str; 12] = [
+    "/terminal/lazyNvm",
     "/terminal/agentBar",
     "/terminal/externalAgents",
     "/terminal/notifyExternalAgents",
@@ -201,6 +202,7 @@ pub struct Settings {
     pub long_command_seconds: u64,
     /// `none`, `left`, `right` or `both`; `option_as_meta` is true unless `none`.
     pub option_as_meta_mode: String,
+    pub lazy_nvm: bool,
     pub pair_brackets: bool,
     pub smart_select: bool,
     pub autosuggestions: bool,
@@ -317,6 +319,7 @@ impl Default for Settings {
             quake_height: 65,
             long_command_seconds: 10,
             option_as_meta_mode: "none".into(),
+            lazy_nvm: true,
             pair_brackets: true,
             smart_select: true,
             autosuggestions: true,

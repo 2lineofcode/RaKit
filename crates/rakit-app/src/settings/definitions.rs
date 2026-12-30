@@ -70,6 +70,7 @@ pub(crate) const SETTINGS: &[(&str, &str, &[&str])] = &[
         "Input",
         &[
             "Input type",
+            "Lazy load NVM",
             "Pair quotes and brackets",
             if cfg!(target_os = "linux") {
                 "Alt as Meta"
@@ -519,6 +520,7 @@ pub(super) fn choices(cx: &App) -> Vec<Choice> {
             ],
         ),
         switch("/terminal/stickyHeaders", s.sticky_headers),
+        switch("/terminal/lazyNvm", s.lazy_nvm),
         switch("/terminal/pairBrackets", s.pair_brackets),
         switch("/terminal/agentBar", s.agent_bar),
         switch("/terminal/externalAgents", s.external_agents),

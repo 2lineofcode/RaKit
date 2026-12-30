@@ -587,6 +587,41 @@ fn dotdir(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn local_prompt_exposes_completion_cache_after_dotdir_change() {
+    let folder = dotdir(&[(".zshenv", "skip_global_compinit=1; ZDOTDIR=$ZDOTDIR/moved")]);
+    let moved = folder.path().join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::write(moved.join(".zcompdump"), "# fixture").unwrap();
+    std::fs::write(
+        moved.join(".zshrc"),
+        r#"[[ $(<"$_rakit_integration_dir/.zcompdump") == '# fixture' ]] && alias cached='echo yes'"#,
+    ).unwrap();
+    let shell = Shell::start(Some(canonical(folder.path())));
+    let catalog = shell.0.shell_context().catalog;
+    assert!(catalog.aliases.contains_key("cached"));
+}
+
+#[test]
+fn local_prompt_tracks_large_completion_catalogs() {
+    let folder = dotdir(&[(
+        ".zshrc",
+        "for i in {1..1600}; do functions[fixture_$i]=:; done",
+    )]);
+    let shell = Shell::start(Some(canonical(folder.path())));
+    let catalog = shell.0.shell_context().catalog;
+    let fixtures = catalog
+        .commands
+        .iter()
+        .filter(|s| s.starts_with("fixture_"));
+    assert_eq!(fixtures.count(), 1600);
+    let private = &catalog.private_functions;
+    assert!(!private.iter().any(|s| s.starts_with("_rakit")));
+    shell.run("unfunction fixture_42");
+    let updated = shell.0.shell_context().catalog;
+    assert!(!updated.commands.iter().any(|s| s == "fixture_42"));
+}
+
+#[test]
 fn local_prompt_bypasses_instant_prompt_capture() {
     let folder = dotdir(&[(
         ".zshrc",
@@ -594,6 +629,120 @@ fn local_prompt_bypasses_instant_prompt_capture() {
     )]);
     let shell = Shell::start(Some(canonical(folder.path())));
     shell.until(|terminal| terminal.shell_context().prompt_revision > 0);
+}
+
+#[test]
+fn lazy_nvm_keeps_node_available_and_respects_opt_out() {
+    let rc = r#"export NVM_DIR="$HOME/.nvm"
+if [[ -s "$NVM_DIR/nvm.sh" ]]; then
+  source "$NVM_DIR/nvm.sh"
+  nvm use --silent default
+fi
+after_nvm=ok
+"#;
+    let folder = dotdir(&[(".zshrc", rc), (".zprofile", "export HOME=$ZDOTDIR")]);
+    let nvm = folder.path().join(".nvm");
+    std::fs::create_dir_all(nvm.join("alias")).unwrap();
+    std::fs::write(nvm.join("alias/default"), "node\n").unwrap();
+    std::fs::write(
+        nvm.join("nvm.sh"),
+        "loaded=yes\nnvm() { print -r -- \"$@\"; }",
+    )
+    .unwrap();
+    for version in ["v9.0.0", "v22.1.0"] {
+        let bin = nvm.join(format!("versions/node/{version}/bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink("/bin/echo", bin.join("node")).unwrap();
+    }
+    let cwd = canonical(folder.path());
+    let mut shell = Shell::start(Some(cwd.clone()));
+    assert_eq!(
+        shell
+            .run("echo ${loaded-no} $after_nvm ${NVM_BIN:h:t}; env node works")
+            .output(),
+        "no ok v22.1.0\nworks"
+    );
+    assert_eq!(shell.run("nvm use 9; echo $loaded").output(), "use 9\nyes");
+    shell.close();
+    let (terminal, _, worker) =
+        Terminal::start_local(SIZE, Some(cwd.clone()), false, || Ok(())).unwrap();
+    let mut shell = Shell(terminal, Some(worker));
+    shell.until(|t| t.shell_context().prompt_revision > 0);
+    assert_eq!(shell.run("echo $loaded $after_nvm").output(), "yes ok");
+    shell.close();
+    std::fs::write(nvm.join("alias/default"), "lts/*\n").unwrap();
+    let shell = Shell::start(Some(cwd));
+    assert_eq!(shell.run("echo $loaded $after_nvm").output(), "yes ok");
+    assert_eq!(
+        std::fs::read_to_string(folder.path().join(".zshrc")).unwrap(),
+        rc
+    );
+}
+
+#[test]
+fn lazy_nvm_handles_installer_syntax_versions_and_custom_directories() {
+    let folder = dotdir(&[(
+        ".zshrc",
+        r#"export NVM_DIR="$ZDOTDIR/node manager"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
+after=yes
+"#,
+    )]);
+    let cwd = canonical(folder.path());
+    let root = cwd.join("node manager");
+    std::fs::create_dir_all(root.join("alias/lts")).unwrap();
+    std::fs::write(root.join("alias/lts/*"), "lts/test\n").unwrap();
+    std::fs::write(root.join("alias/lts/test"), "v20.9.0\n").unwrap();
+    std::fs::write(root.join("nvm.sh"), "loaded=yes\nnvm() { echo \"$@\"; }").unwrap();
+    for version in ["v20.9.0", "v20.10.1", "v22.0.0"] {
+        let bin = root.join(format!("versions/node/{version}/bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink("/bin/echo", bin.join("node")).unwrap();
+    }
+    for (alias, expected) in [
+        ("20", "v20.10.1"),
+        ("v20.9", "v20.9.0"),
+        ("lts/*", "v20.9.0"),
+    ] {
+        std::fs::write(root.join("alias/default"), alias).unwrap();
+        let shell = Shell::start(Some(cwd.clone()));
+        assert_eq!(
+            shell
+                .run("echo ${loaded-no} $after ${NVM_BIN:h:t}")
+                .output(),
+            format!("no yes {expected}")
+        );
+        assert_eq!(
+            shell.run("nvm use 20; echo $loaded").output(),
+            "use 20\nyes"
+        );
+    }
+    std::fs::write(root.join("alias/default"), "unresolved").unwrap();
+    let shell = Shell::start(Some(cwd.clone()));
+    assert_eq!(shell.run("echo $loaded $after").output(), "yes yes");
+    drop(shell);
+    std::fs::write(root.join("alias/default"), "lts/*").unwrap();
+    let rc = r#"export NVM_DIR="$ZDOTDIR/node manager"
+path=("$NVM_DIR/versions/node/v22.0.0/bin" $path)
+  . "${NVM_DIR}/nvm.sh"
+"#;
+    std::fs::write(cwd.join(".zshrc"), rc).unwrap();
+    let shell = Shell::start(Some(cwd.clone()));
+    assert_eq!(
+        shell.run("echo ${loaded-no} ${NVM_BIN:h:t}").output(),
+        "no v22.0.0"
+    );
+    drop(shell);
+    std::fs::write(
+        cwd.join(".zshrc"),
+        format!("{rc}nvm use --silent default\n"),
+    )
+    .unwrap();
+    let shell = Shell::start(Some(cwd));
+    assert_eq!(
+        shell.run("echo ${loaded-no} ${NVM_BIN:h:t}").output(),
+        "no v20.9.0"
+    );
 }
 
 #[test]

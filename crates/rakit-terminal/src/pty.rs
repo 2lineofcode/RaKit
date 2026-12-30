@@ -22,7 +22,7 @@ pub(super) fn run_shell(
     shared: &Shared,
     size: Size,
     cwd: Option<&Path>,
-    remote: Option<SshLaunch>,
+    remote: Launch,
     commands: &Receiver<Vec<u8>>,
     changed: &Sender<()>,
 ) -> Result<(), &'static str> {
@@ -50,16 +50,16 @@ pub(super) fn run_shell(
     {
         return Err("The shell working directory is invalid.");
     }
-    let program = matches!(&remote, Some(SshLaunch::Program(..)));
-    let ssh = remote.is_some() && !program;
+    let program = matches!(&remote, Launch::Program(..));
+    let ssh = !matches!(remote, Launch::Local { .. }) && !program;
     let (mut shell, mut integration) = match remote {
-        Some(SshLaunch::Program(program, args)) => {
+        Launch::Program(program, args) => {
             let mut command = CommandBuilder::new(program);
             command.args(args);
             (command, None)
         }
-        Some(SshLaunch::Disconnected) => unreachable!("disconnected sessions have no worker"),
-        Some(SshLaunch::Saved(target)) => {
+        Launch::Disconnected => unreachable!("disconnected sessions have no worker"),
+        Launch::Saved(target) => {
             let (shell, integration) = shell::Integration::for_ssh(target, shared.prompts.clone())
                 .map_err(|_| "Failed to prepare SSH integration.")?;
             let mut context = shared.shell_context.lock().unwrap();
@@ -68,13 +68,12 @@ pub(super) fn run_shell(
             (shell, Some(integration))
         }
         #[cfg(test)]
-        Some(SshLaunch::Raw(command)) => (command, None),
-        None => {
+        Launch::Raw(command) => (command, None),
+        Launch::Local { lazy_nvm } => {
             let mut shell = CommandBuilder::new("/bin/zsh");
             shell.args(["-l", "-i"]);
             shell.env("SHELL", "/bin/zsh");
             // Instant Prompt buffers and scans our large OSC catalog before delivering ready.
-            #[cfg(target_os = "linux")]
             shell.env("POWERLEVEL9K_INSTANT_PROMPT", "off");
             #[cfg(test)]
             {
@@ -96,8 +95,9 @@ pub(super) fn run_shell(
             );
             #[cfg(not(test))]
             let user_dotdir = std::env::var_os("ZDOTDIR");
-            let integration = shell::Integration::install(&mut shell, user_dotdir.as_deref())
-                .map_err(|_| "Failed to prepare zsh integration.")?;
+            let integration =
+                shell::Integration::install(&mut shell, user_dotdir.as_deref(), lazy_nvm)
+                    .map_err(|_| "Failed to prepare zsh integration.")?;
             (shell, Some(integration))
         }
     };

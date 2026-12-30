@@ -28,12 +28,16 @@ function _rakit_native_catalog() {
     [[ $item == *[[:cntrl:]]* ]] || (( ${#paths_text} + ${#item} >= 4096 )) && continue
     paths_text+="${item:-.}"$'\x1f'
   done
+  # Join once instead of copying and measuring the growing string for each function.
+  local -a names
+  local -i bytes=0
   for item in "${(@k)aliases}" "${(@k)functions}" "${(@k)builtins}"; do
     [[ $item == _rakit* || $item == *[[:cntrl:]]* ]] && continue
-    (( count >= 4096 || ${#commands_text} + ${#item} >= 65536 )) && break
-    commands_text+="$item"$'\x1f'
-    (( count += 1 ))
+    (( count >= 4096 || bytes + ${#item} >= 65536 )) && break
+    names[++count]=$item
+    (( bytes += ${#item} + 1 ))
   done
+  commands_text="${(pj:\x1f:)names}"$'\x1f'
   count=0
   for item in "${(@k)parameters[(R)*export*]}"; do
     [[ $item == _rakit* || $item != [A-Za-z_]* || $item == *[^A-Za-z0-9_]* ]] && continue

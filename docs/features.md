@@ -191,7 +191,20 @@ Terminal, Notes, Database and System Monitor shortcuts follow the active page. P
 
 ### Input and shell integration
 
+Local Zsh sessions on Linux and macOS disable Powerlevel10k Instant Prompt so that it cannot buffer the first ready marker. The theme and user startup files still load. On Linux, RaKit links an existing `.zcompdump` from the effective absolute Zsh configuration directory into the temporary startup directory so Ubuntu's global `compinit` can validate and reuse it. Without a cache, normal initialization continues.
+
 Linux tests cover local PTY startup and cleanup, prompt recovery after a simulated SSH session, literal shell arguments, remote path limits and agent hook edits in temporary directories. Remote tool tests use a local shell in place of an SSH server.
+
+**Settings → Terminal → Input → Lazy load NVM** is on by default for new and restarted local Zsh sessions. It does not affect SSH, container shells, prompt previews or other terminals. RaKit recognizes a standalone `source`, `.` or `\.` command with a double-quoted `$NVM_DIR/nvm.sh` or `${NVM_DIR}/nvm.sh` path. The installer’s file check and an immediately following `nvm use --silent default` are supported. For example:
+
+```zsh
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
+```
+
+Zsh sets `NVM_DIR` as usual, including custom absolute directories. A plain loader keeps the active Node version from that installation. An explicit default selection or no active NVM version uses the default alias. Supported defaults include `node`, numeric versions such as `22`, `v22.1` and `22.1.0`, and local LTS aliases such as `lts/*`. The newest installed matching release supplies Node.js, npm and scripts. The first `nvm` command loads NVM and receives its original arguments.
+
+RaKit streams the modified startup file through a pipe without writing it to disk. Missing or unsupported defaults, unavailable versions, unrecognized loaders and files over 256 KiB fall back to normal initialization. This leaves project selection to NVM when no default or inherited version is available. Disable the switch for plugins that require NVM helper functions during startup or rely on the original source path.
 
 **Settings → Terminal → Input** applies to new tabs and connections.
 

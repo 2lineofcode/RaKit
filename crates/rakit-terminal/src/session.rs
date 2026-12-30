@@ -7,7 +7,23 @@ impl Terminal {
         cwd: Option<PathBuf>,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
-        Self::start_process(size, cwd, None, blocks::Blocks::default(), false, prepare)
+        Self::start_local(size, cwd, true, prepare)
+    }
+
+    pub fn start_local(
+        size: Size,
+        cwd: Option<PathBuf>,
+        lazy_nvm: bool,
+        prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Receiver<()>, Worker)> {
+        Self::start_process(
+            size,
+            cwd,
+            Launch::Local { lazy_nvm },
+            blocks::Blocks::default(),
+            false,
+            prepare,
+        )
     }
 
     /// Runs an executable with its argv, such as `docker exec -it`. No shell parses it.
@@ -22,7 +38,7 @@ impl Terminal {
         Self::start_process(
             size,
             None,
-            Some(SshLaunch::Program(program, args)),
+            Launch::Program(program, args),
             blocks::Blocks::default(),
             false,
             || Ok(()),
@@ -38,7 +54,7 @@ impl Terminal {
         Self::start_process(
             size,
             None,
-            Some(SshLaunch::Saved(target)),
+            Launch::Saved(target),
             blocks::Blocks::default(),
             false,
             || Ok(()),
@@ -52,7 +68,7 @@ impl Terminal {
         Self::start_process(
             size,
             None,
-            Some(SshLaunch::Disconnected),
+            Launch::Disconnected,
             Default::default(),
             false,
             || Ok(()),
@@ -62,11 +78,12 @@ impl Terminal {
     pub fn restart_local(
         &self,
         size: Size,
+        lazy_nvm: bool,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
         let cwd = self.shell_context().cwd.map(PathBuf::from);
         let blocks = self.shared.blocks.lock().unwrap().clone();
-        Self::start_process(size, cwd, None, blocks, true, prepare)
+        Self::start_process(size, cwd, Launch::Local { lazy_nvm }, blocks, true, prepare)
     }
 
     pub fn local_restart_needed(&self) -> bool {
@@ -81,14 +98,7 @@ impl Terminal {
         target: ssh::Target,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
         let blocks = self.shared.blocks.lock().unwrap().clone();
-        Self::start_process(
-            size,
-            None,
-            Some(SshLaunch::Saved(target)),
-            blocks,
-            false,
-            || Ok(()),
-        )
+        Self::start_process(size, None, Launch::Saved(target), blocks, false, || Ok(()))
     }
 
     /// The question OpenSSH is waiting on the user for.
@@ -113,19 +123,19 @@ impl Terminal {
     pub(super) fn start_process(
         size: Size,
         cwd: Option<PathBuf>,
-        remote: Option<SshLaunch>,
+        remote: Launch,
         blocks: blocks::Blocks,
         fallback_cwd: bool,
         prepare: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Receiver<()>, Worker)> {
-        let program = matches!(&remote, Some(SshLaunch::Program(..)));
-        let ssh = remote.is_some() && !program;
+        let program = matches!(&remote, Launch::Program(..));
+        let ssh = !matches!(remote, Launch::Local { .. }) && !program;
         let (input, commands) = async_channel::bounded(64);
         let (changed, changes) = async_channel::bounded(1);
         let replies = Arc::new(Mutex::new(Vec::new()));
         let colors = Arc::new(Mutex::new(Colors::default()));
         let mut context = ShellContext::default();
-        let disconnected = matches!(&remote, Some(SshLaunch::Disconnected));
+        let disconnected = matches!(&remote, Launch::Disconnected);
         context.busy = program;
         if ssh && !disconnected {
             context.busy = true;

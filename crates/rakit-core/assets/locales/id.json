@@ -1040,6 +1040,8 @@
   "Closing this tab stops all {0} terminal sessions, including running commands and SSH connections.": "Menutup tab ini menghentikan seluruh {0} sesi terminal, termasuk perintah berjalan dan koneksi SSH.",
   "Closing this pane stops its running command or SSH connection.": "Menutup pane ini menghentikan perintah berjalan atau koneksi SSH-nya.",
   "Stop processes and close tab": "Hentikan proses dan tutup tab",
+  "Lazy load NVM": "Tunda pemuatan NVM",
+  "Keep Node.js available and load NVM on first use in supported local Zsh sessions.": "Node.js tetap tersedia. NVM dimuat saat pertama dipakai di sesi Zsh lokal yang didukung.",
   "Pair quotes and brackets": "Pasangkan kutip dan kurung",
   "Insert matching delimiters while typing. Existing text is kept.": "Tambahkan pasangan saat mengetik. Teks yang sudah ada tetap disimpan.",
   "Keep command headers visible while scrolling through output.": "Pertahankan header perintah saat menggulir output.",

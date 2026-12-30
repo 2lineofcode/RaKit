@@ -82,6 +82,7 @@ impl Integration {
     pub(crate) fn install(
         command: &mut CommandBuilder,
         user_dotdir: Option<&OsStr>,
+        lazy_nvm: bool,
     ) -> io::Result<Self> {
         let directory = tempfile::Builder::new().prefix("rakit-shell-").tempdir()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -92,7 +93,19 @@ impl Integration {
             .ok();
         // A remote host gets its own token, never this pane's.
         let remote_agent = uuid::Uuid::new_v4().simple().to_string();
-        for (name, script) in zsh_startup() {
+        for (name, script) in zsh_startup(lazy_nvm) {
+            // Ubuntu runs compinit in /etc/zsh/zshrc while ZDOTDIR points at our fresh wrapper.
+            #[cfg(target_os = "linux")]
+            let script = if name == ".zprofile" {
+                script
+                    + r#"
+if [[ ${_rakit_user_dotdir:-$HOME} == /* && -f ${_rakit_user_dotdir:-$HOME}/.zcompdump ]]; then
+  /bin/ln -s "${_rakit_user_dotdir:-$HOME}/.zcompdump" "$_rakit_integration_dir/.zcompdump" 2>/dev/null || :
+fi
+"#
+            } else {
+                script
+            };
             fs::write(directory.path().join(name), script)?;
         }
         let mut script = include_str!("../native-shell.zsh").replace("RAKIT_NATIVE_TOKEN", &token);
@@ -145,8 +158,8 @@ impl Integration {
     }
 }
 
-pub(super) fn zsh_startup() -> impl Iterator<Item = (&'static str, String)> {
-    [".zshenv", ".zprofile", ".zshrc", ".zlogin"].into_iter().map(|name| {
+pub(super) fn zsh_startup(lazy_nvm: bool) -> impl Iterator<Item = (&'static str, String)> {
+    [".zshenv", ".zprofile", ".zshrc", ".zlogin"].into_iter().map(move |name| {
             let mut script = String::new();
             if name == ".zshenv" {
                 // The composer is the prompt here. Powerlevel10k's instant prompt
@@ -162,7 +175,11 @@ pub(super) fn zsh_startup() -> impl Iterator<Item = (&'static str, String)> {
             }
             let restore = "if [[ $_rakit_user_dotdir_set == 1 ]]; then ZDOTDIR=$_rakit_user_dotdir; else unset ZDOTDIR; fi\n";
             script.push_str(restore);
-            script.push_str(&format!("if [[ -r \"${{ZDOTDIR-$HOME}}/{name}\" ]]; then builtin source \"${{ZDOTDIR-$HOME}}/{name}\"; fi\n"));
+            if lazy_nvm && name == ".zshrc" {
+                script.push_str(include_str!("lazy-nvm.zsh"));
+            } else {
+                script.push_str(&format!("if [[ -r \"${{ZDOTDIR-$HOME}}/{name}\" ]]; then builtin source \"${{ZDOTDIR-$HOME}}/{name}\"; fi\n"));
+            }
             script.push_str("_rakit_user_dotdir_set=${+ZDOTDIR}\n_rakit_user_dotdir=${ZDOTDIR-}\n");
             if name == ".zlogin" {
                 script.push_str("builtin source \"$_rakit_integration_dir/integration.zsh\"\n");
@@ -189,7 +206,7 @@ fn remote_bootstrap(token: &str, agent: &str, cwd: Option<&str>) -> String {
         include_str!("../codex/notify-env.sh").replace("RAKIT_NOTIFY_MARKER", agent),
     );
     let bash = format!("{}\n{prompt}", include_str!("../ssh-bash-startup.sh"));
-    for (name, body) in zsh_startup().chain([("integration.zsh", prompt), ("bashrc", bash)]) {
+    for (name, body) in zsh_startup(false).chain([("integration.zsh", prompt), ("bashrc", bash)]) {
         script.push_str(&format!(
             "cat >\"$dir/{name}\" <<'RAKIT_SCRIPT' || exit 1\n{body}\nRAKIT_SCRIPT\n"
         ));

@@ -268,9 +268,11 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<(async_channel::Receiver<()>, rakit_terminal::Worker)> {
-        let (terminal, changes, worker) = self
-            .terminal
-            .restart_local(self.size, || rakit_core::DataDir::from_env().map(|_| ()))?;
+        let (terminal, changes, worker) =
+            self.terminal
+                .restart_local(self.size, Prefs::get(cx).settings.lazy_nvm, || {
+                    rakit_core::DataDir::from_env().map(|_| ())
+                })?;
         self.replace_terminal(terminal, window, cx);
         Ok((changes, worker))
     }

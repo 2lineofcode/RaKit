@@ -251,6 +251,7 @@ impl Settings {
                 &mut settings.ping_resume_on_startup,
             ),
             ("/traceroute/saveHistory", &mut settings.trace_save_history),
+            ("/terminal/lazyNvm", &mut settings.lazy_nvm),
             ("/terminal/pairBrackets", &mut settings.pair_brackets),
             ("/terminal/agentBar", &mut settings.agent_bar),
             ("/terminal/externalAgents", &mut settings.external_agents),

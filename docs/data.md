@@ -35,7 +35,7 @@ All relative paths below start at `DataDir::root()`.
 | --- | --- |
 | `rakit.sqlite3` | [Profile schema](../crates/rakit-core/assets/001-initial-schema.sql), including terminal layout, history, saved commands, SSH hosts and database profiles. RaKit uses system SQLite on macOS and bundled SQLite on Linux. |
 | `settings.json`, `keybindings.json` | Shared preference groups and shortcut overrides |
-| `native-settings.json` | Additional preferences including `terminal.agentBar`, `terminal.agentCommands`, `terminal.externalAgents`, `terminal.notifyExternalAgents` and native AI feature switches |
+| `native-settings.json` | Additional preferences including `terminal.lazyNvm`, `terminal.agentBar`, `terminal.agentCommands`, `terminal.externalAgents`, `terminal.notifyExternalAgents` and native AI feature switches |
 | `terminal-background-<id>.jpg` | Prepared custom background image |
 | `native-window-frame.json` | Window geometry |
 | `floating-window-frame.json` | Floating terminal geometry and its keep-on-top setting |

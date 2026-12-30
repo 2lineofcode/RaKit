@@ -47,7 +47,11 @@ impl Workspace {
                 .and_then(|target| Terminal::start_ssh(FIRST_SIZE, target)),
             None => match program {
                 Some((program, args)) => Terminal::start_program(FIRST_SIZE, program, args),
-                None => Terminal::start(FIRST_SIZE, cwd, || DataDir::from_env().map(|_| ())),
+                None => {
+                    Terminal::start_local(FIRST_SIZE, cwd, Prefs::get(cx).settings.lazy_nvm, || {
+                        DataDir::from_env().map(|_| ())
+                    })
+                }
             },
         };
         let Ok((terminal, changes, worker)) = session else {

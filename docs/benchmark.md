@@ -41,6 +41,33 @@ The former relative thresholds in [D9](decisions.md#d9-terminal-status-bar-and-b
 
 Formal macOS measurements remain outstanding. See [framework research](research.md) for the earlier UI prototypes.
 
+### Linux local terminal readiness, 30 December 2026
+
+A temporary release harness compared `e162d8b` with the local completion catalog and Zsh startup changes on Ubuntu 22.04.5, i7-12700KF, Rust 1.100.0 and Zsh 5.8.1. Each pair alternated build order. Each sample used a fresh isolated RaKit profile, the home directory and a 100 × 36 PTY. Timing began at `Terminal::start` with the workspace's data directory check. The harness polled every 200 µs for the first idle prompt revision, submitted the Zsh builtin `:` and checked for a second idle prompt with exit status zero. This includes the shell, excludes app launch and GPUI rendering, and measures elapsed time only.
+
+Median milliseconds (range) for 21 pairs with the user's login files, Oh My Zsh, Powerlevel10k, NVM and an existing Ubuntu completion cache.
+
+| Interval | Original | Changed |
+|---|---:|---:|
+| Session start to first prompt | 1736 (1081–1978) | 1541 (832–1929) |
+| Session start to completed command | 1866 (1211–2109) | 1567 (860–1957) |
+| First prompt to completed command | 131 (128–139) | 26 (26–28) |
+
+With a temporary Zsh configuration defining 3,000 functions and no completion cache, median first prompt time fell from 328 to 143 ms over 11 pairs. With empty user files and no cache it fell from 134 to 126 ms. Ubuntu still runs global completion initialization in both cases.
+
+In separate diagnostic runs of the changed build, temporary startup files sourced the daily configuration with selected NVM lines omitted and the same completion cache available. Removing the explicit `nvm use --silent default` after loading NVM gave a median of 870 ms (781–1060). Skipping both steps gave 180 ms (103–208). Each variant ran seven times. Startup files can change Node version selection, so RaKit leaves those choices to the shell.
+
+#### RaKit lazy NVM follow-up
+
+On the same Linux machine and toolchain, a release harness at `e162d8b` plus the startup, catalog and lazy NVM changes loaded the original login files with the explicit default selection restored. Each run alternated the order of seven pairs of local PTYs, changing only the saved `terminal.lazyNvm` setting in temporary profiles. Time ran from `Terminal::start_local` to the first idle prompt with the same size and polling interval as above. The harness checked NVM load state, Node.js through `env`, and CLI availability. It also switched from Node 26 to 22 and back on the first optimized session of each run.
+
+| Run | Off, median ms (range) | On, median ms (range) |
+|---|---:|---:|
+| 1 | 1424 (1210–1678) | 368 (366–382) |
+| 2 | 1299 (1090–1447) | 108 (106–112) |
+
+The difference between runs is unexplained. These are PTY timings, excluding window rendering and the first explicit NVM invocation. macOS remains unmeasured.
+
 ### macOS composer Git watcher pilot, 30 December 2026
 
 A temporary release harness used `7d8ce03` plus the local composer Git watcher changes on an 8 GB Apple M1, macOS 26.7.1, battery power, Rust 1.100.0 and Apple Git 2.54.0. Each of three runs paired a watcher and a control against the same fresh local copy of the commit (612 tracked files) with separate temporary profiles. Both read the initial Git summary before measurement. The control then waited without a watcher or prompt events. The harness used the app's file event filter and refresh loop, the release terminal crate and native FSEvents, with a Tokio timer in place of GPUI. It excluded the UI, startup, the file writer and the separate running development app.

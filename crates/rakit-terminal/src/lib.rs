@@ -212,7 +212,10 @@ pub struct Frame {
     pub caret_cell: (usize, usize),
 }
 
-enum SshLaunch {
+enum Launch {
+    Local {
+        lazy_nvm: bool,
+    },
     /// One program in the PTY, without zsh or shell integration.
     Program(std::path::PathBuf, Vec<String>),
     Saved(ssh::Target),

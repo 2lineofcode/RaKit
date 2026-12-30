@@ -384,6 +384,14 @@ impl SettingsPanel {
             cx,
         )];
         input.extend(self.input_example(theme, cx));
+        let lazy_nvm = self.check(choices, "/terminal/lazyNvm", theme, cx);
+        input.push(self.row(
+            theme,
+            t("Lazy load NVM"),
+            t("Keep Node.js available and load NVM on first use in supported local Zsh sessions."),
+            lazy_nvm,
+            cx,
+        ));
         let pair = self.check(choices, "/terminal/pairBrackets", theme, cx);
         let pair = disabled(pair, raw);
         let meta = self.select(choices, "/terminal/optionAsMeta", 166., theme, cx);

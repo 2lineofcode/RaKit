@@ -25,7 +25,7 @@ pub(super) fn capture_prompt(
         .prefix("rakit-prompt-")
         .tempdir()
         .ok()?;
-    for (name, script) in zsh_startup() {
+    for (name, script) in zsh_startup(false) {
         fs::write(directory.path().join(name), script).ok()?;
     }
     let token = uuid::Uuid::new_v4().simple().to_string();

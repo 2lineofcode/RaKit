@@ -55,6 +55,7 @@ fn every_written_preference_is_loaded_again() {
         ("/terminal/fontLigatures", json!(false)),
         ("/terminal/cursorStyle", json!("underline")),
         ("/terminal/cursorBlink", json!(false)),
+        ("/terminal/lazyNvm", json!(false)),
         ("/terminal/pairBrackets", json!(false)),
         ("/terminal/optionAsMeta", json!("both")),
         ("/terminal/autosuggestions", json!(false)),

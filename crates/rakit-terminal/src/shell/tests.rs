@@ -5,7 +5,7 @@ use std::{ffi::OsStr, fs};
 
 #[test]
 fn every_shell_turns_instant_prompt_off_before_the_user_files() {
-    let (_, zshenv) = startup::zsh_startup().next().unwrap();
+    let (_, zshenv) = startup::zsh_startup(false).next().unwrap();
     let off = zshenv.find("__p9k_instant_prompt_disabled=1").unwrap();
     assert!(off < zshenv.find("builtin source").unwrap());
 }

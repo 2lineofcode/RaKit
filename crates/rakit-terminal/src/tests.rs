@@ -46,7 +46,7 @@ fn replaces_an_exited_local_shell_and_keeps_its_blocks() {
     terminal.submit("printf 'before exit'; exit").unwrap();
     wait_for(&|| terminal.local_restart_needed());
     worker.join();
-    let (replacement, _, worker) = terminal.restart_local(size, || Ok(())).unwrap();
+    let (replacement, _, worker) = terminal.restart_local(size, true, || Ok(())).unwrap();
     assert!(!replacement.local_restart_needed());
     assert!(replacement.blocks().iter().any(|block| {
         block.exit_status.is_none() && block.command == "printf 'before exit'; exit"
@@ -392,7 +392,7 @@ fn remote_pty_keeps_output_in_the_grid() {
     let (terminal, _, worker) = Terminal::start_process(
         Size { cols: 80, rows: 24 },
         None,
-        Some(SshLaunch::Raw(command)),
+        Launch::Raw(command),
         blocks::Blocks::default(),
         false,
         || Ok(()),
@@ -425,7 +425,7 @@ fn live_find_counts_grid_matches_and_tracks_navigation() {
     let (terminal, _, worker) = Terminal::start_process(
         Size { cols: 80, rows: 24 },
         None,
-        Some(SshLaunch::Raw(command)),
+        Launch::Raw(command),
         blocks::Blocks::default(),
         false,
         || Ok(()),
