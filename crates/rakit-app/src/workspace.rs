@@ -23,6 +23,7 @@ mod tab_actions;
 mod tab_card;
 mod tabs;
 mod tunnels;
+mod updates;
 mod zen;
 
 #[cfg(test)]
@@ -362,6 +363,8 @@ pub struct Workspace {
     external_sessions: Vec<rakit_terminal::agent::external::Session>,
     external: external::Tracking,
     palette: Option<(Entity<crate::palette::Palette>, Subscription)>,
+    update_check: Option<tokio::task::AbortHandle>,
+    manual_update: bool,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     network: (
         Entity<crate::network::NetworkTools>,
@@ -527,6 +530,8 @@ impl Workspace {
             external_sessions: Vec::new(),
             external: Default::default(),
             palette: None,
+            update_check: None,
+            manual_update: false,
             settings: None,
             network: (network, network_events, network_ssh),
             monitor: None,
@@ -584,6 +589,15 @@ impl Workspace {
         cx.on_app_quit(|ws, _| ws.external.stop()).detach();
         workspace.sync_external(window, cx);
         workspace.error = workspace.error.or(notice);
+        cx.on_release(|workspace, _| {
+            if let Some(check) = workspace.update_check.take() {
+                check.abort();
+            }
+        })
+        .detach();
+        if !cfg!(debug_assertions) && !workspace.data_dir.is_isolated() {
+            workspace.check_updates(false, window, cx);
+        }
         workspace
     }
 

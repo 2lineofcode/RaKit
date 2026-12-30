@@ -493,6 +493,7 @@ On December 29, 2026, isolated Linux validation covered 49 Database tests and tw
 | Ask AI, Explain error and command suggestions | 🟨 |
 | Notes AI and SQL AI | 🟨 |
 | Ad-hoc signed macOS bundle and DMG | 🟨 |
+| GitHub release checks at startup and in Settings, browser downloads and tag-based publishing | 🟨 |
 | Distribution signing and notarization | ⬜ |
 
 ### Configuration
@@ -518,6 +519,8 @@ Start the composer with `?? ` to ask a question. Extra context is off by default
 A headless Linux GPUI test verified that turning off **Terminal context** clears and hides **Project snippets**. Local project excerpts require separate consent and are limited to relevant text files. Codex App Server is reused for temporary threads during the app session. HTTP and Codex transports have local fixtures. End-to-end GPUI workflows with real providers remain untested.
 
 ### Distribution
+
+[Update checks](../crates/rakit-app/src/workspace/updates.rs) compare the installed version with the latest stable GitHub release. Debug builds and isolated profiles skip automatic checks. Manual checks remain available. The dialog previews up to 800 characters and offers the release page even when no package matches. Installation is manual. End-to-end verification against a published tag on both platforms remains open.
 
 Development and release macOS bundles use `crates/rakit-app/assets/app-icon.icns` for Dock and Finder. Release DMGs use LZMA compression. Release builds abort on panic. See [Linux](#linux) for Debian packaging.
 

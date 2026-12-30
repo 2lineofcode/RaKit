@@ -39,6 +39,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 const READ_ONLY: &str = "The RaKit profile is read-only until the port is validated.";
 
 pub enum Event {
+    CheckUpdates,
     Changed,
     Close,
 }
@@ -51,6 +52,7 @@ struct Menu {
 }
 
 pub struct SettingsPanel {
+    pub(crate) checking_updates: bool,
     data: Option<DataDir>,
     error: Option<SharedString>,
     /// Whether Codex already has the relay; unknown until checked.
@@ -236,6 +238,7 @@ impl SettingsPanel {
         }
         Self {
             data,
+            checking_updates: false,
             error: None,
             codex: None,
             hooks: None,
@@ -846,6 +849,24 @@ impl Render for SettingsPanel {
                     .child(keyboard),
             )
             .child(div().flex_1())
+            .child(
+                div().px(px(8.)).child(
+                    button(
+                        "check-updates",
+                        if self.checking_updates {
+                            t("Checking…")
+                        } else {
+                            t("Check for Updates")
+                        },
+                        theme,
+                    )
+                    .w_full()
+                    .debug_selector(|| "check-updates".into())
+                    .when(!self.checking_updates, |button| {
+                        button.on_click(cx.listener(|_, _, _, cx| cx.emit(Event::CheckUpdates)))
+                    }),
+                ),
+            )
             .child(
                 div()
                     .flex_none()

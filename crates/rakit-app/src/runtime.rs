@@ -1,4 +1,4 @@
-//! One lazily initialized Tokio runtime for database and AI jobs.
+//! One lazily initialized Tokio runtime for database, AI and update jobs.
 use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 

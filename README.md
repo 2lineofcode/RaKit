@@ -106,8 +106,17 @@ Run `make install` to build and install a release. Override the destination with
 | `make install` | `/Applications/RaKit.app` | `~/.local/bin/rakit-app`, icon, and desktop entry |
 | Package | `make bundle-macos` creates `target/release/bundle/RaKit.dmg` | `make bundle-linux` creates a Debian package in `target/agent/release/bundle/` |
 
+### Updates and releases
+
+Use **Settings → Check for Updates** beside the installed version. Release builds also check once at startup in the normal profile. The check requests the [latest public release](https://github.com/2lineofcode/RaKit/releases/latest) without authentication. Startup failures are silent. Manual checks show the result.
+
+A newer stable release shows a preview of the release notes. **View release** opens the full notes. **Download update** opens the matching Apple Silicon disk image or Linux x86-64 Debian package in your browser when available. Quit RaKit and install the package manually. If you installed from source, update the checkout and repeat `make install` to keep the same install location.
+
+For maintainers, set the stable `MAJOR.MINOR.PATCH` version in [rakit-app](crates/rakit-app/Cargo.toml) and refresh the app entry in `Cargo.lock`. Pushing a `v*` tag skips formatting, Clippy and tests. The [release workflow](.github/workflows/check.yml) verifies that the tag matches the app version (for example `v0.1.0`), builds both packages and publishes a GitHub Release with generated notes. Keep the tagged source publicly accessible. macOS builds are ad hoc signed and lack notarization.
+
 ### Development checks
 
+- GitHub Actions caches Cargo downloads and the compiled dependencies from `target/agent` separately for Linux and macOS. Only successful runs on the default branch save caches. Branch pushes and pull requests run all checks even when a cache is available.
 - `make help` lists platform targets. Both platforms run `make test` with temporary data and shell configuration directories. `make check` runs formatting checks and Clippy. `make test` runs workspace tests and, on Linux, installation and cleanup tests.
 - For a focused test, use `scripts/cargo-agent test --locked -p rakit-app background::tests`. The wrapper serializes builds across worktrees and uses `target/agent`. Follow [AGENTS.md](AGENTS.md) for shared-machine builds.
 - `make clean` removes build outputs and keeps the development profile.

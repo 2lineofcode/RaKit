@@ -245,6 +245,7 @@ impl Workspace {
         cx.observe(&panel, |workspace, _, cx| workspace.persist_ui(cx))
             .detach();
         let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+            settings::Event::CheckUpdates => this.check_updates(true, window, cx),
             settings::Event::Changed => this.apply_settings(window, cx),
             settings::Event::Close => {
                 this.settings = None;

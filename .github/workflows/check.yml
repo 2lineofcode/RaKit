@@ -31,10 +31,63 @@ jobs:
             openssh-sftp-server x11-utils xdg-utils libglib2.0-bin iproute2 iputils-ping \
             traceroute lsof libnotify-bin
       - name: Check pinned toolchain and formatting
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: |
           rustup show active-toolchain
           scripts/cargo-agent fmt --all -- --check
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target/agent"
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Lint workspace
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: scripts/cargo-agent clippy --workspace --all-targets --locked -- -D warnings
       - name: Test workspace with an isolated profile
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: make test
+      - name: Package a stable release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(awk -F'"' '/^version = / {print $2; exit}' crates/rakit-app/Cargo.toml)
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$version" ]]
+          mkdir dist
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            test "$(uname -m)" = arm64
+            make bundle-macos
+            cp target/release/bundle/RaKit.dmg "dist/RaKit-$version-macos-arm64.dmg"
+          else
+            make bundle-linux
+            cp "target/agent/release/bundle/rakit_${version}_amd64.deb" dist/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: RaKit-${{ runner.os }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: workspace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: RaKit-*
+          merge-multiple: true
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s failglob
+          gh release create "$TAG" dist/*.dmg dist/*.deb --verify-tag --title "RaKit $TAG" --generate-notes

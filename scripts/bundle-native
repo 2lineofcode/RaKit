@@ -10,7 +10,9 @@ mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
 cp "$1" "$2/Contents/MacOS/rakit-app"
 cp "$script_dir/../crates/rakit-app/assets/app-icon.icns" "$2/Contents/Resources/app-icon.icns"
 "$script_dir/notices" > "$2/Contents/Resources/NOTICE.txt"
-cat > "$2/Contents/Info.plist" <<'PLIST'
+version=$(awk -F'"' '/^version = / {print $2; exit}' "$script_dir/../crates/rakit-app/Cargo.toml")
+test -n "$version"
+cat > "$2/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -20,8 +22,8 @@ cat > "$2/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>rakit-app</string>
     <key>CFBundleName</key><string>RaKit</string>
     <key>CFBundleIconFile</key><string>app-icon.icns</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>RaKit looks up device names on your local network when you run IP Scanner.</string>
 </dict>
