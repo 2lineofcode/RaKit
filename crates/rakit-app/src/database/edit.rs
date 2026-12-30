@@ -374,7 +374,7 @@ impl DatabaseView {
                 }).await,
                 Source::Postgres(_, target, oid, revision) => {
                     if let (Some(runtime), Some(password), Some(relation)) = (
-                        crate::pane::terminal_ai_runtime(),
+                        crate::runtime::get(),
                         password,
                         postgres::Relation::from_qualified(&name),
                     ) {

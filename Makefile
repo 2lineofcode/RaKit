@@ -68,7 +68,7 @@ help:
 	  '  make install       Build and install RaKit.app in /Applications' \
 	  '  make bundle-macos  Create a disk image (.dmg)' \
 	  '  make check         Check formatting and run Clippy' \
-	  '  make test          Run Rust workspace tests' \
+	  '  make test          Run Rust workspace tests with an isolated profile' \
 	  '  make clean         Remove build outputs, including agent builds, and keep the development profile' \
 	  '  make doctor        Check the local toolchain' \
 	  '' \
@@ -123,7 +123,8 @@ check: macos
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 test: macos
-	cargo test --workspace --locked
+	@set -eu; profile=$$(mktemp -d); trap 'rm -rf -- "$$profile"' EXIT; \
+	RAKIT_DATA_DIR="$$profile" ZDOTDIR="$$profile" scripts/cargo-agent test --workspace --locked
 
 clean: macos
 	@scripts/clean

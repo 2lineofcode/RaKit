@@ -1,6 +1,9 @@
 //! Grid and local PTY behaviour, with the cases of RaKit's terminal tests.
 
 use super::*;
+use super::{colors::dimmed, input::paste_bytes};
+use alacritty_terminal::vte::ansi::Color;
+use std::{path::Path, time::Duration};
 
 /// A grid fed directly, with no child process.
 struct Screen(Terminal, #[allow(dead_code)] Worker, Processor);

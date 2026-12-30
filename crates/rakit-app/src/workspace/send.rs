@@ -1,6 +1,6 @@
 //! Picking the CLI agent pane that receives context from the preview or Git Changes.
 
-use super::Workspace;
+use super::{Page, Workspace};
 use crate::agent_send::{self, Host};
 use gpui::{App, Context, EntityId, Window};
 
@@ -110,15 +110,7 @@ pub(super) fn broadcast_command(command: &str) -> bool {
 impl Workspace {
     fn broadcast_plan(&self, cx: &App) -> Option<Broadcast> {
         let tab = self.tabs.get(self.active_tab)?;
-        if self.ssh_page.is_some()
-            || self.network_visible
-            || self.notes_visible
-            || self.database_visible
-            || self.dashboard.is_some()
-            || self.monitor_visible
-            || self.docker_visible
-            || tab.maximized
-        {
+        if self.page != Page::Terminal || tab.maximized {
             return None;
         }
         let command = self

@@ -1,6 +1,6 @@
 //! Finished command output, moved out of the live grid when the shell prompt returns.
 
-use super::{Colors, color};
+use super::{Colors, colors::color};
 use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,

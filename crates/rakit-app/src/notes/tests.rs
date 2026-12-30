@@ -243,3 +243,41 @@ fn wiki_tab_completion_backlink_and_runbook_review(cx: &mut TestAppContext) {
         2
     );
 }
+
+#[gpui::test]
+fn switching_notes_flushes_the_draft_to_its_own_file(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("First.md"), "one").unwrap();
+    std::fs::write(folder.join("Second.md"), "two").unwrap();
+    let data = DataDir::new(root.path(), Some(root.path())).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Prefs::new(Settings::default()));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| NotesView::new(&data, window, cx));
+    cx.executor().allow_parking();
+    settle(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.set_visible(true, window, cx);
+        view.open_note(Vec::new(), "First".into(), window, cx);
+        view.focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("updated ");
+    view.update_in(cx, |view, window, cx| {
+        view.open_note(Vec::new(), "Second".into(), window, cx);
+        assert_eq!(view.editor.read(cx).text(), "two");
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("First.md")).unwrap(),
+        "updated one"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Second.md")).unwrap(),
+        "two"
+    );
+}

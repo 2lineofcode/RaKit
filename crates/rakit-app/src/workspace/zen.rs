@@ -4,7 +4,7 @@
 //! it restores them by rendering them again. Maximize Pane and full screen are
 //! independent and keep working.
 
-use super::{TITLE_HEIGHT, ToggleZen, Workspace};
+use super::{Page, TITLE_HEIGHT, ToggleZen, Workspace};
 use crate::{prefs::Prefs, ui};
 use gpui::{prelude::*, *};
 use rakit_core::i18n::t;
@@ -26,13 +26,7 @@ impl Workspace {
         }
         let focus = window.focused(cx);
         // Zen Mode is about the terminals, so a page in front of them closes.
-        self.close_dashboard(window, cx);
-        self.close_docker(window, cx);
-        self.close_monitor(window, cx);
-        self.close_network(window, cx);
-        self.close_notes(window, cx);
-        self.close_database(window, cx);
-        self.hide_ssh(window, cx);
+        self.switch_page(Page::Terminal, window, cx);
         self.menu = None;
         self.zen = Some(Zen {
             focus,

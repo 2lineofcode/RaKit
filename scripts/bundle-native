@@ -9,6 +9,7 @@ script_dir=$(dirname "$0")
 mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
 cp "$1" "$2/Contents/MacOS/rakit-app"
 cp "$script_dir/../crates/rakit-app/assets/app-icon.icns" "$2/Contents/Resources/app-icon.icns"
+"$script_dir/notices" > "$2/Contents/Resources/NOTICE.txt"
 cat > "$2/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

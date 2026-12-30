@@ -21,12 +21,15 @@ def install(prefix, destination):
     launcher = destination / 'share/applications/dev.rakit.native.dev.desktop'
     image = destination / 'share/icons/hicolor/64x64/apps/rakit.png'
     marker = destination / 'share/rakit/install.sha256'
-    files = (app, launcher, image)
+    notice = destination / 'share/doc/rakit/copyright'
+    files = (app, launcher, image, notice)
     for file in (*files, marker):
         if file.is_symlink() or (file.exists() and not file.is_file()):
             sys.exit(f'Refusing to overwrite {file}.')
     if any(file.exists() for file in (*files, marker)):
-        if not marker.exists() or not all(file.exists() for file in files) or marker.read_text().splitlines() != [digest(file) for file in files]:
+        # Before notices were bundled, the marker covered only three files.
+        previous = files if notice.exists() else files[:-1]
+        if not marker.exists() or not all(file.exists() for file in previous) or marker.read_text().splitlines() != [digest(file) for file in previous]:
             sys.exit('The destination contains another application or the binary has changed.')
         for exe in Path('/proc').glob('[0-9]*/exe'):
             try:
@@ -34,6 +37,7 @@ def install(prefix, destination):
                     sys.exit('Quit RaKit before updating it.')
             except (FileNotFoundError, PermissionError):
                 continue
+    notices = subprocess.check_output([root / 'scripts/notices'])
     for file in files:
         file.parent.mkdir(parents=True, exist_ok=True)
     # Prepare next to the destination so replacing a running executable is atomic.
@@ -42,6 +46,7 @@ def install(prefix, destination):
         shutil.copyfile(binary, staged)
         staged.chmod(0o755)
         shutil.copyfile(icon, image)
+        notice.write_bytes(notices)
         launcher.write_text(f'''[Desktop Entry]
 Type=Application
 Name=RaKit

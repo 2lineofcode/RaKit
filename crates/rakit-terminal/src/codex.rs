@@ -1,5 +1,6 @@
 //! Codex notification setup and launch wiring, ported from RaKit `codex_setup`.
 
+use crate::shell::quote;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -233,10 +234,6 @@ impl Launch {
             include_str!("codex/launch.zsh"),
         )
     }
-}
-
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn default_home() -> Option<PathBuf> {

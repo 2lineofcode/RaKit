@@ -2,6 +2,10 @@
 
 RaKit is a desktop terminal for macOS with experimental Linux support. Run local shells and SSH sessions side by side, transfer files with SFTP, review Git changes, and query SQLite or PostgreSQL without leaving the window.
 
+[Build from source](#build-and-install) · [Keyboard shortcuts](#your-first-session) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
+
+![RaKit in dark mode on Linux, with shortcuts for splitting a pane, opening the Command Palette and toggling Explorer above the command composer](docs/images/workspace.png)
+
 ## Get started
 
 - **macOS** — If you have a disk image, open it, copy **RaKit.app** to **Applications**, and launch RaKit.
@@ -100,7 +104,7 @@ Run `make install` to build and install a release. Override the destination with
 
 ### Development checks
 
-- `make help` lists platform targets. `make check` runs formatting checks and Clippy. `make test` runs workspace tests and, on Linux, installation and cleanup tests.
+- `make help` lists platform targets. Both platforms run `make test` with temporary data and shell configuration directories. `make check` runs formatting checks and Clippy. `make test` runs workspace tests and, on Linux, installation and cleanup tests.
 - For a focused test, use `scripts/cargo-agent test --locked -p rakit-app background::tests`. The wrapper serializes builds across worktrees and uses `target/agent`. Follow [AGENTS.md](AGENTS.md) for shared-machine builds.
 - `make clean` removes build outputs and keeps the development profile.
 - On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, the watcher looks for an accessible X11 session. It prefers the only session with an active window. If the choice is ambiguous, select a desktop interactively or set `DISPLAY` explicitly, for example `DISPLAY=:10 make run-isolated`. Check [Linux support](docs/features.md#linux) for desktop integration limits.
@@ -109,6 +113,7 @@ Run `make install` to build and install a release. Override the destination with
 
 | Guide | What it covers |
 | --- | --- |
+| [Refactoring tracker](docs/refactoring.md) | Completed cleanup passes, tests and outstanding release checks |
 | [Features](docs/features.md) and [roadmap](docs/roadmap.md) | Implementation status, validation, and remaining work |
 | [Architecture](docs/architecture.md) and [design](docs/design.md) | Runtime ownership, UI conventions, and shared components |
 | [Data](docs/data.md) | Profile layout, compatibility, and credentials |
@@ -116,3 +121,9 @@ Run `make install` to build and install a release. Override the destination with
 | [Benchmarks](docs/benchmark.md) | Release measurements and historical pilots |
 | [Decisions](docs/decisions.md) | Design choices, rationale, and superseded decisions |
 | [Code provenance](docs/reuse.md) and [framework research](docs/research.md) | Source credits, licenses, and historical comparisons |
+
+## License
+
+RaKit is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). It includes adaptations of Warp by Denver Technologies, Inc. See [source credits and third-party licenses](docs/reuse.md) for attribution and the [distribution decision](docs/decisions.md#d65-publish-rakit-under-agpl-30-only) for release requirements.
+
+The macOS app includes `Contents/Resources/NOTICE.txt`. The Linux installer includes `share/doc/rakit/copyright` under the installation prefix.

@@ -8,8 +8,8 @@ The original port used revision `3cab6227`. Source comments identify individual 
 
 | Area | Origin and current use |
 | --- | --- |
-| [Terminal sessions](../crates/rakit-terminal/src/lib.rs) | POSIX session enumeration, cleanup retries, and retry tests came from `src-tauri/src/terminal/session.rs`. The worker retains ownership of the PID through descendant cleanup. Local sessions use `portable-pty` and `alacritty_terminal`. |
-| [Shell integration](../crates/rakit-terminal/src/shell.rs) | Zsh startup wrappers and OSC 777 ready/busy frames came from `src-tauri/src/terminal/integration/`. The local wrapper preserves a custom `ZDOTDIR`, validates paths, and removes its temporary directory when the worker finishes. The Phase 0 shell kept history in session memory. See [data](data.md) for current history storage. |
+| [PTY worker](../crates/rakit-terminal/src/pty.rs) and [child cleanup](../crates/rakit-terminal/src/child.rs) | POSIX session enumeration, cleanup retries, and retry tests came from `src-tauri/src/terminal/session.rs`. The worker retains ownership of the PID through descendant cleanup. Local sessions use `portable-pty` and `alacritty_terminal`. |
+| [Shell startup](../crates/rakit-terminal/src/shell/startup.rs) and [prompt frames](../crates/rakit-terminal/src/shell/frames.rs) | Zsh startup wrappers and OSC 777 ready/busy frames came from `src-tauri/src/terminal/integration/`. The local wrapper preserves a custom `ZDOTDIR`, validates paths, and removes its temporary directory when the worker finishes. The Phase 0 shell kept history in session memory. See [data](data.md) for current history storage. |
 | [SSH and transfers](../crates/rakit-ssh/src/lib.rs) | SFTP v3 over OpenSSH and local TCP forwarding derive from `src-tauri/src/ssh/sftp/` and `src-tauri/src/ssh/tunnels/`. The interactive SSH session lives in [rakit-terminal](../crates/rakit-terminal/src/ssh.rs). |
 | [System Monitor](../crates/rakit-network/src/system_monitor/) | Collectors came from `src-tauri/src/desktop/tray/`, and the layout format came from `src-tauri/src/core/storage/system_monitor.rs`. The dashboard uses background work and SQLite through `DataDir`. Process details reuse Local Ports parsing for the selected PID. Tests cover sensors, deltas, process identity, and older layouts. |
 | [macOS menu bar](../crates/rakit-platform/src/lib.rs) | Number formatting, dot colors, and fixed padding came from `src-tauri/src/desktop/tray/mod.rs`. The [GPUI popup](../crates/rakit-app/src/menu_bar/popup.rs) follows `MonitorPopup.tsx` and `monitor.css`. It shares Ping probes with Network Tools and process and network counters with System Monitor. |
@@ -23,7 +23,7 @@ The GPUI interface was rewritten using the earlier `DatabaseExplorer.tsx`, `Data
 
 ## Warp adaptations
 
-[D15](decisions.md#d15-allow-adaptations-of-warp-code) records the attribution rules. The following adaptations carry the AGPL-3.0 notice and **Copyright (C) 2020-2026 Denver Technologies, Inc.** in the source files.
+[D15](decisions.md#d15-allow-adaptations-of-warp-code) records the attribution rules. [D65](decisions.md#d65-publish-rakit-under-agpl-30-only) selects [AGPL-3.0-only](../LICENSE) for RaKit. The following adaptations carry the AGPL-3.0 notice and **Copyright (C) 2020-2026 Denver Technologies, Inc.** in the source files.
 
 - [CLI agent status transitions](../crates/rakit-terminal/src/agent.rs) derive from `app/src/terminal/cli_agent_sessions/mod.rs`.
 - [Prompt formats for sending context](../crates/rakit-app/src/agent_send.rs) derive from the `build_*_prompt` functions in `app/src/terminal/cli_agent.rs`.

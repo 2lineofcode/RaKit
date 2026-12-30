@@ -21,7 +21,11 @@ impl Global for History {}
 
 impl History {
     /// Put stored entries before anything run while they were loading.
-    pub fn load(cx: &mut App, stored: Vec<Entry>) {
+    pub fn load(cx: &mut App, mut stored: Vec<Entry>) {
+        let agents = &crate::prefs::Prefs::get(cx).settings.agent_commands;
+        if !agents.is_empty() {
+            stored.retain(|entry| !rakit_core::agent::invokes(&entry.command, agents));
+        }
         let list = &mut cx.default_global::<Self>().0;
         for entry in stored.into_iter().rev() {
             list.push_front(Execution {

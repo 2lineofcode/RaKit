@@ -1,4 +1,5 @@
 mod agent_send;
+mod ai;
 mod ai_key;
 mod background;
 mod credential_files;
@@ -22,6 +23,7 @@ mod preview;
 #[cfg_attr(target_os = "linux", path = "quake_linux.rs")]
 mod quake;
 mod recent;
+mod runtime;
 mod settings;
 mod settings_writer;
 mod ssh_passwords;

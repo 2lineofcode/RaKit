@@ -3,7 +3,7 @@
 use super::{Ask, Event, GitPanel, SessionTarget, Source, diff_rows};
 use crate::agent_send::{self, Host};
 use crate::icons::icon_button;
-use crate::prefs::ui_text;
+use crate::ui::inline_action;
 use gpui::{prelude::*, *};
 use rakit_core::i18n::{t, tf};
 use rakit_core::theme::Theme;
@@ -189,7 +189,7 @@ impl GitPanel {
         let count = self.comment_count();
         if count > 0 {
             actions.push(
-                action(
+                inline_action(
                     "git-send-review",
                     tf("Send {0} comments", &[&count.to_string()]),
                     theme,
@@ -198,7 +198,7 @@ impl GitPanel {
                 .into_any_element(),
             );
             actions.push(
-                action("git-clear-review", t("Clear comments").to_owned(), theme)
+                inline_action("git-clear-review", t("Clear comments").to_owned(), theme)
                     .on_click(cx.listener(|panel, _, _, cx| {
                         panel.review_sent();
                         cx.notify();
@@ -270,19 +270,6 @@ impl GitPanel {
     }
 }
 
-pub(super) fn action(id: impl Into<ElementId>, label: String, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .cursor_pointer()
-        .px(px(6.))
-        .rounded(px(4.))
-        .text_size(ui_text(11.))
-        .text_color(rgb(theme.accent))
-        .hover(move |item| item.bg(rgb(theme.raised)))
-        .child(label)
-}
-
 /// The actions of one hunk, ahead of its label so a long one cannot hide them.
 pub(super) fn hunk_actions(
     index: usize,
@@ -294,12 +281,12 @@ pub(super) fn hunk_actions(
     let (send, comment) = (panel.clone(), panel.clone());
     let (sent, noted) = (place.clone(), place.clone());
     [
-        action(("hunk-send", index), t("Send to agent").to_owned(), theme).on_click(
+        inline_action(("hunk-send", index), t("Send to agent").to_owned(), theme).on_click(
             move |_, _, cx| {
                 let _ = send.update(cx, |panel, cx| panel.send(What::Hunk(sent.clone()), cx));
             },
         ),
-        action(
+        inline_action(
             ("hunk-comment", index),
             if commented {
                 t("Edit comment")

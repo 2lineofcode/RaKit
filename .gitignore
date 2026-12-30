@@ -1,2 +1,8 @@
 /target/
 .DS_Store
+
+# Local credentials and environment overrides
+/.aws/
+.env
+.env.*
+!.env.example

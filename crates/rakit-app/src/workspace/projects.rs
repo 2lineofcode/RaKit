@@ -381,16 +381,7 @@ impl Workspace {
         services.sort_by_key(|(id, _, _)| order.iter().position(|pane| pane == id));
         let targets = move |ws: &Workspace, cx: &App| {
             let tab = ws.tabs.get(ws.active_tab)?;
-            if tab.id != tab_id
-                || tab.maximized
-                || ws.ssh_page.is_some()
-                || ws.network_visible
-                || ws.notes_visible
-                || ws.database_visible
-                || ws.dashboard.is_some()
-                || ws.monitor_visible
-                || ws.docker_visible
-            {
+            if tab.id != tab_id || tab.maximized || ws.page != Page::Terminal {
                 return None;
             }
             let ids = tab.layout.panes();
@@ -835,21 +826,6 @@ pub(super) mod tests {
                 active.pane.read(cx).composer_draft(cx).as_deref(),
                 Some("make build")
             );
-        });
-        let destination = view.update_in(cx, |ws, window, cx| {
-            let destination = ws.tabs[0].layout.panes()[1];
-            ws.open_palette("agents: codex", window, cx);
-            ws.palette.as_ref().unwrap().0.update(cx, |palette, cx| {
-                palette.set_agents(vec![(destination, "Codex · Done".into(), "terminal")], cx)
-            });
-            destination
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        view.read_with(cx, |ws, _| {
-            assert!(ws.palette.is_none());
-            assert_eq!(ws.tabs[ws.active_tab].active, destination);
         });
         cx.update(|_, cx| sessions.borrow_mut().shutdown(cx).detach());
     }

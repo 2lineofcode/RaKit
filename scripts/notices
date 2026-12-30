@@ -1,0 +1,13 @@
+#!/bin/sh
+# Both desktop packages carry the same source and license notices.
+set -eu
+cd "$(dirname "$0")/.."
+printf '%s\n' 'RaKit — AGPL-3.0-only' 'Source: https://github.com/2lineofcode/RaKit' \
+    'For the matching source, use the release tag or commit distributed with this build.'
+for file in LICENSE docs/reuse.md docs/theme-notices.txt \
+    crates/rakit-app/assets/icons/LICENSE-CODICONS vendor/cli-specs/LICENSE \
+    vendor/accesskit_macos/LICENSE-APACHE vendor/accesskit_macos/LICENSE-MIT \
+    vendor/alacritty_terminal/LICENSE-APACHE; do
+    printf '\n----- %s -----\n\n' "$file"
+    cat "$file"
+done

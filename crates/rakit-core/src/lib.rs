@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod database;
 pub mod docker;
 pub mod history;

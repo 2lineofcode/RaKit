@@ -1,7 +1,12 @@
 //! Adding a connection in three steps, ported from RaKit's
 //! `ConnectionEditor.tsx` and `ConnectionActions.tsx` (3cab6227).
 
+mod driver;
+mod render;
+mod review;
 mod server;
+mod setup;
+mod sqlite_file;
 
 use super::{DatabaseView, dialog::Dialog, explorer::driver_logo};
 use crate::icons::{icon, icon_button};
@@ -16,7 +21,18 @@ use rakit_core::{
 };
 use std::path::PathBuf;
 
-const STEPS: [&str; 3] = ["Connection type", "Setup & Test", "Review"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Driver,
+    Setup,
+    Review,
+}
+const STEPS: [(Step, &str); 3] = [
+    (Step::Driver, "Connection type"),
+    (Step::Setup, "Setup & Test"),
+    (Step::Review, "Review"),
+];
+
 const CATEGORY: &str = "Relational (SQL)";
 
 const DRIVER: &str = "SQLite";
@@ -33,7 +49,7 @@ mod tests;
 
 pub struct Wizard {
     previous: Option<super::Profile>,
-    step: usize,
+    step: Step,
     search: Entity<InputState>,
     picked: bool,
     driver: usize,
@@ -48,26 +64,6 @@ pub struct Wizard {
     path: Option<PathBuf>,
     tested: bool,
     _events: [Subscription; 2],
-}
-
-fn prepare_file(path: PathBuf) -> Result<(PathBuf, String), &'static str> {
-    let path = path
-        .canonicalize()
-        .ok()
-        .filter(|path| path.is_file())
-        .ok_or("Database file is unavailable. Locate it again.")?;
-    if !path.to_str().is_some_and(|path| path.len() <= 4096) {
-        return Err("Unsupported database file path.");
-    }
-    let name = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|name| {
-            !name.trim().is_empty() && name.len() <= 255 && !name.chars().any(char::is_control)
-        })
-        .unwrap_or(DRIVER)
-        .to_owned();
-    Ok((path, name))
 }
 
 impl Wizard {
@@ -204,7 +200,7 @@ impl DatabaseView {
         self.show(
             Dialog::Wizard(Box::new(Wizard {
                 previous,
-                step: usize::from(editing),
+                step: if editing { Step::Setup } else { Step::Driver },
                 search,
                 picked: editing,
                 driver,
@@ -230,30 +226,13 @@ impl DatabaseView {
         }
     }
 
-    fn focus_wizard_driver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(wizard) = self.wizard()
-            && wizard.search.focus_handle(cx).is_focused(window)
-            && !wizard.search.read(cx).is_composing()
-            && let Some(first) =
-                (0..DRIVERS.len()).find(|&driver| wizard.matches_driver(driver, cx))
-        {
-            if !wizard.matches_driver(wizard.driver, cx) {
-                wizard.select_driver(first);
-            }
-            wizard.picked = true;
-            wizard.driver_focus[wizard.driver].focus(window, cx);
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }
-
-    fn wizard_go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn wizard_go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog_error = None;
         if let Some(wizard) = self.wizard() {
             wizard.step = step;
             match step {
-                0 => wizard.search.focus_handle(cx).focus(window, cx),
-                1 => {
+                Step::Driver => wizard.search.focus_handle(cx).focus(window, cx),
+                Step::Setup => {
                     wizard.picked = true;
                     if wizard.engine().is_some() {
                         wizard.server.focus(window, cx);
@@ -261,7 +240,7 @@ impl DatabaseView {
                         wizard.file_focus.focus(window, cx);
                     }
                 }
-                _ => wizard.review_focus.focus(window, cx),
+                Step::Review => wizard.review_focus.focus(window, cx),
             }
         }
         cx.notify();
@@ -276,7 +255,7 @@ impl DatabaseView {
             return;
         };
         match wizard.step {
-            0 => {
+            Step::Driver => {
                 let driver = std::iter::once(wizard.driver)
                     .chain(0..DRIVERS.len())
                     .find(|&driver| wizard.matches_driver(driver, cx));
@@ -284,637 +263,22 @@ impl DatabaseView {
                     && let Some(wizard) = self.wizard()
                 {
                     wizard.select_driver(driver);
-                    self.wizard_go(1, window, cx);
+                    self.wizard_go(Step::Setup, window, cx);
                 }
             }
-            1 if wizard.engine().is_some() => match wizard.server_target(cx) {
-                Ok(_) => self.wizard_go(2, window, cx),
+            Step::Setup if wizard.engine().is_some() => match wizard.server_target(cx) {
+                Ok(_) => self.wizard_go(Step::Review, window, cx),
                 Err(error) => {
                     self.dialog_error = Some(error);
                     cx.notify();
                 }
             },
-            1 if wizard.path.is_some() => self.wizard_go(2, window, cx),
-            2 if wizard.engine().is_some() => self.save_wizard_postgres(true, window, cx),
-            2 => self.wizard_save(window, cx),
+            Step::Setup if wizard.path.is_some() => self.wizard_go(Step::Review, window, cx),
+            Step::Review if wizard.engine().is_some() => {
+                self.save_wizard_postgres(true, window, cx)
+            }
+            Step::Review => self.wizard_save(window, cx),
             _ => {}
-        }
-    }
-
-    fn wizard_choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !matches!(&self.dialog, Some(Dialog::Wizard(wizard)) if wizard.step == 1) {
-            return;
-        }
-        self.busy = true;
-        self.dialog_error = None;
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(t("Choose SQLite file").into()),
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            let prepared = match picked.await {
-                Ok(Ok(Some(paths))) => {
-                    cx.background_spawn(async move {
-                        paths.into_iter().next().map(prepare_file).transpose()
-                    })
-                    .await
-                }
-                _ => Ok(None),
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.busy = false;
-                view.dialog_error = prepared.as_ref().err().copied();
-                let Some(wizard) = view.wizard() else { return };
-                if let Ok(Some((path, stem))) = prepared {
-                    let current = wizard.name.read(cx).value();
-                    if current.is_empty() || current.as_ref() == wizard.suggested {
-                        wizard
-                            .name
-                            .update(cx, |name, cx| name.set_value(stem.clone(), window, cx));
-                    }
-                    wizard.file_display.update(cx, |field, cx| {
-                        field.set_value(path.to_string_lossy().into_owned(), window, cx);
-                    });
-                    wizard.suggested = stem;
-                    wizard.path = Some(path);
-                    wizard.tested = false;
-                }
-                wizard.file_focus.focus(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn wizard_test(&mut self, cx: &mut Context<Self>) {
-        self.dialog_error = None;
-        let Some(wizard) = self.wizard() else { return };
-        wizard.tested = false;
-        let Some(path) = wizard.path.clone() else {
-            self.dialog_error = Some("Choose a SQLite file first.");
-            cx.notify();
-            return;
-        };
-        self.busy = true;
-        cx.spawn(async move |view, cx| {
-            let tested = cx
-                .background_spawn({
-                    let path = path.clone();
-                    async move { sqlite::catalog(&path).map(drop) }
-                })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                view.busy = false;
-                view.dialog_error = tested.err();
-                if let Some(wizard) = view.wizard()
-                    && wizard.path.as_ref() == Some(&path)
-                {
-                    wizard.tested = tested.is_ok();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn wizard_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog::Wizard(wizard)) = &self.dialog else {
-            return;
-        };
-        let (Some(path), label) = (wizard.path.clone(), wizard.label(cx)) else {
-            return;
-        };
-        let data = self.data.clone();
-        self.busy = true;
-        self.dialog_error = None;
-        cx.spawn_in(window, async move |view, cx| {
-            let saved = cx
-                .background_spawn(
-                    async move { database::save_sqlite(&data, None, &path, Some(&label)) },
-                )
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.busy = false;
-                match saved {
-                    Ok(saved) => {
-                        view.error = None;
-                        view.close_dialog(window, cx);
-                        view.load_profiles(Some(saved), cx);
-                    }
-                    Err(error) => view.dialog_error = Some(error),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// A labelled text field of the wizard.
-    fn wizard_field(
-        &self,
-        label: &'static str,
-        state: &Entity<InputState>,
-        window: &Window,
-        cx: &App,
-        theme: Theme,
-    ) -> Div {
-        let focused = state.focus_handle(cx).is_focused(window);
-        let input = Input::new(state).aria_label(t(label)).disabled(self.busy);
-        ui::dialog_field(
-            t(label),
-            ui::text_field_control(input, focused, None, Vec::new(), theme),
-            theme,
-        )
-        .min_w_0()
-    }
-
-    /// The whole dialog body, including its own footer.
-    pub(super) fn wizard_body(
-        &self,
-        wizard: &Wizard,
-        theme: Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut steps = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .pb(px(12.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .text_size(ui_text(11.))
-            .text_color(rgb(theme.muted));
-        let first = usize::from(wizard.previous.is_some());
-        for (index, label) in STEPS.into_iter().enumerate().skip(first) {
-            if index > first {
-                steps = steps.child(div().w(px(20.)).h(px(1.)).bg(rgb(theme.line)));
-            }
-            let current = index == wizard.step;
-            let done = index < wizard.step;
-            let mark = div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.))
-                .rounded_full()
-                .font_weight(FontWeight::SEMIBOLD)
-                .map(|mark| {
-                    if current {
-                        mark.bg(rgb(theme.accent))
-                            .text_color(rgb(theme.accent_contrast))
-                    } else {
-                        mark.bg(rgb(theme.control))
-                    }
-                })
-                .map(|mark| {
-                    if done {
-                        mark.child(icon("check", 11., theme.accent))
-                    } else {
-                        mark.child((index - first + 1).to_string())
-                    }
-                });
-            steps = steps.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(current, |step| {
-                        step.font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme.heading))
-                    })
-                    .child(mark)
-                    .child(t(label)),
-            );
-        }
-        let button = |id: &'static str, label: &'static str, kind: Kind, enabled: bool| {
-            ui::dialog_button(id, t(label), kind, enabled, theme)
-        };
-        let cancel = button("database-wizard-cancel", "Cancel", Kind::Plain, !self.busy).when(
-            !self.busy,
-            |cancel| {
-                cancel.on_click(cx.listener(|view, _, window, cx| view.close_dialog(window, cx)))
-            },
-        );
-        let back = |to: usize, cx: &mut Context<Self>| {
-            button("database-wizard-back", "Back", Kind::Plain, !self.busy).when(
-                !self.busy,
-                |back| {
-                    back.on_click(
-                        cx.listener(move |view, _, window, cx| view.wizard_go(to, window, cx)),
-                    )
-                },
-            )
-        };
-        let body = div().flex().flex_col().gap(px(12.)).child(steps);
-        match wizard.step {
-            0 => {
-                let matches = (0..DRIVERS.len()).any(|driver| wizard.matches_driver(driver, cx));
-                let picked = wizard.picked && wizard.matches_driver(wizard.driver, cx);
-                let mut list = div()
-                    .id("database-driver-list")
-                    .role(Role::Group)
-                    .aria_label(t("Connection type"))
-                    .max_h((window.viewport_size().height - px(300.)).max(px(96.)))
-                    .min_h(px(120.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_wrap()
-                    .content_start()
-                    .gap(px(8.));
-                list = if matches {
-                    let mut last_category = None;
-                    for (index, engine) in DRIVERS.into_iter().enumerate() {
-                        if !wizard.matches_driver(index, cx) {
-                            continue;
-                        }
-                        let category = CATEGORY;
-                        if last_category != Some(category) {
-                            last_category = Some(category);
-                            list = list.child(
-                                div()
-                                    .w_full()
-                                    .text_size(ui_text(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.secondary))
-                                    .child(t(category)),
-                            );
-                        }
-                        let driver = driver_label(index);
-                        let picked = picked && index == wizard.driver;
-                        let mark = driver_logo(engine, 22.);
-                        let detail = if engine.is_some() {
-                            "Connect to a server over the network"
-                        } else {
-                            if cfg!(target_os = "linux") {
-                                "Open a local database file"
-                            } else {
-                                "Open a database file on this Mac"
-                            }
-                        };
-                        list = list.child(
-                        ui::choice_card_with(
-                            ("database-driver", index),
-                            mark,
-                            driver,
-                            t(detail),
-                            picked,
-                            theme,
-                        )
-                            .aria_label(driver)
-                            .aria_toggled(if picked { Toggled::True } else { Toggled::False })
-                            .flex_1()
-                            .min_w(px(200.))
-                            .track_focus(&wizard.driver_focus[index])
-                             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                                let key = &event.keystroke;
-                                if !key.modifiers.modified() && matches!(key.key.as_str(), "home" | "end" | "up" | "down" | "left" | "right")
-                                    && let Some(wizard) = view.wizard()
-                                {
-                                    let mut matching = (0..DRIVERS.len()).filter(|&candidate| wizard.matches_driver(candidate, cx));
-                                    let next = match key.key.as_str() {
-                                        "home" => matching.next(),
-                                        "end" => matching.next_back(),
-                                        "left" | "up" => matching.rfind(|&candidate| candidate < index),
-                                        _ => matching.find(|&candidate| candidate > index),
-                                    };
-                                    wizard.select_driver(next.unwrap_or(index));
-                                    wizard.picked = true;
-                                    wizard.driver_focus[wizard.driver].focus(window, cx);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                                if let Some(wizard) = view.wizard() {
-                                    wizard.select_driver(index);
-                                    wizard.picked = true;
-                                }
-                                if matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) || event.click_count() == 2 {
-                                    view.wizard_go(1, window, cx);
-                                }
-                                cx.notify();
-                            })),
-                        );
-                    }
-                    list
-                } else {
-                    list.child(
-                        div()
-                            .flex()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(theme.secondary))
-                            .child(t("No matching connection types")),
-                    )
-                };
-                let mut trailing = Vec::new();
-                if !wizard.search.read(cx).value().is_empty() {
-                    let state = wizard.search.clone();
-                    trailing.push(
-                        icon_button("database-search-clear", "x", t("Clear search"), theme)
-                            .size(px(22.))
-                            .role(Role::Button)
-                            .aria_label(t("Clear search"))
-                            .tab_index(0)
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                state.update(cx, |input, cx| input.set_value("", window, cx));
-                                state.focus_handle(cx).focus(window, cx);
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                let search = ui::text_field(
-                    &wizard.search,
-                    t("Search connection types"),
-                    Some("search"),
-                    trailing,
-                    window,
-                    cx,
-                    theme,
-                );
-                body.child(
-                    div()
-                        .child(search)
-                        .capture_action(cx.listener(|view, _: &MoveDown, window, cx| {
-                            view.focus_wizard_driver(window, cx);
-                        }))
-                        .capture_action(cx.listener(|view, _: &MoveUp, window, cx| {
-                            view.focus_wizard_driver(window, cx);
-                        }))
-                        .capture_action(cx.listener(|view, action: &Enter, window, cx| {
-                            if !action.shift && !action.secondary
-                                && matches!(&view.dialog, Some(Dialog::Wizard(wizard))
-                                    if wizard.search.focus_handle(cx).is_focused(window) && !wizard.search.read(cx).is_composing())
-                            {
-                                cx.stop_propagation();
-                                view.wizard_next(window, cx);
-                            }
-                        })),
-                )
-                .child(list)
-                .child(
-                    ui::dialog_footer(theme).child(cancel).child(
-                        button("database-wizard-next", "Next", Kind::Primary, picked).when(
-                            picked,
-                            |next| {
-                                next.on_click(cx.listener(|view, _, window, cx| {
-                                    view.wizard_go(1, window, cx)
-                                }))
-                            },
-                        ),
-                    ),
-                )
-            }
-            step => {
-                let logo = driver_logo(wizard.engine(), 18.);
-                let heading = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(ui_text(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.heading))
-                    .when(step == 2, |heading| {
-                        heading.track_focus(&wizard.review_focus)
-                    })
-                    .child(logo)
-                    .child(driver_label(wizard.driver));
-                let file = wizard.path.as_ref().map(|path| path.display().to_string());
-                let content = if step == 1 {
-                    div()
-                        .id("database-wizard-setup")
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .max_h((window.viewport_size().height - px(280.)).max(px(120.)))
-                        .overflow_y_scroll()
-                        .child(self.wizard_field(
-                            "Connection name",
-                            &wizard.name,
-                            window,
-                            cx,
-                            theme,
-                        ))
-                        .child(if wizard.engine().is_some() {
-                            self.postgres_setup(wizard, theme, window, cx)
-                        } else {
-                            div()
-                                .flex()
-                                .items_end()
-                                .gap(px(8.))
-                                .child(
-                                    self.wizard_field(
-                                        "Database file",
-                                        &wizard.file_display,
-                                        window,
-                                        cx,
-                                        theme,
-                                    )
-                                    .flex_1(),
-                                )
-                                .child(
-                                    button(
-                                        "database-wizard-file",
-                                        "Choose File…",
-                                        Kind::Plain,
-                                        !self.busy,
-                                    )
-                                    .h(px(ui::CONTROL_HEIGHT))
-                                    .track_focus(&wizard.file_focus)
-                                    .when(
-                                        !self.busy,
-                                        |choose| {
-                                            choose.on_click(cx.listener(|view, _, window, cx| {
-                                                view.wizard_choose(window, cx)
-                                            }))
-                                        },
-                                    ),
-                                )
-                        })
-                        .into_any_element()
-                } else {
-                    let fact = |label: &'static str, value: String| {
-                        div()
-                            .flex()
-                            .gap(px(10.))
-                            .py(px(6.))
-                            .child(
-                                div()
-                                    .w(relative(0.32))
-                                    .flex_none()
-                                    .text_color(rgb(theme.secondary))
-                                    .child(t(label)),
-                            )
-                            .child(div().flex_1().min_w_0().child(value))
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .px(px(12.))
-                        .py(px(4.))
-                        .rounded(px(ui::CARD_RADIUS))
-                        .bg(rgb(theme.panel))
-                        .text_size(ui_text(12.))
-                        .child(fact("Connection name", wizard.label(cx)))
-                        .when_some(
-                            wizard.server_target(cx).ok().filter(|target| {
-                                target.engine == database::postgres::Engine::Postgres
-                            }),
-                            |review, target| {
-                                let tls = t(if target.tls {
-                                    "Verify server certificate and hostname"
-                                } else {
-                                    "TLS disabled"
-                                });
-                                review.children(
-                                    [
-                                        fact("Host", target.host),
-                                        fact("Port", target.port.to_string()),
-                                        fact("Database", target.database),
-                                        fact("Username", target.username),
-                                        fact("TLS", tls.into()),
-                                    ]
-                                    .into_iter()
-                                    .map(|row| row.border_t_1().border_color(rgb(theme.line))),
-                                )
-                            },
-                        )
-                        .when(
-                            wizard.engine() != Some(database::postgres::Engine::Postgres),
-                            |review| {
-                                review.child(
-                                    if wizard.engine().is_some() {
-                                        let address = wizard
-                                            .server_target(cx)
-                                            .map(|target| {
-                                                format!(
-                                                    "{}@{}:{}/{}",
-                                                    target.username,
-                                                    target.host,
-                                                    target.port,
-                                                    target.database
-                                                )
-                                            })
-                                            .unwrap_or_default();
-                                        fact(driver_label(wizard.driver), address)
-                                    } else {
-                                        fact("Database file", file.unwrap_or_default())
-                                    }
-                                    .border_t_1()
-                                    .border_color(rgb(theme.line)),
-                                )
-                            },
-                        )
-                        .child(
-                            div()
-                                .py(px(6.))
-                                .border_t_1()
-                                .border_color(rgb(theme.line))
-                                .text_color(rgb(if wizard.tested {
-                                    theme.success
-                                } else {
-                                    theme.muted
-                                }))
-                                .child(t(if wizard.tested {
-                                    "Connection successful."
-                                } else {
-                                    "Connection not verified."
-                                })),
-                        )
-                        .into_any_element()
-                };
-                let (message, tone) = match self.dialog_error {
-                    Some(error) => (t(error), theme.error),
-                    None if self.busy => (t("Working…"), theme.muted),
-                    None if wizard.tested && step == 1 => {
-                        (t("Connection successful."), theme.success)
-                    }
-                    None => ("", theme.muted),
-                };
-                let postgres = wizard.engine().is_some();
-                let ready = if postgres {
-                    wizard.server_target(cx).is_ok()
-                } else {
-                    wizard.path.is_some()
-                };
-                let mut actions = ui::dialog_footer(theme);
-                if step == 1 {
-                    actions = actions.child(
-                        button(
-                            "database-wizard-test",
-                            "Test Connection",
-                            Kind::Plain,
-                            !self.busy && ready,
-                        )
-                        .mr_auto()
-                        .when(!self.busy && ready, |test| {
-                            test.on_click(cx.listener(move |view, _, _, cx| {
-                                if postgres {
-                                    view.test_wizard_postgres(cx);
-                                } else {
-                                    view.wizard_test(cx);
-                                }
-                            }))
-                        }),
-                    );
-                }
-                if step > first {
-                    actions = actions.child(back(step - 1, cx));
-                }
-                actions = actions.child(cancel);
-                let enabled = !self.busy && ready;
-                if postgres && step == 2 {
-                    actions = actions.child(
-                        button("database-wizard-save", "Save", Kind::Plain, enabled).when(
-                            enabled,
-                            |save| {
-                                save.on_click(cx.listener(|view, _, window, cx| {
-                                    view.save_wizard_postgres(false, window, cx)
-                                }))
-                            },
-                        ),
-                    );
-                }
-                let submit = if step == 1 {
-                    "Review"
-                } else if postgres {
-                    "Save & Connect"
-                } else {
-                    "Save & Open"
-                };
-                actions = actions.child(
-                    button("database-wizard-submit", submit, Kind::Primary, enabled).when(
-                        enabled,
-                        |submit| {
-                            submit.on_click(
-                                cx.listener(|view, _, window, cx| view.wizard_next(window, cx)),
-                            )
-                        },
-                    ),
-                );
-                body.child(heading)
-                    .child(content)
-                    .when(!message.is_empty(), |body| {
-                        body.child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .text_size(ui_text(11.))
-                                .text_color(rgb(tone))
-                                .child(message),
-                        )
-                    })
-                    .child(actions)
-            }
         }
     }
 }

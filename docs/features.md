@@ -17,7 +17,7 @@ Open **Docker** from the application menu, Command Palette or Alt+5 (⌥5 on mac
 | Compose | Groups containers by project labels. Expand projects, search by project or service and filter by All/Running/Stopped. Rows show status, ports and memory. Project actions include Start, Stop, Restart, Project logs and Copy directory. Lifecycle commands affect all services and require confirmation and verified directory, Compose and environment files. No up, down or build. Container rows also offer Details, Logs, Shell, Inspect, Pause, Remove and Copy ID. | 🟨 |
 | Sidebar | Toggle icon mode with the header button or ⌘B (`docker:sidebar`). This choice lasts for the session. Reduce Motion disables transitions (D60). | 🟨 |
 | Project details | Click a project for breadcrumbs, status, service count, networks, age, files and lifecycle actions. **Structure** draws dependencies from prerequisites on the left to dependents, with hover highlighting, service search and clickable cards. **Services** filters containers by state. **Compose file** shows read-only YAML with service navigation on local daemons (512 KiB maximum). **Logs** combines up to eight containers. | 🟨 |
-| Container details | Start, stop, restart, pause/resume, open Terminal or Inspect, or remove a stopped container. **Overview** shows usage, timestamps, exit code, ports, networks, mounts, working directory and user. Opening details loads command and environment values into memory. Click to reveal or use **Copy all** while hidden (D59). Logs has its own tab. Terminal opens a terminal tab. No file browser or environment editing. | 🟨 |
+| Container details | Start, stop, restart, pause/resume, open Terminal or Inspect, or remove a stopped container. **Overview** shows usage, timestamps, exit code, ports, networks, mounts, working directory and user. Opening details loads command and environment values into memory. Click to reveal or use **Copy all** while hidden (D59). Closing details, switching containers, leaving Docker or losing the container list on refresh clears those values and resets visibility. Minimizing the window or a timeout that retains the last list preserves the open page. Navigating away cancels pending Inspect results. Logs has its own tab. Terminal opens a terminal tab. No file browser or environment editing. | 🟨 |
 | Logs | Live streams show line numbers for one container or chronological entries with times and colored service names for multiple containers. Separate search preserves the list filter. Filter by stdout/stderr or severity from `level`, `severity` or uppercase words like ERROR. Toggle Follow, Wrap (initially on), Time, order and Freeze. Click and Shift-click to select and copy. Memory only, up to 5,000 lines or 4 MiB and 8 KiB per line. | 🟨 |
 | Images | Unused images come first. Expand repositories to see tags, users, sizes and age. The page shows total size. Selection replaces All/In use/Unused filters with bulk actions. Delete only unused images without force. Rows offer Remove, Pull again and Run (confirmed detached launch without custom options, D58). **Pull image** accepts a reference and shows progress and Cancel. | 🟨 |
 | Volumes and Networks | Unused resources come first, with built-in networks after removable ones. Rows show driver, attached containers, age and volume size or network subnet. Single and bulk deletion recheck usage. Built-in networks cannot be selected or deleted. Volume sizes come from `docker system df` once per visit and again when new volumes appear. | 🟨 |
@@ -31,6 +31,8 @@ Open **Docker** from the application menu, Command Palette or Alt+5 (⌥5 on mac
 - Lists cap containers at 1,000 and images, volumes and networks at 2,000 each. Docker pages do not restore on restart. The `native-workspace-state.json` format is unchanged.
 
 ### Docker validation
+
+On December 30, 2026, the Linux lifecycle test passed with disposable local Docker resources. Mock CLI tests covered workspace exit, daemon failure, stale Inspect results and the distinction between a hidden window and a closed page.
 
 Linux checks on December 29, 2026 used Docker 29.10.2 and Compose 5.8.1.
 
@@ -55,6 +57,8 @@ Shortcuts use macOS notation. On Linux, ⌘ means Super and ⌥ means Alt. Keybo
 Headless Linux GPUI tests used real shells and an isolated profile. Windowed checks, macOS, Wayland, X11 pinning, monitor changes, Quake interaction and release benchmarks remain open. Two earlier worktree tests failed because Git 2.34 lacked `git worktree list -z`. See the later compatibility check below.
 
 ## Project workflows and automation
+
+On December 30, 2026, headless Linux GPUI tests verified that switching from Network Tools to Database ignores a late Network Tools close event, toggling Notes returns to Terminal, and Settings search opens the matching Ping or Traceroute row. Windowed and macOS checks remain open.
 
 On December 29, 2026, 545 workspace tests passed on Linux with an isolated profile. Two normally skipped tests passed separately (animation frame rendering and PostgreSQL 16.4 in a temporary container). Linux install and cleanup scripts passed.
 
@@ -88,7 +92,7 @@ On December 29, 2026, 545 workspace tests passed on Linux with an isolated profi
 
 ### Agent Dashboard validation
 
-Isolated Linux GPUI tests opened the dashboard from the palette, ran two simulated `codex` CLIs in PTYs, clicked the second pane and checked stopped sessions and closed panes. Five open/close cycles checked search and filter reference cleanup and Git cancellation. Unit tests covered search, status, agent and project filters and two directories in one worktree. Worktree Manager passed on Git 2.34.1 without `-z`.
+Isolated Linux GPUI tests opened the dashboard from the palette, ran simulated `codex` and `claude` CLIs in PTYs and checked stopped sessions and closed panes. When the filtered agent exited, the filter returned to **All agents**. A stale Agent Inbox selection left focus unchanged and clicking the remaining card focused its pane. Five open/close cycles checked search and filter reference cleanup and Git cancellation. Unit tests covered search, status, agent and project filters and two directories in one worktree. Worktree Manager passed on Git 2.34.1 without `-z`.
 
 macOS and Linux visual checks, real provider hooks, SSH and release `phys_footprint` measurements remain open.
 
@@ -140,6 +144,8 @@ Linux targets include a development watcher, per-user installation and Debian pa
 
 The local terminal foundation includes a PTY, Zsh hooks and compact scrollback for 20,000 lines. Early checks covered Zsh input, Vim, less, htop, launching Claude Code, cleanup, dead keys, accents, reflow, selection and search. CJK input and formal benchmarks remain open.
 
+A partial-write test pauses the PTY writer inside a multibyte UTF-8 character and checks that the resumed write produces the original byte sequence exactly once.
+
 The [Linux pilot](benchmark.md) covers composer and TUI input, long output, scrolling, tabs, splits and cleanup. The PTY worker checks less often while idle. The decoder skips integration marker searches for chunks known to contain none. Scrollback reuses style lists when archiving rows and avoids a second reset when the new cell already has the right background.
 
 ## Phase 1 — Core terminal
@@ -158,7 +164,7 @@ The [Linux pilot](benchmark.md) covers composer and TUI input, long output, scro
 | Default shortcuts, page contexts and `keybindings.json` | 🟨 |
 | Light and dark themes, font, size and cursor | 🟨 |
 
-Terminal, Notes, Database and System Monitor shortcuts follow the active page. Pages can reuse the same shortcut. Workspace shortcuts such as opening Settings and switching pages remain available across pages.
+Terminal, Notes, Database and System Monitor shortcuts follow the active page. Pages can reuse the same shortcut. Workspace shortcuts such as opening Settings and switching pages remain available across pages. The workspace menu and the tooltips for new tabs, Explorer, the workspace menu and pane maximization follow the current shortcut bindings.
 
 ## Phase 2 — Extended terminal
 
@@ -181,6 +187,8 @@ Terminal, Notes, Database and System Monitor shortcuts follow the active page. P
 
 ### Input and shell integration
 
+Linux tests cover local PTY startup and cleanup, prompt recovery after a simulated SSH session, literal shell arguments, remote path limits and agent hook edits in temporary directories. Remote tool tests use a local shell in place of an SSH server.
+
 **Settings → Terminal → Input** applies to new tabs and connections.
 
 - **RaKit** (`rakit`, default) uses a floating composer and command blocks. On focus, an accent light travels around the border once in 700 ms unless Reduce Motion is on. The composer shrinks while a command runs and returns when it finishes.
@@ -189,25 +197,30 @@ Terminal, Notes, Database and System Monitor shortcuts follow the active page. P
 
 Ctrl+R and Ctrl+Space respect shortcut overrides. Option+. retrieves the last argument with Option as Meta enabled. Smart Select works in the composer and block output. Home/End move to draft boundaries. Shift+End, Cmd+Shift+→, Ctrl+E, Cmd+Backspace and Cmd+Delete use logical line boundaries. Ctrl+U and Ctrl+K cut logical line text for Ctrl+Y. Inline suggestions can span lines and wrap from the left as the composer grows. Wrap width and SSH history suggestions still need live checks.
 
-History combines RaKit entries with the tail of the local `HISTFILE` in memory. Ctrl+R uses fuzzy search and shows directory, duration and exit code when available. Completion pauses for heredoc delimiters and bodies. Command substitution, backticks and process substitution use the innermost command context. Local `ssh` completions use saved hosts, `~/.ssh/config` and `known_hosts`. SSH completion reads Makefile targets and Git aliases on the server.
+History combines RaKit entries with the tail of the local `HISTFILE` in memory. RaKit filters recognized agent launches and common credential patterns from command history and suggestions. See [history privacy](data.md#command-history-privacy) for limits. Ctrl+R uses fuzzy search and shows directory, duration and exit code when available. Completion pauses for heredoc delimiters and bodies. Command substitution, backticks and process substitution use the innermost command context. Local `ssh` completions use saved hosts, `~/.ssh/config` and `known_hosts`. SSH completion reads Makefile targets and Git aliases on the server.
 
 After a ready local shell exits, cleanup runs and the pane starts a new PTY. The pane retains its draft and blocks. Output without a final prompt stays in memory with an Unknown status.
 
 ### Output, tabs and navigation
 
-- Virtualized block rows account for dividers and headers. Long logical lines wrap to pane width within the block retention limit. Running commands use the terminal grid. Find counts live grid matches and navigates to the visual line containing each result. Selection and copying stay within the originating pane. Click or use the context menu to open plain HTTP(S) and OSC 8 links.
+- Virtualized block rows account for dividers and headers. Turning off **Show sticky command headers** disables the per-pane action in the menu and its Ctrl+S shortcut. Pressing the shortcut while disabled leaves the pane preference unchanged. Long logical lines wrap to pane width within the block retention limit. Running commands use the terminal grid. Find counts live grid matches and navigates to the visual line containing each result. Selection and copying stay within the originating pane. Click or use the context menu to open plain HTTP(S) and OSC 8 links.
 - The Explorer sidebar includes Command Timeline with search, status filters and jumps to blocks. Ctrl+3 opened it in a native window.
 - Tabs support keyboard focus and reordering. A full-size preview follows the pointer during a drag, a line marks the destination and the strip scrolls at the edges. Escape cancels. Previews and drafts follow their pane. Closing a pane, tab, window or the app asks for confirmation when file drafts exist.
-- The Command Palette uses Skim scoring for fuzzy fallback. SSH lists saved endpoints and supports connection and Recent. Notes opens notes and Database opens connection profiles. Writable profiles also offer New SSH host and New note. Terminal lists New Tab, Split Right, Split Down, Maximize Pane and Close Pane with shortcuts. A single empty pane has clickable split hints at the top right. The Terminal group and split hints still need native window checks.
+- The Command Palette uses Skim scoring for fuzzy fallback. Choosing **Terminal** from the SSH page returns to the underlying terminal without switching tabs. Palette actions for new tabs, splits, maximizing or closing a pane, synchronized scrolling and Zen Mode return to Terminal before acting. The palette lists the same Network Tools as the current platform, including **Local Devices** on Linux. SSH lists saved endpoints and supports connection and Recent. Notes opens notes and Database opens connection profiles. Writable profiles also offer New SSH host and New note. Terminal lists New Tab, Split Right, Split Down, Maximize Pane and Close Pane with shortcuts. A single empty pane has clickable split hints at the top right. The Terminal group and split hints still need native window checks.
 
 ### Explorer and file preview
 
+- A headless Linux test switches from a local folder to an SSH pane without a tools channel and back to another local folder. Pending search and listing results from the first folder are discarded. The upload cancellation flag stays clear.
+
+- A headless test opens a local file, edits the draft, changes the file on disk and attempts to save. The editor keeps the draft and reports the conflict. The external change stays on disk.
 - Enter previews the selected ⌘F result. Dropping Finder files onto a folder copies them there.
 - A terminal supports up to 16 preview panes with multiple tabs each. Click a tab to switch or drag to reorder without changing the active file. A dot marks drafts and × closes a tab. The open files menu helps in narrow panes. Unchanged content preserves cursor position and undo history. Saves run per file. A saving tab cannot close or move to another pane until the save finishes. Local pane and tab layouts return after restart.
 - Drag the left header handle to move a whole pane with its tabs. Target pane edges split that pane, while outer edges split the whole workspace. A highlight shows the destination. Escape cancels. Drag one tab to an edge to split or to another preview's center or tab strip to merge. Drag dividers to resize and double-click a header to maximize or restore.
 - Source mode folds brace blocks with Cmd+Option+[ and Cmd+Option+]. Local and SSH image previews show pixel dimensions, Fit and 100%, including BMP and ICO. Syntax colors follow the theme. Markdown displays Mermaid and LaTeX as text (D33).
 
 ### Git
+
+GPUI tests cover copying the full commit hash from its eight-character label, revealing diff context, staging a single hunk and preserving a conflict draft when the file changes externally.
 
 - The compact toolbar has one History search box for message, author, hash (at least four characters) and filename. Pull Requests has a status dropdown and a full empty view. Changes defaults to a tree. New files show line numbers.
 - Changes shows side-by-side diffs in the terminal font with syntax colors. Each side contains only its own lines. Curves between the number columns connect changes and taper to insertion or deletion points. Colors distinguish edits, additions and deletions, with changed words highlighted. Click a collapsed context bar to expand unchanged lines, including the tail after the last hunk.
@@ -218,6 +231,8 @@ After a ready local shell exits, cleanup runs and the pane starts a new PTY. The
 - Git Changes can request an editable commit message from the selected AI provider. It sends names and statuses for up to 32 files, staged files first. The user initiates the commit.
 
 ### Settings, windows and agents
+
+- Saving native preferences preserves unreadable, malformed and oversized override files. Isolated profile tests cover failed mixed saves and resets, including rollback after the shared file was replaced.
 
 - New and reset profiles follow the system appearance with Rosé Pine for dark mode and Alabaster for light mode. Defaults include a blue accent, bar cursor, 1.1 line height, thin strokes on HiDPI displays, 10,000 lines of scrollback and a 65% × 65% Quake window. Background animation is off and background opacity is set to 31%.
 - Accent color controls appear only when the active theme is RaKit. This also applies to Settings search and the Command Palette.
@@ -239,7 +254,7 @@ The locked workspace test run passed 460 tests. An isolated native window run ex
 
 - IME including CJK, Option as Meta, Quake, notifications and agent workflows.
 - Shell restart after `exit`, scrollback limits and reflow, the 16-pane limit, opening links, Smart Select and `keybindings.json` overrides.
-- Fonts, size, cursor, opacity, blur, background photos, theme import/export, ligatures and thin strokes.
+- Fonts, size, cursor, opacity, blur, background photos, theme import/export, ligatures and thin strokes. Closing the theme drawer discards pending import results, including errors, even if another drawer opens.
 - Path, variable and alias completion, prefix ↑, bookmarks, New file, image preview, Stashes, some Git actions, editing and deleting saved commands and Palette Recent.
 
 **Known limits**
@@ -287,13 +302,13 @@ Both saved and manual connections use Zsh or Bash 4.4+ integration and the pane'
 - The SSH composer rejects Bash lines above 1,023 bytes and retains the draft. Long, multiline or tabbed Zsh drafts wait for the Zsh widget. The draft clears after shell acknowledgment and ZLE editor closure. Timeouts, cancellation and connection changes preserve it. Loopback tests covered a 60 KiB draft with Unicode, tabs and lines beginning with `~.`.
 - Predictive echo (D44) underlines direct grid input before the server replies on slow connections. A terminal test used a real server at about 200 ms ping. App rendering remains unchecked.
 - Explorer shows the tree, Git status and text previews. Drag a file or folder to its originating terminal to insert a quoted path. Name and content search require remote ripgrep. Editing, saving, file actions and image previews up to 8 MB are available.
-- Dropped or pasted local files use the current pane's SFTP subsystem on either integrated connection. RaKit uploads up to 16 regular files totaling 16 MiB to a private remote directory under `/tmp/rakit-images-…` and inserts the resulting paths. It preserves filenames and disambiguates duplicates. Without the tools channel, uploads are unavailable.
+- Dropped or pasted local files use the current pane's SFTP subsystem on either integrated connection. RaKit uploads up to 16 regular files totaling 16 MiB to a private remote directory under `/tmp/rakit-images-…` and inserts the resulting paths. It preserves filenames and disambiguates duplicates. Both file and image attachments reject a symbolic link as the final path component. Without the tools channel, uploads are unavailable.
 - Agent images require a recognized remote agent with bracketed paste. RaKit limits input to 16 images and 16 MiB per batch before compression, then checks the prepared size again. It uploads the images and pastes remote paths or file URLs according to the agent, without submitting. Delivery checks the session, prompt and agent again.
 - Remote Git includes Changes, History, Branches, Stashes and Pull Requests. Changes supports diffs, new file previews, stage/unstage, discard and commit. Branch, commit and stash actions use the pane connection. Mutating helpers require remote Bash. Pull Requests uses the local GitHub CLI.
 
 ### Port forwarding and SFTP
 
-- Responsive tunnel cards show local address, destination, status, Start/Stop, Edit, Remove and reordering. Escape closes the host dropdown and keeps the tunnel draft. Hiding the view stops polling while tunnels continue running. Loopback tests passed HTTP through a tunnel and checked listener release after Stop and backend shutdown.
+- Responsive tunnel cards show local address, destination, status, Start/Stop, Edit, Remove and reordering. A GPUI test checks both canceling and confirming removal of a stopped tunnel in an isolated profile. Escape closes the host dropdown and keeps the tunnel draft. Hiding the view stops polling while tunnels continue running. Loopback tests passed HTTP through a tunnel and checked listener release after Stop and backend shutdown.
 - SFTP provides two panels, file operations, cross-panel drag, AppKit context menus, accessible table roles, shortcut tooltips, previews and a serial queue. On interruption the worker closes the transfer connection and tries a fresh destination connection to remove the job's `.part` file. If unavailable, cleanup retries on destination reconnect while the app runs. The retry queue lives in memory.
 - Quit cancels transfers and pending SFTP connections, stops tunnels and waits for Terminal workers before quitting GPUI. A GPUI hook handles other exit paths.
 
@@ -301,7 +316,8 @@ Both saved and manual connections use Zsh or Bash 4.4+ integration and the pane'
 
 A recorded run passed 276 library tests across `rakit-core`, `rakit-ssh` and `rakit-terminal`. Integration tests used temporary profiles, loopback OpenSSH, fixture keys and a test build copy with client configuration passed via `ssh -F`.
 
-- Isolated tests covered host creation, editing, deletion, SQLite ordering, mock credential rollback and navigation with 500 hosts. Headless GPUI covered ⌥3, arrow navigation across SSH tabs, Escape, reopening and Quit.
+- A headless SFTP test uses a temporary local folder. F6 preserves the selection when focus moves to the other panel. Hiding files removes hidden entries from the selection.
+- Isolated tests covered host creation, editing, deletion, SQLite ordering, reopening stored profiles with legacy credential references, mock credential rollback and navigation with 500 hosts. Headless GPUI covered ⌥3, arrow navigation across SSH tabs, Escape, reopening and Quit.
 - Mock clients exercised the Zsh wrapper, askpass, prompts, target parsing, password matching and ignored hosts. Loopback `sshd` confirmed host key and password prompt wording with OpenSSH 8.9. The save bar, form, dialogs and manual password reuse still need live macOS checks.
 - Loopback checks read Explorer and Git after reopening a saved session and after manual SSH. SFTP tests covered uploads, downloads, overwrite confirmation, relay over two SSH connections and cancellation cleanup, including a failed initial cleanup followed by reconnect. Local tests covered cancellation, file operations and panel token isolation.
 - AppKit interactions, VoiceOver, native drag gestures, password login, MFA, ProxyJump and end-to-end connections beyond loopback remain open. The separate predictive echo test covered only that behavior.
@@ -318,6 +334,8 @@ A recorded run passed 276 library tests across `rakit-core`, `rakit-ssh` and `ra
 ### Network Tools
 
 Open Network Tools from the application menu, Command Palette or ⌥1. On macOS the five tools share SQLite host history, **Settings → Network Tools** and host handoff between tools and SSH. Saving hosts, history and settings requires a writable profile. Startup resumes Ping only with an explicitly saved `ping.resumeOnStartup` preference and a writable profile. Tabs use segmented navigation, shared fields and tables without row separators. Ping has a labeled Add host action and compact start and stop controls.
+
+Traceroute shows **Report copied** only while the displayed report matches the text last copied from that view. A new hop, a changed outcome or a newly available recording date can change the report. The indicator does not inspect the system clipboard.
 
 The `rakit-network` tests passed. Native window and real LAN checks remain open. Ping notifications, Local Network permission and Bonjour names require an app bundle on macOS.
 
@@ -344,7 +362,7 @@ An isolated check in English with the dark Aura theme covered collapsed sections
 
 Open Notes with ⌥2, the application menu or Command Palette. Notes live in the active profile's `notes/` directory. Each file must be UTF-8 Markdown up to 64 KiB, without NUL characters or hard links. During parsing the editor sorts Markdown markers and styles so each line checks only potentially overlapping spans. Tests cover nested styles across lines.
 
-Storage and headless rendering tests cover editing, autosave, tables and Explorer focus after search. Isolated macOS window checks covered workspace menu order, Live Preview, Source, Reading view, the native editor context menu, checklists, entering and leaving cell editing, dragging between folders and quitting and reopening after edits.
+Storage and headless rendering tests cover editing, autosave, switching notes before the save timer fires, tables and Explorer focus after search. Isolated macOS window checks covered workspace menu order, Live Preview, Source, Reading view, the native editor context menu, checklists, entering and leaving cell editing, dragging between folders and quitting and reopening after edits.
 
 - Reading view and Live Preview filter HTML. Native formatting applies, so `kbd` looks like code. Mermaid and LaTeX remain plain text (D33).
 - Explorer scrolls during edge drags. Cancellation and scrolling with a stationary pointer at the edge still need native checks.
@@ -367,7 +385,7 @@ Open Database with ⌥4, the workspace menu or Command Palette. **Add Database C
 
 - The workspace supports up to 12 tabs and scrolls the active tab into view. Left/Right move focus and activation together. Home/End select the first or last tab. Option+arrow or drag reorders tabs. Shift+F10 opens the focused tab's menu.
 - A running query must finish or stop before its tab closes. Close All and Close Others wait for changed SQL files to save and ask before discarding unsaved drafts. Focus returns to the active tab, New query or Explorer.
-- Explorer has object groups, filters, context menus and keyboard navigation. Find searches SQL when the editor has focus and opens the object filter elsewhere. Collapse all closes object filters. Close all is available after queries finish. Arrow keys and Home/End resize Explorer. Double-click the divider to reset.
+- Explorer has object groups, filters, context menus and keyboard navigation. Find searches SQL when the editor has focus and opens the object filter elsewhere. Collapse all closes the object search and clears the Tables and Views filters across schemas. Close all is available after queries finish. Arrow keys and Home/End resize Explorer. Double-click the divider to reset.
 - The plus button opens an editor for a saved SQL profile, including disconnected PostgreSQL profiles. Query numbering excludes tables and diagrams. Closing a connection closes its table and diagram views. SQL tabs keep drafts until reconnection and open files can still save to their original paths. Profile removal waits for file drafts to save and closes associated SQL files after successful removal.
 
 ### Editor and query files
@@ -383,7 +401,8 @@ Database, file preview and Markdown code blocks share Syntect highlighting to li
 ### Data grid
 
 - Click a row number for selectable, copyable details. ⌘C copies selected text or the focused cell's full value. Keyboard navigation scrolls the active cell into view. Escape or clicking empty space clears cell focus. Down returns to the first cell. Holding Space avoids repeated row toggles. Row numbers stay fixed on horizontal scroll. Tooltips show cell values.
-- The keyboard-accessible page size dropdown shows the current choice of 10, 25, 50 or 100 rows. Reload retains the last page while loading and blocks mutations and page changes until ready. Controls persist when result columns stay the same.
+- Select All applies to visible rows and shows a mixed state when only some are selected. A Linux GPUI test filters a SQLite page, selects and clears the visible rows, and checks that the hidden selection survives.
+- The keyboard-accessible page size dropdown offers 10, 25, 50 or 100 rows. When a Data query sets a different page size with LIMIT, the dropdown also shows that size until the user changes it. Reload retains the last page while loading and blocks mutations and page changes until ready. Controls persist when result columns stay the same. If a table page beyond the first is empty, SQLite and PostgreSQL clear row selection and the active cell before reloading the first page.
 - Depending on the result and permissions, the grid supports column sorting and filtering, row selection, cell details and editing, insertion, updates, duplication and deletion. Row forms focus the first required field and return to the first missing field on validation failure. Both engines check changed values against 16,384 UTF-16 units before sending. Oversized values remain in the form with focus on the affected field.
 - Copy or export CSV, TSV, JSON or Markdown. Duplicate column labels produce separate JSON column and row arrays to preserve every value. Without selection or page search, local result export includes all loaded rows after sorting and filtering.
 
@@ -414,9 +433,17 @@ Database, file preview and Markdown code blocks share Syntect highlighting to li
 
 ### Database validation
 
+Headless Linux tests cover Enter in the connection type search, SQLite file selection, testing and saving, and returning from review without losing the test result. The PostgreSQL wizard test uses a temporary profile and an isolated PostgreSQL 17 server. It tests the connection, returns to setup, saves the profile with Remember password off and checks that no password file was created.
+
+On December 30, 2026, the wizard, copy and CSV export, and backend edit tests passed against an isolated PostgreSQL 17.12 server over TLS. Grid edit tests verified rollback on a stale row in a multi-row delete and rejection of a deferred uniqueness violation at commit. Query tests distinguished a lost connection before commit from an unconfirmed commit.
+
+On December 30, 2026, Linux tests verified the shared filter byte limit, PostgreSQL parameter binding and sort order, view validation and index replacement SQL. The backend edit test and the GPUI copy and CSV export test both passed against isolated PostgreSQL 16.4, 17 and 18 containers.
+
+Headless Linux tests cover opening a filtered SQLite table with Down and Enter, recognizing generated table queries with quoted identifiers and page offsets, and cancelling a pending SQL write with Escape. The cancellation test checks that the stored row remains and the tab is no longer running.
+
 Isolated macOS checks covered opening the wizard, choosing a profile in the Command Palette, browsing the catalog and grid, visiting rows 101–125, setting 25 rows per page, opening Properties and ER diagrams, filling the `selg` template with Tab and running it. The compact footer dropdown was checked at the standard test window size. The save file picker used GPUI simulation because macOS automation could not confirm the selection.
 
-Formatting tests cover SELECT with IN and LIMIT/OFFSET, recursive and nested CTEs and PRAGMA. Coverage is limited to tested examples. The page size dropdown and completion popup use GPUI components.
+Formatting tests cover SELECT with IN and LIMIT/OFFSET, recursive and nested CTEs and PRAGMA. Coverage is limited to tested examples. Linux GPUI tests cover clearing object filters with Collapse all, creating a SQLite table with its default primary key, and selecting a page size with the keyboard.
 
 On December 29, 2026, isolated Linux validation covered 49 Database tests and two additional tests that passed on each of PostgreSQL 16.4, 17.12 and 18.7 in temporary containers.
 
@@ -459,7 +486,7 @@ After typing begins, prefix completion skips known failures. ↑ and Ctrl+R stil
 
 Start the composer with `?? ` to ask a question. Extra context is off by default. When enabled, the latest available command excerpt can be edited before sending. **Explain error** in a failed block's header or menu also opens excerpt review. Answers appear as copyable Markdown inside the pane with links, images and HTML disabled. Conversation context stays within one directory and session.
 
-Local project excerpts require separate consent and are limited to relevant text files. Codex App Server is reused for temporary threads during the app session. HTTP and Codex transports have local fixtures. End-to-end GPUI workflows with real providers remain untested.
+A headless Linux GPUI test verified that turning off **Terminal context** clears and hides **Project snippets**. Local project excerpts require separate consent and are limited to relevant text files. Codex App Server is reused for temporary threads during the app session. HTTP and Codex transports have local fixtures. End-to-end GPUI workflows with real providers remain untested.
 
 ### Distribution
 

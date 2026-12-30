@@ -414,3 +414,9 @@ Light community themes darken ANSI slots 1–6 and 8–14 just enough to reach 3
 ## D64. Preserve community terminal palettes
 
 **29 December 2026, at the project owner’s request.** D63 changed light ANSI colors and D26 reused UI text for terminal output. Both made presets diverge from their sources. Supersede those adjustments for community terminals. Keep the published foreground, background, cursor, selection and all 16 ANSI colors where available, even when contrast is low. Keep contrast correction for UI text and accents. Use curated surface roles with D26 mixes as fallbacks. See [palette sources](reuse.md#community-terminal-palettes).
+
+## D65. Publish RaKit under AGPL-3.0-only
+
+**30 December 2026, selected by the project owner.** For the distribution choice in [D15](#d15-allow-adaptations-of-warp-code), retain the Warp adaptations with their original attribution. License RaKit under the [GNU Affero General Public License version 3](../LICENSE) only. Keep the same SPDX identifier across all six workspace crates. Third-party components retain their own notices and licenses.
+
+Include the [source credits](reuse.md), license text and bundled third-party notices in both desktop packages. Publish the corresponding source at the same revision as each distributed binary and identify that revision in the release. The source tree and build instructions must be available alongside the release.

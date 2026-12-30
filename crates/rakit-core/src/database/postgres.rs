@@ -427,8 +427,8 @@ pub async fn preview(
             if !has_column(&filter.column) {
                 return Err(READ_ERROR);
             }
-            if filter.operator.needs_value() && (filter.value.len() > 2048 || filter.value.contains('\0')) {
-                return Err("A filter value must be at most 2 KiB and contain no NUL characters.");
+            if filter.operator.needs_value() {
+                filter.validate_value()?;
             }
             let column = identifier(&filter.column);
             let index = values.len() + 1;

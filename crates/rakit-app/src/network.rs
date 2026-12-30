@@ -1,3 +1,4 @@
+mod formatting;
 mod host_input;
 #[cfg(target_os = "macos")]
 mod ip_scanner;
@@ -20,28 +21,42 @@ const TAB_IDS: &[usize] = &[0, 1, 2, 3, 4];
 #[cfg(target_os = "linux")]
 const TAB_IDS: &[usize] = &[0, 1, 3, 4];
 
-/// Name, icon, and what the tool answers.
-const TABS: [(&str, &str, &str); 5] = [
-    ("Ping", "pulse", "Watch whether hosts stay reachable."),
+/// Stable palette key, name, icon, and what the tool answers.
+const TABS: [(&str, &str, &str, &str); 5] = [
     (
+        "page:ping",
+        "Ping",
+        "pulse",
+        "Watch whether hosts stay reachable.",
+    ),
+    (
+        "page:trace",
         "Traceroute",
         "hierarchy",
         "See the route packets take to a host.",
     ),
     (
+        "page:scan",
         "Port Scan",
         "radio-tower",
         "Find open TCP ports on one host.",
     ),
     #[cfg(target_os = "linux")]
     (
+        "page:ipscan",
         "Local Devices",
         "search",
         "Cached neighbors only. A cached address does not imply an online device.",
     ),
     #[cfg(target_os = "macos")]
-    ("IP Scanner", "search", "Discover devices on your network."),
     (
+        "page:ipscan",
+        "IP Scanner",
+        "search",
+        "Discover devices on your network.",
+    ),
+    (
+        "page:ports",
         "Local Ports",
         "plug",
         if cfg!(target_os = "linux") {
@@ -51,6 +66,13 @@ const TABS: [(&str, &str, &str); 5] = [
         },
     ),
 ];
+
+pub(crate) fn palette_tabs() -> impl Iterator<Item = (usize, &'static str, &'static str)> {
+    TAB_IDS.iter().map(|&id| {
+        let (key, name, ..) = TABS[id];
+        (id, key, name)
+    })
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum HostTool {
@@ -295,7 +317,7 @@ impl NetworkTools {
 impl NetworkTools {
     fn nav_item(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Prefs::get(cx).theme;
-        let (name, glyph, _) = TABS[index];
+        let (_, name, glyph, _) = TABS[index];
         let chosen = self.tab == index;
         crate::ui::page_tab(("network-tab", index), glyph, t(name), chosen, theme)
             .track_focus(&self.tab_focus[index])
@@ -336,7 +358,7 @@ impl Render for NetworkTools {
             4 => self.local_ports.as_ref().unwrap().clone().into(),
             _ => self.ping.clone().into(),
         };
-        let (_, _, about) = TABS[self.tab];
+        let (_, _, _, about) = TABS[self.tab];
         let header = div()
             .flex_none()
             .px(px(ui::PAGE))

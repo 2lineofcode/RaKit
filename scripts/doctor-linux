@@ -24,9 +24,13 @@ done
 if [ ! -e target/agent/native/libxkbcommon-x11.so ]; then
   probe xkbcommon-x11 pkg-config --modversion xkbcommon-x11
 fi
-for tool in ip resolvectl ssh gio xdg-open notify-send lsof ping traceroute /usr/lib/openssh/sftp-server; do
+for tool in ip resolvectl ssh gio xdg-open notify-send lsof ping traceroute; do
   command -v "$tool" >/dev/null || echo "[OPTIONAL] $tool is unavailable"
 done
+if [ ! -x /usr/lib/openssh/sftp-server ]; then
+  echo '[FAIL] make test requires /usr/lib/openssh/sftp-server (openssh-sftp-server)'
+  status=1
+fi
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
   echo '[INFO] Run the app from an X11 or Wayland session.'
 fi

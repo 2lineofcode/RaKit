@@ -479,7 +479,7 @@ impl Provider {
             let postgres_columns = if let Some(columns) = cached {
                 columns
             } else if let Some((target, password, relation, revision)) = lookup
-                && let Some(runtime) = crate::pane::terminal_ai_runtime()
+                && let Some(runtime) = crate::runtime::get()
             {
                 let name = relation.qualified();
                 let mut job = PostgresJob(runtime.spawn(async move {

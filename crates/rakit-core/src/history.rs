@@ -49,14 +49,30 @@ pub struct Entry {
     pub duration_ms: Option<f64>,
 }
 
-/// A leading space keeps a command out of history, as with `HIST_IGNORE_SPACE`.
+/// Used for both ingestion and recall, including older rows and shell imports.
+/// A leading space remains an explicit opt-out for unrecognized secrets.
 pub fn storable(command: &str) -> bool {
+    storable_with_agents(command, "")
+}
+
+pub fn storable_with_agents(command: &str, custom: &str) -> bool {
+    static CREDENTIAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:pass(?:word|phrase|wd)?|token|secret|api[_-]?key|authorization|access[_-]?key)\s*[=:]",
+            r"|(?:pass(?:word|phrase|wd)?|token|secret|api[_-]?key|authorization)\s+\S",
+            r"|://[^/\s]+:[^/\s]+@|\b(?:sshpass|bearer)\s+\S|BEGIN [A-Z ]*PRIVATE KEY",
+            r"|\b(?:curl|wget)\b.*(?:\s-u\s*\S+|--user[=\s]+\S+)",
+            r"|\b(?:docker|podman)\s+login\b.*\s-p\s*\S+|\bmysql\b.*\s-p\S+",
+        )).expect("credential pattern")
+    });
     !command.starts_with(' ')
         && !command.trim().is_empty()
         && command.len() <= 8192
         && !command
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        && !CREDENTIAL.is_match(command)
+        && !crate::agent::invokes(command, custom)
 }
 
 impl HistoryHost {
@@ -207,6 +223,71 @@ pub fn record(data: &DataDir, record: &Record) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_commands_never_enter_sqlite_and_old_entries_stay_out_of_recall() {
+        let home = tempfile::tempdir().unwrap();
+        let data = DataDir::new(home.path(), Some(&home.path().join("profile"))).unwrap();
+        let connection = layout::open(&data).unwrap();
+        for command in [
+            "codex exec 'fixture-marker'",
+            "A=1 /opt/bin/claude -p 'fixture-marker && more'",
+            "pwd; env npx --yes gemini -p fixture-marker",
+            "echo fixture-marker | copilot",
+            "curl -u user:fixture-marker https://example.test",
+            "API_KEY=fixture-marker tool",
+            "curl -H 'Authorization: Bearer fixture-marker'",
+            "tool --password fixture-marker",
+            "docker login -p fixture-marker",
+            "psql postgres://user:fixture-marker@db",
+            " hidden",
+        ] {
+            record(
+                &data,
+                &Record {
+                    host: None,
+                    command: command.into(),
+                    cwd: None,
+                    started_at: 1,
+                    completed_at: 2,
+                    duration_ms: 1.,
+                    exit_code: 0,
+                },
+            )
+            .unwrap();
+        }
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM terminal_history", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+        connection.execute_batch("INSERT INTO terminal_history(command, host) VALUES ('codex exec fixture-marker', ''), ('tool --password=fixture-marker', ''), ('git status', '')").unwrap();
+        drop(connection);
+        let entries = load(&data).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].command, "git status");
+        assert_eq!(load_all(&data).unwrap(), [(None, entries[0].clone())]);
+    }
+
+    #[test]
+    fn agent_commands_are_matched_in_launch_positions() {
+        for command in [
+            "man codex",
+            "git status",
+            "rg agent src",
+            "echo hello",
+            "cargo test",
+            "git checkout feature/token",
+        ] {
+            assert!(storable(command));
+        }
+        assert!(!storable_with_agents(
+            "bash /opt/bin/mytool fixture-marker",
+            "aider, mytool"
+        ));
+        assert!(storable_with_agents("man mytool", "aider, mytool"));
+    }
 
     #[test]
     fn uses_legacy_host_key_and_keeps_other_scopes_on_delete() {

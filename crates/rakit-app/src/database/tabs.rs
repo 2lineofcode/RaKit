@@ -1,5 +1,7 @@
 //! The work tabs and the empty content, as in RaKit's `DatabasePane.tsx`.
 
+mod lifecycle;
+
 use super::{Command, Content, DatabaseView, menu::Item};
 use crate::icons::{icon, icon_button};
 use crate::prefs::ui_text;

@@ -1,11 +1,11 @@
 use super::super::{
     AddConnection, CONTEXT, Catalog, Command, Content, DatabaseView, dialog::Dialog,
 };
+use super::Step;
 use crate::prefs::Prefs;
 use gpui::{
     AppContext, KeyBinding, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
-use gpui_kit::component::select::SelectEvent;
 use rakit_core::{DataDir, database, settings::Settings};
 
 fn settle(cx: &mut VisualTestContext) {
@@ -60,6 +60,15 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.wizard_next(window, cx);
+            view.wizard_go(Step::Driver, window, cx);
+        })
+    });
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            assert_eq!(view.wizard().unwrap().step, Step::Setup);
             view.wizard_choose(window, cx);
         })
     });
@@ -74,6 +83,10 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
     ));
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
+            view.wizard_next(window, cx);
+            assert_eq!(view.wizard().unwrap().step, Step::Review);
+            view.wizard_go(Step::Setup, window, cx);
+            assert!(view.wizard().unwrap().tested);
             view.wizard_next(window, cx);
             view.wizard_next(window, cx);
         })
@@ -103,20 +116,14 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
         Some(25)
     );
 
-    let selector = view.read_with(cx, |view, cx| {
-        view.grid_view(tab, cx).unwrap().grid.page_sizes.clone()
-    });
-    cx.update(|_, cx| {
-        selector.update(cx, |_, cx| {
-            cx.emit(SelectEvent::<super::super::result::PageSizes>::Confirm(
-                Some("10".into()),
-            ));
-        });
-    });
+    let page_size = cx.debug_bounds("database-page-size-group").unwrap();
+    cx.simulate_click(page_size.center(), Default::default());
+    settle(cx);
+    cx.simulate_keystrokes("up up up enter");
     settle(cx);
     assert_eq!(
-        selector.read_with(cx, |select, _| select.selected_value().cloned()),
-        Some("10".into())
+        view.read_with(cx, |view, cx| view.grid_view(tab, cx).unwrap().grid.size),
+        10
     );
     assert_eq!(
         view.read_with(cx, |view, _| match &view.tabs[0].content {
@@ -127,6 +134,41 @@ fn sqlite_workspace_opens_catalog_pages_rows_and_runs_sql(cx: &mut TestAppContex
     );
 
     let header = cx.debug_bounds("database-grid-pinned-header").unwrap();
+    // Select All affects only visible rows, including when the selection is mixed.
+    let select_all = point(header.left() + px(15.), header.center().y);
+    let search = view.read_with(cx, |view, cx| {
+        view.grid_view(tab, cx).unwrap().grid.search.clone()
+    });
+    let selected = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.grid_view(tab, cx).unwrap().grid.selected.clone()
+        })
+    };
+    cx.update(|window, cx| {
+        search.update(cx, |field, cx| field.set_value("item 1", window, cx));
+        view.update(cx, |view, cx| {
+            view.select_row(tab, Some(0), cx);
+            view.select_row(tab, Some(1), cx);
+        });
+    });
+    settle(cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.grid_view(tab, cx).unwrap().rows.len()),
+        2
+    );
+    cx.simulate_click(select_all, Default::default());
+    settle(cx);
+    assert_eq!(selected(cx), [0, 1, 9].into());
+    cx.simulate_click(select_all, Default::default());
+    settle(cx);
+    assert_eq!(selected(cx), [1].into());
+    cx.update(|window, cx| {
+        search.update(cx, |field, cx| field.set_value("", window, cx));
+        view.update(cx, |view, cx| view.select_row(tab, Some(1), cx));
+    });
+    settle(cx);
+    assert!(selected(cx).is_empty());
+
     let page_size = cx.debug_bounds("database-page-size-group").unwrap();
     let navigation = cx.debug_bounds("database-page-navigation").unwrap();
     assert!((page_size.center().y - navigation.center().y).abs() <= px(1.));

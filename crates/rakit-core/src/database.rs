@@ -19,6 +19,14 @@ const LOAD: &str = "Unable to load saved database connections.";
 const SAVE: &str = "Unable to save the database connection.";
 const MISSING: &str = "Database connection not found.";
 
+/// A snapshot of the grid controls for a single read on either driver.
+pub struct PageRequest {
+    pub size: u32,
+    pub offset: u32,
+    pub sort: Option<sqlite::Sort>,
+    pub filters: Vec<sqlite::Filter>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub id: i64,

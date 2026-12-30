@@ -292,10 +292,9 @@ impl SettingsPanel {
         let url = Prefs::get(cx).settings.ai.url.clone();
         let provider = self
             .http_draft(cx)
-            .and_then(|draft| crate::pane::terminal_ai_provider(&draft, cx));
+            .and_then(|draft| crate::ai::configured_provider(&draft, cx));
         let started = provider.and_then(|provider| {
-            let runtime =
-                crate::pane::terminal_ai_runtime().ok_or("Unable to start Terminal AI.")?;
+            let runtime = crate::runtime::get().ok_or("Unable to start Terminal AI.")?;
             Ok(runtime.spawn(provider.models()))
         });
         let task = match started {
@@ -367,7 +366,7 @@ impl SettingsPanel {
                     return;
                 }
                 if !settings.url.is_empty()
-                    && let Err(error) = crate::pane::terminal_ai_provider(&settings, cx)
+                    && let Err(error) = crate::ai::configured_provider(&settings, cx)
                 {
                     self.error = Some(t(error).into());
                     cx.notify();
@@ -460,10 +459,10 @@ impl SettingsPanel {
         }
         let settings = Prefs::get(cx).settings.ai.clone();
         let provider = if settings.codex {
-            crate::pane::terminal_ai_provider(&settings, cx)
+            crate::ai::configured_provider(&settings, cx)
         } else {
             self.http_draft(cx)
-                .and_then(|draft| crate::pane::terminal_ai_provider(&draft, cx))
+                .and_then(|draft| crate::ai::configured_provider(&draft, cx))
         };
         let provider = match provider {
             Ok(provider) => provider,
@@ -473,7 +472,7 @@ impl SettingsPanel {
                 return;
             }
         };
-        let Some(runtime) = crate::pane::terminal_ai_runtime() else {
+        let Some(runtime) = crate::runtime::get() else {
             self.ai.status = Some(t("Unable to start Terminal AI."));
             cx.notify();
             return;
@@ -696,9 +695,9 @@ impl SettingsPanel {
             cx,
         )];
         vec![
-            section(theme, "lightbulb", t("AI Integration"), provider),
-            section(theme, "list", t("Features"), features),
-            section(theme, "pencil", t("Answers"), answers),
+            group(t("AI Integration"), provider, theme),
+            group(t("Features"), features, theme),
+            group(t("Answers"), answers, theme),
         ]
     }
 }

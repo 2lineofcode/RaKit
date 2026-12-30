@@ -1,6 +1,6 @@
 //! The Docker page inside the workspace.
 
-use super::Workspace;
+use super::{Page, Workspace};
 use gpui::*;
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ impl Workspace {
     /// Docker is polled only while the page is on a visible window.
     pub(super) fn sync_docker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((docker, _)) = &self.docker {
-            let (open, visible) = (self.docker_visible, window.is_visible());
+            let (open, visible) = (self.page == Page::Docker, window.is_visible());
             docker.update(cx, |docker, cx| docker.set_state(open, visible, cx));
         }
     }
@@ -26,7 +26,9 @@ impl Workspace {
         let closed = cx.subscribe_in(
             &view,
             window,
-            |this, _, _: &crate::docker::Close, window, cx| this.close_docker(window, cx),
+            |this, _, _: &crate::docker::Close, window, cx| {
+                this.close_page(Page::Docker, window, cx)
+            },
         );
         let shell = cx.subscribe_in(
             &view,
@@ -39,29 +41,14 @@ impl Workspace {
     }
 
     pub(super) fn open_docker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_dashboard(window, cx);
-        self.close_monitor(window, cx);
-        self.close_network(window, cx);
-        self.close_notes(window, cx);
-        self.close_database(window, cx);
-        self.hide_ssh(window, cx);
+        self.switch_page(Page::Docker, window, cx);
         self.create_docker(None, window, cx);
-        self.docker_visible = true;
         self.sync_docker(window, cx);
         if let Some((docker, _)) = &self.docker {
             let focus = docker.read(cx).focus_handle();
             focus.focus(window, cx);
         }
         cx.notify();
-    }
-
-    pub(super) fn close_docker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.docker_visible {
-            self.docker_visible = false;
-            self.sync_docker(window, cx);
-            self.focus_active(window, cx);
-            cx.notify();
-        }
     }
 
     /// A terminal tab that runs one program with its argv, such as a container shell.
@@ -80,7 +67,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Sessions, Workspace, state};
+    use super::super::{Page, Sessions, Workspace, state};
     use crate::{
         docker::tests::{fake, setup, wait},
         workspace::OpenNetwork,
@@ -112,13 +99,13 @@ mod tests {
         });
         cx.run_until_parked();
         let docker = workspace.read_with(cx, |ws, _| {
-            assert!(ws.docker_visible);
+            assert!(ws.page == Page::Docker);
             ws.docker.as_ref().unwrap().0.clone()
         });
 
         cx.dispatch_action(OpenNetwork);
         workspace.read_with(cx, |ws, _| {
-            assert!(!ws.docker_visible && ws.network_visible);
+            assert!(ws.page == Page::Network);
         });
         workspace.update_in(cx, |ws, window, cx| ws.open_docker(window, cx));
         cx.run_until_parked();
@@ -133,7 +120,7 @@ mod tests {
         });
         cx.run_until_parked();
         let pane = workspace.read_with(cx, |ws, _| {
-            assert!(!ws.docker_visible);
+            assert!(ws.page != Page::Docker);
             assert_eq!(ws.tabs.len(), tabs + 1);
             let tab = &ws.tabs[ws.active_tab];
             assert_eq!(tab.name.as_deref(), Some("web · test"));

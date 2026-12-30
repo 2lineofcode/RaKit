@@ -15,6 +15,8 @@ The folder button next to the version in Settings opens the active profile direc
 
 [Settings](../crates/rakit-core/src/settings.rs) loads shared preferences from `settings.json` and overlays supported keys from `native-settings.json`. **Restore defaults** removes the native overrides and rewrites shared preferences from the [bundled defaults](../crates/rakit-core/assets/settings-defaults.json). After a successful reset, the app also attempts to remove the previously selected background photo from the profile. Keyboard shortcut overrides live in a separate file.
 
+[Settings writes](../crates/rakit-core/src/settings/persistence.rs) distinguish missing files from files that cannot be read as JSON objects within 8 KiB. Saving a native preference leaves invalid overrides in place and reports an error. A mixed update stages both files before replacing either. Mixed updates and resets keep a temporary hard link to the previous shared file, if present, so a failed native change can restore it. If rollback itself fails, check the profile for a `.settings-backup-*` directory before retrying. Each replacement is atomic, but a process or machine crash between replacements can still leave the two files out of sync.
+
 See [Settings, windows and agents](features.md#settings-windows-and-agents) for the current appearance and terminal defaults. A new isolated development profile may inherit settings and shortcuts from the normal profile through the [macOS watcher](../scripts/dev-watch).
 
 ## First write to the normal profile
@@ -47,6 +49,12 @@ All relative paths below start at `DataDir::root()`.
 | `ai-keys.json` | Saved provider API keys |
 
 SQL files use UTF-8 and have a 64 KiB limit. The [query editor](../crates/rakit-app/src/database/files.rs) waits 600 ms after an edit before saving a file and checks its revision. Unlinking a folder or removing the connection profile preserves the files. The database workspace supports SQLite and PostgreSQL. Preserve records for unsupported connectors.
+
+## Command history privacy
+
+RaKit checks submitted commands before adding them to history or using them for suggestions. The [history filter](../crates/rakit-core/src/history.rs) recognizes common credential patterns and [agent launches](../crates/rakit-core/src/agent.rs). The pane also checks configured agents and known shell aliases. RaKit filters history during loading and import. This does not erase existing SQLite rows, backups or the shell’s own history file.
+
+These checks use patterns. Unrecognized wrappers and shell expansions can hide sensitive arguments. Prefix a command with a space to keep it out of RaKit history. Use the tool’s interactive credential prompt for secrets. The shell has its own history settings.
 
 ## Credential safety
 

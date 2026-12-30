@@ -143,7 +143,7 @@ impl NotesView {
 
     fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = Prefs::get(cx).settings.ai.clone();
-        let provider = crate::pane::terminal_ai_provider(&settings, cx);
+        let provider = crate::ai::configured_provider(&settings, cx);
         let Some(Modal::Ai(dialog)) = &mut self.dialog else {
             return;
         };
@@ -157,10 +157,9 @@ impl NotesView {
             dialog.source()
         };
         let started = request(dialog.action, source, &prompt).and_then(|details| {
-            let runtime =
-                crate::pane::terminal_ai_runtime().ok_or("Unable to start Terminal AI.")?;
+            let runtime = crate::runtime::get().ok_or("Unable to start Terminal AI.")?;
             let provider = provider?;
-            let instructions = crate::pane::with_instructions(&dialog.action.instructions(), cx);
+            let instructions = crate::ai::with_instructions(&dialog.action.instructions(), cx);
             Ok(runtime.spawn(async move {
                 provider
                     .complete(&instructions, &details, 2048, Duration::from_secs(25))

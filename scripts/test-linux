@@ -9,7 +9,11 @@ import tempfile
 repo = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for path in ['scripts/install-linux', 'scripts/clean', 'crates/rakit-app/assets/app-icon.png']:
+    for path in ['scripts/install-linux', 'scripts/clean', 'scripts/notices',
+                 'crates/rakit-app/assets/app-icon.png', 'LICENSE', 'docs/reuse.md',
+                 'docs/theme-notices.txt', 'crates/rakit-app/assets/icons/LICENSE-CODICONS',
+                 'vendor/cli-specs/LICENSE', 'vendor/accesskit_macos/LICENSE-APACHE',
+                 'vendor/accesskit_macos/LICENSE-MIT', 'vendor/alacritty_terminal/LICENSE-APACHE']:
         (root / path).parent.mkdir(exist_ok=True, parents=True)
         shutil.copy(repo / path, root / path)
     subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
@@ -19,7 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
     prefix = root / 'prefix with spaces'
     installed = prefix / 'bin/rakit-app'
     env = dict(os.environ, INSTALL_DIR=str(prefix))
-    for version in ['first', 'second']:
+    for version in ['first', 'second', 'third']:
         binary.write_text(version)
         subprocess.run([root / 'scripts/install-linux', 'install'], env=env, check=True)
         desktop = prefix / 'share/applications/dev.rakit.native.dev.desktop'
@@ -29,6 +33,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert f'Icon={icon}' in entries
         assert icon.read_bytes() == (repo / 'crates/rakit-app/assets/app-icon.png').read_bytes()
         assert installed.read_text() == version and os.access(installed, os.X_OK)
+        notice = prefix / 'share/doc/rakit/copyright'
+        assert (root / 'LICENSE').read_bytes() in notice.read_bytes()
+        assert b'Denver Technologies' in notice.read_bytes()
+        if version == 'first':
+            notice.unlink()
+            marker = prefix / 'share/rakit/install.sha256'
+            marker.write_text(''.join(marker.read_text().splitlines(keepends=True)[:3]))
     installed.write_text('foreign')
     assert subprocess.run([root / 'scripts/install-linux', 'install'], env=env).returncode
     assert installed.read_text() == 'foreign'

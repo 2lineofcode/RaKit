@@ -12,7 +12,7 @@ Use spacing, weight and surface contrast to group related controls. Reserve the 
 
 ## Shared measurements
 
-[ui.rs](../crates/rakit-app/src/ui.rs) owns shared controls and dimensions. Use its constants and helpers when adding a screen. Values below are logical units before scaling.
+[ui.rs](../crates/rakit-app/src/ui.rs) exports shared controls and defines dimensions. The [control modules](../crates/rakit-app/src/ui/) group related components such as buttons, dialogs, fields and navigation. Use [shortcut hints](../crates/rakit-app/src/ui/shortcuts.rs) to show the current binding in the relevant page context. Values below are logical units before scaling.
 
 | Token or component | Value | Use |
 | --- | --- | --- |
@@ -50,7 +50,7 @@ Check light and dark themes together. Keep text legible over photos and transluc
 
 | Need | Shared implementation and behavior |
 | --- | --- |
-| Actions | `button`, `primary_button`, `icon_button` and `icon_toggle`. Prefer one primary action per dialog. Use `tooltip` for hints and `hover_card` for richer tab details. |
+| Actions | `button`, `primary_button`, `icon_button` and `icon_toggle`. Use `compact_close` for tab and dialog close buttons. Prefer one primary action per dialog. Use `tooltip` for hints and `hover_card` for richer tab details. |
 | Text and forms | `text_field`, `form_field`, `form_area` and `text_area_control`. The standard text field changes fill and shows a one-unit accent border on focus. Keep search icons and trailing actions inside the field. |
 | Settings | `group`, `toggle`, `toggle_row`, `checkbox` and `value_button`. Keep the label and optional description together, with the control on the right. Disable controls that cannot affect the current configuration. |
 | Lists and grids | `list_row` for neutral hover and selection. Use `grid_card` inside `card_grid` or `virtual_card_grid`. Virtualize complete rows so a partial final row keeps the same column widths. |
@@ -59,7 +59,7 @@ Check light and dark themes together. Keep text legible over photos and transluc
 | Dialogs | Combine `scrim`, `dialog`, `dialog_header`, `dialog_close`, `dialog_field`, `dialog_footer` and `dialog_button`. Put Cancel before the primary action. Route Escape through the safe cancellation path. |
 | Layout and feedback | `card`, `resize_handle` and `between_cards` for panes and gaps. Use `badge`, `chip`, `keycap` and `empty_state` for concise feedback and next steps. |
 
-Extend the shared component when a variant is missing. A shared change affects every caller. The [migration inventory](../AGENTS.md#ui-components) tracks remaining local controls, including SFTP rows, parts of the Database grid and toolbar, and some library selects.
+Extend the shared component when a variant is missing. A shared change affects every caller. The [migration inventory](../AGENTS.md#ui-components) tracks remaining local controls, including SFTP breadcrumbs, the Database result grid, and the SSH tunnel host selector.
 
 ## Destructive confirmations
 
@@ -70,24 +70,28 @@ Use `ui::confirm_destructive` for a choice between Cancel and an action that sto
 ### Terminal
 
 - Give each pane a card. In a split, keep headers subdued and make the active pane identifiable. Keep tab labels compact in both horizontal and vertical layouts.
+- The workspace menu and tab context menu use the shared popup surface. They keep one keyboard and pointer highlight across commands and tab color swatches.
 - The empty terminal can show a greeting, recent folders, SSH hosts, saved commands and shortcut hints. The command palette aligns shortcuts with their actions.
 - RaKit mode uses a floating `composer_card`. Focus adds a subtle accent border and glow with one sweep around the edge. Shell (PS1) places the editor beside an integrated idle prompt. Shell (Raw) leaves editing to the shell. Running CLI agents own their input. See [terminal input routing](architecture.md#input-and-history).
+- Terminal AI uses shared chips for **Terminal context** and **Project snippets** and a shared action button for **Send to AI**.
 - Keep command blocks and sticky headers readable. Failed blocks get a red edge. A failure after at least five seconds can flash red. Successful commands stay unmarked. Jump actions use floating pills and smooth scrolling.
 - Keep grid drawing independent of decorative motion. The [background picker](../crates/rakit-app/src/background.rs) offers Custom Image, 35 ASCII animations and Off. Obsolete choices fall back to the first animation without rewriting the setting. The [animation clock](../crates/rakit-app/src/background/ascii.rs) ticks every 90 ms while active and rests after 30 seconds of inactivity. Hide backgrounds during CLI agent and full-screen sessions.
 
 ### Settings, Notes and Database
 
-Settings pairs search and category navigation with grouped controls. Keep input mode under Terminal → Input and agent commands, notifications, relay and hooks under Terminal → Agents. Menu bar behavior belongs under General → Menu Bar.
+Settings pairs search and category navigation with grouped controls. Keep input mode under Terminal → Input and agent commands, notifications, relay and hooks under Terminal → Agents. Menu bar behavior belongs under General → Menu Bar. The theme drawer uses labeled icon segments for System, Light and Dark.
 
-Notes and Database each arrange navigation and detail in two resizable cards. Notes uses a custom editor for inline Markdown, selection, IME and undo. Database keeps one connection open at a time and groups Data, Properties and ER views in a segmented control. Its connection wizard and editing dialogs share the form controls.
+Notes and Database each arrange navigation and detail in two resizable cards. Notes uses a custom editor for inline Markdown, selection, IME and undo. Database keeps one connection open at a time and groups Data, Properties and ER views in a segmented control. Its connection wizard and editing dialogs share the form controls. The query toolbar uses a value button for the connection selector. Explorer uses shared list rows and an icon toggle for the object filter. The result footer uses the shared dropdown for rows per page and `ui::page_number` for numbered links.
 
 ### SSH, Network Tools and Git
 
-SSH Hosts uses virtualized card rows. Port Forwarding uses a responsive grid. SFTP has two independently navigable panels. Network Tools uses [shared page helpers](../crates/rakit-app/src/network/ui.rs) for toolbars, run actions, statistics, tables and empty states. Keep host suggestions consistent with Explorer selection.
+SSH Hosts uses virtualized card rows. Port Forwarding uses a responsive grid. Removing a tunnel uses the shared destructive confirmation. The editor keeps a searchable host selector. SFTP has two independently navigable panels. Shared list rows retain grid roles and a separate keyboard cursor. The transfer button applies to the visible selection. Network Tools uses [shared page helpers](../crates/rakit-app/src/network/ui.rs) for toolbars, run actions, statistics, tables and empty states. Keep host suggestions consistent with Explorer selection.
 
-Git Changes displays old and new lines side by side with curves connecting hunks. History can show a unified diff. Keep changes, history and commit actions within the Git dialog.
+Git Changes displays old and new lines side by side with curves connecting hunks. History can show a unified diff. Keep changes, history and commit actions within the Git dialog. Git commit, branch, pull request and changed-file rows use `ui::list_row`. History uses `ui::badge` for refs and status labels and `ui::action_button` to copy a commit hash. Hunk and review actions use `ui::inline_action`.
 
 A conflicted file replaces the diff with the resolver: Current and Incoming (Base on request) above an editable Result, separated by a resize handle. When the pane is narrower than 640 or the window shorter than 700, the versions and Result take turns behind a segmented control. Unresolved conflicts use `warning`, resolved ones `success`, and the current one a stronger fill.
+
+System Monitor uses [shared menu actions](../crates/rakit-app/src/ui/menus.rs) with a leading icon slot. Disabled actions stay out of keyboard navigation. The menu bar popup uses shared icon and text actions for Close and Open RaKit.
 
 ### Docker
 

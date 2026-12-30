@@ -1,6 +1,6 @@
 //! Opening the Command Palette and carrying out its choice.
 
-use super::{ClosePane, Maximize, NewTab, SplitDown, SplitRight, Workspace};
+use super::{Axis, Workspace};
 use crate::palette::{Choice, Event, Palette};
 use gpui::{prelude::*, *};
 
@@ -43,6 +43,17 @@ impl Workspace {
         cx.notify();
     }
 
+    fn terminal_action(
+        &mut self,
+        action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_page(super::Page::Terminal, window, cx);
+        // The previous page still owns the dispatch tree until the next frame.
+        action(self, window, cx);
+    }
+
     pub(super) fn run_choice(
         &mut self,
         choice: Choice,
@@ -60,18 +71,7 @@ impl Workspace {
             Choice::ProjectFolder(path) => self.open_project_folder(path, window, cx),
             Choice::LocateProject(path) => self.locate_project(path, window, cx),
             Choice::AgentPane(id) => {
-                if let Some(index) = self
-                    .tabs
-                    .iter()
-                    .position(|tab| tab.layout.panes().contains(&id))
-                {
-                    self.hide_ssh(window, cx);
-                    self.tabs[index].active = id;
-                    self.views[&id]
-                        .preview
-                        .update(cx, |preview, cx| preview.restore(cx));
-                    self.select_tab(index, window, cx);
-                }
+                self.focus_agent(id, window, cx);
             }
             Choice::Ssh(id) => self.choose_ssh_host(Some(id), window, cx),
             Choice::Database(id) => {
@@ -133,63 +133,96 @@ impl Workspace {
                     panel.update(cx, |panel, cx| panel.show_background(window, cx));
                 }
             }
-            Choice::Action(name) => match name {
-                "name-project" => self.open_palette("workspace: ", window, cx),
-                "reopen-tab" => self.reopen_tab(window, cx),
-                "agent-dashboard" => self.open_dashboard(window, cx),
-                "agent-inbox" => self.open_palette("agents:", window, cx),
-                "broadcast" => self.broadcast(window, cx),
-                "terminal" => {
-                    self.close_dashboard(window, cx);
-                    self.close_network(window, cx);
-                    self.close_notes(window, cx);
-                    self.close_database(window, cx);
-                    self.close_monitor(window, cx);
-                    self.close_docker(window, cx);
-                }
-                "new-tab" | "split-right" | "split-down" | "maximize-pane" | "close-pane"
-                | "sync-scroll" | "zen" => {
-                    self.close_dashboard(window, cx);
-                    // These act on the terminal, so bring it to the front.
-                    self.close_network(window, cx);
-                    self.close_notes(window, cx);
-                    self.close_database(window, cx);
-                    self.close_monitor(window, cx);
-                    self.close_docker(window, cx);
-                    let action: Box<dyn Action> = match name {
-                        "new-tab" => Box::new(NewTab),
-                        "split-right" => Box::new(SplitRight),
-                        "split-down" => Box::new(SplitDown),
-                        "maximize-pane" => Box::new(Maximize),
-                        "sync-scroll" => Box::new(super::SyncScroll),
-                        "zen" => Box::new(super::ToggleZen),
-                        _ => Box::new(ClosePane),
-                    };
-                    window.dispatch_action(action, cx);
-                }
-                "floating" => self.toggle_floating(window, cx),
-                "notes" => self.open_notes(window, cx),
-                "database" => self.open_database(window, cx),
-                "new-note" => self.new_note(window, cx),
-                "system-monitor" => self.open_monitor(window, cx),
-                "docker" => self.open_docker(window, cx),
-                "ping" | "trace" | "scan" | "ipscan" | "ports" => {
-                    let tab = ["ping", "trace", "scan", "ipscan", "ports"]
-                        .iter()
-                        .position(|key| *key == name)
-                        .unwrap_or(0);
-                    self.network
-                        .0
-                        .clone()
-                        .update(cx, |tools, cx| tools.show_tab(tab, window, cx));
-                    self.open_network(window, cx);
-                }
-                "settings" => self.open_settings(window, cx),
-                "git-changes" => self.toggle_git(window, cx),
-                "ssh" => self.open_ssh(window, cx),
-                "new-ssh" => self.choose_ssh_host(None, window, cx),
-                _ => {}
-            },
+            Choice::NameProject => self.open_palette("workspace: ", window, cx),
+            Choice::ReopenTab => self.reopen_tab(window, cx),
+            Choice::AgentDashboard => self.open_dashboard(window, cx),
+            Choice::AgentInbox => self.open_palette("agents:", window, cx),
+            Choice::Broadcast => self.broadcast(window, cx),
+            Choice::Terminal => self.switch_page(super::Page::Terminal, window, cx),
+            Choice::NewTab => self.terminal_action(Self::new_tab, window, cx),
+            Choice::SplitRight => self.terminal_action(
+                |ws, window, cx| ws.split(Axis::Horizontal, window, cx),
+                window,
+                cx,
+            ),
+            Choice::SplitDown => self.terminal_action(
+                |ws, window, cx| ws.split(Axis::Vertical, window, cx),
+                window,
+                cx,
+            ),
+            Choice::MaximizePane => {
+                self.terminal_action(|ws, _, cx| ws.toggle_maximize(cx), window, cx)
+            }
+            Choice::ClosePane => self.terminal_action(
+                |ws, window, cx| ws.request_close(false, window, cx),
+                window,
+                cx,
+            ),
+            Choice::SyncScroll => {
+                self.terminal_action(|ws, _, cx| ws.toggle_scroll_sync(cx), window, cx)
+            }
+            Choice::Zen => self.terminal_action(Self::toggle_zen, window, cx),
+            Choice::Floating => self.toggle_floating(window, cx),
+            Choice::Notes => self.open_notes(window, cx),
+            Choice::OpenDatabase => self.open_database(window, cx),
+            Choice::NewNote => self.new_note(window, cx),
+            Choice::SystemMonitor => self.open_monitor(window, cx),
+            Choice::Docker => self.open_docker(window, cx),
+            Choice::Network(tab) => {
+                self.network
+                    .0
+                    .update(cx, |tools, cx| tools.show_tab(tab, window, cx));
+                self.open_network(window, cx);
+            }
+            Choice::OpenSettings => self.open_settings(window, cx),
+            Choice::GitChanges => self.toggle_git(window, cx),
+            Choice::OpenSsh => self.open_ssh(window, cx),
+            Choice::NewSsh => self.choose_ssh_host(None, window, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace::{OpenSsh, Page, test_support};
+
+    #[gpui::test]
+    fn palette_terminal_leaves_ssh_without_changing_tabs(cx: &mut gpui::TestAppContext) {
+        let (harness, view, cx) = test_support::open(cx);
+        cx.dispatch_action(OpenSsh);
+        let anchor = view.read_with(cx, |ws, _| ws.ssh_anchor());
+        view.update_in(cx, |ws, window, cx| {
+            assert_eq!(ws.page, Page::Ssh(anchor));
+            ws.open_palette("Terminal", window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |ws, _| {
+            assert!(ws.palette.is_none());
+            assert_eq!(ws.page, Page::Terminal);
+            assert_eq!(ws.ssh_anchor(), anchor);
+        });
+        harness.close(cx);
+    }
+
+    #[gpui::test]
+    fn maximize_from_ssh_shows_the_affected_pane(cx: &mut gpui::TestAppContext) {
+        let (harness, view, cx) = test_support::open(cx);
+        cx.dispatch_action(crate::workspace::SplitRight);
+        test_support::idle(&view, cx);
+        cx.dispatch_action(OpenSsh);
+        view.update_in(cx, |ws, window, cx| {
+            assert!(matches!(ws.page, Page::Ssh(_)));
+            ws.open_palette("Maximize Pane", window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |ws, _| {
+            assert_eq!(ws.page, Page::Terminal);
+            assert!(ws.tabs[ws.active_tab].maximized);
+        });
+        harness.close(cx);
     }
 }

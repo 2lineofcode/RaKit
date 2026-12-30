@@ -1,12 +1,17 @@
 //! Rendering of the Explorer.
 
+mod keyboard;
+mod menu;
+mod results;
+mod tree;
+
 use super::{DraggedPath, Event, Explorer, Mark, Naming};
 use crate::motion::{Motion, timing};
 use crate::prefs::ui_text;
 use crate::ui;
 use crate::ui::{HandleLine, resize_handle};
 use crate::{
-    icons::{icon, icon_button, icon_button_base},
+    icons::{icon, icon_button},
     prefs::Prefs,
 };
 use gpui::{prelude::*, *};
@@ -29,18 +34,6 @@ impl Render for Resize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
-}
-
-fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .cursor_pointer()
-        .px(px(5.))
-        .rounded(px(4.))
-        .text_color(rgb(theme.muted))
-        .hover(move |item| item.bg(rgb(theme.raised)).text_color(rgb(theme.text)))
-        .child(label.into())
 }
 
 /// What follows the pointer while a row is dragged.
@@ -78,19 +71,6 @@ fn file_size(bytes: u64) -> String {
     }
 }
 
-/// The 14 px status column at the end of a row.
-fn status_mark(text: &'static str, size: f32) -> Div {
-    div()
-        .w(px(14.))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .text_size(ui_text(size))
-        .line_height(ui_text(14.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-}
-
 fn row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> {
     ui::list_row(id, selected, theme)
         .h(px(ROW))
@@ -98,23 +78,6 @@ fn row(id: impl Into<ElementId>, selected: bool, theme: Theme) -> Stateful<Div> 
         .my(px(1.))
         .gap(px(5.))
         .pr(px(8.))
-}
-
-/// The rows of one folder, growing from or shrinking into its own row and
-/// pushing the rows below along.
-fn sliding(rows: Vec<AnyElement>, open: bool, turn: usize) -> AnyElement {
-    // Every row is as tall as the next, with a pixel of margin above and below.
-    let height = px((ROW + 2.) * rows.len() as f32);
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .overflow_hidden()
-        .children(rows)
-        .with_animation(("fold", turn), timing(150), move |folder, delta| {
-            folder.h(height * if open { delta } else { 1. - delta })
-        })
-        .into_any_element()
 }
 
 /// The icon and the fixed tint the original RaKit gives each kind of file.
@@ -188,308 +151,9 @@ pub(crate) fn guides(depth: usize, theme: Theme) -> impl Iterator<Item = Div> {
 }
 
 impl Explorer {
-    fn entry_row(
-        &self,
-        entry: Entry,
-        depth: usize,
-        index: usize,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let selected = self.selected.as_ref().is_some_and(|s| s.path == entry.path);
-        let open = self.expanded.contains(&entry.path);
-        let mark = self.marks.get(&entry.path).copied();
-        let color = match mark {
-            Some(Mark::Modified) => theme.warning,
-            Some(Mark::Added) => theme.success,
-            Some(Mark::Deleted) => theme.error,
-            Some(Mark::Ignored) => theme.muted,
-            None => theme.secondary,
-        };
-        let (glyph, tint) = if entry.is_dir {
-            (if open { "folder-open" } else { "folder" }, theme.muted)
-        } else {
-            file_icon(&entry.name, theme)
-        };
-        let hidden_file = entry.name.starts_with('.');
-        let letter = match mark {
-            Some(Mark::Modified) => "M",
-            Some(Mark::Added) => "A",
-            Some(Mark::Deleted) => "D",
-            Some(Mark::Ignored) | None => "",
-        };
-        let chevron = if open {
-            "chevron-down"
-        } else {
-            "chevron-right"
-        };
-        let (click, menu) = (entry.clone(), entry.clone());
-        let click_scope = self.scope.clone();
-        let drop_scope = self.scope.clone();
-        let menu_scope = self.scope.clone();
-        row(("entry", index), selected, theme)
-            .relative()
-            .children(guides(depth, theme))
-            .pl(px(4. + depth as f32 * 14.))
-            .when(hidden_file, |row| row.italic())
-            .when(
-                hidden_file || entry.symlink || mark == Some(Mark::Ignored),
-                |row| row.opacity(0.7),
-            )
-            .text_color(rgb(color))
-            .child(
-                div()
-                    .w(px(10.))
-                    .flex_none()
-                    .children(entry.is_dir.then(|| icon(chevron, 10., theme.muted))),
-            )
-            .child(icon(glyph, 14., tint))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(!letter.is_empty(), |name| {
-                                name.font_weight(FontWeight::MEDIUM)
-                            })
-                            .child(entry.name.clone()),
-                    )
-                    .children(entry.symlink.then(|| div().flex_none().child("↗"))),
-            )
-            // A letter or dot keeps the status readable without color.
-            .children(mark.filter(|mark| *mark != Mark::Ignored).map(|_| {
-                if entry.is_dir {
-                    status_mark("•", 16.)
-                } else {
-                    status_mark(letter, 10.)
-                }
-            }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if click_scope.load(Ordering::Acquire) {
-                    return;
-                }
-                this.focus.focus(window, cx);
-                this.select(click.clone(), cx);
-                if click.symlink {
-                } else if click.is_dir {
-                    this.folder = Some(click.path.clone());
-                    this.toggle_folder(click.path.clone(), window, cx);
-                } else {
-                    this.folder = Path::new(&click.path)
-                        .parent()
-                        .map(|parent| parent.to_string_lossy().into_owned());
-                    // One click selects, two open, as in RaKit.
-                    if event.click_count() > 1 {
-                        this.open_file(click.path.clone(), window, cx);
-                    }
-                }
-            }))
-            .when(
-                !entry.symlink && (!self.ssh_context || self.remote.is_some()),
-                |row| {
-                    row.on_drag(
-                        DraggedPath {
-                            path: entry.path.clone(),
-                            remote: self.remote.clone(),
-                            scope: self.scope.clone(),
-                            name: entry.name.clone(),
-                            glyph,
-                        },
-                        |value, _, _, cx| cx.new(|_| value.clone()),
-                    )
-                },
-            )
-            .when(
-                self.accepts_drops() && entry.is_dir && !entry.symlink,
-                |row| {
-                    let folder = entry.path.clone();
-                    row.drag_over::<ExternalPaths>(move |row, _, _, _| {
-                        row.bg(rgb(theme.accent_soft))
-                    })
-                    .on_drop(cx.listener(
-                        move |this, paths: &ExternalPaths, window, cx| {
-                            cx.stop_propagation();
-                            if !drop_scope.load(Ordering::Acquire) {
-                                this.import(folder.clone(), paths.paths().to_vec(), window, cx);
-                            }
-                        },
-                    ))
-                },
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if menu_scope.load(Ordering::Acquire) {
-                        return;
-                    }
-                    this.focus.focus(window, cx);
-                    this.select(menu.clone(), cx);
-                    this.menu = Some(event.position);
-                }),
-            )
-            .into_any_element()
-    }
-
-    /// The expanded tree under `folder`, depth first.
-    fn tree(
-        &self,
-        folder: &str,
-        depth: usize,
-        rows: &mut Vec<AnyElement>,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(directory) = self.listings.get(folder) else {
-            return;
-        };
-        let mut entries: Vec<&Entry> = directory
-            .entries
-            .iter()
-            .filter(|entry| self.hidden || !entry.name.starts_with('.'))
-            .collect();
-        entries.sort_by_key(|entry| !entry.is_dir);
-        for entry in entries {
-            let index = rows.len();
-            rows.push(self.entry_row(entry.clone(), depth, index, theme, cx));
-            if !entry.is_dir {
-                continue;
-            }
-            match self.fold.as_ref().filter(|fold| fold.path == entry.path) {
-                // A folder sliding shut keeps its rows until it is gone.
-                Some(fold) => {
-                    let mut inside = Vec::new();
-                    self.tree(&entry.path, depth + 1, &mut inside, theme, cx);
-                    rows.push(sliding(inside, fold.open, fold.turn));
-                }
-                None if self.expanded.contains(&entry.path) => {
-                    self.tree(&entry.path, depth + 1, rows, theme, cx);
-                }
-                None => {}
-            }
-        }
-    }
-
-    fn files(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        let Some(root) = self.root.clone() else {
-            return rows;
-        };
-        let name = Path::new(&root)
-            .file_name()
-            .map_or_else(|| root.clone(), |name| name.to_string_lossy().into_owned());
-        let mark = self.marks.get(&root).copied();
-        let color = match mark {
-            Some(Mark::Modified) => theme.warning,
-            Some(Mark::Added) => theme.success,
-            Some(Mark::Deleted) => theme.error,
-            _ => theme.secondary,
-        };
-        let changed = mark.is_some_and(|mark| mark != Mark::Ignored);
-        let click_scope = self.scope.clone();
-        let menu_scope = self.scope.clone();
-        rows.push(
-            row(
-                "tree-root",
-                self.selected.as_ref().is_some_and(|e| e.path == root),
-                theme,
-            )
-            .pl(px(8.))
-            .text_color(rgb(color))
-            .child(
-                div()
-                    .w(px(10.))
-                    .child(icon("chevron-down", 10., theme.muted)),
-            )
-            .child(icon("folder", 14., theme.muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(changed, |name| name.font_weight(FontWeight::MEDIUM))
-                    .child(name),
-            )
-            .children(changed.then(|| status_mark("•", 16.)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if click_scope.load(Ordering::Acquire) {
-                    return;
-                }
-                this.focus.focus(window, cx);
-                this.folder = this.root.clone();
-                if let Some(entry) = this.root_entry() {
-                    this.select(entry, cx);
-                }
-                this.reload_keeping(window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if menu_scope.load(Ordering::Acquire) {
-                        return;
-                    }
-                    this.focus.focus(window, cx);
-                    if let Some(entry) = this.root_entry() {
-                        this.select(entry, cx);
-                        this.menu = Some(event.position);
-                    }
-                }),
-            )
-            .into_any_element(),
-        );
-        self.tree(&root, 1, &mut rows, theme, cx);
-        rows
-    }
-
-    fn results(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let root = self.root.clone().unwrap_or_default();
-        let mut previous = "";
-        let mut rows = Vec::new();
-        for (index, hit) in self.matches.iter().flat_map(|m| &m.matches).enumerate() {
-            if hit.path != previous {
-                previous = &hit.path;
-                let name = Path::new(&hit.path)
-                    .strip_prefix(&root)
-                    .map_or(hit.path.as_str(), |path| path.to_str().unwrap_or_default());
-                rows.push(
-                    div()
-                        .px(px(7.))
-                        .pt(px(4.))
-                        .truncate()
-                        .font_weight(FontWeight::BOLD)
-                        .child(name.to_owned())
-                        .into_any_element(),
-                );
-            }
-            let path = hit.path.clone();
-            let scope = self.scope.clone();
-            rows.push(
-                row(("match", index), false, theme)
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(rgb(theme.muted))
-                            .child(hit.line.to_string()),
-                    )
-                    .child(div().min_w_0().truncate().child(hit.text.clone()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !scope.load(Ordering::Acquire) {
-                            this.open_file(path.clone(), window, cx);
-                        }
-                    }))
-                    .into_any_element(),
-            );
-        }
-        rows
-    }
-
     fn header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let segment = |id: &'static str, glyph: &'static str, on: bool| {
-            icon_button_base(id, glyph, theme).when(on, |item| item.bg(rgb(theme.raised)))
+        let segment = |id: &'static str, glyph: &'static str, label: &'static str, on: bool| {
+            ui::icon_segment(id, glyph, label, label, on, theme).w(px(ui::CONTROL_HEIGHT))
         };
         let eye = if self.hidden { "eye" } else { "eye-off" };
         div()
@@ -500,23 +164,35 @@ impl Explorer {
             .gap(px(2.))
             .px(px(ui::GAP))
             .child(
-                segment("files-tab", "folder", !self.timeline && !self.searching).on_click(
-                    cx.listener(|this, _, window, cx| this.show_search(false, window, cx)),
-                ),
+                segment(
+                    "files-tab",
+                    "folder",
+                    t("Explorer"),
+                    !self.timeline && !self.searching,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_search(false, window, cx))),
             )
             .when(self.root.is_some(), |bar| {
                 bar.child(
-                    segment("search-tab", "search", !self.timeline && self.searching).on_click(
+                    segment(
+                        "search-tab",
+                        "search",
+                        t("Global Search"),
+                        !self.timeline && self.searching,
+                    )
+                    .on_click(
                         cx.listener(|this, _, window, cx| this.show_search(true, window, cx)),
                     ),
                 )
             })
             .child(
-                segment("timeline-tab", "rotate-ccw-clock", self.timeline)
-                    .tooltip(move |window, cx| {
-                        crate::ui::tooltip(t("Command Timeline")).build(window, cx)
-                    })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Timeline))),
+                segment(
+                    "timeline-tab",
+                    "rotate-ccw-clock",
+                    t("Command Timeline"),
+                    self.timeline,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Timeline))),
             )
             .child(div().flex_1())
             .child(
@@ -529,354 +205,6 @@ impl Explorer {
             )
     }
 
-    fn root_entry(&self) -> Option<Entry> {
-        let path = self.root.clone()?;
-        Some(Entry {
-            name: Path::new(&path)
-                .file_name()
-                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-            path,
-            is_dir: true,
-            symlink: false,
-        })
-    }
-
-    /// The rows on screen, top to bottom.
-    fn shown(&self) -> Vec<Entry> {
-        fn walk(explorer: &Explorer, folder: &str, rows: &mut Vec<Entry>) {
-            let Some(directory) = explorer.listings.get(folder) else {
-                return;
-            };
-            let mut entries: Vec<_> = directory.entries.iter().collect();
-            entries.sort_by_key(|entry| !entry.is_dir);
-            for entry in entries {
-                if !explorer.hidden && entry.name.starts_with('.') {
-                    continue;
-                }
-                rows.push(entry.clone());
-                if entry.is_dir && explorer.expanded.contains(&entry.path) {
-                    walk(explorer, &entry.path, rows);
-                }
-            }
-        }
-        let mut rows: Vec<Entry> = self.root_entry().into_iter().collect();
-        if let Some(root) = &self.root {
-            walk(self, root, &mut rows);
-        }
-        rows
-    }
-
-    /// Arrows, Enter and Escape on the focused tree, as in RaKit.
-    fn tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = &event.keystroke;
-        if keys.modifiers.platform {
-            match keys.key.as_str() {
-                "f" => {
-                    cx.stop_propagation();
-                    self.set_finding(true, window, cx);
-                }
-                "." => {
-                    cx.stop_propagation();
-                    if self.selected.is_some() {
-                        self.menu = Some(point(px(40.), px(120.)));
-                        cx.notify();
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        if keys.modifiers.control || keys.modifiers.alt {
-            return;
-        }
-        let rows = if self.finding && !self.find.read(cx).value().trim().is_empty() {
-            self.found
-                .as_ref()
-                .map(|found| found.entries.clone())
-                .unwrap_or_default()
-        } else {
-            self.shown()
-        };
-        let at = self
-            .selected
-            .as_ref()
-            .and_then(|chosen| rows.iter().position(|row| row.path == chosen.path));
-        let chosen = at.and_then(|at| rows.get(at)).cloned();
-        let last = rows.len().saturating_sub(1);
-        let to = match keys.key.as_str() {
-            "down" => Some(at.map_or(0, |at| (at + 1).min(last))),
-            "up" => Some(at.map_or(0, |at| at.saturating_sub(1))),
-            "home" => Some(0),
-            "end" => Some(last),
-            "escape" => {
-                cx.stop_propagation();
-                if self.finding {
-                    self.set_finding(false, window, cx);
-                } else {
-                    cx.emit(Event::Close);
-                }
-                return;
-            }
-            "enter" | "space" | "left" | "right" => None,
-            _ => return,
-        };
-        cx.stop_propagation();
-        if let Some(to) = to {
-            if let Some(entry) = rows.get(to).cloned() {
-                self.scroll.scroll_to_item(to);
-                self.select(entry, cx);
-            }
-            return;
-        }
-        let Some(entry) = chosen else {
-            return;
-        };
-        let root = self.root.as_deref() == Some(entry.path.as_str());
-        let open = root || self.expanded.contains(&entry.path);
-        match keys.key.as_str() {
-            "right" if entry.is_dir && !entry.symlink && !open => {
-                self.toggle_folder(entry.path, window, cx);
-            }
-            "right" if entry.is_dir => {
-                let child = rows.get(at.unwrap_or_default() + 1).cloned();
-                if let Some(child) =
-                    child.filter(|child| Path::new(&child.path).starts_with(&entry.path))
-                {
-                    self.scroll.scroll_to_item(at.unwrap_or_default() + 1);
-                    self.select(child, cx);
-                }
-            }
-            "left" if entry.is_dir && open && !root => {
-                self.toggle_folder(entry.path, window, cx);
-            }
-            "left" => {
-                let parent = Path::new(&entry.path)
-                    .parent()
-                    .and_then(|parent| rows.iter().position(|row| Path::new(&row.path) == parent));
-                if let Some(at) = parent {
-                    self.scroll.scroll_to_item(at);
-                    self.select(rows[at].clone(), cx);
-                }
-            }
-            "enter" | "space" if entry.is_dir && !entry.symlink && !root => {
-                self.toggle_folder(entry.path, window, cx);
-            }
-            "enter" | "space" if !entry.is_dir && !entry.symlink => {
-                self.open_file(entry.path, window, cx)
-            }
-            _ => {}
-        }
-    }
-
-    fn context_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let position = self.menu?;
-        let entry = self.selected.clone()?;
-        let root = self.root.clone()?;
-        let is_root = entry.path == root;
-        let usable = !entry.symlink && self.remote.as_ref().is_none_or(|remote| remote.idle());
-        let relative = entry
-            .path
-            .strip_prefix(&root)
-            .map(|path| path.trim_start_matches('/'))
-            .filter(|path| !path.is_empty())
-            .unwrap_or(".")
-            .to_owned();
-        type Run = Box<dyn Fn(&mut Explorer, &mut Window, &mut Context<Explorer>)>;
-        let mut items: Vec<(&'static str, bool, bool, Run)> = Vec::new();
-        let mut item = |label, enabled, separated, run: Run| {
-            items.push((label, enabled, separated, run));
-        };
-        item(
-            t("New file"),
-            usable,
-            false,
-            Box::new(|this, window, cx| this.start_naming(Naming::New, window, cx)),
-        );
-        if entry.is_dir {
-            let path = entry.path.clone();
-            item(
-                t("cd to directory"),
-                usable,
-                true,
-                Box::new(move |_, _, cx| cx.emit(Event::Cd(path.clone()))),
-            );
-            let path = entry.path.clone();
-            item(
-                t("Open in new tab"),
-                usable && (!self.ssh_context || self.ssh_saved),
-                false,
-                Box::new(move |_, _, cx| cx.emit(Event::NewTab(path.clone()))),
-            );
-        }
-        let path = PathBuf::from(&entry.path);
-        item(
-            t(if cfg!(target_os = "linux") {
-                "Show in file manager"
-            } else {
-                "Reveal in Finder"
-            }),
-            usable && !self.ssh_context,
-            false,
-            Box::new(move |_, _, cx| cx.reveal_path(&path)),
-        );
-        item(
-            t("Rename"),
-            usable && !is_root,
-            false,
-            Box::new(|this, window, cx| this.start_naming(Naming::Rename, window, cx)),
-        );
-        item(
-            "Delete",
-            usable && !is_root,
-            false,
-            Box::new(|this, window, cx| this.delete(window, cx)),
-        );
-        item(
-            t("Insert path"),
-            usable,
-            true,
-            Box::new(|this, _, cx| this.insert_path(cx)),
-        );
-        let copy = |text: String| -> Run {
-            Box::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-        };
-        item(t("Copy path"), true, true, copy(entry.path.clone()));
-        item(t("Copy relative path"), true, false, copy(relative));
-        let rows = items
-            .into_iter()
-            .enumerate()
-            .map(|(index, (label, enabled, separated, run))| {
-                let scope = self.scope.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(separated, |group| {
-                        group.child(div().h(px(1.)).mx(px(3.)).my(px(4.)).bg(rgb(theme.line)))
-                    })
-                    .child(
-                        div()
-                            .id(("explorer-menu", index))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(4.))
-                            .when(!enabled, |row| row.opacity(0.4))
-                            .when(enabled, |row| {
-                                row.cursor_pointer()
-                                    .hover(move |row| row.bg(rgb(theme.accent_soft)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if scope.load(Ordering::Acquire) {
-                                            return;
-                                        }
-                                        this.menu = None;
-                                        run(this, window, cx);
-                                        cx.notify();
-                                    }))
-                            })
-                            .child(label),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let menu = div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .min_w(px(170.))
-            .p(px(5.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(rgb(theme.control_border))
-            .bg(rgb(theme.panel))
-            .shadow_lg()
-            .text_size(ui_text(12.))
-            .line_height(ui_text(17.))
-            .text_color(rgb(theme.text))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }))
-            .children(rows);
-        Some(
-            deferred(
-                anchored()
-                    .position(position)
-                    .snap_to_window_with_margin(px(4.))
-                    .child(menu.menu_in("explorer-menu")),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
-    }
-
-    /// Files whose name matched ⌘F.
-    fn find_results(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let note = |text: &str| {
-            div()
-                .px(px(8.))
-                .py(px(4.))
-                .text_color(rgb(theme.muted))
-                .child(text.to_owned())
-                .into_any_element()
-        };
-        let Some(found) = &self.found else {
-            return vec![note(t("Searching…"))];
-        };
-        let root = self.root.clone().unwrap_or_default();
-        let mut rows: Vec<AnyElement> = found
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let (glyph, color) = file_icon(&entry.name, theme);
-                let relative = entry
-                    .path
-                    .strip_prefix(&root)
-                    .unwrap_or(&entry.path)
-                    .trim_start_matches('/')
-                    .to_owned();
-                let (click, path) = (entry.clone(), entry.path.clone());
-                let scope = self.scope.clone();
-                let chosen = self.selected.as_ref().is_some_and(|s| s.path == entry.path);
-                row(("found", index), chosen, theme)
-                    .h(px(36.))
-                    .px(px(8.))
-                    .child(icon(glyph, 14., color))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().child(entry.name.clone()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(ui_text(10.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(relative),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if scope.load(Ordering::Acquire) {
-                            return;
-                        }
-                        this.focus.focus(window, cx);
-                        this.select(click.clone(), cx);
-                        if event.click_count() > 1 {
-                            this.open_file(path.clone(), window, cx);
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        if rows.is_empty() {
-            rows.push(note(t("No matching files.")));
-        } else if found.limited {
-            rows.push(note(t("Search results are limited.")));
-        }
-        rows
-    }
-}
-
-impl Explorer {
     fn file_panel(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let filtering = self.finding && !self.find.read(cx).value().trim().is_empty();
         let rows = if self.searching {
@@ -910,13 +238,9 @@ impl Explorer {
                 None
             }
         });
-        let toggle = |id: &'static str, label: &'static str, on: bool| {
-            link(id, label, theme)
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .when(on, |item| item.bg(rgb(theme.accent_soft)))
-        };
+
+        let toggle =
+            |id: &'static str, label: &'static str, on: bool| ui::chip(id, label, on, true, theme);
         // The chosen entry and what it weighs.
         let footer = self.selected.as_ref().map(|entry| {
             let size = match self.size {
@@ -947,6 +271,7 @@ impl Explorer {
             })
             .when(self.searching, |panel| {
                 let case = toggle("search-case", "Aa", self.case_sensitive)
+                    .aria_label(t("Match case"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.case_sensitive = !this.case_sensitive;
                         this.search(window, cx);
@@ -954,6 +279,7 @@ impl Explorer {
                     }))
                     .into_any_element();
                 let regex = toggle("search-regex", ".*", self.regex)
+                    .aria_label(t("Use regular expression"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.regex = !this.regex;
                         this.search(window, cx);

@@ -49,7 +49,7 @@ In a macOS experiment with a mock listener, `/bin/sh` sent a message via `nc -U 
 
 ## Session identity and lifetime
 
-Walk up the process tree from the supplied PID using the same name matching as [agent_named](../crates/rakit-app/src/pane/attach.rs). Ignore mismatches and processes owned by another UID.
+Walk up the process tree from the supplied PID using the same name matching as [agent_named](../crates/rakit-app/src/pane/attach/agent.rs). Ignore mismatches and processes owned by another UID.
 
 Identify a session by agent, PID and process start time. Keep the same card across `/clear`. While external sessions exist, check every five seconds for exited agents and remove their cards even if no `end` event arrived. Keep up to 64 external sessions and a bounded event queue in memory.
 

@@ -29,7 +29,8 @@ info) echo '4 8589934592' ;;
 ps) case "$*" in *--filter*) ;; *) echo aaaaaaaaaaaa; echo bbbbbbbbbbbb ;; esac ;;
 inspect) case "$*" in
   *entrypoint*) echo '{"entrypoint":null,"command":["serve"],"workdir":"/app","user":"1000","env":["TOKEN=hunter2"],"mounts":[]}' ;;
-  *) cat "$dir/containers" ;;
+  *--format*) cat "$dir/containers" ;;
+  *) echo '[{"Name":"fixture"}]' ;;
   esac ;;
 stats) cat "$dir/stats" ;;
 images) cat "$dir/images" ;;
@@ -87,7 +88,7 @@ fn calls(directory: &Path) -> String {
     std::fs::read_to_string(directory.join("calls")).unwrap()
 }
 
-fn open<'a>(
+pub(super) fn open<'a>(
     directory: &Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DockerView>, &'a mut VisualTestContext) {
@@ -602,7 +603,11 @@ fn toast_text_is_selected_by_dragging_and_a_click_closes_it(cx: &mut TestAppCont
     settle(cx);
     let selected = cx.update(gpui_kit::base::TextSelection::selected_text);
     assert!(!selected.is_empty());
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied, Some(selected));
     assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
@@ -610,4 +615,112 @@ fn toast_text_is_selected_by_dragging_and_a_click_closes_it(cx: &mut TestAppCont
     cx.simulate_click(card.origin + point(px(22.), px(22.)), Modifiers::default());
     settle(cx);
     assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 0);
+}
+
+#[gpui::test]
+fn container_inspection_ends_with_its_page(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    view.update_in(cx, |view, window, cx| {
+        let containers = &view.data.as_ref().unwrap().containers;
+        let id = containers[0].id.clone();
+        view.open_container(containers[1].id.clone(), window, cx);
+        let previous = view.page.job.as_ref().unwrap().cancel.clone();
+        view.open_container(id.clone(), window, cx);
+        assert!(previous.load(Ordering::Acquire));
+        let pending = view.page.job.as_ref().unwrap().cancel.clone();
+        view.close_container(window, cx);
+        assert!(pending.load(Ordering::Acquire));
+        view.open_container(id, window, cx);
+    });
+    cx.run_until_parked();
+    std::fs::write(directory.path().join("containers"), "").unwrap();
+    view.update(cx, |view, cx| {
+        assert!(view.page.detail.is_some());
+        view.page.revealed.insert(1);
+        view.page.reveal_all = true;
+        view.refresh(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.selected.is_none() && view.page.detail.is_none());
+        assert!(view.page.revealed.is_empty() && !view.page.reveal_all);
+    });
+}
+
+#[gpui::test]
+fn leaving_docker_or_losing_the_daemon_forgets_revealed_details(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    let reveal = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            let id = view.data.as_ref().unwrap().containers[0].id.clone();
+            view.open_container(id, window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(view.page.detail.is_some());
+            view.page.reveal_all = true;
+            view.page.revealed.insert(1);
+        });
+    };
+    let forgotten = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            assert!(view.page.detail.is_none() && view.selected.is_none());
+            assert!(!view.page.reveal_all && view.page.revealed.is_empty());
+        });
+    };
+
+    reveal(cx);
+    view.update(cx, |view, cx| {
+        view.set_state(true, false, cx);
+        assert!(view.page.detail.is_some() && view.page.reveal_all);
+        view.set_state(false, false, cx);
+    });
+    forgotten(cx);
+    view.update(cx, |view, cx| view.set_state(true, true, cx));
+    cx.run_until_parked();
+    forgotten(cx);
+
+    reveal(cx);
+    let down = directory.path().join("down");
+    std::fs::write(&down, "").unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(view.data.is_none()));
+    forgotten(cx);
+    std::fs::remove_file(down).unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(view.data.is_some()));
+    forgotten(cx);
+}
+
+#[gpui::test]
+fn inspect_cannot_follow_navigation_to_another_container(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (view, cx) = open(directory.path(), cx);
+    view.update_in(cx, |view, window, cx| {
+        let containers = &view.data.as_ref().unwrap().containers;
+        let a = containers[0].id.clone();
+        let b = containers[1].id.clone();
+        view.open_container(a.clone(), window, cx);
+        view.inspect(a.clone(), "A".into(), cx);
+        view.escape(window, cx);
+        assert!(view.inspecting.is_none());
+        // A row menu can also start Inspect without opening details.
+        view.inspect(a, "A".into(), cx);
+        view.open_container(b, window, cx);
+        assert!(view.inspecting.is_none());
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(matches!(view.overlay, Overlay::None));
+        view.inspect(view.selected.clone().unwrap(), "B".into(), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(matches!(&view.overlay, Overlay::Inspect(info) if info.title == "B"));
+    });
 }

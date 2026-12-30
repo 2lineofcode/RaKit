@@ -23,21 +23,14 @@ pub(super) fn small_button(
     label: &'static str,
     theme: Theme,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::ui::button(id, label, theme)
         .tab_index(0)
-        .flex_none()
+        .h(px(crate::ui::COMPACT_HEIGHT))
         .px(px(8.))
-        .py(px(3.))
-        .rounded(px(4.))
         .border_1()
         .border_color(transparent_black())
-        .cursor_pointer()
         .text_size(ui_text(11.))
-        .text_color(rgb(theme.text))
-        .hover(move |item| item.bg(rgb(theme.raised)))
         .focus_visible(move |item| item.border_color(rgb(theme.accent)))
-        .child(label)
 }
 
 struct DragDivider;

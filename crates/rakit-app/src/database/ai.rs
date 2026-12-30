@@ -361,7 +361,7 @@ impl DatabaseView {
                     if let (Some(password), Some(relation), Some(runtime)) = (
                         password,
                         postgres::Relation::from_qualified(&lookup),
-                        crate::pane::terminal_ai_runtime(),
+                        crate::runtime::get(),
                     ) {
                         let mut job = PostgresJob(runtime.spawn(async move {
                             postgres::structure(&target, &password, &relation).await
@@ -415,10 +415,9 @@ impl DatabaseView {
             matches!(dialog.source, Source::Postgres(_)),
         )
         .and_then(|details| {
-            let runtime =
-                crate::pane::terminal_ai_runtime().ok_or("Unable to start Terminal AI.")?;
-            let provider = crate::pane::terminal_ai_provider(&settings, cx)?;
-            let instructions = crate::pane::with_instructions(action.instructions(), cx);
+            let runtime = crate::runtime::get().ok_or("Unable to start Terminal AI.")?;
+            let provider = crate::ai::configured_provider(&settings, cx)?;
+            let instructions = crate::ai::with_instructions(action.instructions(), cx);
             Ok(runtime.spawn(async move {
                 provider
                     .complete(&instructions, &details, 2048, Duration::from_secs(25))

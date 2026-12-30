@@ -1,17 +1,16 @@
 //! PostgreSQL setup fields for the Database Vault wizard.
 
-use super::super::{Content, query::table_statement};
+mod connection;
+#[cfg(test)]
+mod tests;
+
 use super::{DatabaseView, Wizard};
 use crate::icons::icon;
 use crate::prefs::ui_text;
 use crate::ui::{self, Enabled as _, Kind};
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
-use rakit_core::{
-    database::{self, postgres},
-    i18n::t,
-    theme::Theme,
-};
+use rakit_core::{database::postgres, i18n::t, theme::Theme};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -152,32 +151,6 @@ impl Server {
 }
 
 impl DatabaseView {
-    /// Turn a table tab holding edited SQL into a query tab, so that closing
-    /// the connection does not close it with the draft.
-    fn keep_table_drafts(&mut self, profile: i64, cx: &mut Context<Self>) {
-        let engine = self.server_engine(profile);
-        for mut tab in std::mem::take(&mut self.tabs) {
-            tab.content = match tab.content {
-                Content::Table(table)
-                    if tab.profile == profile && {
-                        let (size, offset) = table.query.synced;
-                        table.query.editor.read(cx).value().as_ref()
-                            != table_statement(engine, &table.name, size, offset)
-                    } =>
-                {
-                    let mut query = table.query;
-                    self.next_query_number += 1;
-                    query.number = self.next_query_number;
-                    tab.load = None;
-                    tab.error = None;
-                    Content::Query(Box::new(query))
-                }
-                content => content,
-            };
-            self.tabs.push(tab);
-        }
-    }
-
     fn wizard_changed(&mut self, cx: &mut Context<Self>) {
         self.dialog_error = None;
         if let Some(wizard) = self.wizard() {
@@ -221,137 +194,6 @@ impl DatabaseView {
                 cx.notify();
             }
         }
-    }
-
-    pub(super) fn test_wizard_postgres(&mut self, cx: &mut Context<Self>) {
-        let Some(wizard) = self.wizard() else { return };
-        let params = wizard.server_target(cx).and_then(|target| {
-            wizard
-                .server
-                .password(cx)
-                .map(|password| (target, password))
-        });
-        let (target, password) = match params {
-            Ok(params) => params,
-            Err(error) => {
-                self.dialog_error = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        let Some(runtime) = crate::pane::terminal_ai_runtime() else {
-            self.dialog_error = Some("Unable to start PostgreSQL connection.");
-            cx.notify();
-            return;
-        };
-        self.busy = true;
-        self.dialog_error = None;
-        cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    runtime
-                        .block_on(postgres::catalog(
-                            &target,
-                            (!password.is_empty()).then_some(password.as_slice()),
-                        ))
-                        .map(drop)
-                })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                view.busy = false;
-                view.dialog_error = result.err();
-                if let Some(wizard) = view.wizard() {
-                    wizard.tested = result.is_ok();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(super) fn save_wizard_postgres(
-        &mut self,
-        connect: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy {
-            return;
-        }
-        let Some(wizard) = self.wizard() else { return };
-        let label = wizard.label(cx);
-        let previous = wizard.previous.clone();
-        let params = wizard.server_target(cx).and_then(|target| {
-            wizard
-                .server
-                .password(cx)
-                .map(|password| (target, password))
-        });
-        let (target, password) = match params {
-            Ok(params) => params,
-            Err(error) => {
-                self.dialog_error = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        let edited = previous.as_ref().map(|profile| profile.id);
-        if edited.is_some_and(|id| self.query_files_block_removal(id, cx)) {
-            self.dialog_error =
-                Some("Finish running and saving queries before editing this connection.");
-            cx.notify();
-            return;
-        }
-        let remember = self.wizard().is_some_and(|wizard| wizard.server.remember);
-        let data = self.data.clone();
-        let kept = password.clone();
-        self.busy = true;
-        self.dialog_error = None;
-        cx.spawn_in(window, async move |view, cx| {
-            let (saved, target, label) = cx
-                .background_spawn(async move {
-                    let saved = database::save_postgres(&data, previous.as_ref(), &label, &target);
-                    // An untyped password leaves what is remembered alone.
-                    if let Ok(id) = saved
-                        && (!remember || !kept.is_empty())
-                    {
-                        let entry = remember.then_some((&target, kept.as_slice()));
-                        // Failing to remember only means being asked again.
-                        let _ = super::super::passwords::set(&data, id, entry);
-                    }
-                    (saved, target, label)
-                })
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.busy = false;
-                match saved {
-                    Ok(id) => {
-                        if edited.is_some() {
-                            view.keep_table_drafts(id, cx);
-                            // Clears results; drafts stay in their query tabs.
-                            view.close_connection(id, cx);
-                            if let Some(profile) =
-                                view.profiles.iter_mut().find(|profile| profile.id == id)
-                            {
-                                profile.postgres = Some(target.clone());
-                                profile.label = label;
-                            }
-                        }
-                        view.close_dialog(window, cx);
-                        view.load_profiles_with_password(
-                            connect.then_some(id),
-                            connect.then_some((target, password)),
-                            cx,
-                        );
-                    }
-                    Err(error) => view.dialog_error = Some(error),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     pub(super) fn postgres_setup(
@@ -486,68 +328,5 @@ impl DatabaseView {
             }
         }
         form
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::DatabaseView;
-    use gpui::AppContext;
-
-    #[gpui::test]
-    fn postgres_setup_shows_examples_without_filling_the_credentials(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::prefs::Prefs;
-        use rakit_core::{DataDir, settings::Settings};
-
-        let root = tempfile::tempdir().unwrap();
-        let data = DataDir::new(root.path(), Some(&root.path().join("profile"))).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_global(Prefs::new(Settings::default()));
-        });
-        let view = cx.new(|cx| DatabaseView::new(&data, cx));
-        let (_, cx) =
-            cx.add_window_view(|window, cx| gpui_kit::base::Root::new(view.clone(), window, cx));
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.open_wizard(window, cx);
-                view.wizard().unwrap().select_driver(0);
-                view.wizard_next(window, cx);
-                let wizard = view.wizard().unwrap();
-                let fields = &wizard.server;
-                for input in [
-                    &wizard.name,
-                    &fields.host,
-                    &fields.port,
-                    &fields.database,
-                    &fields.username,
-                    &fields.password,
-                    &fields.url,
-                ] {
-                    assert!(input.read(cx).value().is_empty());
-                    assert!(!input.read(cx).presentation().placeholder().is_empty());
-                }
-                assert!(
-                    fields
-                        .ca
-                        .read(cx)
-                        .presentation()
-                        .placeholder()
-                        .contains("BEGIN CERTIFICATE")
-                );
-                assert!(wizard.server_target(cx).is_err());
-                let example = fields.url.read(cx).presentation().placeholder().clone();
-                fields
-                    .url
-                    .update(cx, |input, cx| input.set_value(example, window, cx));
-                view.import_postgres_url(window, cx);
-                let target = view.wizard().unwrap().server_target(cx).unwrap();
-                assert_eq!(target.database, "shop");
-                assert_eq!(target.port, 5432);
-                assert!(target.tls);
-            })
-        });
     }
 }

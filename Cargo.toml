@@ -4,6 +4,7 @@ resolver = "3"
 exclude = ["vendor/accesskit_macos", "vendor/alacritty_terminal"]
 
 [workspace.package]
+license = "AGPL-3.0-only"
 edition = "2024"
 rust-version = "1.100"
 

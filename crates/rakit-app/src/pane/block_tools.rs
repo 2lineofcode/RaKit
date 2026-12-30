@@ -200,6 +200,11 @@ fn glyph(name: &'static str, on: bool, theme: Theme) -> Svg {
 }
 
 impl Pane {
+    #[cfg(test)]
+    pub(crate) fn sticky_off(&self) -> bool {
+        self.history.sticky_off
+    }
+
     pub fn block_command(
         &mut self,
         command: BlockCommand,
@@ -223,6 +228,7 @@ impl Pane {
                 }
             }
             BlockCommand::Timeline => self.timeline_query.focus_handle(cx).focus(window, cx),
+            BlockCommand::Sticky if !Prefs::get(cx).settings.sticky_headers => return,
             BlockCommand::Sticky => self.history.sticky_off = !self.history.sticky_off,
         }
         cx.notify();
