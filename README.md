@@ -1,60 +1,64 @@
-# RaKit
+<p align="center">
+  <img src="crates/rakit-app/assets/app-icon.png" width="80" alt="">
+</p>
+<h1 align="center">RaKit</h1>
+<p align="center"><strong>A native macOS terminal built with Rust and GPUI.</strong></p>
+<p align="center">
+  <a href="https://github.com/2lineofcode/RaKit/releases/latest">Download for Mac</a> ·
+  <a href="#your-first-session">Keyboard shortcuts</a> ·
+  <a href="#build-and-install">Build from source</a> ·
+  <a href="docs/features.md">Feature guide</a>
+</p>
 
-RaKit is a desktop terminal for macOS with experimental Linux support. Run local shells and SSH sessions side by side, transfer files with SFTP, review Git changes, and query SQLite or PostgreSQL without leaving the window.
+Run a local shell beside an SSH session, review a Git diff, or query a database in the same window. Press **⌘P** to find a command, or open the menu in the top-right corner to switch tools.
 
-[Build from source](#build-and-install) · [Keyboard shortcuts](#your-first-session) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
-
-![RaKit in dark mode on Linux, with shortcuts for splitting a pane, opening the Command Palette and toggling Explorer above the command composer](docs/images/workspace.png)
+![RaKit on macOS with the workspace menu open above the terminal command editor](docs/images/macos-workspace.png)
 
 ## Get started
 
-- **macOS** — If you have a disk image, open it, copy **RaKit.app** to **Applications**, and launch RaKit.
-- **Linux (experimental)** — If you have a Debian package, install it with your package manager and open **RaKit** from the application menu. You need an X11 or Wayland session and Vulkan support.
+1. On an **Apple Silicon Mac**, download the `macos-arm64.dmg` file from [GitHub Releases](https://github.com/2lineofcode/RaKit/releases/latest).
+2. Open the disk image, drag **RaKit.app** into **Applications**, then launch RaKit. The macOS build is ad hoc signed and has not been notarized by Apple.
+3. Type `pwd` in the command editor and press **Return**. Local shells use `/bin/zsh`. Press **⌘D** to open a second shell alongside the first.
 
-Local terminals use `/bin/zsh`.
+Release builds check for updates at startup in the normal profile. You can also open **Settings → Check for Updates**. Review the release notes, download the new package, then quit RaKit and replace the app manually.
 
-To install from source, follow [Build and install](#build-and-install). The macOS build uses an ad hoc signature and has not been notarized.
+[Linux support is experimental](#linux-experimental).
 
 ### Your first session
 
-1. Type `pwd` in the command box and press **Enter**. Use **⌘D** to open another shell to the right or **⌘⇧D** to split below.
-2. Press **⌘P** to find a command or workspace. **⌘⇧P** opens saved commands. On Linux, use **Super** in place of **⌘** and **Alt** in place of **Option (⌥)**.
-3. To connect to a server, open **SSH** with **Option+3** and add a host, or type `ssh user@host` in a local shell. Check the host key fingerprint before accepting a new host. You can save an eligible connection after a successful login.
+| In the terminal | Shortcut | Switch tools | Shortcut |
+| --- | --- | --- | --- |
+| New tab | ⌘T | [Network Tools](docs/features.md#network-tools) | ⌥1 |
+| Split right / below | ⌘D / ⌘⇧D | Notes | ⌥2 |
+| Toggle Explorer | ⌘B | [SSH and SFTP](docs/features.md#port-forwarding-and-sftp) | ⌥3 |
+| Find a file | ⌘⌥P | [Database](docs/features.md#workspace-and-navigation) | ⌥4 |
+| Search saved commands | ⌘⇧P | [Docker Manager](docs/features.md#docker-manager) | ⌥5 |
+| Scroll split panes together | ⌘⌥L | System Monitor | ⌥S |
+| Toggle Zen Mode | ⌘⌥Z | Agent Inbox | ⌥A |
+| Open the floating terminal | ⌘⌥T | Command Palette | ⌘P |
+| Close the active view, preview, or pane | ⌘W | Settings | ⌘, |
 
-| To do this | Default shortcut |
-| --- | --- |
-| Open a terminal tab | ⌘T |
-| Close the active view, preview, or pane | ⌘W |
-| Find a file | ⌘⌥P |
-| Open [Network Tools](docs/features.md#network-tools) | Option+1 |
-| Open Notes | Option+2 |
-| Open [SSH and SFTP](docs/features.md#port-forwarding-and-sftp) | Option+3 |
-| Open [Database](docs/features.md#workspace-and-navigation) | Option+4 |
-| Open [Docker Manager](docs/features.md#docker-manager) | Option+5 |
-| Toggle System Monitor | Option+S |
-| Toggle Agent Inbox | Option+A |
-| Open Settings | ⌘, |
-| Toggle Zen Mode | ⌘⌥Z |
-| Open the floating terminal | ⌘⌥T |
-| Scroll split panes together | ⌘⌥L |
+**Connect to a server.** Open SSH with **⌥3** and add a host, or run `ssh user@host` in a local shell. Verify the host key fingerprint before accepting a new host. You can save an eligible connection after login.
 
-Open **System Monitor** or **Agent Inbox** from the Command Palette. Type `agents:` to search live sessions. Agents waiting for input appear first. When sessions are live, click **Agent Inbox** in the top-right corner of the RaKit composer. Its badge counts sessions waiting for input. You can change either shortcut in **Settings → Keyboard Shortcuts**.
+**Find an agent waiting for input.** Type `agents:` in the Command Palette. Waiting sessions appear first. The Agent Inbox badge in the command editor shows how many need a reply. To include [agents in other local apps](docs/data.md#external-agent-sessions), enable **Settings → Terminal → Agents → Track agents outside RaKit** and install the updated hooks.
 
-To monitor [agents running in other local apps](docs/data.md#external-agent-sessions), enable **Track agents outside RaKit** under **Settings → Terminal → Agents** and install the updated hooks. External notifications are optional.
-
-To use [Docker Manager](docs/features.md#docker-manager), install the Docker CLI and start a compatible daemon. On macOS, RaKit also checks `~/.kiri/bin/docker` when Finder launches the app with a limited `PATH`.
+**Inspect containers.** Docker Manager needs the Docker CLI and a running compatible daemon. When Finder launches RaKit with a limited `PATH`, RaKit also checks `~/.kiri/bin/docker`.
 
 ### Make the terminal yours
 
-In **Settings → Terminal → Input**, choose an **Input type** for new tabs and SSH connections.
+| [![Dark themes and ANSI palette previews on macOS](docs/images/macos-themes.png)](docs/images/macos-themes.png) | [![Searchable keyboard shortcuts on macOS](docs/images/macos-shortcuts.png)](docs/images/macos-shortcuts.png) |
+| :---: | :---: |
+| **General → Appearance** | **Keyboard Shortcuts** |
+
+Open **Settings** with **⌘,** to change the theme or reassign a shortcut. New profiles use Catppuccin Macchiato in dark mode and Alabaster in light mode. RaKit themes let you choose an accent. Community themes keep their [original terminal palettes](docs/reuse.md#community-terminal-palettes), so some light colors may have low contrast.
+
+Under **Terminal → Input**, choose how new tabs and SSH sessions handle typing.
 
 - **RaKit** (default) gives you a separate command editor.
-- **Shell (PS1)** keeps your shell prompt and places the editor next to it when shell integration reports that the prompt is ready.
-- **Shell (Raw)** sends keystrokes directly to the terminal. Choose this if you rely on shell-specific editing shortcuts.
+- **Shell (PS1)** places the editor beside your shell prompt when shell integration reports it is ready.
+- **Shell (Raw)** sends keystrokes straight to the terminal for shell-specific editing shortcuts.
 
-New profiles open in a centered 725 × 494 pt window with dark mode, Catppuccin Macchiato and the terminal background turned off. An empty, unsplit terminal shows a greeting and a short IT joke on the left and six shortcut hints on the right by default. Select **Don’t show again** at the bottom right to hide the guide. Restore it in **Settings → Terminal → Show shortcut hints in empty terminals**. Light mode uses Alabaster. In **Settings → General → Appearance**, choose a RaKit color theme to show **Accent color**. Other themes supply their own accent. The picker shows the accent beside the normal and bright ANSI rows. Community themes preserve their [terminal palettes](docs/reuse.md#community-terminal-palettes), so some light colors may have low contrast.
-
-Search Settings for **Terminal Background** to pick a photo, an ASCII animation, or **Off**. For photos, adjust zoom and position, choose **Use as background**, then **Apply**. Lower the opacity to make text easier to read, even in an empty pane.
+Search Settings for **Terminal Background** to add a photo or an ASCII animation. Backgrounds are off by default. To restore the welcome guide after hiding it, enable **Terminal → Show shortcut hints in empty terminals**.
 
 ### Where your data goes
 
@@ -68,24 +72,17 @@ See the [feature guide](docs/features.md) for supported workflows, platform diff
 
 ## For developers
 
-RaKit uses Rust and GPUI. The [workspace](Cargo.toml) contains six crates. Start with the [architecture](docs/architecture.md) for the terminal data flow and crate boundaries.
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
+
+The [workspace](Cargo.toml) contains six crates. Start with the [architecture](docs/architecture.md) for the terminal data flow and crate boundaries.
 
 ### Build and install
 
-Use Git, Make, and [rustup](https://rustup.rs/) with the [pinned Rust toolchain](rust-toolchain.toml) (1.100.0, rustfmt, Clippy). Start from a Git checkout so the build scripts can locate the shared build lock.
+On macOS, install the Xcode developer tools and macOS SDK. For [Linux](#linux-experimental), install the packages below first. Both platforms use Git, Make, and [rustup](https://rustup.rs/) with the [pinned Rust toolchain](rust-toolchain.toml) (1.100.0, rustfmt, Clippy). Start from a Git checkout so the build scripts can locate the shared build lock.
 
 ```sh
 git clone https://github.com/2lineofcode/RaKit.git
 cd RaKit
-```
-
-**macOS** requires the Xcode developer tools and macOS SDK. **Linux** needs development headers and desktop tools. On Ubuntu, install the following packages for building, packaging, and common runtime features.
-
-```sh
-sudo apt install build-essential python3 dpkg-dev procps pkg-config libssl-dev libbsd-dev libfontconfig1-dev \
-  libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
-  zsh git openssh-client openssh-sftp-server x11-utils xdg-utils libglib2.0-bin \
-  iproute2 iputils-ping traceroute lsof libnotify-bin netcat-openbsd
 ```
 
 ```sh
@@ -108,9 +105,7 @@ Run `make install` to build and install a release. Override the destination with
 
 ### Updates and releases
 
-Use **Settings → Check for Updates** beside the installed version. Release builds also check once at startup in the normal profile. The check requests the [latest public release](https://github.com/2lineofcode/RaKit/releases/latest) without authentication. Startup failures are silent. Manual checks show the result.
-
-A newer stable release shows a preview of the release notes. **View release** opens the full notes. **Download update** opens the matching Apple Silicon disk image or Linux x86-64 Debian package in your browser when available. Quit RaKit and install the package manually. If you installed from source, update the checkout and repeat `make install` to keep the same install location.
+The app checks GitHub without authentication. Startup failures are silent. Manual checks show the result. **View release** opens the full notes. **Download update** opens the matching package in your browser when available. For source installations, update the checkout and repeat `make install` to keep the same install location.
 
 For maintainers, set the stable `MAJOR.MINOR.PATCH` version in [rakit-app](crates/rakit-app/Cargo.toml) and refresh the app entry in `Cargo.lock`. Pushing a `v*` tag skips formatting, Clippy and tests. The [release workflow](.github/workflows/check.yml) verifies that the tag matches the app version (for example `v0.1.0`), builds both packages and publishes a GitHub Release with generated notes. Keep the tagged source publicly accessible. macOS builds are ad hoc signed and lack notarization.
 
@@ -120,7 +115,27 @@ For maintainers, set the stable `MAJOR.MINOR.PATCH` version in [rakit-app](crate
 - `make help` lists platform targets. Both platforms run `make test` with temporary data and shell configuration directories. `make check` runs formatting checks and Clippy. `make test` runs workspace tests and, on Linux, installation and cleanup tests.
 - For a focused test, use `scripts/cargo-agent test --locked -p rakit-app background::tests`. The wrapper serializes builds across worktrees and uses `target/agent`. Follow [AGENTS.md](AGENTS.md) for shared-machine builds.
 - `make clean` removes build outputs and keeps the development profile.
-- On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, the watcher looks for an accessible X11 session. It prefers the only session with an active window. If the choice is ambiguous, select a desktop interactively or set `DISPLAY` explicitly, for example `DISPLAY=:10 make run-isolated`. Check [Linux support](docs/features.md#linux) for desktop integration limits.
+### Linux (experimental)
+
+Install the x86-64 `.deb` from [GitHub Releases](https://github.com/2lineofcode/RaKit/releases/latest) with your package manager. Open **RaKit** from the application menu in an X11 or Wayland session with Vulkan support. Use **Super** for **⌘** and **Alt** for **⌥**.
+
+<details>
+<summary>Ubuntu build dependencies and desktop setup</summary>
+
+On Ubuntu, install the following packages for building, packaging, and common runtime features.
+
+```sh
+sudo apt install build-essential python3 dpkg-dev procps pkg-config libssl-dev libbsd-dev libfontconfig1-dev \
+  libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
+  zsh git openssh-client openssh-sftp-server x11-utils xdg-utils libglib2.0-bin \
+  iproute2 iputils-ping traceroute lsof libnotify-bin netcat-openbsd
+```
+
+When neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, the watcher looks for an accessible X11 session. It prefers the only session with an active window. If the choice is ambiguous, select a desktop interactively or set `DISPLAY` explicitly, for example `DISPLAY=:10 make run-isolated`. Check [Linux support](docs/features.md#linux) for desktop integration limits.
+
+[View the Linux workspace](docs/images/workspace.png)
+
+</details>
 
 ### Project documentation
 
