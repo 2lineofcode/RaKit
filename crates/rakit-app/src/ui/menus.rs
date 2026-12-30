@@ -79,7 +79,7 @@ pub fn tooltip(label: impl Into<SharedString>) -> Tooltip {
     Tooltip::new(label.into()).text_size(ui_text(11.))
 }
 
-/// The panel of a hover card: richer than a `tooltip`, shown without a delay.
+/// The panel of a hover card: richer than a text-only tooltip.
 pub fn hover_card(theme: Theme) -> Div {
     div()
         .flex()

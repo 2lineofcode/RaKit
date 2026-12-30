@@ -192,19 +192,16 @@ impl Workspace {
                 FontWeight(550.)
             })
             .text_color(rgb(text));
-        // The card shows at once; the pointer is already asking.
         let card = cx.entity().downgrade();
-        item = item
-            .tooltip_show_delay(Duration::ZERO)
-            .tooltip(move |_, cx| {
-                let data = card
-                    .upgrade()
-                    .and_then(|workspace| workspace.read(cx).tab_card(id, cx));
-                match data {
-                    Some(data) => cx.new(|_| data).into(),
-                    None => cx.new(|_| Empty).into(),
-                }
-            });
+        item = item.tooltip(move |_, cx| {
+            let data = card
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).tab_card(id, cx));
+            match data {
+                Some(data) => cx.new(|_| data).into(),
+                None => cx.new(|_| Empty).into(),
+            }
+        });
         let item = item
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() > 1 {

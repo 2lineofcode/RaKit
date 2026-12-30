@@ -12,7 +12,7 @@ use rakit_terminal::AgentStatus;
 
 type GitSummary = (String, usize, Option<(u64, u64)>);
 
-/// A snapshot taken when the pointer arrives.
+/// A snapshot taken when the tooltip opens.
 pub(super) struct TabCard {
     glyph: &'static str,
     title: String,

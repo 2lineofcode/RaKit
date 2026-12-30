@@ -50,7 +50,7 @@ Check light and dark themes together. Keep text legible over photos and transluc
 
 | Need | Shared implementation and behavior |
 | --- | --- |
-| Actions | `button`, `primary_button`, `icon_button` and `icon_toggle`. Use `compact_close` for tab and dialog close buttons. Prefer one primary action per dialog. Use `tooltip` for hints and `hover_card` for richer tab details. |
+| Actions | `button`, `primary_button`, `icon_button` and `icon_toggle`. Use `compact_close` for tab and dialog close buttons. Prefer one primary action per dialog. Use `tooltip` for hints and `hover_card` for richer tab details. Both use the default GPUI tooltip delay. |
 | Text and forms | `text_field`, `form_field`, `form_area` and `text_area_control`. The standard text field changes fill and shows a one-unit accent border on focus. Keep search icons and trailing actions inside the field. |
 | Settings | `group`, `toggle`, `toggle_row`, `checkbox` and `value_button`. Keep the label and optional description together, with the control on the right. Disable controls that cannot affect the current configuration. |
 | Lists and grids | `list_row` for neutral hover and selection. Use `grid_card` inside `card_grid` or `virtual_card_grid`. Virtualize complete rows so a partial final row keeps the same column widths. |
