@@ -11,7 +11,7 @@ Last reviewed on 2026-12-30. This tracker covers the repository cleanup in the c
 All 22 cleanup passes are complete. The publication checklist tracks the remaining verification work.
 
 - [x] Include the new modules, documentation, screenshot, license and GitHub files in the local commit.
-- [ ] Run the full validation suite from a fresh checkout of the release commit.
+- [x] Run the [Linux validation suite](#fresh-checkout-validation) from a fresh checkout of `bc37554`.
 - [ ] Check the [Linux and macOS jobs](../.github/workflows/check.yml) on GitHub and confirm the [private reporting channel](../SECURITY.md) is enabled.
 - [ ] Verify native macOS behavior, including Kiri discovery, and continue [workflow validation](roadmap.md#remaining-work). Keep [Features](features.md) up to date.
 - [ ] Verify release packages on both platforms and publish the matching source revision under [D65](decisions.md#d65-publish-rakit-under-agpl-30-only).
@@ -81,6 +81,14 @@ Listed in implementation order. Each row records the scope of that pass, includi
 - **Local checkout** — Cloned `8c53ab1` locally and applied the tracked diff and untracked sources in that separate clone. Rebuilt the workspace crates with cached dependencies and the host’s native XKB library link. The Linux install checks, rustfmt, workspace Clippy with warnings denied and whitespace checks passed.
 - **Tests** — 692 passed with six ignored by default. Five more passed separately, including the animation rendering test, three tests using PostgreSQL 17.12 over TLS and the local Docker lifecycle test with disposable resources. Kiri discovery remains untested.
 - **Publication** — Actionlint passed. Gitleaks findings in local Git history and the candidate changes matched synthetic test fixtures. All six manifests reported AGPL-3.0-only. Staging tests used a placeholder executable and simulated codesign to compare the Debian and macOS notices. Native signing, distribution archives and hosted checks remain open.
+
+## Fresh checkout validation
+
+On December 30, 2026, a separate local clone checked out `bc3755460a94c82ef1c63bdc06ae83e1e138d3b7` on Ubuntu 22.04 with Rust 1.100.0. The checkout was clean before and after testing. The build started without a `target` directory or copied build artifacts. A local symlink in `target/agent/native` pointed to the installed `libxkbcommon-x11.so.0` because this host lacked the development symlink. Tests used temporary profile and shell configuration directories.
+
+- **Workspace** — `scripts/doctor-linux`, `scripts/test-linux`, rustfmt and Clippy across all targets with warnings denied passed. `scripts/cargo-agent test --workspace --locked --no-fail-fast` passed 692 tests and skipped six by default.
+- **Additional tests** — Five of the six passed separately. They covered animation rendering, the PostgreSQL wizard, copy and CSV export, backend edits on PostgreSQL 17.12 over TLS, and a local Docker lifecycle with disposable resources. In total, 697 distinct tests passed and none failed. Only `discover_kiri_from_desktop` remains untested. It requires Kiri and a desktop PATH without another Docker CLI.
+- **Repository** — Git integrity and whitespace checks, Actionlint, all 447 local documentation links, workspace license declarations and the generated notices passed inspection. All four Gitleaks matches across 130 commits were synthetic test fixtures.
 
 ## Updating this tracker
 
