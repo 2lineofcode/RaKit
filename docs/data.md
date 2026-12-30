@@ -6,7 +6,7 @@
 
 - Use `make run-isolated` for development. It selects `target/dev-profile` in the checkout. For tests and benchmarks, set `RAKIT_DATA_DIR` to an absolute path in a dedicated temporary directory.
 - [DataDir](../crates/rakit-core/src/lib.rs) requires an absolute home directory and resolves override paths one component at a time. It rejects paths into the normal profile, including aliases through symbolic links and a redirected Documents directory.
-- An isolated profile is writable immediately. It skips credential migration, disables the Quake shortcut by default and blocks changes to personal Codex and agent hook configurations. [Development tracking](agent-external.md#development-profile) uses the isolated profile’s own socket and temporary CLI configurations. The macOS menu bar item marks the development profile.
+- An isolated profile is writable immediately. It skips credential migration, disables the Quake shortcut by default and blocks changes to personal Codex and agent hook configurations. [Development tracking](#testing-external-agents) uses the isolated profile’s own socket and temporary CLI configurations. The macOS menu bar item marks the development profile.
 - Isolation changes RaKit's storage root. Shell commands, linked folders and external tools can still access files outside it.
 
 The folder button next to the version in Settings opens the active profile directory, including an isolated one.
@@ -77,3 +77,53 @@ View state also stores remote SSH directories with their endpoints. Older profil
 Local previews retain pane placement and size, tab order, file paths, Markdown mode and selection. An older single-file preview reopens on the right. Remote file contents and unsaved editor text stay out of view state. Saved SQL files reopen by reference. A new query tab may reopen empty.
 
 Restoring a layout does not replay terminal output, undo stacks, sensitive fields or unsaved drafts. It does not resume previous processes, connections, transfers or running queries.
+
+## External agent sessions
+
+Tracking and external notifications both default to off. To show local agents from other apps in Agent Inbox, open **Settings → Terminal → Agents** in the normal profile.
+
+1. Turn on **Track agents outside RaKit**.
+2. Choose **Install hooks** for each agent you use, including agents with hooks installed before external tracking was added. The installer replaces RaKit's old commands. It leaves unrelated hooks in place. Restart the agent. For Codex, review and trust the hooks in `/hooks`.
+3. Optionally enable **External agent notifications** for requests for input, completed turns and failures. The **Agent notifications** switch controls RaKit panes separately. When RaKit is active it shows a toast, otherwise it requests a system notification.
+4. Press **Option+A** or enter `agents:` in the Command Palette. An existing external agent appears on its next hook event.
+
+Shell hooks require `/usr/bin/nc` with Unix socket support. On Ubuntu install `netcat-openbsd` and check that `/usr/bin/nc` selects it. Linux sessions must share the same absolute `XDG_RUNTIME_DIR`. Amp uses Node's socket API.
+
+Selecting an external session requests focus for its source app on macOS and X11. The desktop chooses the window. Wayland only shows the source label. External sessions cannot receive context from RaKit. Turning off tracking clears the list of external sessions and stops the listener. Installed hooks and running agents remain in place.
+
+### Testing external agents
+
+1. Stop any existing watcher and app before running `make run-isolated`. Keep that watcher running.
+2. Enable **Settings → Terminal → Agents → Track agents outside RaKit**. Optionally enable **External agent notifications**. Open Agent Inbox.
+3. In another terminal in this checkout, run one of the following commands. Use separate terminals to see both agents at once.
+
+```sh
+scripts/dev-agent claude
+scripts/dev-agent codex
+```
+
+The launcher needs Python 3, the selected CLI on `PATH` and the same `nc` support as normal shell hooks. It preserves the current directory and forwards additional arguments. For a different isolated profile, set the same absolute `RAKIT_DATA_DIR` for RaKit and the launcher.
+
+RaKit writes two hook templates in the isolated profile's private `agents/` directory. The launcher checks the listener, creates a temporary `CLAUDE_CONFIG_DIR` or `CODEX_HOME` there and removes it when the CLI exits. It clears inherited pane markers and leaves your normal CLI files untouched. Review and approve the RaKit hooks in `/hooks` on each Codex launch. A fresh CLI configuration may also require sign-in or workspace trust. As with any CLI invocation, the agent still has access to the working directory and inherited environment. Use a disposable project and test account. After a forced launcher termination, a temporary directory may remain.
+
+### Event delivery and privacy
+
+[Shell hooks](../crates/rakit-terminal/src/agent/hooks/config.rs) discard standard input. Inside RaKit, hooks and the [Amp plugin](../crates/rakit-terminal/src/agent/amp.ts) use the pane token and TTY. Only local hooks with no pane token attempt external delivery. **Copy for SSH** keeps the pane-only behavior.
+
+Each connection carries a line of up to 64 bytes, for example `v1;claude;prompt;12345` followed by a newline. The fields are version, agent name, event kind and PID. Shell hooks report the parent PID. Amp reports its own PID. No prompts, responses or conversation IDs are sent. RaKit keeps up to 64 live external sessions in memory.
+
+| Platform | Unix socket |
+| --- | --- |
+| macOS | `~/Library/Application Support/RaKit Native/agent.sock` |
+| Linux | `$XDG_RUNTIME_DIR/rakit/agent.sock` |
+| Isolated profile on either platform | `$RAKIT_DATA_DIR/agents/agent.sock` (default `target/dev-profile/agents/agent.sock`) |
+
+The [listener](../crates/rakit-terminal/src/agent/external.rs) requires a private directory owned by the current user. It checks peer credentials and process ancestry, derives the working directory from the process and uses agent, PID and process start time as the identity. A reset such as `/clear` keeps the same entry. Every five seconds while sessions exist, the listener checks for exited processes. It keeps no session history or on-disk event queue.
+
+### Limitations and troubleshooting
+
+- Events while RaKit is closed are lost. A sandbox, missing hook trust or a launcher that skips user hooks can prevent delivery. Check the hook installation and restart the agent.
+- If the listener cannot start, check the socket directory owner and permissions (0700) and whether another instance owns the socket. Toggle tracking off and back on after resolving the problem.
+- An app launched from a RaKit pane can inherit the pane token and keep reporting to that pane. Remote agents started outside RaKit are outside the scope of tracking.
+- Status depends on [provider events](../crates/rakit-terminal/src/agent/hooks/events.rs). Claude Code cancellation may leave **Running** until the next event. Codex reports interrupts. Amp and Antigravity do not report requests for approval.
+- A terminal multiplexer or an intermediate launcher can obscure the source application. Wayland sessions display source labels without activation. Window managers can decline focus requests.

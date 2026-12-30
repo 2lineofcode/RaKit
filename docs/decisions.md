@@ -8,7 +8,9 @@ Append new decisions below. Mark earlier decisions as “superseded by” their 
 
 Use Zed’s GPUI 0.3 and [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.1.
 
-- The memory difference was small relative to the problem. In the prototype, GPUI used 38 MB more at idle and 18 MB more under load. RaKit used 466 MB.
+The comparison used release builds on an 8 GB M1 MacBook Pro at 60 Hz. Each prototype held nine 74 × 22 grids with 10,000 lines each and displayed four panes. The results are medians of three runs per framework. The prototypes generated output in process and excluded PTYs, shells and trackpad input. The study did not record commit IDs or measure key-to-pixel latency.
+
+- The memory difference was small relative to the problem. In the prototype, GPUI used 38 MB more at idle and 18 MB more under load. A separate observation of the former Tauri app recorded 466 MB under a different workload.
 - With four splits printing output, GPUI used 27% of one CPU core compared with 41% for CPUI. Scrolling and typing were comparable.
 - Notes and Database need a code editor, virtualized tables and Markdown. GPUI Kit already provides them. With CPUI we would have to build them ourselves.
 - Quake and background blur require nonactivating panels and window blur. Only GPUI supported both at the time.
@@ -425,7 +427,7 @@ Include the [source credits](reuse.md), license text and bundled third-party not
 
 **30 December 2026, at the project owner's request.** Extend D22 with a normal-profile switch for local external sessions and a separate switch for their notifications. Both default to off. With no pane token, updated local hooks can send the agent, event kind and PID over a per-user Unix socket. RaKit validates the peer and process tree, keeps live sessions in memory and never collects hook input. SSH configuration remains pane-only.
 
-Dashboard and Inbox share the live list. External entries can request focus for a recognized source application. They cannot send input or manage a worktree. See [external sessions](agent-external.md).
+Dashboard and Inbox share the live list. External entries can request focus for a recognized source application. They cannot send input or manage a worktree. See [external sessions](data.md#external-agent-sessions).
 
 ## D67. Test external agents in the isolated profile
 

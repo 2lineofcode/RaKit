@@ -39,7 +39,7 @@ The former relative thresholds in [D9](decisions.md#d9-terminal-status-bar-and-b
 
 ## Historical results
 
-Formal macOS measurements remain outstanding. See [framework research](research.md) for the earlier UI prototypes.
+Formal macOS measurements remain outstanding. The [framework prototypes](decisions.md#d1-choose-gpui-over-cpui) excluded PTYs and shells.
 
 ### Linux local terminal readiness, 30 December 2026
 
