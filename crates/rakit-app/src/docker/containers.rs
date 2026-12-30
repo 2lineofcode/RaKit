@@ -114,23 +114,25 @@ pub(super) fn meter(
                 )
                 .child(detail(capacity, theme)),
         )
-        .children(ratio.map(|ratio| {
-            div()
-                .w_full()
-                .h(px(5.))
-                .rounded_full()
-                .bg(rgb(theme.line))
-                .overflow_hidden()
-                .when(ratio.is_finite(), |track| {
-                    track.child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(color))
-                            .w(relative(ratio.clamp(0., 1.) as f32)),
-                    )
-                })
-        }))
+        .children(ratio.map(|ratio| usage_bar(ratio, color, theme)))
+}
+
+pub(super) fn usage_bar(ratio: f64, color: u32, theme: Theme) -> Div {
+    div()
+        .w_full()
+        .h(px(5.))
+        .rounded_full()
+        .bg(rgb(theme.line))
+        .overflow_hidden()
+        .when(ratio.is_finite(), |track| {
+            track.child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(color))
+                    .w(relative(ratio.clamp(0., 1.) as f32)),
+            )
+        })
 }
 
 impl DockerView {

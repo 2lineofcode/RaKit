@@ -183,8 +183,7 @@ impl Palette {
             children.push(status(note.into()).into_any_element());
         }
         let actions_hint = label_of("workspace:palette-actions");
-        let files_hint = label_of("workspace:palette-files");
-        let saved_hint = label_of("workspace:palette-saved");
+        let inbox = raw.starts_with("agents:");
         let primary = current.as_ref().map(|item| match &item.target {
             Target::Saved(entry) if entry.template && !entry.arguments.is_empty() => {
                 "Fill arguments"
@@ -252,30 +251,44 @@ impl Palette {
                     .track_scroll(&self.scroll)
                     .children(children),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(px(14.))
-                    .gap_y(px(4.))
-                    .px(px(16.))
-                    .py(px(9.))
-                    .border_t_1()
-                    .border_color(rgba((theme.heading << 8) | 0x14))
-                    .text_size(ui_text(11.))
-                    .text_color(rgb(theme.muted))
-                    .child(hint("↑↓".into(), "Select"))
-                    .children(primary.map(|verb| hint("↵".into(), verb)))
-                    .children(
-                        (has_actions && !actions_hint.is_empty())
-                            .then(|| hint(actions_hint, "Actions")),
-                    )
-                    .child(div().flex_1())
-                    .children((!files_hint.is_empty()).then(|| hint(files_hint, "Files")))
-                    .children((!saved_hint.is_empty()).then(|| hint(saved_hint, "Saved Commands"))),
-            )
+            .when(!inbox || count > 0, |list| {
+                list.child(
+                    div()
+                        .id("palette-footer")
+                        .debug_selector(|| "palette-footer".into())
+                        .flex_none()
+                        .flex()
+                        .when(!inbox, |bar| bar.flex_wrap())
+                        .when(inbox, |bar| bar.justify_between())
+                        .items_center()
+                        .gap_x(px(14.))
+                        .gap_y(px(4.))
+                        .px(px(16.))
+                        .py(px(9.))
+                        .border_t_1()
+                        .border_color(rgba((theme.heading << 8) | 0x14))
+                        .text_size(ui_text(11.))
+                        .text_color(rgb(theme.muted))
+                        .child(hint("↑↓".into(), "Select"))
+                        .children(primary.map(|verb| hint("↵".into(), verb)))
+                        .children(
+                            (has_actions && !actions_hint.is_empty())
+                                .then(|| hint(actions_hint, "Actions")),
+                        )
+                        .when(!inbox, |bar| {
+                            let files_hint = label_of("workspace:palette-files");
+                            let saved_hint = label_of("workspace:palette-saved");
+                            bar.child(div().flex_1())
+                                .children(
+                                    (!files_hint.is_empty()).then(|| hint(files_hint, "Files")),
+                                )
+                                .children(
+                                    (!saved_hint.is_empty())
+                                        .then(|| hint(saved_hint, "Saved Commands")),
+                                )
+                        }),
+                )
+            })
     }
 }
 
@@ -290,7 +303,7 @@ impl Render for Palette {
             .inbox_anchor
             .filter(|_| !editing && self.queried.starts_with("agents:"));
         let (width, height) = if anchor.is_some() {
-            (px(420.), px(320.).min(viewport.height - px(32.)))
+            (px(340.), px(320.).min(viewport.height - px(32.)))
         } else if editing {
             (px(440.), viewport.height - px(48.))
         } else {

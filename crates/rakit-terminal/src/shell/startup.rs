@@ -4,13 +4,29 @@ use std::{ffi::OsStr, fs, io};
 use tempfile::TempDir;
 
 pub(crate) struct Integration {
-    _directory: Option<TempDir>,
+    directory: Option<TempDir>,
     pub(crate) sockets: Option<TempDir>,
     pub(crate) decoder: Decoder,
     pub(crate) askpass: Option<crate::ssh::askpass::Broker>,
 }
 
 impl Integration {
+    pub(crate) fn request_kube(&self) -> io::Result<()> {
+        use std::{
+            io::Write,
+            os::unix::fs::{FileTypeExt, OpenOptionsExt},
+        };
+        let dir = self.directory.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let mut fifo = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(dir.path().join("kube"))?;
+        if !fifo.metadata()?.file_type().is_fifo() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        fifo.write_all(b"?")
+    }
+
     /// Give a typed `ssh` that waits the channel it asks through, with the
     /// saved password if there is one. `shell` is the pane's process, whose
     /// child it must be.
@@ -69,7 +85,7 @@ impl Integration {
         Ok((
             command,
             Self {
-                _directory: None,
+                directory: None,
                 sockets: Some(sockets),
                 askpass,
                 decoder: Decoder::new(&token)
@@ -106,9 +122,19 @@ fi
             } else {
                 script
             };
+            let script = if name == ".zshrc" {
+                include_str!("p10k-cache.zsh").replace("# RAKIT_LOCAL_RC", &script)
+            } else {
+                script
+            };
             fs::write(directory.path().join(name), script)?;
         }
-        let mut script = include_str!("../native-shell.zsh").replace("RAKIT_NATIVE_TOKEN", &token);
+        let mut script = concat!(
+            include_str!("../native-shell.zsh"),
+            "\n",
+            include_str!("lazy-kube.zsh")
+        )
+        .replace("RAKIT_NATIVE_TOKEN", &token);
         script.push('\n');
         script.push_str(
             &include_str!("../manual-ssh.zsh")
@@ -147,7 +173,7 @@ fi
         );
         command.env("ZDOTDIR", directory.path());
         Ok(Self {
-            _directory: Some(directory),
+            directory: Some(directory),
             sockets,
             askpass: None,
             decoder: Decoder::new(&token)

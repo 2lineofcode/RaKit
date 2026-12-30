@@ -58,6 +58,31 @@ impl Terminal {
         }
     }
 
+    /// Request at most one context per prompt, without sending the draft to the shell.
+    pub fn kube_context(&self, draft: &str) -> Option<KubeContext> {
+        let mut shell = self.shared.shell_context.lock().unwrap();
+        if shell.busy
+            || shell.remote
+            || shell.kube_commands.is_empty()
+            || shell.prompt_revision == 0
+        {
+            return None;
+        }
+        let command = draft.split_whitespace().next()?.rsplit('/').next()?;
+        if !shell.kube_commands.split('|').any(|name| name == command) {
+            return None;
+        }
+        let requested = *shell.kube_requested.get_or_insert_with(|| {
+            let _ = self.shared.poller.notify();
+            Instant::now()
+        });
+        Some(match &shell.kube_label {
+            Some(label) if !label.is_empty() => KubeContext::Ready(label.clone()),
+            None if requested.elapsed() < Duration::from_secs(3) => KubeContext::Loading,
+            _ => KubeContext::Unavailable,
+        })
+    }
+
     pub fn submit(&self, draft: &str) -> Result<(), &'static str> {
         self.submit_with_receipt(draft).map(|_| ())
     }

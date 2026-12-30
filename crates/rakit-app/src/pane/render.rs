@@ -125,6 +125,18 @@ impl Render for Pane {
         let composer_error = self.composer_error.map(t);
         let status = self.terminal.status();
         let ssh_failure = status.filter(|_| self.terminal.is_ssh());
+        let kube = self
+            .terminal
+            .kube_context(&self.composer.read(cx).value())
+            .map(|state| match state {
+                rakit_terminal::KubeContext::Loading => t("Loading Kubernetes context…").to_owned(),
+                rakit_terminal::KubeContext::Ready(label) => {
+                    format!("{} · {label}", t("Default Kubernetes context"))
+                }
+                rakit_terminal::KubeContext::Unavailable => {
+                    t("Kubernetes context unavailable").to_owned()
+                }
+            });
         let message = status
             .map(t)
             .or(composer_error)
@@ -133,7 +145,8 @@ impl Render for Pane {
                 .attachment_upload
                 .is_some()
                 .then_some(t("Uploading files…")))
-            .or(self.input_busy.then_some(t("Input buffer is full.")));
+            .or(self.input_busy.then_some(t("Input buffer is full.")))
+            .or(kube.as_deref());
         let (ssh_overlay, ssh_status) = self.render_ssh_startup(shell.ssh_startup, theme, cx);
         if shell.prompt_revision != self.prompt_revision {
             self.prompt_revision = shell.prompt_revision;

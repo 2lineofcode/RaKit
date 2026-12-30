@@ -38,7 +38,7 @@ use crate::dropdown::{Dropdown, Picked};
 use crate::motion;
 use crate::prefs::ui_text;
 use crate::{
-    icons::{icon, icon_button, short_home, short_path},
+    icons::{icon, short_home, short_path},
     prefs::Prefs,
 };
 pub use block_tools::BlockCommand;

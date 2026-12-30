@@ -678,3 +678,21 @@ impl Workspace {
 pub fn floating_is_open(cx: &mut App) -> bool {
     floating::is_open(cx)
 }
+
+#[cfg(test)]
+mod corner_tests {
+    use super::test_support;
+
+    #[gpui::test]
+    fn terminal_corner_opens_palette(cx: &mut gpui::TestAppContext) {
+        let (harness, view, cx) = test_support::open(cx);
+        test_support::idle(&view, cx);
+        let quake = cx.debug_bounds("terminal-hint-Quake mode").unwrap();
+        let palette = cx.debug_bounds("terminal-hint-Command Palette").unwrap();
+        assert!(quake.bottom() <= palette.top());
+        cx.simulate_click(palette.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("palette-dialog").is_some());
+        harness.close(cx);
+    }
+}

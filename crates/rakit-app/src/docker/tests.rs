@@ -402,6 +402,10 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     cx.simulate_resize(gpui::size(gpui::px(1040.), gpui::px(720.)));
+    click("docker-daemon", cx);
+    view.read_with(cx, |view, _| assert!(view.daemon_folded));
+    click("docker-daemon", cx);
+    view.read_with(cx, |view, _| assert!(!view.daemon_folded));
     click("docker-filter-3", cx);
     view.read_with(cx, |view, _| {
         assert_eq!((view.tab, view.dashboard_filter), (Tab::Dashboard, 3));
@@ -455,12 +459,14 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
     cx.dispatch_action(super::ToggleSidebar);
     view.read_with(cx, |view, _| assert!(!view.mini));
     click("docker-nav-2", cx);
+    assert!(cx.debug_bounds("docker-more-0").is_none());
     click("docker-fold-0", cx);
     view.read_with(cx, |view, _| {
-        assert!(view.collapsed_projects.contains("shop"))
+        assert!(view.expanded_projects.contains("shop"))
     });
+    assert!(cx.debug_bounds("docker-more-0").is_some());
     click("docker-fold-0", cx);
-    view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
+    view.read_with(cx, |view, _| assert!(view.expanded_projects.is_empty()));
     // The name opens the project's page and its tabs.
     click("docker-project-0", cx);
     view.read_with(cx, |view, _| {
@@ -492,7 +498,7 @@ fn dashboard_links_open_filtered_containers_and_logs(cx: &mut TestAppContext) {
     click("docker-compose-filter-0", cx);
     // The row menu acts on its project.
     click("docker-project-more-0", cx);
-    view.read_with(cx, |view, _| assert!(view.collapsed_projects.is_empty()));
+    view.read_with(cx, |view, _| assert!(view.expanded_projects.is_empty()));
     click("docker-menu-1", cx);
     view.read_with(cx, |view, _| {
         assert!(view.menu.is_none() && matches!(view.overlay, Overlay::Logs(_)));

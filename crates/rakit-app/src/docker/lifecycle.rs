@@ -61,7 +61,7 @@ impl DockerView {
             return;
         }
         self.stop_work();
-        self.collapsed_projects.clear();
+        self.expanded_projects.clear();
         self.compose_filter = 0;
         self.dashboard_filter = 0;
         self.menu = None;

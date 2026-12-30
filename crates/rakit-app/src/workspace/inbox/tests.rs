@@ -83,6 +83,9 @@ fn inbox_tracks_live_agents_and_focuses_the_selected_pane(cx: &mut gpui::TestApp
     cx.simulate_click(button.center(), Default::default());
     cx.run_until_parked();
     let popup = cx.debug_bounds("palette-dialog").unwrap();
+    assert_eq!(popup.size.width, gpui::px(340.));
+    let footer = cx.debug_bounds("palette-footer").unwrap();
+    assert!(footer.size.height < gpui::px(50.), "single row: {footer:?}");
     assert!(popup.bottom() <= button.top(), "{popup:?} above {button:?}");
     assert!(
         (popup.right() - button.right()).abs() <= gpui::px(2.),

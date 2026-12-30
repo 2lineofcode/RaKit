@@ -632,6 +632,79 @@ fn local_prompt_bypasses_instant_prompt_capture() {
 }
 
 #[test]
+fn kube_context_waits_for_a_matching_local_command() {
+    let rc = r#"
+commands[kubectl]=/bin/true
+POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(kubecontext)
+POWERLEVEL9K_KUBECONTEXT_SHOW_ON_COMMAND='kubectl|helm'
+prompt_kubecontext() {
+  : 'kubectl config view'
+  P9K_KUBECONTEXT_NAME=${cluster:-first}
+  P9K_KUBECONTEXT_NAMESPACE=dev
+  : > loaded
+}
+_p9k_display_segment() { :; }
+_p9k_widget_hook() { _p9k_display_segment 1 _p9k__1rkubecontext show; }
+_p9k_set_prompt() { prompt_kubecontext; }
+precmd_functions+=(_p9k_set_prompt)
+"#;
+    let folder = dotdir(&[(".zshrc", rc)]);
+    let cwd = canonical(folder.path());
+    let mut shell = Shell::start(Some(cwd.clone()));
+    assert_eq!(shell.0.kube_context("echo kubectl"), None);
+    assert!(!cwd.join("loaded").exists());
+    assert_eq!(
+        shell.0.kube_context("helm list"),
+        Some(KubeContext::Loading)
+    );
+    shell.until(|t| t.kube_context("helm list") == Some(KubeContext::Ready("first/dev".into())));
+    shell.run("cluster=second");
+    shell.until(|t| {
+        t.kube_context("/usr/bin/kubectl") == Some(KubeContext::Ready("second/dev".into()))
+    });
+    shell.close();
+    std::fs::remove_file(cwd.join("loaded")).unwrap();
+    std::fs::write(
+        cwd.join(".zshrc"),
+        format!("{rc}\nunset POWERLEVEL9K_KUBECONTEXT_SHOW_ON_COMMAND"),
+    )
+    .unwrap();
+    let shell = Shell::start(Some(cwd.clone()));
+    assert!(cwd.join("loaded").exists());
+    assert_eq!(shell.0.kube_context("kubectl"), None);
+}
+
+#[test]
+fn powerlevel10k_cache_is_scoped_to_local_startup() {
+    let folder = dotdir(&[
+        (
+            ".zprofile",
+            "export XDG_CACHE_HOME=$ZDOTDIR/cache; unset GITSTATUS_CACHE_DIR",
+        ),
+        (
+            ".zshrc",
+            "# powerlevel10k\ntheme=$XDG_CACHE_HOME; git_cache=$GITSTATUS_CACHE_DIR",
+        ),
+        (".zlogin", "login_cache=$XDG_CACHE_HOME"),
+    ]);
+    let cwd = canonical(folder.path());
+    std::fs::create_dir_all(cwd.join("cache/gitstatus")).unwrap();
+    let shell = Shell::start(Some(cwd.clone()));
+    let check = r#"[[ $theme == $ZDOTDIR/cache/rakit/p10k && $theme/gitstatus -ef $ZDOTDIR/cache/gitstatus && $login_cache == $ZDOTDIR/cache && $XDG_CACHE_HOME == $login_cache && ! -v GITSTATUS_CACHE_DIR ]] && echo ok"#;
+    assert_eq!(shell.run(check).output(), "ok");
+    drop(shell);
+    std::fs::write(
+        cwd.join(".zprofile"),
+        "unset XDG_CACHE_HOME; export GITSTATUS_CACHE_DIR=custom",
+    )
+    .unwrap();
+    let (terminal, _, worker) = Terminal::start_local(SIZE, Some(cwd), false, || Ok(())).unwrap();
+    let shell = Shell(terminal, Some(worker));
+    shell.until(|t| t.shell_context().prompt_revision > 0);
+    assert_eq!(shell.run("[[ $theme == $HOME/.cache/rakit/p10k && ! -v XDG_CACHE_HOME && $git_cache == custom ]] && echo ok").output(), "ok");
+}
+
+#[test]
 fn lazy_nvm_keeps_node_available_and_respects_opt_out() {
     let rc = r#"export NVM_DIR="$HOME/.nvm"
 if [[ -s "$NVM_DIR/nvm.sh" ]]; then
@@ -639,6 +712,8 @@ if [[ -s "$NVM_DIR/nvm.sh" ]]; then
   nvm use --silent default
 fi
 after_nvm=ok
+_p9k_cached_cmd() { _p9k__ret=fallback; }
+_p9k_nvm_ls_current() { _p9k_cached_cmd 0 '' node --version; }
 "#;
     let folder = dotdir(&[(".zshrc", rc), (".zprofile", "export HOME=$ZDOTDIR")]);
     let nvm = folder.path().join(".nvm");
@@ -662,7 +737,10 @@ after_nvm=ok
             .output(),
         "no ok v22.1.0\nworks"
     );
+    let version = "_p9k_nvm_ls_current; echo $_p9k__ret";
+    assert_eq!(shell.run(version).output(), "v22.1.0");
     assert_eq!(shell.run("nvm use 9; echo $loaded").output(), "use 9\nyes");
+    assert_eq!(shell.run(version).output(), "fallback");
     shell.close();
     let (terminal, _, worker) =
         Terminal::start_local(SIZE, Some(cwd.clone()), false, || Ok(())).unwrap();

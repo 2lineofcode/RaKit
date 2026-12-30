@@ -56,6 +56,14 @@ impl Pane {
                         cx.notify();
                         return;
                     }
+                    // Leave the draft for review if Enter beats the first context lookup.
+                    if matches!(
+                        this.terminal.kube_context(&draft),
+                        Some(rakit_terminal::KubeContext::Loading)
+                    ) {
+                        cx.notify();
+                        return;
+                    }
                     if this.run_command(&draft, window, cx) {
                         composer.update(cx, |editor, cx| editor.set_value("", window, cx));
                     }

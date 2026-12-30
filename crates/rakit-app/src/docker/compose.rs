@@ -203,7 +203,7 @@ impl DockerView {
                         .iter()
                         .filter(|c| name(c).as_deref() == Some(project.name.as_str()))
                 };
-                let folded = !searching && self.collapsed_projects.contains(&project.name);
+                let folded = !searching && !self.expanded_projects.contains(&project.name);
                 rows.push(Row::Project {
                     running: all().filter(|c| c.state != State::Stopped).count(),
                     total: all().count(),
@@ -498,10 +498,10 @@ fn project_row(
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let _ = toggle.update(cx, |view, cx| {
-                            if view.collapsed_projects.remove(&key) {
+                            if view.expanded_projects.insert(key.clone()) {
                                 view.unfolded = Some((key.clone(), std::time::Instant::now()));
                             } else {
-                                view.collapsed_projects.insert(key.clone());
+                                view.expanded_projects.remove(&key);
                             }
                             cx.notify();
                         });

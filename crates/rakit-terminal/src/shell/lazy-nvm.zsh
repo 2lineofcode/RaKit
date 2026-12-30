@@ -36,7 +36,9 @@ function _rakit_try_nvm() {
     path=("$bin" "${(@)path:#$root/versions/node/*/bin}")
   fi
   export NVM_BIN=$bin NVM_INC=${bin:h}/include/node
+  typeset -g _rakit_lazy_node=$bin/node
   nvm() {
+    unset _rakit_lazy_node
     unfunction nvm
     builtin source "$NVM_DIR/nvm.sh" --no-use || return
     nvm "$@"
@@ -74,3 +76,15 @@ elif [[ -r $_rakit_rc ]]; then
 fi
 unset _rakit_rc _rakit_text
 unfunction _rakit_prepare_nvm _rakit_try_nvm
+
+# Powerlevel10k hashes the entire Node executable on a cold cache. Reuse only our own selection.
+if [[ -n ${_rakit_lazy_node-} && ${functions[_p9k_nvm_ls_current]-} == *_p9k_cached_cmd*node*--version* ]] &&
+   functions -c _p9k_nvm_ls_current _rakit_p10k_current; then
+  _p9k_nvm_ls_current() {
+    if [[ -n ${_rakit_lazy_node-} && ${commands[node]-} == "$_rakit_lazy_node" ]]; then
+      _p9k__ret=${_rakit_lazy_node:h:h:t}
+    else
+      _rakit_p10k_current
+    fi
+  }
+fi

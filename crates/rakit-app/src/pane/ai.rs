@@ -217,25 +217,6 @@ fn spinner(theme: Theme, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-impl Pane {
-    pub(super) fn ai_hint_spinner(&self, theme: Theme, cx: &App) -> Option<AnyElement> {
-        self.ai
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.hint)
-            .then(|| {
-                div()
-                    .id("ai-hint")
-                    .flex()
-                    .tooltip(|window, cx| {
-                        crate::ui::tooltip(t("Waiting for AI suggestion…")).build(window, cx)
-                    })
-                    .child(spinner(theme, cx))
-                    .into_any_element()
-            })
-    }
-}
-
 fn bounded(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit.min(text.len()))]
 }

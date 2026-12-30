@@ -176,17 +176,6 @@ impl Pane {
                         None => chip.child("—"),
                     })
             }))
-            .children(self.terminal.shell_context().busy.then(|| {
-                icon_button(
-                    "use-terminal-input",
-                    "terminal",
-                    t("Use terminal input"),
-                    theme,
-                )
-                .size(px(18.))
-                .on_click(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
-            }))
-            .children(self.ai_hint_spinner(theme, cx))
             .children(self.ai_chips(theme, cx))
             .children(message.map(|message| {
                 div()
@@ -364,13 +353,15 @@ fn shortcut_of(action: &dyn Action, window: &Window) -> Option<String> {
     Some(crate::ui::shortcut(binding))
 }
 
-/// Split actions, in the corner of a tab's only pane.
+/// Terminal shortcuts, in the corner of a tab's only pane.
 pub(super) fn split_hint(theme: Theme, window: &Window, cx: &Context<Pane>) -> Div {
-    use crate::workspace::{SplitDown, SplitRight};
+    use crate::workspace::{OpenPalette, OpenSettings, SplitDown, SplitRight};
 
-    let actions: [(_, Box<dyn Action>); 2] = [
-        ("Split Right", Box::new(SplitRight)),
-        ("Split Down", Box::new(SplitDown)),
+    let actions: [(_, Option<Box<dyn Action>>); 4] = [
+        ("Split Right", Some(Box::new(SplitRight))),
+        ("Split Down", Some(Box::new(SplitDown))),
+        ("Quake mode", None),
+        ("Command Palette", Some(Box::new(OpenPalette))),
     ];
     div()
         .absolute()
@@ -381,7 +372,19 @@ pub(super) fn split_hint(theme: Theme, window: &Window, cx: &Context<Pane>) -> D
         .text_size(ui_text(11.))
         .text_color(rgb(theme.secondary))
         .children(actions.into_iter().map(|(name, action)| {
-            let shortcut = shortcut_of(action.as_ref(), window);
+            let shortcut = match &action {
+                Some(action) => shortcut_of(action.as_ref(), window),
+                None => Some(crate::quake::shortcut(cx).map_or_else(
+                    || t("Settings").to_owned(),
+                    |key| {
+                        rakit_core::keybindings::format_chord(
+                            &key.to_lowercase()
+                                .replace("super", "cmd")
+                                .replace("backquote", "`"),
+                        )
+                    },
+                )),
+            };
             // Faint until the pointer is on it, so it stays out of the way.
             let faint = |content: AnyElement| {
                 div()
@@ -389,28 +392,40 @@ pub(super) fn split_hint(theme: Theme, window: &Window, cx: &Context<Pane>) -> D
                     .group_hover(name, |content| content.opacity(1.))
                     .child(content)
             };
-            crate::ui::list_row(name, false, theme)
-                .group(name)
-                .role(Role::Button)
-                .aria_label(t(name))
-                .tab_index(0)
-                .focus_visible(move |row| row.bg(rgb(theme.raised)))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .px(px(8.))
-                .py(px(3.))
-                .child(faint(t(name).into_any_element()))
-                .children(
-                    shortcut.map(|shortcut| {
+            let action_is_quake = action.is_none();
+            let row =
+                crate::ui::list_row(name, false, theme)
+                    .group(name)
+                    .debug_selector(move || format!("terminal-hint-{name}"))
+                    .role(Role::Button)
+                    .aria_label(t(name))
+                    .tab_index(0)
+                    .focus_visible(move |row| row.bg(rgb(theme.raised)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .child(faint(t(name).into_any_element()))
+                    .children(shortcut.map(|shortcut| {
                         faint(crate::ui::keycap(shortcut, theme).into_any_element())
-                    }),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |pane, _, window, cx| {
-                    pane.input_focus(cx).focus(window, cx);
-                    window.dispatch_action(action.boxed_clone(), cx);
-                }))
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.input_focus(cx).focus(window, cx);
+                        if let Some(action) = &action {
+                            window.dispatch_action(action.boxed_clone(), cx);
+                        } else if crate::quake::shortcut(cx).is_some() {
+                            crate::quake::toggle(cx);
+                        } else {
+                            window.dispatch_action(Box::new(OpenSettings), cx);
+                        }
+                    }));
+            div()
+                .when(action_is_quake, |group| {
+                    group.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(rgb(theme.line)))
+                })
+                .child(row)
         }))
 }

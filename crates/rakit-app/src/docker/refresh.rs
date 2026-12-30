@@ -228,7 +228,7 @@ impl DockerView {
                 if self.selected.as_deref().is_some_and(|id| !ids.contains(id)) {
                     self.clear_container();
                 }
-                self.collapsed_projects
+                self.expanded_projects
                     .retain(|name| data.projects.contains_key(name));
                 let references: HashSet<String> = data
                     .images

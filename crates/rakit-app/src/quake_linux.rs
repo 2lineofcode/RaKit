@@ -31,6 +31,7 @@ struct Desktop {
     sender: async_channel::Sender<Message>,
     tray: Option<ksni::Handle<Tray>>,
     stats: Option<gpui::Task<()>>,
+    registered: Option<HotKey>,
     default_enabled: bool,
 }
 impl Global for Desktop {}
@@ -301,6 +302,7 @@ pub fn start(default_enabled: bool, window: &Window, cx: &mut App) {
         sender,
         tray: None,
         stats: None,
+        registered: None,
         default_enabled: default_enabled && id.is_some(),
     });
     if let Some(error) = apply(cx) {
@@ -320,10 +322,10 @@ async fn desktop_events(
     let mut saved = None;
 
     let mut portal_stop = None;
-    let mut registered: Option<HotKey> = None;
+
     let manager = manager.map(std::sync::Arc::new);
     while let Ok(msg) = receiver.recv().await {
-        let (show, active, tx, blur) = cx.update(|cx| {
+        let (show, active, tx, blur, mut registered) = cx.update(|cx| {
             let d = cx.global::<Desktop>();
             let s = &Prefs::get(cx).settings;
             (
@@ -331,6 +333,7 @@ async fn desktop_events(
                 d.tray.as_ref().is_some_and(|h| !h.is_closed()),
                 d.sender.clone(),
                 s.window_opacity < 100 && s.window_blur_radius > 0,
+                d.registered,
             )
         });
         if matches!(msg, Message::Refresh) {
@@ -458,6 +461,11 @@ async fn desktop_events(
             }
         }
         let Ok(frame) = main.update(cx, |_, window, cx| {
+            let desktop = cx.global_mut::<Desktop>();
+            if desktop.registered != registered {
+                desktop.registered = registered;
+                window.refresh();
+            }
             let key = registered;
             let s = &Prefs::get(cx).settings;
             let scale = window.scale_factor();
@@ -649,6 +657,20 @@ fn configure(
     }
     Ok(())
 }
+
+pub fn shortcut(cx: &App) -> Option<&str> {
+    let key = &Prefs::get(cx).settings.quake_shortcut;
+    (cx.try_global::<Desktop>()?.registered? == hotkey(key)?).then_some(key)
+}
+
+pub fn toggle(cx: &App) {
+    if let Some(state) = cx.try_global::<Desktop>()
+        && let Some(key) = state.registered
+    {
+        let _ = state.sender.try_send(Message::Toggle(key.id()));
+    }
+}
+
 fn hotkey(value: &str) -> Option<HotKey> {
     if value.len() > 32 {
         return None;

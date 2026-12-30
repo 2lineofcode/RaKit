@@ -153,29 +153,88 @@ impl DockerView {
                 .iter()
                 .filter(|c| c.state == State::Running)
                 .count();
-            sidebar = sidebar.child(
+            let folded = self.daemon_folded;
+            let row = |label, value: String| {
                 div()
-                    .mt_auto()
-                    .p(px(10.))
                     .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(div().size(px(7.)).rounded_full().bg(rgb(theme.success)))
-                            .child(primary(t("Daemon"), theme)),
-                    )
-                    .child(detail(
-                        tf(
-                            "{0}/{1} running",
-                            &[&running.to_string(), &data.containers.len().to_string()],
+                    .items_center()
+                    .justify_between()
+                    .child(detail(t(label).into(), theme))
+                    .child(primary(value, theme).text_size(ui_text(12.)))
+            };
+            let mut card = containers::surface_card(theme)
+                .mt_auto()
+                .flex_none()
+                .p(px(10.))
+                .gap(px(0.))
+                .bg(rgb(theme.surface))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .p(px(3.))
+                                .rounded_full()
+                                .bg(rgb(theme.success).opacity(0.18))
+                                .child(containers::dot(theme.success)),
+                        )
+                        .child(primary(t("Daemon"), theme))
+                        .child(
+                            detail(t("Running").into(), theme)
+                                .ml_auto()
+                                .text_color(rgb(theme.success)),
+                        )
+                        .child(
+                            controls::icon_button(
+                                "docker-daemon",
+                                if folded { "chevron-up" } else { "chevron-down" },
+                                t(if folded { "Expand" } else { "Collapse" }),
+                                theme,
+                            )
+                            .size(px(20.))
+                            .debug_selector(|| "docker-daemon".into())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.daemon_folded = !view.daemon_folded;
+                                cx.notify();
+                            })),
                         ),
-                        theme,
-                    )),
-            );
+                );
+            self.daemon_slot.set(!folded, !cx.reduce_motion());
+            if self.daemon_slot.present() {
+                let mut details = div().flex().flex_col().gap(px(5.)).pt(px(5.)).child(row(
+                    "Containers",
+                    format!("{running} / {}", data.containers.len()),
+                ));
+                if let Some((cpus, total)) = data.host {
+                    details = details.child(row("Host CPUs", cpus.to_string()));
+                    let live = matches!(self.tab, Tab::Dashboard | Tab::Containers | Tab::Compose)
+                        && matches!(self.overlay, Overlay::None);
+                    if live
+                        && total > 0
+                        && (!self.stats.is_empty()
+                            || data.containers.iter().all(|c| c.state == State::Stopped))
+                    {
+                        let used = self.stats.values().map(|s| s.memory).sum::<u64>();
+                        details = details
+                            .child(row("Memory", memory(used)))
+                            .child(containers::usage_bar(
+                                used as f64 / total as f64,
+                                theme.success,
+                                theme,
+                            ))
+                            .child(detail(
+                                format!("{}: {}", t("Host memory"), memory(total)),
+                                theme,
+                            ));
+                    } else {
+                        details = details.child(row("Host memory", memory(total)));
+                    }
+                }
+                card = card.child(self.daemon_slot.wrap(details));
+            }
+            sidebar = sidebar.child(card);
         }
         let crumbs = match self.overlay {
             Overlay::Inspect(_) => None,
@@ -307,7 +366,7 @@ impl DockerView {
             .gap(px(controls::GAP))
             .child(self.sidebar_width.wrap(
                 controls::card(navigation, frame),
-                px(if compact { 54. } else { 178. }),
+                px(if compact { 54. } else { 204. }),
             ))
             .child(
                 controls::card(

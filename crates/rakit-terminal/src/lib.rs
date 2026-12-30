@@ -30,7 +30,7 @@ pub use child::{ChildGuard, kill_session};
 pub use colors::Colors;
 pub use mouse::Mouse;
 pub use remote_tools::RemoteTarget;
-pub use shell::{ShellContext, SshStage, SshStartup, preview_prompt};
+pub use shell::{KubeContext, ShellContext, SshStage, SshStartup, preview_prompt};
 
 use alacritty_terminal::{
     event::{Event, EventListener},

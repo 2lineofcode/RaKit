@@ -66,7 +66,63 @@ On the same Linux machine and toolchain, a release harness at `e162d8b` plus the
 | 1 | 1424 (1210–1678) | 368 (366–382) |
 | 2 | 1299 (1090–1447) | 108 (106–112) |
 
-The difference between runs is unexplained. These are PTY timings, excluding window rendering and the first explicit NVM invocation. macOS remains unmeasured.
+The cache experiment below reproduced both timing ranges. These are PTY timings, excluding window rendering and the first explicit NVM invocation. macOS remains unmeasured.
+
+#### Generalized NVM loader comparison
+
+A temporary harness linked the release terminal library at `719e7f0` on the same Linux machine and toolchain. It ran 30 rounds, cycling through all six orders five times. Two arms used equivalent temporary Zsh startup wrappers with the built-in option off. Each restored the normal dot directory before running either the original loader from the previous release harness or the generalized loader from this revision. The third arm used the built-in generalized loader directly. All 90 sessions used the same unmodified user configuration, completion cache, fresh isolated RaKit profiles, 100 × 36 PTY and 200 µs polling interval. After timing the first prompt and successful `:` command, each session verified that NVM was still deferred and `env node -v` returned v26.8.2.
+
+| Loader | First prompt median ms (range) | First prompt p95 ms | Start to completed command median ms |
+|---|---:|---:|---:|
+| Original wrapper | 108.1 (103.9–391.3) | 391.1 | 134.8 |
+| Generalized wrapper | 108.6 (104.8–378.0) | 375.7 | 134.4 |
+| Built-in generalized | 109.2 (104.6–389.4) | 384.3 | 135.2 |
+
+The median within-round difference between wrappers was +0.19 ms. All three arms had first-prompt medians near 370 ms in the first ten rounds and 106–109 ms in each subsequent group of ten. The original runs did not record Powerlevel10k cache state. These measurements exclude GPUI rendering, app launch and the first explicit NVM call.
+
+#### Powerlevel10k cache investigation
+
+A follow-up on the same machine and release terminal library at `719e7f0` used the built-in loader and the same PTY timing method. A temporary Zsh wrapper timed startup phases with `EPOCHREALTIME`. The first 98 sessions had a median of 111 ms to the first prompt. The next 22 took 372.5 ms. In both groups the user startup file finished at 56 ms and the next command took 26 ms. The first prompt hooks went from 35 to 295.5 ms. Individual hook timing located the extra work in Powerlevel10k's `_p9k_precmd`. The compiled theme dump disappeared at the transition.
+
+Eight pairs with a temporary `XDG_CACHE_HOME` and a fixed gitstatus cache compared the same shell with and without the Powerlevel10k state dump. Removing only the temporary theme dump raised median readiness from 108 ms (104–113) to 370 ms (361–382). Holding the shell idle for 500 ms after readiness let the theme write its cache for the next session. Rapid submission and teardown can prevent that write.
+
+Powerlevel10k includes `TERM_PROGRAM` in its cache signature. Changing only that identifier in a temporary login file and switching back reproduced a slow first RaKit prompt (361–381 ms) followed by a fast one (106–110 ms) in three trials. This demonstrates one invalidation mechanism. The original benchmark did not establish which process invalidated or rebuilt the cache. Record cache state and allow an idle prompt between runs when measuring warm startup.
+
+#### Separate Powerlevel10k cache
+
+The same Linux release harness compared `719e7f0` with the local Powerlevel10k cache change. Eight paired rounds alternated build order. Each arm ran a simulated second terminal (the original build with a different `TERM_PROGRAM`), two RaKit sessions and the simulated terminal again. Sessions shared an isolated profile and temporary cache root with an existing gitstatus installation and no `GITSTATUS_CACHE_DIR` override. Each prompt remained idle for 500 ms after timing. The harness checked that the original cache root was restored, Node 26 was available, NVM remained deferred and the changed build left the other terminal's compiled dump timestamp unchanged.
+
+| Time to first idle prompt, median ms (range) | Shared | Separate |
+|---|---:|---:|
+| RaKit after the other terminal | 372.5 (363–384) | 113.0 (108–134) |
+| Consecutive RaKit session | 108.4 (107–114) | 113.3 (108–116) |
+| Other terminal after RaKit | 372.9 (361–380) | 112.3 (107–116) |
+
+The first session with an empty RaKit cache took 367 ms before the paired rounds. These are PTY timings, excluding GUI rendering and app launch. No macOS run was performed.
+
+#### Empty Powerlevel10k cache with lazy NVM
+
+The Linux release harness at `719e7f0` with separate theme caches compared nine alternating pairs with and without the local NVM segment optimization. Each arm began with a fresh temporary XDG cache and an existing gitstatus installation. The harness submitted `:` immediately after the first idle prompt, verified deferred NVM and Node v26.8.2, and allowed extra sessions for cache generation when needed. Warm samples required a compiled theme dump. The same isolated profile, PTY size and polling interval were used throughout.
+
+| Median elapsed ms (range) | Before | After |
+|---|---:|---:|
+| Empty cache to first prompt | 373 (362–428) | 210 (198–227) |
+| Empty cache to completed command | 400 (388–453) | 236 (225–263) |
+| Warm cache to first prompt | 132 (113–149) | 132 (118–141) |
+
+Separate Zsh profiling attributed about 178 ms to the Node cache lookup on a cold prompt and about 64 ms to the Kubernetes context segment. The latter remains enabled. Results exclude GUI rendering and may vary with Node binary size and prompt configuration.
+
+#### Deferred Kubernetes context
+
+On the same Linux host, release builds at `719e7f0` with the separate Powerlevel10k cache and lazy Node version changes compared nine alternating pairs before and after deferring the Kubernetes segment. Each arm used a fresh temporary XDG cache, an existing gitstatus installation, an isolated RaKit profile and the user's Zsh configuration. The harness measured a 100 × 36 PTY from `Terminal::start_local` to its first idle prompt and then submitted `:`. It verified Node and deferred NVM, allowing extra sessions if needed to produce a compiled theme dump before warm measurement. Times exclude GPUI rendering.
+
+| Median milliseconds (range) | Before | Deferred |
+|---|---:|---:|
+| Empty cache to first prompt | 187 (183–232) | 139 (128–170) |
+| Empty cache to completed command | 214 (209–259) | 166 (154–196) |
+| Warm cache to first prompt | 125 (109–156) | 119 (110–134) |
+
+A third arm in each round requested the context for a `kubectl get pods` draft without submitting it. From the first composer request to a result (including no configured context) took a median 66 ms (64–72) with an initially empty theme cache and 8 ms (7–8) with a compiled dump. Separate checks used a temporary kubeconfig to verify the returned context and the rendered raw Zsh prompt. No cluster calls were required. macOS remains unmeasured.
 
 ### macOS composer Git watcher pilot, 30 December 2026
 

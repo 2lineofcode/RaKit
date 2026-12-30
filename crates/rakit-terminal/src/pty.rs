@@ -165,12 +165,13 @@ pub(super) fn run_shell(
         // Start time of the running command; the first prompt also flushes startup output.
         let mut running: Option<Instant> = None;
         let mut first_prompt = true;
+        let mut kube_revision = 0;
         // The next block holds the hand-typed `ssh` command, which ran here.
         let mut entering_ssh = false;
         let mut cwd: Option<String> = None;
         let mut remote_session = shared.shell_context.lock().unwrap().remote_session;
         while !commands.is_closed() {
-            let submission_pending = {
+            let (submission_pending, request_kube) = {
                 let mut context = shared.shell_context.lock().unwrap();
                 let mut submission = shared.ssh_submission.lock().unwrap();
                 if submission
@@ -189,8 +190,22 @@ pub(super) fn run_shell(
                     }
                     let _ = changed.try_send(());
                 }
-                submission.is_some()
+                let request = context.kube_requested.is_some()
+                    && !context.busy
+                    && !context.remote
+                    && context.prompt_revision != kube_revision;
+                if request {
+                    kube_revision = context.prompt_revision;
+                }
+                (submission.is_some(), request)
             };
+            if request_kube
+                && let Some(integration) = &integration
+                && integration.request_kube().is_err()
+            {
+                shared.shell_context.lock().unwrap().kube_label = Some(String::new());
+                let _ = changed.try_send(());
+            }
             if let Some(size) = shared.size.lock().unwrap().take() {
                 pair.master
                     .resize(size.pty().map_err(|_| failed)?)

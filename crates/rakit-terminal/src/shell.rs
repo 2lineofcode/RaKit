@@ -39,6 +39,13 @@ pub(crate) struct SshAuth {
     pub request: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum KubeContext {
+    Loading,
+    Ready(String),
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellContext {
     pub cwd: Option<String>,
@@ -60,6 +67,9 @@ pub struct ShellContext {
     pub ssh_startup: Option<SshStartup>,
     pub busy: bool,
     pub prompt_revision: u64,
+    pub(crate) kube_commands: Arc<str>,
+    pub(crate) kube_requested: Option<Instant>,
+    pub(crate) kube_label: Option<String>,
     pub(crate) input_ready: Option<u64>,
     pub(crate) input_received: Option<u64>,
     pub(crate) input_done: Option<u64>,

@@ -13,12 +13,36 @@ fn update_location(catalog: &mut Arc<ShellCatalog>, cwd: &str, home: &str, cdpat
 fn prompt_ready(context: &mut ShellContext) {
     context.ssh_startup = None;
     context.busy = false;
+    context.kube_requested = None;
+    context.kube_label = None;
     context.executing = false;
     context.agent.clear();
     context.prompt_revision = context.prompt_revision.saturating_add(1);
 }
 
 pub(super) fn decode(frame: &[u8], context: &mut ShellContext) -> bool {
+    if let Some(names) = frame.strip_prefix(b"kube-commands;") {
+        if names.len() <= 1024
+            && names
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-|".contains(c))
+        {
+            context.kube_commands = String::from_utf8_lossy(names).into();
+        }
+        return true;
+    }
+    if let Some(label) = frame.strip_prefix(b"kube;") {
+        if context.kube_requested.is_some() && !context.remote && !context.busy {
+            context.kube_label = Some(
+                std::str::from_utf8(label)
+                    .ok()
+                    .filter(|s| s.len() <= 512 && !s.chars().any(char::is_control))
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        return true;
+    }
     if frame == b"ssh-check" {
         context.ssh_stage(SshStage::CheckingConfig);
         return true;
